@@ -110,6 +110,7 @@ from emmy.compiler.pipeline.passes.lowering.kernel._stage import (
     stat_rows,
     sync_stat_fill,
 )
+from emmy.compiler.pipeline.passes.lowering.kernel._unroll import side_by_side
 from emmy.compiler.pipeline.search.space import UNROLL
 
 #: The contraction semiring — multiply ⊗ then accumulate ⊕ (add). The same multiply-add ``mma.sync``
@@ -1903,18 +1904,17 @@ def _contract_kloop(c, cells, *, read_row, read_col, contract, wrap):
     An operand read answers as ``(hoisted, per-step)``: what a computed cone evaluates ONCE for the
     row (its K seam's row-invariant prologue) rides ahead of the loop, the rest inside it. Only a
     read is split this way — the fold ``step`` accumulates, so it belongs to the step whatever it
-    reads."""
+    reads. A loop inside a computed operand is one loop for the rows of the tile
+    (:func:`~._unroll.side_by_side`): the rows of a product read one column operand in it."""
     rows = sorted({i for i, _ in cells})
     cols = sorted({j for _, j in cells})
     pre: list[Statement] = []
     body: list[Statement] = []
     for read, cells_of in ((read_row, rows), (read_col, cols)):
-        for index in cells_of:
-            hoisted, per_step = read(index)
-            pre += hoisted
-            body += per_step
-    for i, j in cells:
-        body += contract(i, j)
+        hoisted, per_step = zip(*map(read, cells_of), strict=True)
+        pre += side_by_side(hoisted)
+        body += side_by_side(per_step)
+    body += side_by_side([contract(i, j) for i, j in cells])
     return [], wrap(pre, body)
 
 
@@ -2160,16 +2160,14 @@ class _MmaOps(_AtomOps):
         return self.tile.atom.operand_dtype("a")
 
     def slab_elems(self) -> tuple:
-        """Per-operand slab element dtypes — the atom's operand dtype, except a 1-byte
-        (fp8-stored) operand, whose slab keeps the STORAGE dtype: the raw bytes stage verbatim
-        and the drain converts (W8A16) or repacks (the k32 atoms). Mirrors the resolver's dtype
+        """Per-operand slab element dtypes (``AtomKind.slab_dtype``): a 1-byte (fp8-stored) operand keeps
+        the STORAGE dtype where the drain converts (W8A16) or repacks (the k32 atoms). Mirrors the resolver's dtype
         legality (``schedule.staging.resolve_warp_stage``), so a mismatch that staged would already
         have declined there."""
         out = []
         for edge, role in ((self.c.operands[0], "a"), (self.c.operands[1], "b")):
-            dt = self.tile.atom.operand_dtype(role)
             t = self.inputs.get(edge.as_slab().load.input) if self.inputs and edge.as_slab() is not None else None
-            out.append(t.dtype if t is not None and t.dtype.nbytes == 1 else dt)
+            out.append(self.tile.atom.slab_dtype(role, None if t is None else t.dtype))
         return tuple(out)
 
     def carried_drain(self, operands, mn):
@@ -2287,12 +2285,18 @@ class _MmaOps(_AtomOps):
             # the same swizzled Write. Each layout requires complete pairs
             # of logical 16-row/column fragments, because one ordinary LDS.128 drains each pair.
             paired = self._volta_pair_layout(mn)
-            # A transposed B stages K-contiguous like A, so it takes A's crosswise layout rather
-            # than the congruous one, which is for the N-contiguous canonical B.
-            b_mode = VOLTA_CROSSWISE if self.c.as_contraction().b_trans else VOLTA_B_CONGRUOUS
+            if not paired:
+                return ("NONE",) * (1 + len(self.channels))
+            # A transposed B that is copied stages K-contiguous like A, so it takes A's crosswise layout rather
+            # than the congruous one, which is for an N-contiguous slab: the canonical B's, and that of any B
+            # the fill stores.
+            trans, elem = self.c.as_contraction().b_trans, self.slab_elems()[1]
             return (
-                VOLTA_CROSSWISE if paired else "NONE",
-                *((b_mode if paired else "NONE") for _ in self.channels),
+                VOLTA_CROSSWISE,
+                *(
+                    VOLTA_CROSSWISE if trans and copied_b(self.c, edge, self.inputs, elem) else VOLTA_B_CONGRUOUS
+                    for edge, *_ in self.channels
+                ),
             )
         b_inner = self.stage.bk_elems if self.c.as_contraction().b_trans else mn[1].tile // self.b_atoms(mn)
         return tuple(self.slab_swizzle(inner, e.nbytes) for e, inner in zip(self.slab_elems(), (self.stage.bk_elems, b_inner), strict=True))

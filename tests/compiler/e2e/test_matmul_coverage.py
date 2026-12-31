@@ -1718,7 +1718,7 @@ def test_regstore_rewrite_preserves_atomic():
 # as that row stride was the miscompile — a reshape that re-strides the rows read a rectangle of
 # the wrong buffer, silently, on plain f16 with no quantization in sight.
 #
-# The contract now: the row stride is DERIVED from the index (``_addr.gmem_row_stride``, which
+# The contract now: the row stride is DERIVED from the index (``ir/address.py``'s ``gmem_axis_step``, which
 # recovers the flat coordinate a delinearizing reshape splits across components), the columns must
 # be gmem-CONTIGUOUS, and TMA additionally needs the axes in the same order as the logical slab on
 # the descriptor's own two trailing dims. What no loader can read is left unmapped and falls back —

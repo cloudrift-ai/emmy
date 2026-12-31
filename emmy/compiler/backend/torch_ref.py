@@ -97,6 +97,15 @@ def _float8_bits(value, float8):
     return value.to(float8).view(torch.uint8) if torch.is_tensor(value) and value.is_floating_point() else value
 
 
+def _float8_values(moved, float8s):
+    """``moved``, a callable that moves cells, over the values of the inputs whose bits ``float8s`` names a float8 for."""
+    import torch  # noqa: PLC0415
+
+    return lambda ins: moved(
+        [x if f8 is None else x.contiguous().view(getattr(torch, f8)).to(torch.float32) for x, f8 in zip(ins, float8s, strict=True)]
+    )
+
+
 def is_runnable(graph: Graph) -> bool:
     """True if every compute op in ``graph`` has a torch mapping."""
     from emmy.compiler.provenance import is_boundary  # noqa: PLC0415
@@ -171,6 +180,12 @@ def _build_elementwise_table(validate: bool = True) -> dict[str, Callable]:
         "pow": lambda a: a[0] ** a[1],
         "maximum": lambda a: torch.maximum(a[0], a[1]),
         "minimum": lambda a: torch.minimum(a[0], a[1]),
+        "equal": lambda a: a[0] == a[1],
+        "not_equal": lambda a: a[0] != a[1],
+        "greater": lambda a: a[0] > a[1],
+        "greater_equal": lambda a: a[0] >= a[1],
+        "less": lambda a: a[0] < a[1],
+        "less_equal": lambda a: a[0] <= a[1],
         "where": lambda a: torch.where(a[0], a[1], a[2]),
         "negative": lambda a: -a[0],
         "abs": lambda a: torch.abs(a[0]),
@@ -247,7 +262,8 @@ def _eval(node, ins: list, sym_env: dict[str, int] | None = None, device=None):
     if name == "ElementwiseOp":
         return _elementwise(op.op.name, ins)
     if name == "RangeOp":
-        return torch.arange(op.start, op.stop, op.step, dtype=torch_dtype(op.dtype))
+        stop = op.stop if op.length is None else _shape_ints((op.length,), sym_env)[0]
+        return torch.arange(op.start, stop, op.step, dtype=torch_dtype(op.dtype), device=device)
     if name == "GatherOp":
         data, indices = ins[0], ins[1].long()
         axis = op.axis % data.ndim
@@ -578,18 +594,6 @@ def build_callable(
             continue
         if type(node.op).__name__ == "ElementwiseOp":
             op_callable = _elementwise_callable(node.op.op.name, validate)
-        elif type(node.op).__name__ == "RangeOp":
-            op_callable = (
-                lambda n, d: (
-                    lambda _ins: torch.arange(
-                        n.op.start,
-                        n.op.stop,
-                        n.op.step,
-                        dtype=torch_dtype(n.op.dtype),
-                        device=d,
-                    )
-                )
-            )(node, run_device)
         else:
             op_callable = (lambda n, d: lambda ins: _eval(n, ins, sym_env, d))(node, run_device)
         out_dtype = torch_dtype(node.output.dtype)
@@ -599,8 +603,20 @@ def build_callable(
             # A float value a node declares at an FP8 format (a copy the trace typed ``float8_e4m3fn``) is encoded,
             # as ``to_f8*`` encodes it: the cast to the uint8 carrier below would truncate the number instead.
             op_callable = (lambda inner, f8: lambda ins: _float8_bits(inner(ins), f8))(op_callable, getattr(torch, float8))
+        elif type(node.op).__name__ == "IndexMapOp" and out_dtype is not None and out_dtype.is_floating_point:
+            # The other way: a copy typed at a wider float reads the values of FP8 cells. The cast below would read each
+            # code as a whole number.
+            float8s = [_FLOAT8.get(str(graph.buffer(i).dtype)) for i in node.inputs]
+            if any(float8s):
+                op_callable = _float8_values(op_callable, float8s)
         compute_steps.append((nid, op_callable, list(node.inputs), out_dtype))
     out_ids = tuple(graph.outputs)
+    # What each step reads for the last time, dropped after it as eager code lets go of a local: a program's results
+    # together can be many times the memory any one step needs.
+    last_use = {i: nid for nid, _, in_ids, _ in compute_steps for i in [nid, *in_ids] if i not in out_ids}
+    spent: dict[str, list[str]] = {}
+    for i, nid in last_use.items():
+        spent.setdefault(nid, []).append(i)
     tensors = [input_tensors[i] for i in tensor_ids]
     if compute_dtype is not None:
         tensors = [t.to(compute_dtype) if torch.is_tensor(t) and t.is_floating_point() else t for t in tensors]
@@ -611,6 +627,9 @@ def build_callable(
         for nid, op_callable, in_ids, out_dtype in compute_steps:
             v = op_callable([env[i] for i in in_ids])
             env[nid] = v if out_dtype is None else v.to(out_dtype)
+            del v
+            for i in spent.get(nid, ()):
+                del env[i]
         if len(out_ids) == 1:
             return env[out_ids[0]]
         return tuple([env[out_id] for out_id in out_ids])

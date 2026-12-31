@@ -82,6 +82,13 @@ class AtomKind:
                 return dt
         raise KeyError(f"atom {self.name!r} has no operand role {role!r}")
 
+    def slab_dtype(self, role: str, stored: DataType | None) -> DataType:
+        """The element dtype a slab of operand ``role`` holds for a buffer of ``stored`` elements: the operand's own,
+        except that a one-byte value stays in its bytes, since the fragment loads convert each element. The Volta
+        fragment loads read 16-bit slabs alone, so there the fill converts it."""
+        own = self.operand_dtype(role)
+        return stored if stored is not None and stored.nbytes == 1 and self.fragment_layout != "m8n8k4" else own
+
     def fragment_registers(self, role: str) -> int:
         """The registers a lane holds of the ``role`` fragment: its row of the lane-to-element table says
         (``emmy_ir.fragment_table``, the one rule a ``RegFragment`` counts by). A warp-group cell reads B

@@ -161,6 +161,14 @@ impl Line {
         Ok(Some(self.parser.take()?.text == "true"))
     }
 
+    fn count(&mut self, key: &str) -> Result<Option<i64>> {
+        if !(self.parser.at_word(key, 0) && self.parser.at("=", 1)) {
+            return Ok(None);
+        }
+        self.parser.index += 2;
+        Ok(Some(self.value()? as i64))
+    }
+
     fn end<T>(&mut self, value: T) -> Result<T> {
         if !self.parser.done() {
             return Err(self.parser.error("unexpected text"));
@@ -719,6 +727,7 @@ impl Line {
         let unroll = self.flag("unroll")?.unwrap_or(false);
         let seed = self.flag("seed")?.unwrap_or(true);
         let unrolled = self.flag("unrolled")?.unwrap_or(false);
+        let loops = self.count("loops")?.unwrap_or(1);
         self.parser.require(":")?;
         self.end(Arc::new(Statement::Loop(Loop {
             axis,
@@ -726,6 +735,7 @@ impl Line {
             unroll,
             seed,
             unrolled,
+            loops,
             range,
             step,
         })))

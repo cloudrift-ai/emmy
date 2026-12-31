@@ -81,6 +81,7 @@ from emmy.compiler.ir.kernel.ir import (
     swizzle_base,
 )
 from emmy.compiler.ir.stmt import Body, Cond, Let, Load, Loop, Statement, Write, exposed_defines
+from emmy.compiler.pipeline.passes.lowering.kernel._unroll import side_by_side
 from emmy.gpu import REGS_PER_BLOCK
 
 
@@ -1026,7 +1027,7 @@ class SyncTransport:
                     ld = cells[0]
                     body.append(Load(names=tuple(cell.names[0] for cell in cells), input=ld.input, index=ld.index, dtype=ld.dtype))
                 else:
-                    body += cells
+                    body += side_by_side([(cell,) for cell in cells])
             # ONE vector Write per run (the run is ``V`` contiguous 16-byte-aligned cells, so the
             # store is a single st.128 like the cp.async fill's chunk deposit) — V scalar 2 B
             # stores at 16 B thread stride were 8-way bank-conflicted, and the downstream
@@ -1198,7 +1199,7 @@ class TmaTransport:
         swizzle-split descriptor box: when the box's inner dim was split down to the swizzle atom,
         the origin's inner coordinate divides by the atom width and a literal-0 atom coordinate is
         appended. The origin has to be a multiple of the atom, or the division would drop what is over it and copy
-        other elements: the schedule offers no such box (``staging.box_starts_on_an_atom``), and one that comes here
+        other elements: the schedule offers no such box (``staging.swizzled_box``), and one that comes here
         all the same is refused."""
         coords = op.coords(k0)
         if op.swizzle == "NONE":

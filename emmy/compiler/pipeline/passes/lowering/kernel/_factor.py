@@ -81,6 +81,7 @@ from emmy.compiler.pipeline.passes.lowering.kernel._atom import (
 from emmy.compiler.pipeline.passes.lowering.kernel._siblings import over_rounds
 from emmy.compiler.pipeline.passes.lowering.kernel._stage import sync_row_fill
 from emmy.compiler.pipeline.passes.lowering.kernel._tiling import atomize, grid_tile, register_tile, unit_tile
+from emmy.compiler.pipeline.passes.lowering.kernel._unroll import side_by_side
 from emmy.compiler.pipeline.passes.tile._fromloop import in_order
 from emmy.gpu import WARP_SIZE
 
@@ -1304,21 +1305,21 @@ def _tile_reduce_axis_transposed(
     # carrier) is one of them: two columns folding one carrier would seed it twice in one scope.
     hoisted_defs = Body(tuple(hoisted)).defined
     per_column = protected - hoisted_defs if columns > 1 else protected
-    sweep: list[Statement] = []
-    body: list[Statement] = []
+    sweep: list[list[Statement]] = []
+    body: list[list[Statement]] = []
     stores: list[Statement] = []
     for j, cell in enumerate(cells):
         suffix = f"__v{j}" if j else ""
         read = Sigma({out_ax.name: clamp_to(cell, out_ext) if overhang else cell})  # the sweep's reads
-        sweep += copy_cell(hoisted, read, suffix, per_column)
-        body += copy_cell(copies, read, suffix, per_column)
+        sweep.append(copy_cell(hoisted, read, suffix, per_column))
+        body.append(copy_cell(copies, read, suffix, per_column))
         # The guarded projection: in range by the guard, so no clamp.
         store = copy_cell(tail_stmts, Sigma({out_ax.name: cell}), suffix, per_column)
         stores += [Cond(cond=BinaryExpression("<", cell, out_ext), body=tuple(store))] if overhang else store
     # The lane's loop walks the fold's range at the cell the lane owns.
     owned = Sigma({out_ax.name: clamp_to(cells[0], out_ext) if overhang else cells[0]})
     walked = None if rloop.range is None else tuple(owned.apply(bound) for bound in rloop.range)
-    strided = _interleaved(rloop.replace(range=walked), start, stride, body)
+    strided = _interleaved(rloop.replace(range=walked), start, stride, side_by_side(body))
     merge = combine_tail(op, reg=reg, coop=k_ways, lane=k_co, inner=(n_lane.name, lanes_n), columns=columns)
     if k_co is not None:
         stores = [Cond(cond=BinaryExpression("==", Var(k_co.name), Literal(0, "int")), body=tuple(stores))]
@@ -1334,8 +1335,8 @@ def _tile_reduce_axis_transposed(
         accums = {stmt.name: stmt for stmt in strided.body if isinstance(stmt, Accum)}
         seeds = [Init(name=stmt.name, identity=stmt.op.identity, dtype=stmt.dtype or F32) for stmt in accums.values()]
         strided = strided.replace(seed=False)
-        return seeds, [*sweep, Cond(cond=condition, body=(strided, *merge))], stores, lanes_axes, out_ax
-    return [], [*sweep, strided, *merge], stores, lanes_axes, out_ax
+        return seeds, [*side_by_side(sweep), Cond(cond=condition, body=(strided, *merge))], stores, lanes_axes, out_ax
+    return [], [*side_by_side(sweep), strided, *merge], stores, lanes_axes, out_ax
 
 
 @dataclass(frozen=True)
@@ -1414,7 +1415,7 @@ def _register_copies(op: Fold, rloop, count: int, unit: int, stride: int, protec
     axis = rloop.axis
     whole = rloop.range is None and axis.extent.is_static and axis.extent.as_static() % stride == 0
     end = None if count == 1 or whole else rloop.walk()[1]
-    return [stmt for r in range(count) for stmt in _replicate(rloop.body, r, unit, axis, end, protected, stream_identity)]
+    return side_by_side([_replicate(rloop.body, r, unit, axis, end, protected, stream_identity) for r in range(count)])
 
 
 def _interleaved(loop: Loop, lane, stride: int, body) -> Loop:

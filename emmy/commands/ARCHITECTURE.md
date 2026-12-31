@@ -476,35 +476,36 @@ rows, their scores and their kernels are the same at any count.
 
 A program of several kernels, or of one kernel that met a kernel-set fork of several arms, is tuned kernel by kernel
 (`_tune_kernel_sets`), because a kernel set is priced as the sum of its pieces' rows and a piece measured only at the
-prior's first schedule prices its set wrong. A round compiles the program as a deploy would, tunes each kernel of
-that kernel set alone (N rows; a kernel the tune DB already holds N rows of is skipped), then takes each arm a fork
-of that compile offered and did not take — the placement prior's best eight a fork — on the fork's kernel alone,
-tunes the kernels that leaves (ten rows each at most), and stores every decision whose pieces hold rows as a routing
-row. The compile that follows picks each of those forks from measured arms; a round on its kernel set follows while
-that set changes, four at most. Each kernel alone is a program of one kernel with a bench session of its own, so its rows are checked
-against its own greedy outputs and recorded as any tune's are, and the session of the whole program reports the
-kernel set and its price after each round (`[tune]` lines) and adds no row to its table. An arm is explored one
-decision off the compiled kernel set: a kernel set two unmeasured decisions away is reached only when the first is
-measured faster. A layout arm of a weight several kernels read is measured for the fork's kernel only, and stays
-unpriced until the other readers are. A pin that leaves a fork one arm leaves nothing to explore there.
-`--kernel NAME` (with `--golden PATH`) selects a file-local kernel reference (`Kernel.ref`, which
-can distinguish kernels sharing one C name) and runs that kernel alone. A formed kernel uses its stored body, its
-weights and computed tables bound to its program's constants, a piece's through the target it was cut from
-(`GoldenFile.executable`). A derived cut piece replays its recorded parent decisions through the shared golden
-restamp replay, then takes a single-node slice of the exact piece as those decisions minted it: its own cut, layout
-and split forks stay open, and what it inherited, such as a split piece's partitioned axis, stays. Missing or stale
-routes and missing or ambiguous exact identities are refused; relifting a derived body could tune a different kernel.
-The isolated rows file under the identity the layer's compile reads. Adding `--realization NAME` selects an exact
-row owned by that kernel, holds the kernel whole and pins its sizes, input regime and schedule. Explicit regime or
-schedule pins may disambiguate repeated names; unresolved ambiguity is refused. `--record-greedy` then refreshes that
-proposal through the same guarded writer, preserving its name and equivalent stored precision pins. It records only the
-kernel measurement, never a whole-target latency; `--record` is refused for an isolated kernel. Unless evidence recording
-is off (`--no-record-evidence`, a non-deployable regime, a bench below the tune bench standard), its `--bench` re-benches
-the greedy pick in isolation, even with no pinned row beside it, and stores the kernel-set decisions the compile took
-into the tune DB, as a realization's bench does: a cut or split of the kernel itself, pinned with `EMMY_KNOBS`, becomes a
-routing row whose parent is that kernel, and a strict compile of its layer prices the kernel through it. A kernel can
-time differently alone than inside its layer, so a winner still needs a whole-target re-bench to qualify its effect
-and record the target's comparison with `torch.compile`.
+prior's first schedule prices its set wrong. A round compiles the program as a deploy would, tunes each kernel of that
+kernel set alone (N rows; a kernel the tune DB already holds N rows of is skipped), then takes each arm a fork of that
+compile offered and did not take — the placement prior's best eight a fork — on the fork's kernel alone, tunes the
+kernels that leaves (ten rows each at most), and stores every decision whose pieces hold rows as a routing row. The
+compile that follows picks each of those forks from measured arms; a round on its kernel set follows while that set
+changes, four at most. Each kernel alone is a program of one kernel with a bench session of its own, so its rows are
+checked against its own greedy outputs and recorded as any tune's are, and the session of the whole program reports the
+kernel set and its price after each round (`[tune]` lines) and adds no row to its table. An arm is explored one decision
+off the compiled kernel set: a kernel set two unmeasured decisions away is reached only when the first is measured
+faster. A layout arm of a weight several kernels read is measured for the fork's kernel only, and stays unpriced until
+the other readers are. A pin that leaves a fork one arm leaves nothing to explore there.
+
+`--kernel NAME` (with `--golden PATH`) selects a file-local kernel reference (`Kernel.ref`, which can distinguish
+kernels sharing one C name) and runs that kernel alone. A formed kernel uses its stored body, its weights and computed
+tables bound to its program's constants, a piece's through the target it was cut from (`GoldenFile.executable`). A
+derived cut piece replays its recorded parent decisions through the shared golden restamp replay, then takes a
+single-node slice of the exact piece as those decisions minted it: its own cut, layout and split forks stay open, and
+what it inherited, such as a split piece's partitioned axis, stays. Missing or stale routes and missing or ambiguous
+exact identities are refused; relifting a derived body could tune a different kernel. The isolated rows file under the
+identity the layer's compile reads. Adding `--realization NAME` selects an exact row owned by that kernel, holds the
+kernel whole and pins its sizes, input regime and schedule. Explicit regime or schedule pins may disambiguate repeated
+names; unresolved ambiguity is refused. `--record-greedy` then refreshes that proposal through the same guarded writer,
+preserving its name and equivalent stored precision pins. It records only the kernel measurement, never a whole-target
+latency; `--record` is refused for an isolated kernel. Unless evidence recording is off (`--no-record-evidence`, a
+non-deployable regime, a bench below the tune bench standard), its `--bench` re-benches the greedy pick in isolation,
+even with no pinned row beside it, and stores the kernel-set decisions the compile took into the tune DB, as a
+realization's bench does: a cut or split of the kernel itself, pinned with `EMMY_KNOBS`, becomes a routing row whose
+parent is that kernel, and a strict compile of its layer prices the kernel through it. A kernel can time differently
+alone than inside its layer, so a winner still needs a whole-target re-bench to qualify its effect and record the
+target's comparison with `torch.compile`.
 
 `emmy eval golden --golden GOLDEN_FILE --serving-config PATH` is the release audit. The env must name that exact
 canonical file. The command validates the nested schema and model provenance, requires the live GPU to match both the

@@ -42,7 +42,6 @@ _STEPS = (
     "stored_subroutine",
     "written_out",
     "steps_written_out",
-    "stored_values_in_place",
     "loops_in_their_digits",
     "loops_shared",
     "in_store_order",
@@ -107,7 +106,7 @@ def test_lowering_tile_does_not_import_kernel_passes() -> None:
     kernel pass layer; a tile pass importing ``lowering.kernel`` is a back-edge in
     the pass DAG — a tile pass depending on a downstream kernel pass's internals.
     What the two layers genuinely share lives in the ``lowering/`` root modules —
-    ``_addr`` (addressing algebra: ``gmem_axis_step`` / ``gmem_row_stride``, ``BYTE_SLAB_PAD``) —
+    ``_addr`` (addressing algebra: ``gmem_axis_step``, ``BYTE_SLAB_PAD``) —
     layout facts imported by both layers.
 
     If this fires: move the shared helper into a ``lowering/`` root module and import
@@ -228,8 +227,8 @@ def test_the_statement_module_exports_a_pinned_list() -> None:
     # The names of a statement type's fields, for the one pass that generalizes whole statements.
     declaring = ["fields_of"]
     # What a step does with the state it carries, which a pass asks for instead of matching the step's statements, and
-    # the refusal of a question a kernel does not answer. The last is what a deleted step answers.
-    asked = ["state_step", "NotTold", "NotBuilt"]
+    # the refusal of a question a kernel does not answer.
+    asked = ["state_step", "NotTold"]
     assert sorted(stmt.__all__) == sorted(statement_types + containers + functions + steps + assembly + declaring + asked)
 
 

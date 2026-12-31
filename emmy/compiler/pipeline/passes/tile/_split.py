@@ -254,6 +254,20 @@ def split_key(tile: TileOp) -> str | None:
     return Sched(tile).key("REDUCE", head(tile.op)) or "REDUCE"
 
 
+def _pinned_split(tile: TileOp, key: str) -> tuple[str | None, Reduce | None]:
+    """The ``REDUCE`` pin that decides ``tile``'s split at ``key``, and the plan it names under the ``WORK`` pin beside
+    it: a pin on the kernel by its name, as the schedule pass reads them (``040_schedule.pin_row``), else the one at
+    ``key``. ``(None, None)`` where nothing is pinned."""
+    element = axis_of(key)
+    pin = kernel_pin("REDUCE", tile.name)
+    if pin is None:
+        pin = REDUCE.narrow_at(element) if element else REDUCE.raw()
+    if pin is None:
+        return None, None
+    work = kernel_pin("WORK", tile.name)
+    return pin, Reduce.parse(pin, Work.parse(work if work is not None else WORK.raw()))
+
+
 def split_forks(match: Match | None, root: Node, *, unsplit_tile: TileOp | None = None) -> list[DeferredFork] | None:
     """The split fork for ``root``'s kernel — the unsplit tree first, then one STRUCTURAL option
     per :func:`splitk_moves` member the head fold admits — or ``None`` when there is nothing to
@@ -278,15 +292,9 @@ def split_forks(match: Match | None, root: Node, *, unsplit_tile: TileOp | None 
     k_axis = tile.axis_of(node.axis)  # the node names its K; the kernel's axis table holds its extent
     key = split_key(tile)
     unsplit = DeferredFork(lambda: replace(unsplit_tile or tile, split_consumed=True), {key: ""})
-    element = axis_of(key)
-    # A kernel pin names the kernel by its name; the schedule pass reads them the same way (``040_schedule.pin_row``).
-    pin = kernel_pin("REDUCE", tile.name)
-    if pin is None:
-        pin = REDUCE.narrow_at(element) if element else REDUCE.raw()
+    pin, plan = _pinned_split(tile, key)
     tail = projection_tail(tile)
-    if pin is not None:
-        work = kernel_pin("WORK", tile.name)
-        plan = Reduce.parse(pin, Work.parse(work if work is not None else WORK.raw()))
+    if plan is not None:
         if not plan.needs_split:
             return [unsplit]
         if plan.pairs:
@@ -489,10 +497,7 @@ def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredF
     written = {spec.write.output for spec in tile.output_specs if spec not in tile.states}
     key = split_key(root.op)
     unsplit = DeferredFork(lambda: replace(root.op, split_consumed=True), {key: ""})
-    element = axis_of(key)
-    pin = kernel_pin("REDUCE", tile.name)
-    if pin is None:
-        pin = REDUCE.narrow_at(element) if element else REDUCE.raw()
+    pin, plan = _pinned_split(tile, key)
 
     def arm(cta: int, pairs: int = 0) -> DeferredFork:
         spelling = Reduce.of(cta=cta, pairs=pairs).spell()
@@ -501,9 +506,7 @@ def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredF
         output = redirects(output_root(root, written)) if match is not None else None  # an enumeration-only arm carries none
         return DeferredFork(lambda: realize_carry_split(match, root, cta, pairs), {key: spelling}, structural=True, output=output)
 
-    if pin is not None:
-        work = kernel_pin("WORK", tile.name)
-        plan = Reduce.parse(pin, Work.parse(work if work is not None else WORK.raw()))
+    if plan is not None:
         if not plan.needs_split:
             return [unsplit]
         _enforce(splitk_width(time, plan.cta))
@@ -541,12 +544,7 @@ def _walk_split_forks(match: Match | None, root: Node, tile: TileOp) -> list[Def
     if tile.split_taken or _keeps_a_value(tile):
         return None
     key = split_key(root.op)
-    element = axis_of(key)
-    pin = kernel_pin("REDUCE", tile.name)
-    if pin is None:
-        pin = REDUCE.narrow_at(element) if element else REDUCE.raw()
-    work = kernel_pin("WORK", tile.name)
-    plan = None if pin is None else Reduce.parse(pin, Work.parse(work if work is not None else WORK.raw()))
+    pin, plan = _pinned_split(tile, key)
     try:
         walk = _row_walk(tile)
     except (ValueError, NotTold) as why:

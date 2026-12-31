@@ -1,19 +1,24 @@
 """Unroll loops of a kernel body: one copy of a loop's body per trip, the axis bound to the trip's value.
 
 The one unroll of the kernel lowering. ``047_reuse_lane_loads`` calls it for the short lane loops whose loads it wants
-in registers, ``117_unroll_loops`` for every loop a lowering site flagged. The body's optimization does the rest: it
-folds each copy's index and computes once what two copies share.
+in registers, ``117_unroll_loops`` for every loop a lowering site flagged. Copies of a loop inside the body that load a
+cell in common are one loop (:func:`side_by_side`), here and wherever a tile or a reduce copies a body. The body's
+optimization does the rest: it folds each copy's index and computes once what two copies share.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from itertools import chain, count
 
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, Var, apply_binop
 from emmy.compiler.ir.kernel.ir import Tile
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Accum, Body, Cond, Init, Loop, Statement
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Cond, Init, Let, Load, Loop, Select, Statement, Write, free_names
+from emmy.compiler.target import FLAGGED_WHOLE
+
+#: The target-neutral statements: they compute, load and store, and no thread waits on another at one.
+NEUTRAL = (Load, Assign, Select, Accum, Write, Init, Let, Cond, Loop)
 
 
 def trip_counts(loop: Statement, ctx: SimplifyCtx) -> tuple[int, int] | None:
@@ -63,6 +68,50 @@ def unroll_where(body: Body, copies: Copies) -> Body:
     below the loop's trips keeps the loop, each of its trips running that many copies, and a runtime-bound loop keeps
     it with a remainder after it (:func:`_runtime`)."""
     return _walk(body, copies, SimplifyCtx.empty(), frozenset())
+
+
+def side_by_side(copies: Sequence[Sequence[Statement]]) -> list[Statement]:
+    """The ``copies`` of one body as one body, each copy with names of its own. The copies of a loop are one loop where
+    each walks the same range and they load a cell in common: the thread walks the range once and loads the cell once.
+    Loops with no such cell stay one for each copy, since one loop would remove no work. The statements between two
+    loops that are joined stand copy by copy. A loop of at most ``FLAGGED_WHOLE`` trips stays one for each copy too: written
+    out in full it walks nothing. The copies stand one after the other where one may read what another
+    stores: the body holds more than :data:`NEUTRAL` statements, loads a buffer it stores, or stores one at two places."""
+    stmts = tuple(Body(tuple(copies[0])).iter())
+    stored = [stmt.output for stmt in stmts if isinstance(stmt, Write)]
+    apart = len(set(stored)) == len(stored) and not any(isinstance(stmt, Load) and stmt.input in stored for stmt in stmts)
+    if len({len(copy) for copy in copies}) == 1 and apart and all(isinstance(stmt, NEUTRAL) for stmt in stmts):
+        return _joined(copies)
+    return [stmt for copy in copies for stmt in copy]
+
+
+def _joined(copies: Sequence[Sequence[Statement]]) -> list[Statement]:
+    """:func:`side_by_side` where no copy reads what another stores, scope by scope. The loop says how many loops it
+    stands for: copies that load the same cells throughout are one value, which the optimizer computes once."""
+    out: list[Statement] = []
+    since = 0
+    for at, each in enumerate(zip(*copies, strict=True)):
+        if len(each) == 1 or not all(isinstance(stmt, Loop) and stmt.with_bodies((each[0].body,)) == each[0] for stmt in each):
+            continue
+        extent = each[0].axis.extent
+        if extent.is_static and extent.as_static() <= FLAGGED_WHOLE:
+            continue
+        loaded = [_cells(stmt) for stmt in each]
+        if not frozenset.intersection(*loaded):
+            continue
+        out.extend(stmt for copy in copies for stmt in copy[since:at])
+        body = Body(_joined([tuple(stmt.body) for stmt in each]))
+        out.append(each[0].replace(body=body, loops=each[0].loops * len(set(loaded))))
+        since = at + 1
+    out.extend(stmt for copy in copies for stmt in copy[since:])
+    return out
+
+
+def _cells(loop: Statement) -> frozenset:
+    """The cells ``loop`` loads that move with it or with a loop inside it."""
+    axes = {loop.axis.name} | loop.body.axis_names
+    loads = (stmt for stmt in loop.body.iter() if isinstance(stmt, Load))
+    return frozenset((load.input, load.index) for load in loads if any(axes & coord.free_vars() for coord in load.index))
 
 
 def _walk(body: Body, copies: Copies, ctx: SimplifyCtx, outer: frozenset[str]) -> Body:
@@ -116,6 +165,17 @@ def _carried(loop: Statement) -> set[str]:
     return set(_folds(loop)) - {stmt.name for stmt in loop.body if isinstance(stmt, Init)}
 
 
+def _together(loop: Statement, outer: Collection[str], copies: Sequence[Body]) -> list[Statement]:
+    """The ``copies`` of ``loop``'s body as one body: :func:`side_by_side` where no trip reads what the trip before it
+    folded, a carrier folded once a trip and read by nothing else, and else one after the other."""
+    carried = _carried(loop)
+    folded = [stmt.name for stmt in loop.body.iter() if isinstance(stmt, Accum) and stmt.name in carried]
+    read = {name for stmt in loop.body for name in free_names(stmt) if not (isinstance(stmt, Accum) and stmt.name == name)}
+    if loop.body.defined <= _own(loop, outer) | carried and len(folded) == len(carried) and not carried & read:
+        return side_by_side(copies)
+    return [stmt for copy in copies for stmt in copy]
+
+
 def _seeds(loop: Statement) -> list[Statement]:
     """The seed of each carrier ``loop`` seeds, as the statement that stands ahead of it."""
     return [Init(name, fold.op.identity, dtype=fold.dtype) for name, fold in _folds(loop).items()] if loop.seed else []
@@ -138,12 +198,14 @@ def _unroll(loop: Statement, trips: int, ctx: SimplifyCtx, outer: Collection[str
     tag = next(t for t in tags if not any(f"{name}__u{trip}{t}" in taken for name in own for trip in range(trips)))
     start, step = _constant_walk(loop)
     whole = loop.range is None and loop.step is None  # every thread runs every trip, so no copy needs a guard
+    made: list[Body] = []
     for trip in range(trips):
         at = Literal(trip, "int") if whole else BinaryExpression("+", start, Literal(trip * step, "int"))
         copy = _copy(loop, at, {name: f"{name}__u{trip}{tag}" for name in own})
         if not whole:
             copy = Body((Cond(BinaryExpression("<", at, loop.axis.extent.expression), copy),))
-        out.extend(_decided(copy, ctx))
+        made.append(_decided(copy, ctx))
+    out.extend(_together(loop, outer, made))
     return out
 
 
@@ -154,7 +216,8 @@ def _stepped(loop: Statement, copies: int, outer: Collection[str]) -> Loop:
     start, step = _constant_walk(loop)
     own = _own(loop, outer) - _carried(loop)
     axis = Var(loop.axis.name)
-    body = [stmt for n in range(copies) for stmt in _copy(loop, axis + Literal(n * step, "int"), {name: f"{name}__u{n}" for name in own})]
+    made = [_copy(loop, axis + Literal(n * step, "int"), {name: f"{name}__u{n}" for name in own}) for n in range(copies)]
+    body = _together(loop, outer, made)
     return Loop.strided(axis=loop.axis, start=start, step=Literal(step * copies, "int"), body=Body(body), seed=loop.seed, unrolled=True)
 
 
@@ -201,7 +264,7 @@ def _runtime(loop: Statement, copies: int, outer: Collection[str]) -> list[State
         start=start,
         step=lit(step * copies),
         end=binary("-", bound, lit(step * (copies - 1))),
-        body=Body(stmt for n in range(copies) for stmt in copy(binary("+", axis, lit(n * step)))),
+        body=Body(_together(loop, outer, [copy(binary("+", axis, lit(n * step))) for n in range(copies)])),
         seed=loop.seed,
         unrolled=True,
     )
@@ -216,7 +279,7 @@ def _runtime(loop: Statement, copies: int, outer: Collection[str]) -> list[State
     left: list[Statement] = []
     for size in blocks[:2] if looped else blocks:
         done = binary("-", trips, binary("%", trips, lit(2 * size)))
-        body = [stmt for n in range(size) for stmt in block(at(binary("+", done, lit(n))))]
+        body = _together(loop, outer, [block(at(binary("+", done, lit(n)))) for n in range(size)])
         left.append(Cond(binary(">=", binary("%", trips, lit(2 * size)), lit(size)), Body(body)))
     if looped:
         done = binary("-", trips, binary("%", trips, lit(4)))
