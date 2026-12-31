@@ -825,6 +825,50 @@ def test_unsupplied_inputs_fill_with_seeded_normal_values() -> None:
     assert not np.array_equal(x[:101], x[101:202]), "no short period"
 
 
+def test_the_schedules_of_one_kernel_start_from_bytes_made_once_outside_the_gpu_lock(monkeypatch) -> None:
+    """Every schedule of a kernel reads the same inputs, and drawing or converting a large weight takes seconds: the
+    bytes are made once, before the card is taken, and stay only until another kernel's are made. An array its owner may
+    still write is converted again."""
+    import contextlib
+
+    import numpy as np
+
+    from emmy.compiler.backend import gpu_lock
+    from emmy.compiler.backend.binding import host_bindings
+    from emmy.compiler.backend.cuda import program
+    from emmy.compiler.backend.plan import BufferSpec, ExecutionPlan
+    from emmy.compiler.dim import Dim
+    from emmy.compiler.dtype import F16
+
+    def plan(*names: str, size: int = 64) -> ExecutionPlan:
+        buffers = [BufferSpec(name=name, shape=(Dim(size),), dtype=F16, role="input") for name in names]
+        return ExecutionPlan("cuda", list(names), [], buffers, {}, {}, [], {})
+
+    weight, state = (np.random.default_rng(1).standard_normal(64, dtype=np.float32) for _ in range(2))
+    weight.setflags(write=False)
+    kept: dict = {}
+    first = host_bindings(plan("x", "w", "s"), {"w": weight, "s": state}, {}, kept=kept)
+    assert first == host_bindings(plan("x", "w", "s"), {"w": weight, "s": state}, {})
+    state[:] = 0
+    again = host_bindings(plan("x", "w", "s"), {"w": weight, "s": state}, {}, kept=kept)
+    assert again["x"] is first["x"] and again["w"] is first["w"] and again["s"] == bytes(128)
+    other = host_bindings(plan("x", size=32), {}, {}, kept=kept)
+    assert len(other["x"]) == 64 and kept.keys() == {"x"}, "another kernel's inputs take the store"
+
+    @contextlib.contextmanager
+    def taken():
+        assert program._KEPT_BYTES.keys() == {"x"}
+        raise InterruptedError
+        yield
+
+    monkeypatch.setattr(program, "_KEPT_BYTES", {})
+    monkeypatch.setattr(program, "plan_from_graph", lambda _graph: plan("x"))
+    monkeypatch.setattr(gpu_lock, "gpu_lock", taken)
+    for launch in (program.run_program, program.benchmark_program):
+        with pytest.raises(InterruptedError):
+            launch(None)
+
+
 @requires_cuda
 def test_compare_times_torch_compile_on_a_quantized_twin_after_emmy() -> None:
     """A twin that rounds a computed value into a quantized format holds torch.compile to no elementwise verdict (two
