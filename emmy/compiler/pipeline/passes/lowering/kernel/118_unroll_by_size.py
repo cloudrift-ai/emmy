@@ -50,7 +50,7 @@ from emmy.compiler.ir.expression import (
     Var,
 )
 from emmy.compiler.ir.kernel import KernelOp
-from emmy.compiler.ir.stmt import Accum, Assign, Cond, Init, Let, Load, Loop, Select, Statement, Write
+from emmy.compiler.ir.stmt import Accum, Cond, Load, Loop, Select, Statement, Write
 from emmy.compiler.pipeline import Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.lowering.kernel._approximate import approximate_forms
 from emmy.compiler.pipeline.passes.lowering.kernel._unroll import NEUTRAL, unroll_where

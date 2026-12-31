@@ -1,8 +1,9 @@
 """Unroll loops of a kernel body: one copy of a loop's body per trip, the axis bound to the trip's value.
 
 The one unroll of the kernel lowering. ``047_reuse_lane_loads`` calls it for the short lane loops whose loads it wants
-in registers, ``117_unroll_loops`` for every loop a lowering site flagged. The body's optimization does the rest: it
-folds each copy's index and computes once what two copies share.
+in registers, ``117_unroll_loops`` for every loop a lowering site flagged. Copies of a loop inside the body that load a
+cell in common are one loop (:func:`side_by_side`), here and wherever a tile or a reduce copies a body. The body's
+optimization does the rest: it folds each copy's index and computes once what two copies share.
 """
 
 from __future__ import annotations
@@ -83,6 +84,7 @@ def side_by_side(copies: Sequence[Sequence[Statement]]) -> list[Statement]:
 
 
 def _joined(copies: Sequence[Sequence[Statement]]) -> list[Statement]:
+    """:func:`side_by_side` where no copy reads what another stores, scope by scope."""
     out: list[Statement] = []
     since = 0
     for at, each in enumerate(zip(*copies, strict=True)):
