@@ -180,7 +180,9 @@ per-launch event windows (`Executor.time_launch`, one pair of events per launch 
 `BenchmarkResult.per_launch`; `time_ms` is the sum of the per-launch medians. The runtime polls each launch's stop
 event against a deadline (`_KERNEL_TIMEOUT_MS`, 2 s; `EMMY_KERNEL_TIMEOUT_MS` overrides) rather than blocking on the
 driver, which would hang forever on a non-terminating kernel; on overrun it raises **`HungKernelError`** (the
-extension's exception, a `RuntimeError` subclass, so callers' `except RuntimeError → bench_fail` still catch it). A
+extension's exception, a `RuntimeError` subclass, so callers' `except RuntimeError → bench_fail` still catch it). The
+deadline starts when the card reaches the launch, not when it is queued: PyTorch's rounds, timed in turns on the same
+stream, may take longer than a launch is allowed. A
 program's FIRST `iter_once` runs under its own deadline, `EMMY_FIRST_ITER_TIMEOUT_MS`
 (`config.first_iter_timeout_ms()`, default the steady one plus a fixed one-minute grace): lazy SASS upload, the
 smem-carveout reconfig for a big dynamic-smem kernel, and allocator first-touch can legitimately stall iter 0 past

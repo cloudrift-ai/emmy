@@ -184,6 +184,10 @@ math on a bf16 input sliced and cast to f32 keeps the f32 step; graph inputs, co
 chain do not count. A wrong element beyond eager's own error and one step, a code two steps off, or a bias across the
 output still fails. Without an FP64 evaluation (a pinned row against the greedy program on the same inputs), a
 quantized output one code from the reference passes; a float output gets no such slack.
+A NaN in the reference judges nothing, also where the candidate holds one too: a strict verdict lists each output's cells
+compared and cells in all (`cells`), and one that found no error over a part of them is `partial`, which is no pass. An
+infinity is a value, as in a mask. A float output of one value in every cell is `partial` too: a kernel that ignores its
+inputs writes it as well.
 The TIMED eager forward keeps torch's defaults, the library a user runs. The `torch.compile` column is admitted by the
 same dtype-scaled verdict as the Emmy output (Inductor's own FP16 GEMM is outside a flat `1e-3` of cuBLAS at these
 depths on an RTX 4090), and a backend that cannot be built travels as a failure in the results, printed `failed` in
