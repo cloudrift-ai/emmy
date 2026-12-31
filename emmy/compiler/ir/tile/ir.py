@@ -874,6 +874,11 @@ class TileOp(Op):
         )
 
     @cached_property
+    def score_roots(self) -> frozenset[NodeId]:
+        """The sites that fold a score below them (:attr:`nested_tiles`), which the score's tile asks after."""
+        return frozenset(root for (root, _), folded in self.nested_tiles.items() if folded)
+
+    @cached_property
     def nested_sites(self) -> frozenset[NodeId]:
         """The sites below a reduce (:attr:`nested_tiles`). None takes a transport of its own: the binder reads
         one only at the root it builds around, and the chunk tier stages its score's operands through the
