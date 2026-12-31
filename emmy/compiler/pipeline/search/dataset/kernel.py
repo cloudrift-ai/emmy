@@ -3,14 +3,14 @@ golden pool, so a pool can be enumerated from it on any machine."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from types import MappingProxyType
 
 from emmy import emmy_ir
 from emmy.compiler.ir.base import buffer_types
-from emmy.compiler.wire import Wire, name_of
+from emmy.compiler.wire import Wire, name_of, symbolic_vars
 
 #: The statements one run of a kernel's key may take.
 KEY_LIMIT = 2_000_000
@@ -59,6 +59,16 @@ class KernelKey:
         except emmy_ir.NotTold as refused:
             return cls(None, refused=str(refused))
         return cls(key, text, tuple(labels.get(buffer) for buffer in op.canonical_buffers()), tuple(sizes))
+
+
+def sizes_as(stored: Sequence[str], sizes: Collection[str], key: Callable[[], KernelKey]) -> dict[str, str]:
+    """Each of a kernel's ``sizes`` under its name in ``stored``, the sizes of the same kernel stored from another program,
+    in the order of its key; empty where the names are the same. An exact identity names no size, so one kernel has the
+    size ``seq_len`` in one program and ``num_tokens`` in another. The ``key`` is taken only where the names do not
+    settle it."""
+    if len(sizes) <= 1 and set(sizes) <= set(stored):
+        return {}
+    return dict(zip(key().sizes, stored, strict=True))
 
 
 @lru_cache(maxsize=1)
@@ -131,6 +141,20 @@ class KernelDef(Wire):
         except ValueError as refused:
             return KernelKey(None, refused=str(refused))
         return KernelKey.of(lifted)
+
+    def own_sizes(self, bindings: Mapping[str, int]) -> dict[str, int]:
+        """Those of ``bindings`` that are sizes of this kernel: a row names its parent's beside them."""
+        own = symbolic_vars(self.loop_ir)
+        return {size: value for size, value in bindings.items() if size in own or size in self.key.sizes}
+
+    def sizes_beside(self, other: KernelDef, bindings: Mapping[str, int]) -> dict[str, int]:
+        """``bindings``, which name the sizes of ``other``, with each size also under the name this definition of the
+        same kernel gives it (:func:`sizes_as`): a row names the sizes of its own kernel, and those of the kernel it was
+        cut from."""
+        if symbolic_vars(self.loop_ir) <= bindings.keys() or self.key.text != other.key.text:
+            return dict(bindings)
+        names = sizes_as(self.key.sizes, other.key.sizes, lambda: other.key)
+        return {**bindings, **{names.get(size, size): bindings[size] for size in other.key.sizes if size in bindings}}
 
     @property
     def name(self) -> str:

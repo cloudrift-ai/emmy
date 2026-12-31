@@ -565,6 +565,15 @@ def test_a_kernel_with_the_key_of_a_stored_one_reads_its_rows() -> None:
     assert db.same_as(renamed) == (windowed.exact_identity, {"m": "n"}, True)
     assert greedy._evidence_key(db, renamed) == (windowed.exact_identity, {"n": 64}, True)
 
+    # So it does where the text is one, and an exact identity names no size: a time taken in a program that calls the size
+    # ``n`` is read by one that calls it ``m``, and one taken there is filed under ``n``.
+    other_name = definition(plain.replace("0..64", "0..m"), {"X": (8, m), "W": (m,)})
+    assert other_name.exact_identity == windowed.exact_identity
+    assert db.same_as(other_name.op()) == (windowed.exact_identity, {"m": "n"}, True)
+    assert db.record_kernel(other_name) == {"m": "n"} and db.record_kernel(windowed) == {}
+    assert windowed.sizes_beside(other_name, {"m": 64}) == {"m": 64, "n": 64}
+    assert windowed.own_sizes({"m": 64, "n": 64}) == {"n": 64}
+
     # The hash of the key finds a kernel, and its text decides: with another text under one hash it is another kernel.
     other = SearchDB()
     other.record_kernel(definition(plain))

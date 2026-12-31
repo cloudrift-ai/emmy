@@ -1884,6 +1884,7 @@
    "measurements":{"emmy_us":1467.3919677734375,"reference_us":1468.9279794692993,"reference_backend":"same-input-greedy","tried":1}},
   {"name":"matmul.square.512.dynM",
    "kernel":10,
+   "bindings":{"seq_len":512},
    "pins":{"FAST_MATH":false},
    "knobs":{"WORK":"t16x8","TILE":"f4x8","REDUCE":"","STAGE":"d2/smem","RASTER":""},
    "measurements":{"emmy_us":52.29,"reference_us":30.46,"reference_backend":"cublas"}},

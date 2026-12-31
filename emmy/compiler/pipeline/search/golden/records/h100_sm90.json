@@ -559500,7 +559500,7 @@
    "measurements":{"emmy_us":11.129469610750675,"reference_us":11.04000024497509,"reference_backend":"same-input-greedy","tried":3}},
   {"name":"llama31-8b.pre-sym.k_linear_mean_reduce_cdec1e.9e5ccffffc7a",
    "kernel":11,
-   "bindings":{"num_tokens":512},
+   "bindings":{"num_tokens":512,"seq_len":512},
    "pins":{"FAST_MATH":false},
    "knobs":{"WORK":"w8x1","TILE":"wgmma_m64n128k16_f16_f32/f1x16/k4","REDUCE":"","STAGE":"d4/smem-tma","RASTER":"gm8"},
    "measurements":{"emmy_us":33.437538892030716,"reference_us":33.25695917010307,"reference_backend":"same-input-greedy","tried":53}},
