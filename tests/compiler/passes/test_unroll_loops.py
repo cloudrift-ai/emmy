@@ -191,3 +191,35 @@ def test_a_lowered_matmul_reaches_code_generation_with_no_loop_flagged() -> None
     folds = sum(isinstance(stmt, Accum) for stmt in kernel.body.iter())
     assert folds and folds % 64 == 0  # one fold per trip and register cell
     assert ".pragma" not in cuda.kernel_source
+
+
+_SWEEP = """for j in 0..4 unroll=true:
+    for k in 0..4096:
+        f32 a = load A[i, k]
+        f32 b = load {second}
+        c = a * b
+        f32 acc <- add(acc, c)
+    f32 {stored} = acc"""
+
+
+def test_the_copies_of_an_inner_loop_that_load_one_cell_are_one_loop() -> None:
+    """Four columns of one row: the row is walked once and each of its cells loaded once, for four sums."""
+    op = _unrolled(_SWEEP.format(second="B[k, j]", stored="O[i, j]"))
+    (loop,) = _loops(op)
+    loads = [stmt.input for stmt in loop.body if isinstance(stmt, Load)]
+    assert sorted(loads) == ["A", "B", "B", "B", "B"]
+    assert len({stmt.name for stmt in loop.body if isinstance(stmt, Accum)}) == 4
+    assert sum(isinstance(stmt, Write) for stmt in op.body.iter()) == 4
+
+
+@pytest.mark.parametrize(
+    ("body", "why"),
+    [
+        (_SWEEP.format(second="A[i, k + 1]", stored="A[i, j]"), "a copy loads what the copy before it stored"),
+        (_SWEEP.replace("A[i, k]", "A[j, k]").format(second="B[k, j]", stored="O[i, j]"), "the copies load no cell in common"),
+        (_SWEEP.replace("0..4096", "0..minimum(4096, j * 512 + 64) of 4096").format(second="B[k, j]", stored="O[i, j]"), "each walks another range"),
+        (_SWEEP.replace("c = a * b", "c = a * run").format(second="B[k, j]", stored="O[i, j]") + "\n    f32 run <- add(run, acc)", "a copy reads the copy before it"),
+    ],
+)
+def test_the_copies_of_an_inner_loop_stay_apart(body: str, why: str) -> None:
+    assert len(_loops(_unrolled(body))) == 4, why

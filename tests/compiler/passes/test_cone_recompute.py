@@ -24,7 +24,7 @@ from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.schedule import Tile, Work
 from emmy.compiler.ir.schedule.views import cone_seam
-from emmy.compiler.ir.stmt import Body, Loop, parse_body
+from emmy.compiler.ir.stmt import Accum, Body, Load, Loop, optimize_body, parse_body
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.lowering.kernel._atom import _hoist_k_invariant, reduce_codegen, store_sink
 from emmy.compiler.pipeline.passes.lowering.kernel._tiling import atomize, grid_tile, register_tile, unit_tile
@@ -109,7 +109,10 @@ def test_the_seam_does_not_bridge_a_statistic_the_cell_defines() -> None:
 
 def _register_tiled(spelling: str) -> Body:
     """The gmem-direct register tile's body for the norm→linear shape, sealed the way ``_factor._bind`` seals it."""
-    cone, c = _norm_linear()
+    return _tiled(*_norm_linear(), spelling)
+
+
+def _tiled(cone, c, spelling: str) -> Body:
     axes = (M, N, K, J)
     plan = Tile.parse(spelling, Work.parse("w1x1")).at(M, N)
     state, region = reduce_codegen(c, plan, seam=cone_seam(cone, K.name, axes=axes), k_axis=K, axes=axes)
@@ -152,6 +155,17 @@ def test_every_register_row_keeps_its_own_statistic() -> None:
     """The lift is per row: a taller tile hoists one statistic for each of its rows, since each reads a
     different row of the input."""
     assert _statistic_loops(_register_tiled("f2x4"), under=None) == 4
+
+
+def test_the_rows_of_a_tile_compute_their_operand_in_one_loop() -> None:
+    """``out[m, n] = Σ_k (Σ_j q[m, j] · x[k, j]) · w[n, k]``, the last pass of attention: a row's weight at ``k`` is a
+    product of its own over ``j``. The two rows of a tile walk ``j`` once and load each cell of ``x`` once."""
+    weight = contraction(J, slab("q", "q", "m", "j"), (slab("x", "x", "k", "j"), "score"))
+    cone = projection(operands=(weight,), body=parse_body("a = exp(score)"), results=("a",))
+    body = optimize_body(_tiled(cone, contraction(K, cone, (slab("w", "w", "n", "k"), "acc")), "f1x2"))
+    (walk,) = [stmt for stmt in body.iter() if isinstance(stmt, Loop) and stmt.axis.name == J.name]
+    assert sum(isinstance(stmt, Accum) for stmt in walk.body) == 2
+    assert sorted(stmt.input for stmt in walk.body if isinstance(stmt, Load)) == ["q", "q", "x"]
 
 
 def test_a_read_of_a_loop_bound_accumulator_stays_with_its_loop() -> None:

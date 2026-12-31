@@ -53,7 +53,7 @@ from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.stmt import Accum, Assign, Cond, Init, Let, Load, Loop, Select, Statement, Write
 from emmy.compiler.pipeline import Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.lowering.kernel._approximate import approximate_forms
-from emmy.compiler.pipeline.passes.lowering.kernel._unroll import unroll_where
+from emmy.compiler.pipeline.passes.lowering.kernel._unroll import NEUTRAL, unroll_where
 from emmy.compiler.target import (
     MATH_INSTRUCTIONS,
     PTXAS_AGAIN,
@@ -71,9 +71,6 @@ from emmy.compiler.target import (
 
 PATTERN = [Pattern("root", KernelOp)]
 
-#: The statements a sized body holds: the target-neutral ones.
-_NEUTRAL = (Load, Assign, Select, Accum, Write, Init, Let, Cond, Loop)
-
 
 def rewrite(root: Node, ctx: Context) -> KernelOp:
     op: KernelOp = root.op
@@ -86,7 +83,7 @@ def rewrite(root: Node, ctx: Context) -> KernelOp:
 
 def _copies(loop: Statement, trips: tuple[int, int] | None, forms: dict[str, str]) -> int | None:
     """The copies ``loop`` takes (the module doc), or ``None``."""
-    if loop.unrolled or not all(isinstance(stmt, _NEUTRAL) for stmt in loop.body.iter()):
+    if loop.unrolled or not all(isinstance(stmt, NEUTRAL) for stmt in loop.body.iter()):
         return None
     size = _size(loop, forms)
     if trips is None:

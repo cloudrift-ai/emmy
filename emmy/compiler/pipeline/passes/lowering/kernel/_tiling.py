@@ -35,6 +35,7 @@ from emmy.compiler.ir.expression import BinaryExpression, Builtin, Expression, L
 from emmy.compiler.ir.kernel import Tile
 from emmy.compiler.ir.schedule import Side
 from emmy.compiler.ir.stmt import Body, Cond, Statement
+from emmy.compiler.pipeline.passes.lowering.kernel._unroll import side_by_side
 
 
 def shrink_axis(axis: Axis, reg: int) -> Axis:
@@ -160,7 +161,7 @@ def grid_tile(
     cells = [(i, j) for i in range(offset[0].reg) for j in range(offset[1].reg)]
     state = state_decls(cells)
     top_decls, kstmts = reduce_region(cells, offset, mn)
-    stores = [s for (i, j) in cells for s in store(i, j, offset, mn)]
+    stores = side_by_side([store(i, j, offset, mn) for (i, j) in cells])
     aux_threads = 0
     if workers is not None:
         aux_threads = 32 * workers.producer_warps
