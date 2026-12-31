@@ -99,24 +99,29 @@ def _multiple_of(e, b: int) -> bool:
     return False
 
 
+def _terms(e) -> list:
+    """The terms of the sum ``e``."""
+    return _terms(e.left) + _terms(e.right) if isinstance(e, BinaryExpression) and e.op == "+" else [e]
+
+
 def _aligned(e, k_name: str, b: int) -> bool:
     """Whether ``e`` is ``k`` beside terms that are each a multiple of ``b`` and hold no ``k``: ``e / b`` is one value on
     each aligned block of ``b``, and ``e % b`` the place of ``k`` in it."""
-    terms, pending = [], [e]
-    while pending:
-        term = pending.pop()
-        if isinstance(term, BinaryExpression) and term.op == "+":
-            pending += [term.left, term.right]
-        else:
-            terms.append(term)
-    return terms.count(Var(k_name)) == 1 and all(t == Var(k_name) or (k_name not in t.free_vars() and _multiple_of(t, b)) for t in terms)
+    terms = _terms(e)
+    beside = [t for t in terms if t != Var(k_name)]
+    return len(terms) == len(beside) + 1 and all(k_name not in t.free_vars() and _multiple_of(t, b) for t in beside)
 
 
 def _pair_of(e, k_name: str) -> bool:
-    """Whether ``e`` is the byte that holds the code of ``k``: ``k / 2``, wrapped or not into its dimension."""
+    """Whether ``e`` is the byte that holds the code of ``k``, ``k / 2`` past a start of whole bytes, wrapped or not into
+    its dimension."""
     if isinstance(e, BinaryExpression) and e.op == "%" and k_name not in e.right.free_vars():
         e = e.left
-    return isinstance(e, BinaryExpression) and e.op == "/" and e.right == Literal(2, "int") and _aligned(e.left, k_name, 2)
+    walked = [t for t in _terms(e) if k_name in t.free_vars()]
+    if len(walked) != 1 or not isinstance(walked[0], BinaryExpression):
+        return False
+    (half,) = walked
+    return half.op == "/" and half.right == Literal(2, "int") and _aligned(half.left, k_name, 2)
 
 
 def _decodes_code(cast: Assign, byte: str, defs: dict, k_name: str) -> bool:
