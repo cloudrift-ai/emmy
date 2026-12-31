@@ -994,7 +994,7 @@ def test_tile_graph_round_trip_uses_the_strict_schedule_codec() -> None:
 def test_sites_with_no_choice_are_decided_in_one_step_and_a_seed_draws_the_rows_it_drew(monkeypatch) -> None:
     """A draw and a walk pay for the sites that have a choice. The sites between two of those are one step, and what a
     seed draws and what the walk yields are what they were with a step for each site."""
-    tile = case_target_tile("attention/sdpa-hd128-causal-mask-mma.json")
+    tile = case_target_tile("fused/gdn-recurrence-join-shared-key.json")
     target = Context.from_target((12, 0))
 
     def read() -> tuple[list, list, int]:
