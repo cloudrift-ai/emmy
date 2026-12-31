@@ -271,3 +271,25 @@ for i in 0..4:
   P[i] = back
   Q[i] = staged
   R[i] = again
+
+# The sum of a row of n cells moves out of the loop over the n cells: with no cell it loads nothing, there or outside.
+# given
+for a in 0..n:
+  for b in 0..n:
+    xb = load X[b]
+    acc <- add(acc, xb) over b
+  out[a] = acc
+# optimized
+for b in 0..n:
+  xb = load X[b]
+  acc <- add(acc, xb) over b
+for a in 0..n:
+  out[a] = acc
+
+# A sum of n + 1 cells stays in a loop over n: outside, it would load a cell where the loop takes no trip.
+# given, optimized
+for a in 0..n:
+  for b in 0..n + 1:
+    xb = load X[b]
+    acc <- add(acc, xb) over b
+  out[a] = acc

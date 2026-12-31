@@ -28,6 +28,7 @@ from emmy.compiler.ir.expression import (
     Literal,
     SimplifyCtx,
     Var,
+    affine_form,
     apply,
 )
 from emmy.compiler.ir.loop import LoopOp
@@ -60,12 +61,13 @@ from emmy.compiler.ir.stmt import (
     Statement,
     Subroutine,
     Write,
+    optimize_body,
     steps_written_out,
     written_out,
 )
 from emmy.compiler.ir.tile import Placement, TileOp, extract_output_specs
 from emmy.compiler.ir.tile.ir import guarded_store, loaded_buffers
-from emmy.compiler.pipeline.passes.tile._free_axes import one_loop_a_fold, stores_beside_folds
+from emmy.compiler.pipeline.passes.tile._free_axes import one_loop_a_fold, product_sides, stores_beside_folds
 from emmy.compiler.structural import digest
 
 
@@ -114,10 +116,12 @@ def _supply(names: set[str], levels: tuple[_Level, ...]) -> tuple[Fold, ...]:
         if chain:
             cone = Body(tuple(level.stmts)).backward_cone(tuple(chain))
             level.consumed.update(id(stmt) for stmt in cone.members)
-            if len(cone.members) == 1 and isinstance(cone.members[0], Load):
+            values = set(cone.external_reads) - {axis.name for axis in level.axes} - EXTENTS.get()
+            # A load whose place is a value of an outer level is no slab: the value is no coordinate, and arrives as an
+            # operand like any other.
+            if len(cone.members) == 1 and isinstance(cone.members[0], Load) and not values:
                 extra.append(Fold.slab(cone.members[0]))
             else:
-                values = set(cone.external_reads) - {axis.name for axis in level.axes}
                 operands, lift = _close(
                     (), _supply(values, levels[: depth + 1]), Body(cone.members), tuple(chain), level.axes, levels[: depth + 1]
                 )
@@ -422,9 +426,9 @@ def _hoisted(fold: Fold, names: tuple[str, ...], hoists: dict, axes: tuple, leve
 
 def _orient(pairs: list[tuple], axes: tuple[str, ...]) -> tuple[Fold, ...]:
     """The unique edges the products read, A first: the edge every channel shares, else — for one
-    channel — the edge whose earliest own output axis comes earlier in ``axes`` (the normal form orders a
-    product's operands by name, so the order as read decides nothing). An argument no edge here supplies (an
-    enclosing value ``_close`` binds later) leaves the order as read."""
+    channel — the edge whose earliest own output axis comes earlier in ``axes``, which stand as the output is
+    stored (:func:`_storage_order`). Where one edge owns no output axis, or an argument no edge here supplies (an
+    enclosing value ``_close`` binds later), the order as read stays."""
     edges: list[Fold] = []
     for pair in pairs:
         edges.extend(edge for edge in pair if edge is not None and all(edge is not seen for seen in edges))
@@ -880,9 +884,9 @@ def carried(tile: TileOp) -> tuple[Body, dict[str, State]]:
 
 def as_recurrences(body: Body, seeds: dict[str, Subroutine]) -> Body:
     """``body``, a storing kernel of the states ``seeds`` names, with each a recurrence (``recurrence``). A lowered
-    term defines a value where each reader stands, a scope and one inside it alike; the normal form keeps one
-    definition, which is what the outlining of a state's value reads by name."""
-    body = written_out(body)
+    term defines a value where each reader stands, a scope and one inside it alike; a step computes it once, outside
+    the loops that repeat it (``optimize_body``)."""
+    body = optimize_body(written_out(body))
     for state, seed in seeds.items():
         body = recurrence(body, state, seed)
     return body
@@ -945,6 +949,40 @@ def _peel(body: Body, states: dict[str, State]) -> tuple[list, list, list[Statem
         if stepped:
             time.append(loop.axis)
         current = list(loop.body)
+
+
+def _storage_order(free: list, cell: Body) -> list:
+    """The parallel loops ``free`` around ``cell`` in the order its stores lay the output out, the last coordinate
+    innermost. Any order of parallel loops computes the same, so the order the kernel came in says nothing.
+
+    The last two are the rows and the columns of a product's tile, one of each side, so the grid of a product ends with
+    the innermost axis each side owns (``product_sides``). Every other axis stands outside: a batch, the head of an output
+    ``[tokens, heads, columns]``, whose heads and columns are both the weight's. So does an axis no store walks one
+    position at a time: one no store names (a split's partition), one that counts groups within a coordinate (the head
+    of ``256 * head + column``), and one that two stores carry at two places. Those stand in the order of the nest."""
+    stores = [stmt.index for stmt in cell.iter() if isinstance(stmt, Write)]
+
+    def depth(name: str) -> int | None:
+        """How many coordinates of the output stand behind the last one ``name`` walks, ``None`` where that is not told."""
+        depths = set()
+        for index in stores:
+            named = [at for at, entry in enumerate(index) if name in entry.free_vars()]
+            forms = [affine_form(index[at], {name}) for at in named]
+            if any(form is not None and form[1].get(name, 0) != 1 for form in forms):  # the digits of a joined loop are no sum
+                return None
+            depths |= {len(index) - named[-1] - 1} if named else set()
+        return depths.pop() if len(depths) == 1 else None
+
+    depths = {axis.name: depth(axis.name) for axis in free}
+    owned = [side for sides in product_sides(cell, depths) for side in sides]
+    tiled = {min(told, key=depths.get) for side in owned if (told := [name for name in side if depths[name] is not None])}
+
+    def place(axis) -> tuple[int, int]:
+        if depths[axis.name] is None:
+            return 0, 0
+        return 2 if axis.name in tiled else 1, -depths[axis.name]
+
+    return sorted(free, key=place)
 
 
 def _raw_loops(body: Body) -> list[Loop]:
@@ -1110,6 +1148,7 @@ def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:
         return None
     states, free, serial, cell = peeled
     cell = copies_read_through(Body(cell))
+    free = [*serial, *_storage_order([axis for axis in free if axis not in serial], cell)]
     edges, stmts = lift_body(cell, tuple(free))
     # A statement that reads an edge reads what the edge loads: behind the stores of those buffers, a state's included.
     outside = {name: [load.input for load in loaded_buffers(edge)] for edge in edges for name in edge.exposes}

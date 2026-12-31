@@ -330,19 +330,21 @@ alignment and crosses the row. A transposed B copies along K and can clamp whole
 available on the same fused contraction.
 
 A vector copy (cp.async or the blocking vector load) moves `copy_width` elements from where the slab's load index puts
-them, so its gmem address must start on that width. Every stage resolver that offers one for a stored operand proves
-it first (`vector_copies_aligned`): the operand's whole flat address, with the copy axis at any copy start, must be a
-provable multiple of the width. A slice's offset, a row stride off the grid, or a copy axis split across dims at a
-pitch off it leaves a term the proof cannot clear, and the resolver declines the copy; a dense reshape's quotient and
+them, so its gmem address must start on that width. Every stage resolver that offers one for a stored operand proves it
+first (`vector_copies_aligned`): the operand's whole flat address, with the copy axis at any copy start, must be a
+provable multiple of the width. A slice's offset, a row stride off the grid, or a copy axis split across dims at a pitch
+off it leaves a term the proof cannot clear, and the resolver declines the copy; a dense reshape's quotient and
 remainder recombine and pass. The warp tier's plain, packed and block-scaled stages, the scalar tier and the compute
 fill ask it, and so do the chunk tier's key and value and the query a warp-group score copies (a query off the grid
-keeps the `mma.sync` score). A TMA box takes element coordinates and needs no such proof.
+keeps the `mma.sync` score). A TMA box takes element coordinates and needs no such proof of its address. It needs one of
+its start: a swizzled box wider than a swizzle atom (128 bytes) is copied as whole atoms, so the box of every operand
+must start at a provable multiple of an atom along its inner dim (`swizzled_box`). A weight read from column 8 on would
+otherwise be copied from column 0, a wrong product that nothing refuses. A box is a whole rectangle too, so an operand's
+coordinate moves one element a step along each dim (`_tma_operand_box`): one read at every other row has no box.
 
-`TileOp.stage_edges` offers a transport at every operand of every contracting site, a chunked carrier's included —
-which tier then puts which operand on a slab is the tier's own business. The chunked site used to be excluded on the
-reading that it "takes its chunk off the `TILE`, so a transport spelling there would decide nothing"; a `Stage` never
-spelled that chunk (the resolver derives `bk_elems` from `Tile.bk`), so what the exclusion decided was that
-attention's value channel reads gmem-direct. That one transport now covers BOTH operands the carrier streams —
+`TileOp.stage_edges` offers a transport at every operand of every contracting site, a chunked carrier's included — which
+tier then puts which operand on a slab is the tier's own business. A chunked site's `Stage` does not spell its chunk
+(the resolver derives `bk_elems` from `Tile.bk`), and one transport covers BOTH operands the carrier streams —
 `chunk_key_stage` says whether the score's key joins the value on the ring, and the resolver sizes the ring at both.
 
 A row — a hand pin from the environment, a golden row a descent follows — reaches a site as the value it names,

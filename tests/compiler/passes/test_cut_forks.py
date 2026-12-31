@@ -234,6 +234,50 @@ def test_a_typed_literal_operand_keeps_its_cut_arm_and_workspace_dtype() -> None
     assert all(tensor.dtype == F16 for node in pieces for tensor in node.outputs)
 
 
+@pytest.mark.parametrize(("second", "stored"), [("bf16", "bf16"), ("f32", "f32")], ids=["one-type", "two-types"])
+def test_a_choice_is_stored_at_the_type_of_its_branches(second: str, stored: str) -> None:
+    """A choice returns one of its branches as it is, so where all have one type a cut stores it at that type, and the
+    product that reads it reads 16-bit cells. A choice of two types is stored at the wider one, as a sum of them."""
+    graph = Graph()
+    _input(graph, "head", (8, 16), "bf16")
+    _input(graph, "tail", (8, 16), second)
+    _input(graph, "weight", (16, 8), "bf16")
+    body = parse_body(
+        f"""
+        for m in 0..8:
+            for n in 0..8:
+                for k in 0..16:
+                    a = load head[m, k]
+                    b = load tail[m, k]
+                    aa = multiply(a, a)
+                    bf16 x = copy(aa)
+                    bb = multiply(b, b)
+                    {second} y = copy(bb)
+                    v = select:
+                        x when k < 7
+                        y when true
+                    w = load weight[k, n]
+                    product = multiply(v, w)
+                    acc <- add(acc, product) over k
+                out[m, n] = acc
+        """
+    )
+    graph.add_node(LoopOp(body=body), ["head", "tail", "weight"], Tensor("out", (8, 8), "f32"), node_id="out")
+    graph.inputs, graph.outputs = ["head", "tail", "weight"], ["out"]
+    lifted, root = _lifted(graph)
+    (seam,) = [seam for seam in cuttable_seams(root.op) if seam.target is not None and set(seam.target.buffers) == {"head", "tail"}]
+    assert stored_as(root.op, (seam,))[seam][0] == stored
+
+    fragment = realize(root, (seam,))
+    [producer] = _producers(fragment)
+    assert [tensor.dtype.name for tensor in producer.outputs] == [stored]
+    # The host runs a kernel in f32 and rounds what it stores, so squares that bf16 holds compare exactly.
+    fragment.inputs = list(lifted.inputs)
+    rng = np.random.default_rng(0)
+    inputs = {name: rng.integers(-11, 12, _shape(lifted.buffer(name))).astype(np.float32) for name in lifted.inputs}
+    np.testing.assert_array_equal(_host_outputs(fragment, inputs)[0], _host_outputs(lifted, inputs)[0])
+
+
 def _sdpa_graph() -> Graph:
     graph = Graph()
     for name in ("q", "k", "v"):
@@ -980,6 +1024,14 @@ def test_a_moved_seam_over_a_re_keyed_piece_keeps_the_cut_whose_other_pieces_it_
     assert fresh.kernel(producer.ref).exact_identity == producer.exact_identity
     assert all(row.measured for row in fresh.rows if row.kernel == producer.ref)
 
+    # With both pieces re-keyed nothing tells the cuts apart, and no decision is better than another value's.
+    both = replace(producer, loop_ir=json.loads(json.dumps(producer.loop_ir).replace("exp(", "sin(")))
+    assert both.exact_identity != producer.exact_identity
+    kernels = [both if kernel.ref == producer.ref else kernel for kernel in moved.kernels]
+    fresh, report = restamp(replace(moved, kernels=kernels))
+    assert not fresh.routing and "nothing says which" in report.dropped_routes[0]
+    assert all(seam.spelling in report.dropped_routes[0] for seam in seams if len(seam.target.axes) == 1)
+
 
 def test_a_seam_the_re_keyed_parent_still_offers_but_that_cuts_other_pieces_is_re_spelled() -> None:
     """Two subroutines of one content are told apart by a number, which follows where the kernel's body first names
@@ -1104,6 +1156,44 @@ def test_a_cut_of_two_moved_seams_is_re_spelled_at_both() -> None:
     fresh, report = restamp(replace(document, routing=[replace(route, arm=stale)]))
     assert not report.dropped_routes and not report.rekeyed and fresh == document
     assert len(report.respelled) == 1
+
+
+@pytest.mark.parametrize("places", [1, 2])
+def test_a_cut_of_two_sizes_over_re_keyed_pieces_is_re_spelled_whole(places: int) -> None:
+    """A feed-forward layer cut into its projection, its norm and its gated product. Its other values of those sizes are
+    offered too, and with every piece re-keyed no part of the cut matches alone: the value of one size and those of the
+    other are right together or not at all, so the restamp tries every combination. Pieces the file holds for two
+    ``places`` say no more by the names of what they read, and any cut of those sizes writes alike: the decision is the
+    one whose pieces compute what the stored ones do, not a factor of the gated product in the place of the product."""
+    import json
+
+    half = "dtype=torch.float16"
+    document = inventory_document(
+        _traced(
+            "(lambda r, a, w, n, g, u, d: (lambda h: (lambda m: h + (torch.nn.functional.silu(m @ g) * (m @ u)) @ d)"
+            "(h * torch.rsqrt((h * h).mean(-1, keepdim=True)) * n))(r + a @ w))"
+            f"(torch.randn(4, 32, {half}), torch.randn(4, 32, {half}), torch.randn(32, 32, {half}), torch.randn(32, {half}),"
+            f" torch.randn(32, 64, {half}), torch.randn(32, 64, {half}), torch.randn(64, 32, {half}))"
+        ),
+        (12, 0),
+    )
+    offered = [seam for seam in _target_seams(document) if seam.target is not None and len(seam.target.axes) == 2]
+    projection = next(seam for seam in offered if _reduces(seam) and not definitions(seam.target.body))
+    norm = next(seam for seam in offered if seam.target.axes[1].extent == 32 and not _reduces(seam) and "rsqrt" in str(seam.target.body))
+    gated = next(seam for seam in offered if not _reduces(seam) and seam.target.axes[1].extent == 64)
+    document, route = _routed(document, {seam.spelling: "cut" for seam in (projection, norm, gated)})
+    stale = {
+        ref: replace(document.kernel(ref), loop_ir=json.loads(json.dumps(document.kernel(ref).loop_ir).replace(" * ", " - ")))
+        for ref in route.children
+    }
+    assert all(stale[ref].exact_identity != document.kernel(ref).exact_identity for ref in stale)
+    moved = replace(
+        document,
+        kernels=[stale.get(kernel.ref, kernel) for kernel in document.kernels],
+        routing=[replace(route, arm={f"PLACE@s_{place}{n}": "cut" for n in range(3)}) for place in range(places)],
+    )
+    fresh, _ = restamp(moved)
+    assert fresh.routing == document.routing
 
 
 def test_a_moved_seam_is_re_spelled_when_its_pieces_name_the_outputs_as_another_place_does() -> None:

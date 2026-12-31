@@ -63,6 +63,7 @@ impl Loop {
             unroll: false,
             seed: true,
             unrolled: false,
+            loops: 1,
             range: None,
             step: None,
         }))

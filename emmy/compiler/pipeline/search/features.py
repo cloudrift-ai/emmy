@@ -81,7 +81,10 @@ CTX_PREFIX = "H_"
 # Version 16 reads a kernel that holds a recurrence with the recurrence stored in place. Its identity keeps the step
 # in a subroutine, so every stamp read the step as one call: no load, no reduction, one statement of work per cell.
 # Earlier datasets and weights must be rebuilt.
-FEATURIZER_VERSION = 16
+# Version 17 lets the f16 cell take a product of two FP8 operands on a card that multiplies no bytes, and the Volta fill
+# convert a stored FP8 operand. Stored V100 kernels can thereby gain a tensor-core schedule and change S_warp_eligible
+# without changing their exact kernel identity. Earlier datasets and weights must be rebuilt.
+FEATURIZER_VERSION = 17
 
 # The features that name a candidate's regime rather than describe it — the ``S_ext_n_symbolic_axis`` stamp a
 # masked-tile (symbolic-axis) kernel carries. The stamp VOCABULARY belongs here with the rest of the feature

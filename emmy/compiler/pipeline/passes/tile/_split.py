@@ -241,6 +241,33 @@ def split_pending(tile: TileOp) -> bool:
     )
 
 
+def split_key(tile: TileOp) -> str | None:
+    """The key ``tile``'s cross-CTA split is decided at, or ``None`` where no split is left to decide: the state's for a
+    kernel that carries one, bare where its step has no reduction of its own, else its head fold's. It is the key of
+    that site's in-kernel ``REDUCE`` too, so a row spells it only where the site offers several values."""
+    if (carrying := one_step(tile)) is not None:
+        if carrying.split_taken:
+            return None
+        return f"REDUCE@{carrying.state_routes[0]}" if carrying.family_sites["REDUCE"] else "REDUCE"
+    if not split_pending(tile):
+        return None
+    return Sched(tile).key("REDUCE", head(tile.op)) or "REDUCE"
+
+
+def _pinned_split(tile: TileOp, key: str) -> tuple[str | None, Reduce | None]:
+    """The ``REDUCE`` pin that decides ``tile``'s split at ``key``, and the plan it names under the ``WORK`` pin beside
+    it: a pin on the kernel by its name, as the schedule pass reads them (``040_schedule.pin_row``), else the one at
+    ``key``. ``(None, None)`` where nothing is pinned."""
+    element = axis_of(key)
+    pin = kernel_pin("REDUCE", tile.name)
+    if pin is None:
+        pin = REDUCE.narrow_at(element) if element else REDUCE.raw()
+    if pin is None:
+        return None, None
+    work = kernel_pin("WORK", tile.name)
+    return pin, Reduce.parse(pin, Work.parse(work if work is not None else WORK.raw()))
+
+
 def split_forks(match: Match | None, root: Node, *, unsplit_tile: TileOp | None = None) -> list[DeferredFork] | None:
     """The split fork for ``root``'s kernel — the unsplit tree first, then one STRUCTURAL option
     per :func:`splitk_moves` member the head fold admits — or ``None`` when there is nothing to
@@ -263,17 +290,11 @@ def split_forks(match: Match | None, root: Node, *, unsplit_tile: TileOp | None 
         return None
     assert node is not None and node.axis is not None
     k_axis = tile.axis_of(node.axis)  # the node names its K; the kernel's axis table holds its extent
-    key = Sched(tile).key("REDUCE", node) or "REDUCE"
+    key = split_key(tile)
     unsplit = DeferredFork(lambda: replace(unsplit_tile or tile, split_consumed=True), {key: ""})
-    element = axis_of(key)
-    # A kernel pin names the kernel by its name; the schedule pass reads them the same way (``040_schedule.pin_row``).
-    pin = kernel_pin("REDUCE", tile.name)
-    if pin is None:
-        pin = REDUCE.narrow_at(element) if element else REDUCE.raw()
+    pin, plan = _pinned_split(tile, key)
     tail = projection_tail(tile)
-    if pin is not None:
-        work = kernel_pin("WORK", tile.name)
-        plan = Reduce.parse(pin, Work.parse(work if work is not None else WORK.raw()))
+    if plan is not None:
         if not plan.needs_split:
             return [unsplit]
         if plan.pairs:
@@ -474,13 +495,9 @@ def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredF
     if _carry_stores(loop, states) is None:
         return None
     written = {spec.write.output for spec in tile.output_specs if spec not in tile.states}
-    # The split is the state's: bare where the step has no reduction of its own to split, else at the state's route.
-    key = f"REDUCE@{tile.state_routes[0]}" if tile.family_sites["REDUCE"] else "REDUCE"
+    key = split_key(root.op)
     unsplit = DeferredFork(lambda: replace(root.op, split_consumed=True), {key: ""})
-    element = axis_of(key)
-    pin = kernel_pin("REDUCE", tile.name)
-    if pin is None:
-        pin = REDUCE.narrow_at(element) if element else REDUCE.raw()
+    pin, plan = _pinned_split(tile, key)
 
     def arm(cta: int, pairs: int = 0) -> DeferredFork:
         spelling = Reduce.of(cta=cta, pairs=pairs).spell()
@@ -489,9 +506,7 @@ def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredF
         output = redirects(output_root(root, written)) if match is not None else None  # an enumeration-only arm carries none
         return DeferredFork(lambda: realize_carry_split(match, root, cta, pairs), {key: spelling}, structural=True, output=output)
 
-    if pin is not None:
-        work = kernel_pin("WORK", tile.name)
-        plan = Reduce.parse(pin, Work.parse(work if work is not None else WORK.raw()))
+    if plan is not None:
         if not plan.needs_split:
             return [unsplit]
         _enforce(splitk_width(time, plan.cta))
@@ -528,13 +543,8 @@ def _walk_split_forks(match: Match | None, root: Node, tile: TileOp) -> list[Def
     piece of a realized split. A pin that asks for a split of a body that is no such walk raises why it is none."""
     if tile.split_taken or _keeps_a_value(tile):
         return None
-    key = f"REDUCE@{tile.state_routes[0]}" if tile.family_sites["REDUCE"] else "REDUCE"
-    element = axis_of(key)
-    pin = kernel_pin("REDUCE", tile.name)
-    if pin is None:
-        pin = REDUCE.narrow_at(element) if element else REDUCE.raw()
-    work = kernel_pin("WORK", tile.name)
-    plan = None if pin is None else Reduce.parse(pin, Work.parse(work if work is not None else WORK.raw()))
+    key = split_key(root.op)
+    pin, plan = _pinned_split(tile, key)
     try:
         walk = _row_walk(tile)
     except (ValueError, NotTold) as why:

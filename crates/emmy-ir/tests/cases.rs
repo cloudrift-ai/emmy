@@ -19,7 +19,7 @@ use emmy_ir::fingerprint;
 use emmy_ir::identity::canonicalize_identity;
 use emmy_ir::memo::clear_all;
 use emmy_ir::normalize::{distinct_names, extend_simplify_ctx, normalize_body, optimize_body};
-use emmy_ir::order::{ordering_constraints_within, topological_sort};
+use emmy_ir::order::ordering_constraints_within;
 use emmy_ir::statement::{Layer, Statement, StatementType};
 use emmy_ir::text::{body_text, parse_body};
 
@@ -113,8 +113,6 @@ const TWICE: &str = "the fingerprint is not told: a cell stored twice";
 /// The writer finds no order of the statements of a trip in which every load of a state stands behind its store, so it writes
 /// no body.
 const AHEAD: &str = "a load is not behind the store of its cell";
-/// A fragment: a name that nothing binds is read as a value, so it is no kernel, and has no key.
-const UNBOUND: &str = "the fingerprint is not told: a name nothing binds that is read as a value";
 const NO_VALUE: &str = "the fingerprint is not told: a named size, or a name with no value";
 /// A kernel that stores nothing has no cell to tell it by.
 const NO_CELL: &str = "the fingerprint is not told: a kernel that stores no cell";
@@ -178,19 +176,6 @@ const NOT_READ: &Gaps = &[
         1,
         "the fingerprint is not told: an infinity that may give no number",
     ),
-    ("cases/common_part_of_two_branches # body", 1, UNBOUND),
-    ("cases/common_part_of_two_branches # form", 1, UNBOUND),
-    (
-        "cases/two_values_told_apart_by_their_names # body",
-        1,
-        UNBOUND,
-    ),
-    (
-        "cases/two_values_told_apart_by_their_names # form",
-        1,
-        UNBOUND,
-    ),
-    ("cases/binding_that_reads_forward # body", 1, NO_VALUE),
     ("identity/one_kernel_or_two", 1, NO_VALUE),
     ("identity/one_kernel_or_two", 4, NO_CELL),
 ];
@@ -232,10 +217,18 @@ fn all_told(given: &[&Body]) -> Vec<Result<String, String>> {
         .collect()
 }
 
+/// What a run over every cell cannot read of a kernel that has a key: more statements than the limit, and a number it
+/// drew for a loaded one that a type does not hold or does not say. Any other refusal is of the kernel.
+const OF_THE_RUN: [&str; 3] = [
+    "the fingerprint is not told: a run longer than its limit of statements",
+    "the fingerprint is not told: a number that ",
+    "the fingerprint is not told: a conversion from ",
+];
+
 /// What `told` gives for each of `bodies`, all over the same cells: every cell, under the case's own limit, and as
-/// a key is taken where a run over every cell does not read one of them. A case's kernels are small enough to run whole,
-/// and that run holds the laws and nothing else, so it stands ahead. It draws a number for a loaded whole number, which a
-/// narrow type may not hold, and reads no loop over a window: the key reads both.
+/// a key is taken where that run does not read one of them. A case's kernels are small enough to run whole, and that
+/// run holds the laws and nothing else, so it stands ahead: a kernel it refuses for more than a limit of its own
+/// ([`OF_THE_RUN`]) has no key either.
 fn over_the_same_cells(
     bodies: &[&Body],
     told: &dyn Fn(fingerprint::Kernel) -> emmy_ir::Result<fingerprint::Fingerprint>,
@@ -250,7 +243,16 @@ fn over_the_same_cells(
     let every = over(fingerprint::Cells::Every);
     let found = match every.iter().all(|found| found.is_ok()) {
         true => every,
-        false => over(fingerprint::Cells::Free),
+        false => {
+            let free = over(fingerprint::Cells::Free);
+            for (refused, key) in every.iter().zip(&free) {
+                let Err(refused) = refused else { continue };
+                let refused = refused.to_string();
+                let of_the_run = OF_THE_RUN.iter().any(|why| refused.starts_with(why));
+                assert!(of_the_run || key.is_err(), "a key all the same: {refused}");
+            }
+            free
+        }
     };
     (found.into_iter())
         .map(|found| found.map_err(|refused| refused.to_string()))
@@ -459,7 +461,7 @@ fn a_kernel_is_one_whatever_its_names_and_its_order() {
                 failures.lock().unwrap().push(failure);
             };
             // Bound once each and ahead of what reads it, a name says which value a statement waits on.
-            let first = distinct_names(&topological_sort(&body(given)).unwrap()).unwrap();
+            let first = distinct_names(&body(given)).unwrap();
             let key = match told(&first) {
                 Ok(key) => key,
                 Err(refused) => {

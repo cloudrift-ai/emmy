@@ -93,9 +93,9 @@ block step, its lanes added into the running value after the loop. Elsewhere the
 - `exp` is a Cephes polynomial and `from_f8e4m3` integer arithmetic, so they vectorize; `erf`, `tanh`, `sin`,
   `cos`, `log1p` call libm. An NVFP4 block's scale, one scalar a block, decodes `from_f8e4m3` from a 256-entry table
   of the same values instead.
-- A lookup into the e2m1 pair table an NVFP4 weight decodes through — a constant the loader builds from
-  `from_f4e2m1` of each byte's two nibbles, which the backend recognizes by that definition — is emitted as the
-  arithmetic decode of the indexed nibble, never a load.
+- A lookup into the e2m1 pair table an NVFP4 weight decodes through — a constant the loader builds, which the backend
+  recognizes by its values (`loader.binder.is_f4_pair_table`) — is emitted as the arithmetic decode of the indexed
+  nibble, never a load.
 
 ## Running (`runtime.py`)
 

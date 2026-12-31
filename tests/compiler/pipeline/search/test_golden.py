@@ -74,7 +74,7 @@ def test_a_cut_piece_is_the_kernel_its_stored_definition_lifts_to() -> None:
 
     document = GoldenFile.load(Path(__file__).resolve().parents[4] / "recipes/Qwen3.6-35B-A3B-FP8/golden/rtx5090_sm120.json")
     root = document.kernels[6]  # the gdn1 twin's conv and linear norm reduction
-    assert root.name == "k_97f048653f85"
+    assert root.name == "k_505906ef310f"
     route = next(route for route in document.routing if route.parent == root.ref)
     [(_, _, pieces)] = mint(root, [route], Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name))
     assert len(pieces) == len(route.children)
@@ -315,20 +315,20 @@ def test_every_measured_row_imports(path: Path) -> None:
 
 
 def _roots(document: GoldenFile) -> dict[int, list[tuple[str | None, str, dict]]]:
-    """Each traced program's root kernels, the stored kernels lowered from it that no decision mints, as ``(identity,
-    name, sizes)``: the identity the import filed it under (``None`` for a kernel the compiler no longer takes back),
-    at the sizes the traced program binds, out of the dims the kernel keeps symbolic."""
+    """Each traced program's root kernels, the stored kernels lowered from it, as ``(identity, name, sizes)``: the
+    identity the import filed it under (``None`` for a kernel the compiler no longer takes back), at the sizes the
+    traced program binds, out of the dims the kernel keeps symbolic. A root can be a piece of another program's kernel
+    too; a kernel that is a piece alone names no traced program."""
     from emmy.compiler.wire import symbolic_vars
 
     identity = document.identities()
-    minted = {child for route in document.routing for child in route.children}
     roots: dict[int, list] = {}
     for index in range(len(document.programs)):
         hints = document.program(index).symbolic_hints()
         roots[index] = [
             (identity.get(kernel.ref), kernel.name, {var: hints[var] for var in symbolic_vars(kernel.loop_ir) if var in hints})
             for kernel in document.targets()
-            if kernel.traced == index and kernel.ref not in minted
+            if kernel.traced == index
         ]
     return roots
 

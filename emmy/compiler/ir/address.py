@@ -1,10 +1,10 @@
-"""Flat-address `Expression` builders — fold-aware `sum` / `product` over int / `Expression` terms, plus
-`split_pair` / `split_addressable` — the re-fused
-split-store spelling of an axis across two buffer dims, and whether per-atom-origin addressing is
-exact for one — and `gmem_axis_step` / `gmem_row_stride` — how a gmem `Load`'s flat address moves
-along one axis, the row step (`ldm`) a fragment loader reads off the index and buffer shape and the
-contiguity its columns need, plus `BYTE_SLAB_PAD` — the smem row pad a cp.async-staged byte slab
-carries. This is generic IR addressing algebra with no schedule, search, or pass-layer dependency.
+"""Flat-address `Expression` builders — fold-aware `add` / `mul` over int / `Expression` terms — and what is read off
+an address: `split_pair` / `split_addressable` — the re-fused split-store spelling of an axis across two buffer dims,
+and whether per-atom-origin addressing is exact for one — `gmem_axis_step` — how a gmem `Load`'s flat address moves
+along one axis, the row step (`ldm`) of a fragment loader and the contiguity its columns need — and `divisible` /
+`copies_aligned` — where a copy starts. Beside them the widths both the schedule and the lowering copy at:
+`copy_width`, `pick_swizzle_atom` and `BYTE_SLAB_PAD`, the smem row pad a cp.async-staged byte slab carries. This is
+generic IR addressing algebra with no schedule, search, or pass-layer dependency.
 """
 
 from __future__ import annotations
@@ -37,6 +37,27 @@ from emmy.compiler.ir.stmt import Body, Load, Statement, Write
 # Shared by the kernel staging pass and the tile-layer byte-staging legality check, so it lives
 # here rather than in `kernel/_stage` — a tile pass may not import the kernel pass layer.
 BYTE_SLAB_PAD = 16
+
+
+# TMA hardware-swizzle atom widths in bytes, widest-first. The widest atom that divides a
+# slab's inner-row byte span wins (best bank-conflict spread on the ldmatrix drain).
+_SWIZZLE_BY_BYTES: tuple[tuple[int, str], ...] = ((128, "B128"), (64, "B64"), (32, "B32"))
+
+
+def pick_swizzle_atom(inner_elems: int, elem_bytes: int) -> tuple[int, str]:
+    """The swizzle atom of a slab whose inner (contiguous) row is ``inner_elems`` elements of ``elem_bytes``, as
+    ``(atom_elems, mode)``: the widest atom in ``{128, 64, 32}`` B that divides the row's span. A 256 B row (128 fp16
+    elements) picks ``B128`` (64 elements, descriptor box split ``[2, 64]``); a 64 B row picks ``B64`` (32 elements, no
+    split). ``(inner_elems, "NONE")`` when no atom fits: the descriptor keeps the unswizzled box.
+
+    The one derivation for what the descriptor claims, where a box may start, what a software fill XORs and what the
+    drain reads: a claim of a width the box does not have is a TMA copy deadlock."""
+    inner_bytes = inner_elems * elem_bytes
+    for wb, mode in _SWIZZLE_BY_BYTES:
+        we = wb // elem_bytes
+        if 1 <= we <= inner_elems and inner_elems % we == 0 and inner_bytes % wb == 0:
+            return we, mode
+    return inner_elems, "NONE"
 
 
 def add(*terms) -> Expression:
@@ -168,15 +189,6 @@ def gmem_axis_step(load: Load, axis_name: str, inputs) -> tuple[int, int] | None
     return _axis_step(address, axis_name)
 
 
-def gmem_row_stride(load: Load, axis_name: str, inputs) -> int | None:
-    """The flattened gmem stride between successive ``axis_name`` rows of ``load``'s buffer — the
-    fragment loaders' row step (``ldm``). The UNBOUNDED reading of :func:`gmem_axis_step`: a row
-    step that only holds inside a block is no ``ldm``, because the loader applies it across the
-    whole tile. ``None`` when underivable — the schedule gate's decline signal."""
-    step = gmem_axis_step(load, axis_name, inputs)
-    return step[0] if step is not None and step[1] == 0 and step[0] > 0 else None
-
-
 def copy_width(slab_cols: int, elem_bytes: int) -> int:
     """Elements per vector copy (``cp.async`` or the blocking vector load) of a slab row ``slab_cols`` elements
     wide: the widest run whose byte size is a legal copy width (16, 8 or 4) and that divides the row, so a copy
@@ -207,7 +219,7 @@ def copies_aligned(load: Load, inner: str, chunk: int, inputs, *, per: int = 1) 
         address = BinaryExpression("+", address, BinaryExpression("*", load.index[pos].substitute(start), stride))
         dim = t.shape[pos]
         stride = BinaryExpression("*", stride, Literal(dim.as_static(), "int") if dim.is_static else Var(f"__dim{pos}"))
-    return _divisible(address, chunk)
+    return divisible(address, chunk)
 
 
 def _run_gcd(a: int, b: int) -> int:
@@ -217,12 +229,7 @@ def _run_gcd(a: int, b: int) -> int:
     return b if a == 0 else a if b == 0 else math.gcd(a, b)
 
 
-def _int_lit(e: Expression) -> int | None:
-    """``e``'s value when it is an integer :class:`Literal`, else ``None``."""
-    return e.value if isinstance(e, Literal) and isinstance(e.value, int) and not isinstance(e.value, bool) else None
-
-
-def _divisible(expression: Expression, n: int) -> bool:
+def divisible(expression: Expression, n: int) -> bool:
     """Whether ``expression`` is PROVABLY a multiple of ``n``. It is read as its quasi-affine sum, so the proof does
     not turn on how a quotient or a remainder is spelled, and a quotient beside what it leaves is the value: the
     number of the sum is a multiple; whatever the sum takes ``c`` times owes ``n / gcd(c, n)``, which a name never
@@ -233,14 +240,14 @@ def _divisible(expression: Expression, n: int) -> bool:
 
 
 def _multiple(read: QuasiAffine, n: int) -> bool:
-    """:func:`_divisible` of a quasi-affine sum."""
+    """:func:`divisible` of a quasi-affine sum."""
     names, quotients, remainders, others, number = read.written()
 
     def owed(taken: int) -> int:
         return n // math.gcd(taken, n)
 
     def product(other: Expression, n: int) -> bool:
-        return isinstance(other, BinaryExpression) and other.op == "*" and (_divisible(other.left, n) or _divisible(other.right, n))
+        return isinstance(other, BinaryExpression) and other.op == "*" and (divisible(other.left, n) or divisible(other.right, n))
 
     return (
         number % n == 0
@@ -282,7 +289,7 @@ def _step(read: QuasiAffine, axis: str) -> tuple[int, int] | None:
             moved, held = step
             if moved % n == 0:  # whole blocks: the block index steps, the offset holds still
                 part = moved // n if quotient else 0
-            elif moved == 1 and held == 0 and _divisible(of.expression().substitute({axis: Literal(0, "int")}), n):
+            elif moved == 1 and held == 0 and divisible(of.expression().substitute({axis: Literal(0, "int")}), n):
                 part, held = (0 if quotient else 1), n
             else:
                 return None

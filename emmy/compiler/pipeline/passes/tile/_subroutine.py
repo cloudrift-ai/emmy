@@ -762,9 +762,10 @@ def join_pairs(tile: TileOp, seams) -> tuple[tuple[Seam, Seam], ...]:
 def value_dtype(target: Subroutine, inputs, known: dict, state=None):
     """The dtype of the value ``target`` returns: a load at its buffer's element type, an operation at the promotion
     of its operands (:func:`~emmy.compiler.ir.tile.ops.assign_dtype`, as the lift types a term's results), a
-    reduction at the type of what it folds, and a select at the promotion of its branches, as an addition's operands
-    (:func:`~emmy.compiler.ir.expression.promoted_dtype`), where the lift requires them to agree: a zero-padded read
-    selects between a 16-bit load and an f32 zero. A recurrence's state is a select of its seed and what its step
+    reduction at the type of what it folds, and a select at the type of its branches, which it passes on as it is. Branches
+    of several types, which the lift refuses, have their promotion as an addition's operands
+    (:func:`~emmy.compiler.ir.expression.promoted_dtype`): a zero-padded read selects between a 16-bit load and an f32
+    zero. A recurrence's state is a select of its seed and what its step
     returns, so it has the promotion of the two, the step reading the state at that type: an integer count from an
     integer zero is an integer, and a 16-bit step from an f32 zero is f32. A value of a step reads the state of the
     recurrence that calls it, at the type ``state``. ``None`` where a value it reads is untyped, or where no one type
@@ -813,7 +814,8 @@ def _returned(target: Subroutine, inputs, known: dict, state):
             elif isinstance(stmt, (Init, Let)):
                 env[stmt.name] = stmt.dtype
             elif isinstance(stmt, Select):
-                env[stmt.name] = _promoted(*(env.get(branch.value) for branch in stmt.branches))
+                first, *others = (env.get(branch.value) for branch in stmt.branches)
+                env[stmt.name] = first if all(other == first for other in others) else _promoted(first, *others)
             for nested in stmt.nested():
                 walk(nested)
 

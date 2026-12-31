@@ -24,9 +24,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from emmy.compiler.ir.address import BYTE_SLAB_PAD, copies_aligned, copy_width, gmem_axis_step
+from emmy.compiler.ir.address import BYTE_SLAB_PAD, copies_aligned, copy_width, divisible, gmem_axis_step, mul, pick_swizzle_atom
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import affine_form
+from emmy.compiler.ir.expression import Expression, Literal, Var, affine_form
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import ResolvedStage, Stage, Tile
 from emmy.compiler.ir.schedule.packing import block_scaled_atom, packed_readings
@@ -107,33 +107,77 @@ def _clamp_depth(depth: int, slot_bytes: int, budget: int) -> int:
     return min(depth, budget // slot_bytes)
 
 
-def _cells(axis: Axis, tile: int) -> int:
-    """How many cells of ``axis`` a tile of ``tile`` holds: the tile, or the whole axis where that is shorter (the
-    one token of a decode step under a sixteen-row atom)."""
-    return min(tile, axis.extent.as_static()) if axis.extent.is_static else tile
+def _in_one_tile(expression: Expression, name: str, cells: int) -> Expression:
+    """``expression`` as the ``cells`` cells of one tile of the axis ``name`` read it: a tile starts at a multiple of its
+    width, so the quotient by a multiple of that width is one number in it, and the remainder is the coordinate less one
+    number. ``w[64 * (n / 64) + n]``, every other block of 64 columns, moves by one along a tile of 64."""
+
+    def fixed(node: Expression) -> Expression:
+        op = node.operation
+        if op is None or op.name not in ("divide", "floor_divide", "remainder") or node.operands[0] != Var(name):
+            return node
+        divisor = node.operands[1]
+        if not isinstance(divisor, Literal) or divisor.dtype != "int" or divisor.value <= 0 or divisor.value % cells:
+            return node
+        start = Var(f"{name}__tile")
+        return Var(name) - start if op.name == "remainder" else start
+
+    return expression.rebuild(fixed)
 
 
-def _tma_operand_box(index: tuple, tile_name: str, k_name: str, cells: int, order: tuple[str, str] | None = None) -> bool:
-    """Whether the operand loaded at ``index`` has a TMA box over the ``cells`` cells its tile holds (:func:`_cells`)
-    and a chunk of K."""
-    names = {tile_name, k_name}
+def _tma_operand_box(load, axis: Axis, tile: int, k_name: str, order: tuple[str, str] | None = None) -> bool:
+    """Whether the operand ``load`` reads has a TMA box over a chunk of K and the cells of ``axis`` its ``tile`` holds:
+    the tile, or the whole axis where that is shorter (the one token of a decode step under a sixteen-row atom). The
+    index is read inside one tile (:func:`_in_one_tile`)."""
+    names = {axis.name, k_name}
+    cells = min(tile, axis.extent.as_static()) if axis.extent.is_static else tile
+    index = tuple(_in_one_tile(expression, axis.name, cells) for expression in load.index)
     if not 2 <= len(index) <= 4 or any(names & expression.free_vars() for expression in index[:-2]):
         return False
     # A box is a rectangle in the descriptor's coordinates, one tile coordinate per dim. A reshape
     # that splits a coordinate across dims, or packs both into one, has no such rectangle: the box
     # would copy the declared row pitch and deposit the wrong elements.
+    # The rectangle holds every row and every column in it, so a coordinate moves one element a step: a box laid at every
+    # other row (``x[2 * m, k]``) would copy the rows between them.
     for expression in index[-2:]:
         axes = expression.free_vars() & names
-        if len(axes) > 1 or (axes and affine_form(expression, axes) is None):
+        form = affine_form(expression, axes) if axes else None
+        if len(axes) > 1 or (axes and (form is None or any(step != 1 for step in form[1].values()))):
             return False
     physical = tuple(next(iter(axes)) for expression in index[-2:] if len(axes := expression.free_vars() & names) == 1)
     # A box deposits one gmem row per slab row. An operand that does not read its tile coordinate is one row
     # every cell of the tile shares, and a box of more rows would deposit the rows after it under the other cells.
     # The copies that address each slab cell (the blocking copy, cp.async) broadcast that row, and keep it. A tile
     # that holds one cell reads the one row the box starts at, whatever lies after it.
-    if cells > 1 and tile_name not in physical:
+    if cells > 1 and axis.name not in physical:
         return False
     return order is None or len(physical) != 2 or set(physical) != names or physical == order
+
+
+def swizzled_box(load, axis: Axis, tile: int, k_name: str, bk_elems: int, nbytes: int, inputs, *, atoms: bool = False) -> bool:
+    """Whether the operand ``load`` reads has a TMA box (:func:`_tma_operand_box`) that starts where its copy into a
+    swizzled slab can start, a slab ``ldmatrix`` reads. A box wider than a swizzle atom is copied as whole atoms
+    (:func:`pick_swizzle_atom`), so it can only start at a multiple of an atom: a weight read from column 8 on
+    (``w[k, n + 8]``) would be copied from column 0. The box starts at a tile and at a chunk, and the proof is of the
+    inner coordinate there, whatever a slice, a program size or a mask adds to it. The buffer's own inner extent has to
+    hold whole atoms too. The row coordinate is not divided and may be any.
+
+    Only a slab of 16-bit elements is swizzled. With ``atoms`` the slab stacks its atoms as boxes of their own
+    (``Operand.atoms``), each of which starts anywhere."""
+    if not _tma_operand_box(load, axis, tile, k_name):
+        return False
+    read = load.index[-1].free_vars()
+    if not read & {axis.name, k_name}:
+        return True  # an inner dim no tile moves along is one element wide, and no box is wider than an atom there
+    along_k = k_name in read
+    inner = bk_elems if along_k else tile
+    atom, _ = pick_swizzle_atom(inner, nbytes)
+    if nbytes != 2 or atom >= inner or (atoms and not along_k):
+        return True
+    start = load.index[-1].substitute({axis.name: mul(Var(f"{axis.name}__tile"), tile), k_name: mul(Var(f"{k_name}__chunk"), bk_elems)})
+    tensor = inputs.get(load.input) if inputs else None
+    whole = tensor is None or (tensor.shape[-1].is_static and tensor.shape[-1].as_static() % atom == 0)
+    return whole and divisible(start, atom)
 
 
 def _warp_vector_copy(k_axis: Axis, tile_n: int, bk_elems: int, mask_n: bool, b_trans: bool, *, ragged: bool = False) -> bool:
@@ -248,7 +292,7 @@ def chunk_key_stage(tile: Tile, stage: Stage, inputs, producer, producer_k, k_ax
         if stage.transport == "smem-async" or (stage.transport == "smem" and tile.atom.sync_copy_staging)
         else (
             stage.transport == "smem-tma"
-            and _tma_operand_box(slab.load.index, producer_k.name, k_axis.name, _cells(producer_k, span))
+            and swizzled_box(slab.load, producer_k, span, k_axis.name, bk_elems, nbytes, inputs)
             and max(span, bk_elems) <= _TMA_MAX_BOX
             and _warp_tma(k_axis, producer_k, span, bk_elems, nbytes, nbytes, False, False, ragged=ragged)
         )
@@ -309,7 +353,7 @@ def _chunk_warp_stage(
     )
     tma_ok = (
         stage.transport == "smem-tma"
-        and _tma_operand_box(slab.load.index, n.axis.name, k_axis.name, _cells(n.axis, n.tile))
+        and swizzled_box(slab.load, n.axis, n.tile, k_axis.name, bk_elems, b_nbytes, inputs)
         and max(n.tile, bk_elems) <= _TMA_MAX_BOX
         and _warp_tma(k_axis, n.axis, n.tile, bk_elems, b_nbytes, b_nbytes, n.mask, view.b_trans, ragged=ragged)
     )
@@ -414,7 +458,7 @@ def _packed_warp_stage(c: Fold, tile: Tile, stage: Stage, budget: int, packed, i
         return None
     if stage.transport == "smem-tma":
         a_slab = c.operands[0].as_slab()
-        if a_slab is not None and not _tma_operand_box(a_slab.load.index, tile.m.axis.name, k_axis.name, _cells(tile.m.axis, tile.m.tile)):
+        if a_slab is not None and not swizzled_box(a_slab.load, tile.m.axis, tile.m.tile, k_axis.name, bk_elems, a_dtype.nbytes, inputs):
             return None  # a box of A rows needs rows in A's gmem tensor: a width-1 product reads a bare vector
         if max(tile.m.tile, tile.n.tile, bk_elems, bk_elems // per_byte) > _TMA_MAX_BOX:
             return None
@@ -620,8 +664,10 @@ def resolve_warp_stage(
     rank_ok = (
         c.operands[0].as_slab() is not None
         and all(b.as_slab() is not None for b in b_edges)  # a descriptor needs a gmem address on EVERY edge
-        and _tma_operand_box(c.operands[0].as_slab().load.index, m.axis.name, k_axis.name, _cells(m.axis, m.tile))
-        and all(_tma_operand_box(b.as_slab().load.index, n.axis.name, k_axis.name, _cells(n.axis, n.tile)) for b in b_edges)
+        and swizzled_box(c.operands[0].as_slab().load, m.axis, m.tile, k_axis.name, bk_elems, a_nbytes, inputs)
+        and all(
+            swizzled_box(b.as_slab().load, n.axis, n.tile, k_axis.name, bk_elems, b_nbytes, inputs, atoms=atom.is_wgmma) for b in b_edges
+        )
     )
     box_ok = max(m.tile, n.tile, bk_elems) <= _TMA_MAX_BOX
     tma_ok = (
@@ -707,19 +753,14 @@ def resolve_scalar_stage(
     # retain the direct tier, which evaluates them separately for each register cell.
     if tile.n.axis.name in c.operands[0].free_axes or any(tile.m.axis.name in edge.free_axes for _, edge in channels):
         return None
+    # The scalar tier loads its slabs element by element, so none is swizzled and a box may start anywhere.
     if stage.transport == "smem-tma" and not (
-        _tma_operand_box(
-            c.operands[0].as_slab().load.index,
-            tile.m.axis.name,
-            k_axis.name,
-            _cells(tile.m.axis, tile.m.tile),
-            (tile.m.axis.name, k_axis.name),
-        )
+        _tma_operand_box(a.load, tile.m.axis, tile.m.tile, k_axis.name, (tile.m.axis.name, k_axis.name))
         and _tma_operand_box(
-            c.streamed.as_slab().load.index,
-            tile.n.axis.name,
+            c.streamed.as_slab().load,
+            tile.n.axis,
+            tile.n.tile,
             k_axis.name,
-            _cells(tile.n.axis, tile.n.tile),
             (tile.n.axis.name, k_axis.name) if b_trans else (k_axis.name, tile.n.axis.name),
         )
     ):
@@ -779,10 +820,9 @@ def converting_a(node: Fold, atom, inputs) -> bool:
     the CONVERTING smem compute fill's case (an erased ``.float()`` cast ahead of an f16
     projection): the synchronous fill evaluates the load per slab cell and the typed slab store
     performs the conversion. A byte transport moves raw bits and cannot, so such an edge takes the
-    fill or nothing. A byte load rides the same fill but stays a byte slab: the lowering keeps a 1-byte
-    operand's stored dtype and the ``mma.sync`` fragment loads convert it, which is why ``wgmma`` and the
-    Volta atom refuse such an A. ``False`` for computed edges (the fill's native case), matching dtypes,
-    and packed codes."""
+    fill or nothing. A byte load rides the same fill and stays a byte slab where the fragment loads
+    convert it (``AtomKind.slab_dtype``); ``wgmma`` has no such loads, so it refuses such an A. ``False``
+    for computed edges (the fill's native case), matching dtypes, and packed codes."""
     if node.operands[0].as_slab() is None or not inputs:
         return False
     if atom.operand_dtype("a").nbytes < 2:
@@ -791,16 +831,28 @@ def converting_a(node: Fold, atom, inputs) -> bool:
     return t is not None and t.dtype.logical_elems == 1 and t.dtype != atom.operand_dtype("a")
 
 
+def b_slab_dtype(edge: Fold, atom, inputs):
+    """The element dtype the slab of a stored B holds under ``atom`` (``AtomKind.slab_dtype``)."""
+    tensor = inputs.get(edge.as_slab().load.input) if inputs and edge.as_slab() is not None else None
+    return atom.slab_dtype("b", None if tensor is None else tensor.dtype)
+
+
+def converting_b(c: Fold, atom, inputs) -> tuple[bool, ...]:
+    """For each B edge, whether it is a stored one whose slab holds another dtype than its buffer, so that no byte copy
+    fills it: the B side of :func:`converting_a`."""
+    tensors = [inputs.get(edge.as_slab().load.input) if inputs and edge.as_slab() is not None else None for edge in c.operands[1:]]
+    return tuple(t is not None and t.dtype.logical_elems == 1 and t.dtype != atom.slab_dtype("b", t.dtype) for t in tensors)
+
+
 def copied_b(c: Fold, edge: Fold, inputs, dtype=None) -> bool:
     """Whether a stored B moves into its slab byte for byte. It needs a gather when neither matrix coordinate has
-    unit element stride, and, ``dtype`` being the element the compute fill stages it at, a typed store when it
-    holds another dtype: the B side of :func:`converting_a`. A slab of bytes is no such case, since the fragment
-    loads convert it."""
+    unit element stride, and, ``dtype`` being the element its slab holds (:func:`b_slab_dtype`), a typed store when the
+    buffer holds another dtype: the B side of :func:`converting_a`."""
     slab = edge.as_slab()
     if slab is None:
         return False
     stored = inputs.get(slab.load.input) if inputs and dtype is not None and dtype.nbytes >= 2 else None
-    if stored is not None and stored.dtype.logical_elems == 1 and stored.dtype.nbytes > 1 and stored.dtype != dtype:
+    if stored is not None and stored.dtype.logical_elems == 1 and stored.dtype != dtype:
         return False
     view = c.as_contraction()
     steps = [gmem_axis_step(slab.load, axis, inputs) for axis in (view.axis, *view.right_axes)]
@@ -836,7 +888,7 @@ def computed_operand_cover(c: Fold, tile: Tile, *, converting: bool = False, k_a
                 "a transposed B stages N-major (K contiguous), so its cp.async chunk runs along K "
                 "and cannot clamp a symbolic K's partial tail; pin a canonical B layout"
             )
-    materialized_b = [copied_b(c, edge, inputs, tile.atom.operand_dtype("b")) for edge in c.operands[1:]]
+    materialized_b = [copied_b(c, edge, inputs, b_slab_dtype(edge, tile.atom, inputs)) for edge in c.operands[1:]]
     if any(materialized_b) and not all(materialized_b):
         return "the smem compute fill requires homogeneous B channels; mixed computed/materialized B layouts stay on the demoted reading"
     if tile.n.mask and any(materialized_b) and not c.as_contraction().b_trans:
@@ -858,7 +910,7 @@ def computed_operand_copy_dtype(c: Fold, tile: Tile, inputs, *, converting: bool
     marks a materialized ``a`` that rides the converting fill rather than the copy, and a stored ``b`` of another
     dtype rides it too (:func:`copied_b`)."""
     for edge, role in ((c.operands[0], "a"), *((edge, "b") for edge in c.operands[1:])):
-        filled_b = role == "b" and not copied_b(c, edge, inputs, tile.atom.operand_dtype("b"))
+        filled_b = role == "b" and not copied_b(c, edge, inputs, b_slab_dtype(edge, tile.atom, inputs))
         if edge.as_slab() is None or (role == "a" and converting) or filled_b:
             continue
         tensor = inputs.get(edge.as_slab().load.input) if inputs else None
@@ -921,7 +973,7 @@ def _fill_slabs(c: Fold, tile: Tile, budget: int, *, inputs, seam, k_axis: Axis,
     else:
         sync_bytes += a_bytes
     for ch in c.operands[1:]:
-        if copied_b(c, ch, inputs, atom.operand_dtype("b")):
+        if copied_b(c, ch, inputs, b_slab_dtype(ch, atom, inputs)):
             async_bytes += tile.n.tile * bk_elems * b_nbytes
         else:
             sync_bytes += tile.n.tile * bk_elems * b_nbytes
@@ -982,7 +1034,7 @@ def resolve_fill_stage(
     so a PINNED caller reports the gate it actually hit."""
     atom = tile.atom
     cones = c.operands[0].as_slab() is None or any(b.as_slab() is None for _, b in c.bilinear_channels())
-    computes = cones or converting_a(c, atom, inputs)
+    computes = cones or converting_a(c, atom, inputs) or any(converting_b(c, atom, inputs))
     if want.depth >= 2 and atom.sync_copy_staging and computes:
         # With no cp.async the ring's B copies are blocking copies, and on sm_70 the depth-2 ring
         # returned silently wrong answers on nine of sixteen measured warp grids and fragments,
@@ -1003,22 +1055,26 @@ def resolve_fill_stage(
         if not async_bytes:
             _decline(why, "every slab of this contraction is computed, so a TMA stage has nothing to copy")
             return None
-        boxed = [(c.operands[0], m)] if a_copied else []
-        boxed += [(edge, n) for edge in c.operands[1:] if copied_b(c, edge, inputs, atom.operand_dtype("b"))]
+        boxed = [(c.operands[0], m, a_nbytes)] if a_copied else []
+        boxed += [(edge, n, b_nbytes) for edge in c.operands[1:] if copied_b(c, edge, inputs, b_slab_dtype(edge, atom, inputs))]
         if not (
             all(
-                _tma_operand_box(edge.as_slab().load.index, side.axis.name, k_axis.name, _cells(side.axis, side.tile))
-                for edge, side in boxed
+                swizzled_box(edge.as_slab().load, side.axis, side.tile, k_axis.name, bk_elems, nbytes, inputs, atoms=atom.is_wgmma)
+                for edge, side, nbytes in boxed
             )
             and max(m.tile, n.tile, bk_elems) <= _TMA_MAX_BOX
             and _warp_tma(k_axis, n.axis, n.tile, bk_elems, a_nbytes, b_nbytes, n.mask, b_trans)
         ):
-            _decline(why, "a copied slab has no valid TMA box: it needs static, tile-divisible K and N and 16 B-aligned rows")
+            _decline(
+                why,
+                "a copied slab has no valid TMA box: it needs static, tile-divisible K and N, 16 B-aligned rows and a start on "
+                "a swizzle atom",
+            )
             return None
     elif not vector_copies_aligned(
         _contraction_copies(
             c.operands[0] if a_copied else None,
-            tuple(edge for edge in c.operands[1:] if copied_b(c, edge, inputs, atom.operand_dtype("b"))),
+            tuple(edge for edge in c.operands[1:] if copied_b(c, edge, inputs, b_slab_dtype(edge, atom, inputs))),
             tile,
             k_axis,
             bk_elems,
@@ -1034,7 +1090,7 @@ def resolve_fill_stage(
     # single-buffer), so the clamp budgets the ringed slot against what the fixed slabs leave.
     depth = _clamp_depth(want_depth, async_bytes, budget - fixed) if async_bytes else 1
     computed = [] if a_copied else [c.operands[0].exposes[-1]]
-    computed.extend(edge.exposes[-1] for edge in c.operands[1:] if not copied_b(c, edge, inputs, atom.operand_dtype("b")))
+    computed.extend(edge.exposes[-1] for edge in c.operands[1:] if not copied_b(c, edge, inputs, b_slab_dtype(edge, atom, inputs)))
     choice = replace(want, depth=depth, reg_depth=min(want.reg_depth, tile.bk))
     return ResolvedStage(choice, smem=tuple(computed), bk_elems=bk_elems)
 

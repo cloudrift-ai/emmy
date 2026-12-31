@@ -1,6 +1,6 @@
 //! What the reading shares and what it leaves apart. Every body it returns is held to the same guards ([`guarded`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::loops_shared;
 use crate::Name;
@@ -47,12 +47,13 @@ fn tree(body: &Body) -> String {
     lines(body, &mut Vec::new()).join("\n")
 }
 
-/// A run of the statements in the order written, on whole numbers: what each buffer holds behind it, and how
-/// often it was stored to. A load reads what
+/// A run of the statements in the order written, on whole numbers: what each buffer holds behind it, how
+/// often it was stored to, and which cells were loaded. A load reads what
 /// was stored last at its cell, and a number of the cell where nothing was.
 struct Written {
     held: HashMap<Name, i64>,
     cells: BTreeMap<(Name, Vec<i64>), i64>,
+    loads: BTreeSet<(Name, Vec<i64>)>,
     stores: BTreeMap<Name, usize>,
 }
 
@@ -127,6 +128,7 @@ impl Written {
                         Self::number(buffer.chain(cell.1.iter().copied()))
                     };
                     let value = self.cells.get(&cell).copied().unwrap_or_else(drawn);
+                    self.loads.insert(cell);
                     self.held.insert(load.names[0], value);
                 }
                 Statement::Assign(assign) => {
@@ -162,10 +164,21 @@ impl Written {
             .extend(held.into_iter().filter(|(name, _)| states.contains(name)));
     }
 
-    fn run(body: &Body) -> Written {
+    /// The run with every size of the kernel at `size`: each name in the ends of a loop, a loop around it aside.
+    fn run(body: &Body, size: i64) -> Written {
+        let mut held: HashMap<Name, i64> = HashMap::new();
+        for stmt in body.iter_stmts() {
+            if let Statement::Loop(l) = &*stmt {
+                let walk = l.walk();
+                let ends = [walk.start.free_vars(), walk.end.free_vars()];
+                held.extend(ends.into_iter().flatten().map(|name| (name, size)));
+            }
+        }
+        held.retain(|name, _| !body.axis_names().contains(name));
         let mut run = Written {
-            held: HashMap::new(),
+            held,
             cells: BTreeMap::new(),
+            loads: BTreeSet::new(),
             stores: BTreeMap::new(),
         };
         run.body(body);
@@ -175,7 +188,7 @@ impl Written {
 
 /// The reading of `given`, held to what every reading owes: each name is bound where it is read (the reading answers
 /// an error where one is not), the cells stored are as many for each buffer, every cell holds the value it held, by
-/// the run over every cell and by a run in the order written, no name is two loops of two extents, and a second reading finds nothing more to share.
+/// the run over every cell and by runs in the order written at each size, no cell is loaded that `given` does not load, no name is two loops of two extents, and a second reading finds nothing more to share.
 fn guarded(given: &Body) -> Body {
     let out = loops_shared(given).unwrap_or_else(|why| panic!("{why}\n{}", text(given)));
     let shown = || format!("{}\n--- read as\n{}", text(given), text(&out));
@@ -189,9 +202,13 @@ fn guarded(given: &Body) -> Body {
         .ok()
     };
     assert_eq!(run(given), run(&out), "{}", shown());
-    let (before, after) = (Written::run(given), Written::run(&out));
-    assert_eq!(before.stores, after.stores, "{}", shown());
-    assert_eq!(before.cells, after.cells, "{}", shown());
+    for size in [0, 1, 4] {
+        let (before, after) = (Written::run(given, size), Written::run(&out, size));
+        assert_eq!(before.stores, after.stores, "{size}: {}", shown());
+        assert_eq!(before.cells, after.cells, "{size}: {}", shown());
+        let more: Vec<_> = after.loads.difference(&before.loads).collect();
+        assert!(more.is_empty(), "{size}: loads {more:?}: {}", shown());
+    }
     let mut extents: HashMap<Name, String> = HashMap::new();
     for stmt in out.iter_stmts() {
         if let Statement::Loop(l) = &*stmt {
@@ -341,6 +358,18 @@ const SHARED: &[Held] = &[
         another_key: false,
     },
     Held {
+        what: "a store over blocks and one over the values in them, which reads its block: the blocks are one loop",
+        given: "for i in 0..3:\n  for b in 0..4:\n    for k in 0..5:\n      x = load X[i, 5 * b + k]\n      s <- maximum(s, x) over k\n    O[i, b] = s\nfor i in 0..3:\n  for c in 0..20:\n    for k in 0..5:\n      x = load X[i, 5 * (c / 5) + k]\n      t <- maximum(t, x) over k\n    y = load X[i, c]\n    v = y / t\n    P[i, c] = v",
+        read: "for 0..3:\n  for 0..4:\n    O\n    for 0..5:\n      P\n    for 0..5:\n      s <-\n      t <-",
+        another_key: false,
+    },
+    Held {
+        what: "blocks of blocks: the shorter block is taken first, and its loop is read by the longer",
+        given: "for a in 0..2:\n  x = load X[a]\n  O[a] = x\nfor b in 0..4:\n  y = load Y[b]\n  P[b] = y\nfor c in 0..12:\n  x = load X[c / 6]\n  y = load Y[c / 3]\n  z = load Z[c]\n  v = x * y\n  w = v * z\n  Q[c] = w",
+        read: "for 0..2:\n  O\n  for 0..2:\n    P\n    for 0..3:\n      Q",
+        another_key: false,
+    },
+    Held {
         what: "a loop written in two parts",
         given: "for i in 0..5:\n  x = load X[i]\n  O[i] = x\nfor j in 0..7:\n  y = load X[j + 5]\n  O[j + 5] = y",
         read: "for 0..12:\n  O",
@@ -416,6 +445,30 @@ const APART: &[Held] = &[
         another_key: false,
     },
     Held {
+        what: "a loop as long as a part of another that reads no such part of its trip",
+        given: "for b in 0..4:\n  x = load X[b]\n  O[b] = x\nfor c in 0..12:\n  y = load Y[c]\n  P[c] = y",
+        read: "for 0..12:\n  P\nfor 0..4:\n  O",
+        another_key: false,
+    },
+    Held {
+        what: "a loop over blocks nothing shares stays the one loop it is",
+        given: "for b in 0..5:\n  x = load X[b]\n  O[b] = x\nfor c in 0..12:\n  y = load Y[c / 3]\n  z = load Z[c]\n  v = y * z\n  P[c] = v",
+        read: "for 0..12:\n  P\nfor 0..5:\n  O",
+        another_key: false,
+    },
+    Held {
+        what: "the blocks of a fold beside a store over as many",
+        given: "for b in 0..4:\n  x = load X[b]\n  O[b] = x\nfor k in 0..12:\n  y = load Y[k / 3]\n  z = load Z[k]\n  v = y * z\n  s <- add(s, v) over k\nP[0] = s",
+        read: "P\nfor 0..12:\n  s <-\nfor 0..4:\n  O",
+        another_key: false,
+    },
+    Held {
+        what: "blocks whose store a later block of the other loop loads ahead of it",
+        given: "for b in 0..4:\n  x = load X[b]\n  O[b] = x\nfor c in 0..12:\n  y = load O[3 - c / 3]\n  z = load Z[c]\n  v = y * z\n  P[c] = v",
+        read: "for 0..12:\n  P\nfor 0..4:\n  O",
+        another_key: false,
+    },
+    Held {
         what: "loops that end at one bound and start at two",
         given: "for i in 0..3:\n  for j in 0..minimum(i + 1, 3) of 3:\n    x = load X[i, j]\n    O[i, j] = x\n  for q in 1..minimum(i + 1, 3) of 3:\n    y = load Y[i, q]\n    P[i, q] = y",
         read: "for 0..3:\n  for 0..minimum(d0 + 1, 3):\n    O\n  for 1..minimum(d0 + 1, 3):\n    P",
@@ -482,9 +535,45 @@ const MOVED: &[Held] = &[
         another_key: false,
     },
     Held {
+        what: "a fold over sums leaves a loop with the sums in it",
+        given: "for r in 0..5:\n  for c in 0..7:\n    x = load X[r, c]\n    for m in 0..3:\n      for k in 0..4:\n        y = load Y[r, m, k]\n        s <- add(s, y) over k\n      t <- maximum(t, s) over m\n    v = x / t\n    O[r, c] = v",
+        read: "for 0..5:\n  for 0..3:\n    for 0..4:\n      s <-\n    t <-\n  for 0..7:\n    O",
+        another_key: false,
+    },
+    Held {
         what: "a sum that loads stays in a loop that may take no trip",
         given: "for r in 0..5:\n  for c in 0..r:\n    for k in 0..7:\n      y = load X[r, k]\n      s <- add(s, y) over k\n    O[r, c] = s",
         read: "for 0..5:\n  for 0..d0:\n    O\n    for 0..7:\n      s <-",
+        another_key: false,
+    },
+    Held {
+        what: "a sum of a row of n cells leaves the loop over the n cells: with no cell it loads nothing",
+        given: "for r in 0..5:\n  for c in 0..n:\n    for k in 0..n:\n      y = load X[r, k]\n      s <- add(s, y) over k\n    O[r, c] = s",
+        read: "for 0..5:\n  for 0..n:\n    O\n  for 0..n:\n    s <-",
+        another_key: false,
+    },
+    Held {
+        what: "a fold over sums of a row of n cells leaves the loop over the n cells with the sums in it",
+        given: "for r in 0..5:\n  for c in 0..n:\n    for m in 0..3:\n      for k in 0..n:\n        y = load Y[r, m, k]\n        s <- add(s, y) over k\n      t <- maximum(t, s) over m\n    O[r, c] = t",
+        read: "for 0..5:\n  for 0..3:\n    for 0..n:\n      s <-\n    t <-\n  for 0..n:\n    O",
+        another_key: false,
+    },
+    Held {
+        what: "a fold of n sums of three cells leaves it too: with no cell there is no sum",
+        given: "for r in 0..5:\n  for c in 0..n:\n    for m in 0..n:\n      for k in 0..3:\n        y = load Y[r, m, k]\n        s <- add(s, y) over k\n      t <- maximum(t, s) over m\n    O[r, c] = t",
+        read: "for 0..5:\n  for 0..n:\n    O\n  for 0..n:\n    for 0..3:\n      s <-\n    t <-",
+        another_key: false,
+    },
+    Held {
+        what: "a fold over sums that loads beside them stays in a loop that may take no trip",
+        given: "for r in 0..5:\n  for c in 0..n:\n    for m in 0..3:\n      z = load Z[r, m]\n      for k in 0..n:\n        y = load Y[r, m, k]\n        s <- add(s, y) over k\n      u = s * z\n      t <- maximum(t, u) over m\n    O[r, c] = t",
+        read: "for 0..5:\n  for 0..n:\n    O\n    for 0..3:\n      for 0..n:\n        s <-\n      t <-",
+        another_key: false,
+    },
+    Held {
+        what: "a sum of n + 1 cells stays in a loop over n: it would load where the loop takes no trip",
+        given: "for r in 0..5:\n  for c in 0..n:\n    for k in 0..n + 1:\n      y = load X[r, k]\n      s <- add(s, y) over k\n    O[r, c] = s",
+        read: "for 0..5:\n  for 0..n:\n    O\n    for 0..n + 1:\n      s <-",
         another_key: false,
     },
     Held {
@@ -677,7 +766,8 @@ impl Drawn {
                 format!("{first}..minimum({around} + 1, 4) of 4")
             }
             (_, 2) => "1..5".into(),
-            (_, 3 | 4) => "0..3".into(),
+            (_, 3) => "0..3".into(),
+            (_, 4) => "0..2".into(),
             _ => "0..4".into(),
         }
     }

@@ -358,10 +358,9 @@ def _store_ordered(tile: TileOp) -> TileOp:
     """A kernel with no contraction opens its grid in the order its first store writes: last coordinate fastest,
     within one coordinate the larger stride slower (``c + 8·s`` writes consecutive addresses along ``c``), and an axis
     the store does not name (a scatter's row, a split's partition) slowest, so consecutive threads write consecutive
-    addresses. The lift peels loops in nest order, which put a RoPE piece's
-    head-dim slowest: uncoalesced, 39 us on the H100 for a 2 MB write. A contraction's grid order is not
-    linearization only: its last two axes are the fragment's rows and columns, and reordering them hands the rows to
-    an axis an operand varies over."""
+    addresses. With a RoPE piece's head-dim slowest a 2 MB write took 39 us on the H100, uncoalesced. A
+    contraction's grid order is not linearization only: its last two axes are the fragment's rows and columns, so an
+    axis that counts groups of a coordinate stays outside them (``_fromloop._storage_order``)."""
     if any(site.node.as_contraction() is not None for site in sites(tile.op)):
         return tile
     written = [name for spec in tile.output_specs[:1] for index in spec.write.index for name in _slowest_first(index)]

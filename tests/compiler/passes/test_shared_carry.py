@@ -358,7 +358,7 @@ def _column_step(n=32):
                 for c in 0..{n}:
                     for k in 0..{n}:
                         other = load state[t - 1, k, c]
-                        total <- add(total, other)
+                        total <- add(total, other) over k
                     old = load state[t - 1, r, c]
                     next = divide(old, total)
                     state[t, r, c] = next
@@ -372,14 +372,6 @@ def _column_step(n=32):
     return graph
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, fold-names-no-loop): the sum of a column is lifted as a fold that names no loop it "
-        "repeats over, so no column is free and a block a column is not offered; main offers it"
-    ),
-)
 def test_a_block_owns_a_cell_the_step_repeats_over_though_it_stands_behind_the_one_it_folds():
     """The batch is the cells the step repeats over, wherever they stand: a step that folds over the row of its state
     and repeats over the column gives each column a block of its own, which holds that column alone."""
@@ -393,14 +385,6 @@ def test_a_block_owns_a_cell_the_step_repeats_over_though_it_stands_behind_the_o
     assert shape[1:] == (32,), "shared memory holds one column: the rows of it, a slot a step"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, fold-names-no-loop): the sum of a column is lifted as a fold that names no loop it "
-        "repeats over, so no column is free and a block a column is not offered; main offers it"
-    ),
-)
 @requires_cuda
 def test_a_block_a_column_matches_the_ordered_launches():
     backend = CudaBackend()

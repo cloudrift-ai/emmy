@@ -49,7 +49,7 @@ from dataclasses import dataclass
 
 from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import F32, I32, U64, DataType
-from emmy.compiler.ir.address import copies_aligned, copy_width
+from emmy.compiler.ir.address import copies_aligned, copy_width, divisible, pick_swizzle_atom
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import (
     BinaryExpression,
@@ -81,6 +81,7 @@ from emmy.compiler.ir.kernel.ir import (
     swizzle_base,
 )
 from emmy.compiler.ir.stmt import Body, Cond, Let, Load, Loop, Statement, Write, exposed_defines
+from emmy.compiler.pipeline.passes.lowering.kernel._unroll import side_by_side
 from emmy.gpu import REGS_PER_BLOCK
 
 
@@ -532,31 +533,6 @@ def _fill_align(cols: int, elem_bytes: int, swizzle: str) -> int:
     The row STRIDE keeps every later row aligned once the base is: the byte slab's ``BYTE_SLAB_PAD``
     is 16-divisible and the staging legality already requires 16-divisible inner spans."""
     return max(_swizzle_align(swizzle), copy_width(cols, elem_bytes) * elem_bytes)
-
-
-# TMA hardware-swizzle atom widths in bytes, widest-first. The widest atom that divides a
-# slab's inner-row byte span wins (best bank-conflict spread on the ldmatrix drain).
-_SWIZZLE_BY_BYTES: tuple[tuple[int, str], ...] = ((128, "B128"), (64, "B64"), (32, "B32"))
-
-
-def pick_swizzle_atom(inner_elems: int, elem_bytes: int) -> tuple[int, str]:
-    """The swizzle atom for a slab whose inner (contiguous) row is ``inner_elems``
-    elements of ``elem_bytes`` — the ONE mode derivation the TMA descriptor (hardware
-    in-copy swizzle) and the cp.async fill (software destination XOR) both consume.
-    Returns ``(atom_elems, mode)``: the widest atom in
-    ``{128, 64, 32}`` B that fits and divides the span wins — a 256 B inner (128 fp16
-    elems) picks ``B128`` (64 elems, descriptor box split ``[2, 64]``); a 64 B inner (32
-    fp16 elems) picks ``B64`` (32 elems, no split). ``(inner_elems, "NONE")`` when no
-    atom fits (the descriptor keeps the unswizzled box). Shared by the descriptor build,
-    the box-coordinate split, and the drain's per-slab mode derivation so all three agree
-    (a disagreement makes the descriptor's swizzle claim a width its box doesn't have —
-    a TMA copy deadlock)."""
-    inner_bytes = inner_elems * elem_bytes
-    for wb, mode in _SWIZZLE_BY_BYTES:
-        we = wb // elem_bytes
-        if 1 <= we <= inner_elems and inner_elems % we == 0 and inner_bytes % wb == 0:
-            return we, mode
-    return inner_elems, "NONE"
 
 
 def software_swizzle(inner_elems: int, elem_bytes: int) -> str:
@@ -1051,7 +1027,7 @@ class SyncTransport:
                     ld = cells[0]
                     body.append(Load(names=tuple(cell.names[0] for cell in cells), input=ld.input, index=ld.index, dtype=ld.dtype))
                 else:
-                    body += cells
+                    body += side_by_side([(cell,) for cell in cells])
             # ONE vector Write per run (the run is ``V`` contiguous 16-byte-aligned cells, so the
             # store is a single st.128 like the cp.async fill's chunk deposit) — V scalar 2 B
             # stores at 16 B thread stride were 8-way bank-conflicted, and the downstream
@@ -1222,8 +1198,9 @@ class TmaTransport:
         """The operand's TMA box-origin coordinates at K-chunk ``k0`` — split to match a
         swizzle-split descriptor box: when the box's inner dim was split down to the swizzle atom,
         the origin's inner coordinate divides by the atom width and a literal-0 atom coordinate is
-        appended (the origin is always atom-aligned: the inner coordinate is a multiple of the slab
-        inner span — ``bk_elems`` steps for A, ``tile_n`` blocks for B — which the atom divides)."""
+        appended. The origin has to be a multiple of the atom, or the division would drop what is over it and copy
+        other elements: the schedule offers no such box (``staging.swizzled_box``), and one that comes here
+        all the same is refused."""
         coords = op.coords(k0)
         if op.swizzle == "NONE":
             return coords
@@ -1231,6 +1208,9 @@ class TmaTransport:
         atom, _ = pick_swizzle_atom(inner, op.elem_bytes or self.elem_bytes)
         if atom >= inner:
             return coords
+        # A chunk starts at a multiple of its width along K, which is the inner width where K is the inner dim.
+        if not divisible(op.coords(_lit(0))[-1], atom):
+            raise ValueError(f"the TMA box of {op.buf} starts at {coords[-1]}, which is not known to be a multiple of {atom}")
         return (*coords[:-1], BinaryExpression("/", coords[-1], _lit(atom)), _lit(0))
 
     def prologue(self, ring: int) -> list[Statement]:

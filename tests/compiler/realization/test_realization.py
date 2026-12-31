@@ -92,17 +92,8 @@ def _spell(cap: tuple[int, int]) -> str:
     raises=AssertionError,
     reason=(
         "known gap (#1710, cut-gone): the case's decision is no cut the fresh kernel offers (the projection is "
-        "read at three places and is no longer one subroutine called at all three): the restamp drops it with its "
-        "rows, so strict evidence has no arm; main realizes it"
-    ),
-)
-@pytest.mark.known_gap(
-    "fused/gdn-conv-join-in-place-name_xfail_realized.json",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, cut-gone): the case's decision is no cut the fresh kernel offers (the piece is re-keyed "
-        "and none of its composed cuts leaves the stored pieces): the restamp drops it with its rows, so strict "
-        "evidence has no arm; main realizes it"
+        "read at three places and is no longer one subroutine called at all three). The case is about a piece that "
+        "nothing reads, and no two cuts of the fresh kernel leave one: it needs another program, not another decision"
     ),
 )
 @pytest.mark.known_gap(

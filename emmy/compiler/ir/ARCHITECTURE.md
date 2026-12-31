@@ -805,8 +805,9 @@ statements and sums stay as they came, and two spellings of one computation may 
 A kernel holds no subroutine but its recurrences and what their steps call. A reader that wants another reading takes
 it: the cut the kernel with its reductions and its repeated work as subroutines (`reductions_outlined`), the Tile lift
 the kernel with every loop shared that may be (`loops_shared`), which also puts a value outside the loops it does not
-read. Neither is stored. The lift builds the tile from the shared loops, so the kernel's exact identity follows them;
-its key is meant not to.
+read. A loop over a size may take no trip, and a value that loads leaves it only where it loads nothing then either: a
+row's sum leaves the loop over the cells of that row. Neither is stored. The lift builds the tile from the shared
+loops, so the kernel's exact identity follows them; its key is meant not to.
 
 ### Value numbering — `emmy-ir`'s `numbering/`
 
