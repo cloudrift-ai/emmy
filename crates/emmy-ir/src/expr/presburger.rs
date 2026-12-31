@@ -592,7 +592,7 @@ pub(crate) struct Told {
 /// they read.
 pub(crate) fn decisions() -> &'static Memo<Asked, Told> {
     static DECISIONS: OnceLock<Memo<Asked, Told>> = OnceLock::new();
-    DECISIONS.get_or_init(|| Memo::weighted(2_000_000, |key, _| 1 + key.1.len() as u64))
+    DECISIONS.get_or_init(|| Memo::weighted(1024, 2_000_000, |key, _| 1 + key.1.len() as u64))
 }
 
 /// Whether every comparison of `test` reads names and none of them has a range: none is a test of sums

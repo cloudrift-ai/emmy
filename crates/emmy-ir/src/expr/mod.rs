@@ -1801,7 +1801,9 @@ type Ranged = (
 /// The exact ranges found in this process ([`Expression::exact_range`]), each entry weighing the names it reads.
 pub(crate) fn exact_ranges() -> &'static crate::memo::Memo<Ranged, Option<Interval>> {
     static RANGES: OnceLock<crate::memo::Memo<Ranged, Option<Interval>>> = OnceLock::new();
-    RANGES.get_or_init(|| crate::memo::Memo::weighted(2_000_000, |key, _| 1 + key.1.len() as u64))
+    RANGES.get_or_init(|| {
+        crate::memo::Memo::weighted(1024, 2_000_000, |key, _| 1 + key.1.len() as u64)
+    })
 }
 
 /// How many blocks of `by` values the range `held` reaches into: one where every value of it has one quotient by

@@ -34,11 +34,13 @@ pub(super) fn reductions_outlined(body: &Body) -> Result<Body> {
     outlines().get_or_try_insert(&(body.exact_hash(), body.clone()), || outlined(body))
 }
 
-/// The outlines a process remembers, a statement one weight.
+/// The outlines a process remembers: a statement weighs one, and the largest kernels, of 60,000 statements, still fit.
 pub(crate) fn outlines() -> &'static Memo<(u64, Body), Body> {
     static OUTLINES: OnceLock<Memo<(u64, Body), Body>> = OnceLock::new();
-    OUTLINES
-        .get_or_init(|| Memo::weighted(1_000_000, |(_, body), _| body.iter_stmts().len() as u64))
+    let weigh = |(_, body): &(u64, Body), held: &Body| {
+        (body.iter_stmts().len() + held.iter_stmts().len()) as u64
+    };
+    OUTLINES.get_or_init(|| Memo::weighted(32, 400_000, weigh))
 }
 
 fn outlined(body: &Body) -> Result<Body> {

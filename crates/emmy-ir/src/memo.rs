@@ -30,15 +30,17 @@ pub fn clear_all() {
     crate::normalize::outlines().clear();
 }
 
-/// A bounded cache: at most `capacity` of weight, each entry weighing what `weigh` says of it.
+/// A bounded cache: at most `capacity` of weight, each entry weighing what `weigh` says of it, `items` of them expected.
+/// The bound is split over the shards, one for each 32 items, and an entry over its shard's part is not kept: a memo of
+/// large entries expects few.
 pub struct Memo<K, V> {
     cache: Cache<K, V, Weigh<K, V>>,
 }
 
 impl<K: Eq + Hash + Clone, V: Clone> Memo<K, V> {
-    pub fn weighted(capacity: u64, weigh: fn(&K, &V) -> u64) -> Memo<K, V> {
+    pub fn weighted(items: usize, capacity: u64, weigh: fn(&K, &V) -> u64) -> Memo<K, V> {
         Memo {
-            cache: Cache::with_weighter(1024, capacity, Weigh(weigh)),
+            cache: Cache::with_weighter(items, capacity, Weigh(weigh)),
         }
     }
 
@@ -73,7 +75,7 @@ mod tests {
 
     #[test]
     fn a_memo_is_bounded_and_clears() {
-        let squares: Memo<u64, u64> = Memo::weighted(8, |_, _| 1);
+        let squares: Memo<u64, u64> = Memo::weighted(1024, 8, |_, _| 1);
         for n in 0..1024u64 {
             assert_eq!(
                 squares.get_or_try_insert(&n, || Ok::<u64, ()>(n * n)),
