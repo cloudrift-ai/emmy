@@ -834,6 +834,13 @@ def b_slab_dtype(edge: Fold, atom, inputs):
     return atom.slab_dtype("b", None if tensor is None else tensor.dtype)
 
 
+def converting_b(c: Fold, atom, inputs) -> tuple[bool, ...]:
+    """For each B edge, whether it is a stored one whose slab holds another dtype than its buffer, so that no byte copy
+    fills it: the B side of :func:`converting_a`."""
+    tensors = [inputs.get(edge.as_slab().load.input) if inputs and edge.as_slab() is not None else None for edge in c.operands[1:]]
+    return tuple(t is not None and t.dtype.logical_elems == 1 and t.dtype != atom.slab_dtype("b", t.dtype) for t in tensors)
+
+
 def copied_b(c: Fold, edge: Fold, inputs, dtype=None) -> bool:
     """Whether a stored B moves into its slab byte for byte. It needs a gather when neither matrix coordinate has
     unit element stride, and, ``dtype`` being the element its slab holds (:func:`b_slab_dtype`), a typed store when the
@@ -1024,7 +1031,7 @@ def resolve_fill_stage(
     so a PINNED caller reports the gate it actually hit."""
     atom = tile.atom
     cones = c.operands[0].as_slab() is None or any(b.as_slab() is None for _, b in c.bilinear_channels())
-    computes = cones or converting_a(c, atom, inputs)
+    computes = cones or converting_a(c, atom, inputs) or any(converting_b(c, atom, inputs))
     if want.depth >= 2 and atom.sync_copy_staging and computes:
         # With no cp.async the ring's B copies are blocking copies, and on sm_70 the depth-2 ring
         # returned silently wrong answers on nine of sixteen measured warp grids and fragments,

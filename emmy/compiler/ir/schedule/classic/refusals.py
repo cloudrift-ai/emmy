@@ -658,9 +658,18 @@ def _compute_filled(tile_op, node: Fold, plan: Tile) -> bool:
     The fill is the only tier that evaluates a producer cone into its slab, and the only one that
     deposits through the drain's own threads — so a computed operand has no other spelling. A
     multi-channel fold reaches it too, beside the copy transports: both build the same operand list
-    (one A slab, one B per channel), and only the fill can also compute one of them.
+    (one A slab, one B per channel), and only the fill can also compute one of them. So does a stored B
+    of another dtype where the staged copy is the blocking one: that copy cannot convert, the fill's store does.
     :func:`_staged` materializes every ``smem`` stage through that fill, so the two agree."""
-    return _needs_fill(tile_op, node, plan) or (plan.is_warp and len(node.bilinear_channels()) > 1)
+    from emmy.compiler.ir.schedule import staging  # noqa: PLC0415
+
+    return _needs_fill(tile_op, node, plan) or (
+        plan.is_warp
+        and (
+            len(node.bilinear_channels()) > 1
+            or (plan.atom.sync_copy_staging and any(staging.converting_b(node, plan.atom, tile_op.loaded)))
+        )
+    )
 
 
 def _computed_edge(node: Fold) -> bool:
@@ -714,10 +723,7 @@ def _derive_needs_fill(tile_op, node: Fold, plan: Tile) -> bool:
     return plan.is_warp and (
         _computed_edge(node)
         or staging.converting_a(node, plan.atom, tile_op.loaded)
-        or any(
-            not staging.copied_b(node, edge, tile_op.loaded, staging.b_slab_dtype(edge, plan.atom, tile_op.loaded))
-            for edge in node.operands[1:]
-        )
+        or any(not staging.copied_b(node, edge, tile_op.loaded) for edge in node.operands[1:])
     )
 
 
