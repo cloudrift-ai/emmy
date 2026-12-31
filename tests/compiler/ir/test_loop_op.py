@@ -257,14 +257,6 @@ def test_ssa_rejects_undefined_arg():
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, name-twice): a kernel that binds a name twice, or reads it ahead of its definition, is "
-        "refused (loop/ir.py _validate) or keeps both definitions; main's normal form names them apart"
-    ),
-)
 def test_two_lexical_bindings_of_one_name_are_two_values():
     """A name bound twice in one scope (the second reading the first) is two values: each read takes the binding
     before it."""
@@ -281,14 +273,6 @@ def test_two_lexical_bindings_of_one_name_are_two_values():
     assert same_computation(k.body, parse_body(meant))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, name-twice): a kernel that binds a name twice, or reads it ahead of its definition, is "
-        "refused (loop/ir.py _validate) or keeps both definitions; main's normal form names them apart"
-    ),
-)
 def test_a_name_read_ahead_of_its_one_definition_is_that_definition():
     """A name that one statement binds is its value wherever it is read. Validation only rejects truly undefined
     names / cycles."""
