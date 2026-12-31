@@ -241874,7 +241874,7 @@
   {"name":"g045.k_d4c573b2871f.k_bdc451205ba5",
    "kernel":147,
    "pins":{"FAST_MATH":true},
-   "knobs":{"REDUCE@map.1/map.1/reduce":"","WORK":"","RASTER":""}},
+   "knobs":{"WORK":"","RASTER":""}},
   {"name":"g045.k_d4c573b2871f.k_6e714fa2336c",
    "kernel":148,
    "pins":{"FAST_MATH":true},
