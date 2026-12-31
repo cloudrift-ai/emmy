@@ -2162,16 +2162,14 @@ class _MmaOps(_AtomOps):
         return self.tile.atom.operand_dtype("a")
 
     def slab_elems(self) -> tuple:
-        """Per-operand slab element dtypes — the atom's operand dtype, except a 1-byte
-        (fp8-stored) operand, whose slab keeps the STORAGE dtype: the raw bytes stage verbatim
-        and the drain converts (W8A16) or repacks (the k32 atoms). Mirrors the resolver's dtype
+        """Per-operand slab element dtypes (``AtomKind.slab_dtype``): a 1-byte (fp8-stored) operand keeps
+        the STORAGE dtype where the drain converts (W8A16) or repacks (the k32 atoms). Mirrors the resolver's dtype
         legality (``schedule.staging.resolve_warp_stage``), so a mismatch that staged would already
         have declined there."""
         out = []
         for edge, role in ((self.c.operands[0], "a"), (self.c.operands[1], "b")):
-            dt = self.tile.atom.operand_dtype(role)
             t = self.inputs.get(edge.as_slab().load.input) if self.inputs and edge.as_slab() is not None else None
-            out.append(t.dtype if t is not None and t.dtype.nbytes == 1 else dt)
+            out.append(self.tile.atom.slab_dtype(role, None if t is None else t.dtype))
         return tuple(out)
 
     def carried_drain(self, operands, mn):
