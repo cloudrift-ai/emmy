@@ -955,36 +955,38 @@ def test_a_step_that_reads_its_state_steps_back_matches_on_the_gpu(back: int, wo
 def _reads_column_0(columns: int = 6, back: int = 1) -> tuple[Graph, dict[str, np.ndarray], np.ndarray]:
     """A recurrence whose steps read column 0 of its state ``back`` steps back, whatever column they store, and its
     steps by hand. The normal form keeps the loop over the columns inside the steps; where it stands around them, column
-    0 is an earlier round of each, and the lift moves it inside them where the read is one step back."""
+    0 is an earlier round of each, and the lift moves it inside them where the read is one step back. The row a step
+    reads there is the one the step it reads changed: another row would hold the start, and a schedule reads it so."""
+    rows = 5 + back
     text = f"""\
-sub start(b in 0..2, i in 0..6, j in 0..{columns}) -> v0:
+sub start(b in 0..2, i in 0..{rows}, j in 0..{columns}) -> v0:
   v0 = load x[b, i, j]
-sub state(p0 in 0..5, b in 0..2, i in 0..6, j in 0..{columns}) -> v2 seed start[x]:
+sub state(p0 in 0..5, b in 0..2, i in 0..{rows}, j in 0..{columns}) -> v2 seed start[x]:
   in0 = load k[p0, b, i, j]
   r0 = recur(p0 - {back}, b, p0, 0)
   v1 = in0 + r0
   old = recur(p0 - 1, b, i, j)
   v2 = select:
-    v1 when i == p0 + 1
+    v1 when i == p0 + {back}
     old when true
 for b in 0..2:
-  for i in 0..6:
+  for i in 0..{rows}:
     for j in 0..{columns}:
       v0 = call state[k, x](4, b, i, j)
       last[b, i, j] = v0
 """
-    shapes = {"x": (2, 6, columns), "k": (5, 2, 6, columns)}
+    shapes = {"x": (2, rows, columns), "k": (5, 2, rows, columns)}
     graph = Graph()
     for name, shape in shapes.items():
         graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
-    graph.add_node(LoopOp(body=parse_body(text)), list(shapes), Tensor("last", (2, 6, columns), "f32"), node_id="last")
+    graph.add_node(LoopOp(body=parse_body(text)), list(shapes), Tensor("last", (2, rows, columns), "f32"), node_id="last")
     graph.inputs, graph.outputs = list(shapes), ["last"]
     rng = np.random.default_rng(0)
     given = {name: rng.random(shape, dtype=np.float32) for name, shape in shapes.items()}
     states = [given["x"]] * back
     for p0 in range(5):
         state = states[-1].copy()
-        state[:, p0 + 1] = given["k"][p0, :, p0 + 1] + states[-back][:, p0, :1]
+        state[:, p0 + back] = given["k"][p0, :, p0 + back] + states[-back][:, p0, :1]
         states.append(state)
     return graph, given, states[-1]
 
