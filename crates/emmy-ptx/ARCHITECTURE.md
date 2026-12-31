@@ -315,10 +315,8 @@ shared memory and barriers.
 
 A paged buffer is bound as a table of its pages (`Param.page`). One page that holds the whole buffer is read from the
 table once and is the buffer's base; otherwise every access reads its page's address from the table and addresses the
-remainder inside that page, one element at a time. The e2m1 pair table an NVFP4 weight decodes through is named by the
-interface (`Param.pair_table`), and a load of it computes its value from the index and reads nothing: the row is the
-weight's byte, a code is that byte as it stands or shifted by four, and a half is the code's bits times one exact half
-multiply, which the card runs two at a time. An f32 is the same in f32.
+remainder inside that page, one element at a time. `from_f4e2m1` decodes the low four bits of an integer: a half is
+the code's bits times one exact half multiply, which the card runs two at a time, and an f32 is the same in f32.
 
 ## Tests
 

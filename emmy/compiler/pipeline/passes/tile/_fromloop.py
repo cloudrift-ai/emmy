@@ -579,7 +579,7 @@ def scan_from_loop(loop: Loop, axes: tuple = (), levels: tuple = ()) -> tuple[Fo
     # semiring fold canonical BY CONSTRUCTION: the lift body is the products alone, so the bilinear
     # reading is a reading of the stored term and no later pass rewrites the tree into that form.
     # A load over COORDINATES is a slab; a data-dependent GATHER — an index reading a value the step
-    # computes (the packed-pair table read by a decoded code) — is a statement of its cone: the value
+    # computes (a row picked by a loaded index) — is a statement of its cone: the value
     # it reads is not an axis, and a slab would declare it as one. A LOAD defines such a value too:
     # a code read from gmem indexes the next table read, and reading only the arithmetic
     # here left that index declared as a coordinate the kernel could hand no extent.
@@ -640,7 +640,7 @@ def _slabs(step: tuple, known: frozenset[str]) -> tuple[tuple[Fold, ...], Body]:
     """The step's reads as terms and what remains of it: every ``Load`` over COORDINATES becomes a
     SLAB — a term declaring the coordinates it indexes — a load of the kernel's own carried state among
     them. A data-dependent GATHER — an
-    index reading a VALUE, one the step computes (the packed-pair table read by a decoded code) or
+    index reading a VALUE, one the step computes (a row picked by a loaded index) or
     one an enclosing level holds (``known``: an expert's weights picked by a routed index) — is a
     statement of its cone: the value it reads is not an axis, and a slab would declare it as one.
     A LOAD defines such a value too: a code read from gmem indexes the next table read, and reading

@@ -195,7 +195,7 @@ carrier inherits that consumer's placed M axis and uses the stream axis as N. Ba
 free-axis order; their position does not change the nested contraction's geometry.
 
 The bilinear form is CANONICAL BY CONSTRUCTION: formation (`tile/_fromloop`) turns every load of a reduce
-step over coordinates into a slab operand (a data-dependent gather, the packed-pair table read by a decoded code,
+step over coordinates into a slab operand (a data-dependent gather, a row picked by a loaded index,
 stays a statement of its cone: the value it indexes is not an axis) and, when the step is a semiring step — every
 accumulated value one `⊗` of two distinct names, all products sharing the `⊗`, and `⊗` distributing over the one
 commutative-monoid `⊕` — hoists each product argument the step computes into a zero-axis operand cone, so the lift is

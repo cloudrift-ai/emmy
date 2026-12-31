@@ -220,12 +220,10 @@ both checkpoint config conventions (modelopt, compressed-tensors `nvfp4-pack-qua
 stay excluded) and dequantizes the packed trio `<key>` + `<key>_scale` (e4m3, read as raw bits) + `<key>_scale_2`
 (f32) for the accuracy twin via `dequantize_nvfp4` — `fuse_nvfp4_scales` collapses the two scale levels into one
 f16 tensor, the format's single rounding point. At graph birth, `spell_quantized_constants` rewrites each NVFP4
-weight constant into its decode cone. The packed-bits constant feeds a pair-table gather; the e4m3 block-scale
-constant and the f32 per-tensor scale (`weight_scale_2`) fuse into one f16 scale that multiplies the gathered
-values, one scale per 16 along the last axis. The 256×2 byte-to-value-pair table is a `ConstantOp` whose
-`source_graph` computes it at bind time; `from_f4e2m1` decodes the code halves inside that subgraph. Like every
-other constant it declares its dtype by NAME, which is what lets a spelled graph round-trip through
-`Graph.to_dict()` — the form the serving-twin trace writes and a golden replay reads back.
+weight constant into its decode cone. A byte of the packed-bits constant is shifted right by `4 * (k % 2)` and
+`from_f4e2m1` decodes the low four bits, so the kernel itself says what a code is worth; the e4m3 block-scale
+constant and the f32 per-tensor scale (`weight_scale_2`) fuse into one f16 scale that multiplies the decoded
+values, one scale per 16 along the last axis.
 
 A contraction (the matmul-shaped node) consuming that cone reads two ways, both fork siblings on the tensor-core
 tier. The general one is the computed-B reading every producer cone gets: loop fusion merges the decode into the
@@ -266,7 +264,7 @@ round trip in front of each marked linear, in the same
 shared-vocabulary algebra: per 16-element K block, the e4m3 scale round trip (`to_f8e4m3((amax · 1/6) · 1/s2)`),
 the e2m1 encode over the fused f32 scale with round-to-nearest division even under fast math, the f32→f16 rounding
 of the scale during reconstruction (`fuse_nvfp4_scales` parity), the pair
-pack into an `f4e2m1x2` buffer, and the same pair-table-gather decode chain the weight side spells. Both matmul
+pack into an `f4e2m1x2` buffer, and the same decode chain the weight side spells. Both matmul
 operands then read as one decode-chain shape, the graph's own meaning becomes Σ x̂·ŵ for the marked matmuls, and the
 numpy backend stays the parity oracle for every lowering of it. Two halves spell the round trip, and the split
 decides what reaches memory: equal-valued `input_scale` tensors over one activation share the QUANTIZE (a fused
