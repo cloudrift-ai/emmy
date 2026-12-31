@@ -214,14 +214,14 @@ def test_a_chunk_score_is_spelled_as_the_tier_builds_it(value) -> None:
     assert pin_refusal(score, value) == f"the chunk tier builds this score as {_PAIRED[score]}"
 
 
-_STATISTIC = "map.2/reduce.1/inner"  # the product the norm's statistic recomputes in ``_norm_over_matmul``
+_STATISTIC = "map.1/map.1/reduce.1/inner"  # the product the norm's statistic recomputes in ``_norm_over_matmul``
 
 
 @pytest.mark.parametrize(
     ("graph", "pins", "spelled"),
     [
         (_rms_norm, {"REDUCE": "r2"}, {"WORK": "t32"}),
-        (_norm_over_matmul, {"TILE@map.1/inner": ""}, {f"TILE@{_STATISTIC}": "f4x8", f"STAGE@{_STATISTIC}": "d2/smem-async"}),
+        (_norm_over_matmul, {"TILE@map.2/inner": ""}, {f"TILE@{_STATISTIC}": "f4x8", f"STAGE@{_STATISTIC}": "d2/smem-async"}),
         (_attention, _PAIRED, {"TILE@map.1/twist.1/inner": "mma_m16n8k16_f16_f16/f1x2/k4"}),
     ],
     ids=["sweep-width", "nested-tile", "chunk-score"],

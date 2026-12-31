@@ -1439,7 +1439,8 @@ fn read_dependencies(
 /// The statements and loops of each scope of `body` in the order of the kernel's `stores`, a store of a buffer ahead of
 /// what loads it. What holds a store stands by the first one it holds, and a loop runs once for each run of its stores
 /// that none beside it parts ([`by_runs`]). What loads a buffer the kernel stores itself, or reads what does, stands
-/// right ahead of the first store that reads it, so behind the ones it loads. Everything else stays ahead. What a block
+/// right ahead of the first store that reads it, so behind the ones it loads, and behind every store where none does.
+/// Everything else stays ahead. What a block
 /// reads is what no definition ahead of the read binds in it ([`Body::outside_reads`]). A store is
 /// told by its buffer and where it stores: a kernel may store one buffer from two of its loops, a state's seed ahead of
 /// its steps. A read is a read wherever it stands: `outside` names the values `body` reads that something outside it
@@ -1488,8 +1489,9 @@ pub fn in_store_order(
                 .iter()
                 .filter_map(|name| first_read.get(name).copied())
                 .min()
+                .unwrap_or(stores.len())
         };
-        let at = first.or_else(|| if loads { reader() } else { None });
+        let at = first.or_else(|| loads.then(reader));
         if let Some(at) = at {
             for name in reads {
                 let read = first_read.entry(name).or_insert(at);
@@ -1624,6 +1626,27 @@ for j in 0..8:
             .into_iter()
             .filter(|stmt| matches!(&**stmt, Statement::Write(_)))
             .collect();
+        let stores: Vec<&Statement> = writes.iter().map(|stmt| &**stmt).collect();
+        let ordered = in_store_order(&given, &stores, &HashMap::new());
+        assert_eq!(ordered.unbound_reads(), []);
+    }
+
+    /// A value that no store reads stands behind the fold it is computed from too.
+    #[test]
+    fn the_order_of_stores_keeps_a_value_nothing_reads_behind_its_fold() {
+        let given = body(
+            "
+      for i in 0..4:
+        a = load X[i]
+        S[i] = a
+      for k in 0..4:
+        b = load S[k]
+        t <- add(t, b) over k
+      u = t / 2.0
+      O[0] = t
+    ",
+        );
+        let writes = given.writes();
         let stores: Vec<&Statement> = writes.iter().map(|stmt| &**stmt).collect();
         let ordered = in_store_order(&given, &stores, &HashMap::new());
         assert_eq!(ordered.unbound_reads(), []);
