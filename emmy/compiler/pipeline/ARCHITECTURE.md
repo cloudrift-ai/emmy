@@ -1310,6 +1310,15 @@ its own schedule, the row's kernel as the whole program and the file as the evid
 rebuilt through the decisions the file records, and the rows the compiler no longer realizes named. `--drop` writes
 the file back without them; it is how a candidate file is pruned.
 
+**A replay holds the row's kernel whole.** A row is of one kernel; a cut or a split of it is a kernel-set decision,
+which the file records in its routing and never in a row. So every replay of a row with a schedule pins its kernel whole
+beside that schedule (`pins.held_whole`): no cut, and no split where the row leaves the split's key out because its site
+offers one value. `golden realize`, `candidates realize`, the PTX check of a restamp, `run --kernel --realization` and
+the pinned rows of a bench all take their pins there. A replay of the kernel alone also reads each weight as the stored
+kernel does (`realize.isolated_pins`); in a whole target the layout stays the program's. A row without a schedule, or
+with none for a site that offers several values, leaves the kernel's forks open there. A compile and a serve hold
+nothing: they take the kernel set the evidence says.
+
 When a row is dropped, restamp rechecks the surviving rows against their remaining siblings until no further row is
 lost. A kernel set missing a member loses its verified state even if it has a stored measurement. Kept and demoted
 counts include only surviving rows; an empty result is refused instead of replacing the file with incomplete evidence.
@@ -1359,7 +1368,7 @@ names an explicit file, whose GPU header is checked against the live device.
    alarm. A pin satisfied by ANY kernel counts as honored, which is what makes split main+finalize pairs
    work, but it does mean that a pin dropped on its intended kernel goes undetected if a sibling kernel happens to
    match it. `PLACE` is consumed before CUDA emission, so the final greedy resolution's placement receipts ride the
-   compiled graph as attribution and supply its realized side. Bare `PLACE=fuse` accepts an empty placement trace;
+   compiled graph as attribution and supply its realized side. Bare `PLACE=fuse` and `LAYOUT=folded` accept an empty trace;
    a site-scoped pin still requires its site. A kernel pin (`PLACE@k_<hash>…`) also retains the exact source key the
    cut pass applied. The `g<n>` cross-CTA stage of a `REDUCE` value is
    structural and cannot be read off a knob stamp, so the check skips it. A split replaces the kernel it splits, and
