@@ -11,6 +11,7 @@ import torch
 
 from emmy.commands.trace import graph_from_code
 from emmy.compiler.context import Context
+from emmy.compiler.ir.expression import BinaryExpression, Literal, Var
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.kernel.ir import MmaSyncPtx, Smem
 from emmy.compiler.ir.schedule.classic.refusals import _swept_root_refusal
@@ -18,9 +19,10 @@ from emmy.compiler.ir.schedule.classic.schedule import classic_node_key, classic
 from emmy.compiler.ir.stmt import Let, Load, Loop, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import loaded_buffers
-from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, LoweringError, Pipeline
+from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, LoweringError, Pipeline, RuleSkipped
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import _ordered
+from emmy.compiler.pipeline.passes.lowering.kernel._stage import CtaTile, cp_async_fill
 from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import binder_refusal, compile_with_kernels, one_kernel, requires_cuda, tile_shapes
@@ -433,6 +435,51 @@ def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, ki
     eager = [out.double().cpu() for out in (outs if isinstance(outs, tuple) else (outs,))]
     for have, want in zip(_run(compiled, example), eager, strict=True):
         torch.testing.assert_close(torch.from_numpy(have).double().reshape(want.shape), want, rtol=2e-2, atol=2e-2)
+
+
+def test_a_state_in_shared_memory_copied_into_a_slab_is_refused_and_the_next_row_taken(monkeypatch) -> None:
+    """A row holds the state in shared memory and stages a product that reads the state in a slab: the copy loads four
+    cells at once, and the padded rows of the state do not align them. The lowering declines the row, and the pick goes
+    on to one it can write. It was an error of the code generator, which ended the compile."""
+    import emmy.compiler.pipeline.search.policy.greedy as policy  # noqa: PLC0415 — the picks are made through its module
+
+    graph, keep, node, piece = _kept(_LINEAR)
+    (site, *_) = (
+        site for site in _swept_sites(piece) if {load.input for load in loaded_buffers(piece.sites[site].node)} & set(piece.own_buffers)
+    )
+    tile, stage = classic_node_key(piece, "TILE", site), f"STAGE@{piece.sites[site].path}"
+    pins = {**keep, "FAST_MATH": "off", "WORK": "t64x8", tile: "f2x2", **dict.fromkeys(classic_state_keys(piece), "d1/smem")}
+    picks: list[str] = []
+    ranked = policy._stream_tiers
+
+    def copied_first(fp, prior, blocked, db):
+        rows = ((leaf, policy.leaf_knobs(leaf)) for leaf in iter_leaves(fp.options))
+        found = next(((leaf, knobs) for leaf, knobs in rows if knobs.get(stage) == "d1/smem"), None) if not picks else None
+        leaf, knobs, *told = (*found, 0.0, "model") if found else ranked(fp, prior, blocked, db)
+        picks.append(str((knobs or {}).get(stage)))
+        return leaf, knobs, *told
+
+    monkeypatch.setattr(policy, "_stream_tiers", copied_first)
+    with pinned_knobs(pins):
+        compiled, kernels = compile_with_kernels(graph, ctx=CTX)
+    assert len(kernels) == 1 and picks[0] == "d1/smem" and len(picks) > 1
+    assert picks[-1] != "d1/smem"
+
+
+def test_an_async_copy_past_the_edge_of_its_source_is_refused_where_it_is_narrower_than_16_bytes() -> None:
+    """A copy that reads past the last row of its source writes zeros there, which only the 16-byte copy does."""
+
+    def fill(columns: int):
+        cta = CtaTile(linear_tid=Var("tid"), n_threads=8)
+        inside = lambda row, col: BinaryExpression("<", row, Literal(4, "int"))  # noqa: E731
+        return cp_async_fill(
+            slab="s", shape=(8, columns), src="a", gmem_index=lambda r, c: (r, c), cta=cta, elem_bytes=2, name="a", valid=inside
+        )
+
+    assert fill(8)
+    with pytest.raises(RuleSkipped, match="copies 8 bytes at once") as refused:
+        fill(4)
+    assert refused.value.reject
 
 
 def test_a_load_is_the_part_of_the_loop_it_stands_in() -> None:
