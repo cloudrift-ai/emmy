@@ -669,7 +669,8 @@ def _refused_rows(cut, node, pins: dict) -> tuple[list[str], bool]:
     """The refusal of the first offered row of ``cut``'s kernel ``node`` with a tile over the sweep that the binder
     refuses, if there is one, and whether any row had one. A row stands for every row that agrees with it on what the
     binder's walk of the tiles reads: each tile's atom and units, the kernel's ``WORK`` and its operands' stages. The
-    rest is register counts."""
+    rest is register counts. One decline is no refusal here: a copy past the edge of its source that is narrower than
+    16 bytes, which the lowering leaves to the pick's next row."""
     root = cut.nodes[node]
     piece = root.op
     sites = sorted(piece.swept_sites)
@@ -682,6 +683,12 @@ def _refused_rows(cut, node, pins: dict) -> tuple[list[str], bool]:
             if not any(tiles) or key in seen:
                 continue
             seen.add(key)
-            if (refusal := binder_refusal(leaf, root)) is not None:
+            try:
+                refusal = binder_refusal(leaf, root)
+            except RuleSkipped as declined:
+                if "bytes at once, and only a copy of 16 zeros" not in str(declined):
+                    raise
+                continue
+            if refusal is not None:
                 return [refusal], True
     return [], bool(seen)
