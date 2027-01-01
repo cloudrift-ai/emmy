@@ -79,6 +79,7 @@ def _reduction_domain(tile: TileOp, node, target) -> tuple[Reduce, ...]:
         chain_members,
         kernel_roots,
     )
+    from emmy.compiler.ir.tile.path import sites  # noqa: PLC0415
 
     roots = kernel_roots(tile.op)
     is_root = any(node is root for root in roots)
@@ -86,8 +87,10 @@ def _reduction_domain(tile: TileOp, node, target) -> tuple[Reduce, ...]:
     if owner is None:
         return (Reduce(),)  # the binder partitions the roots it peels and their chain members; any other reduce lowers serially
     # A sweep the member's own ROOT is evaluated over wraps the whole chain, members included, and
-    # only the serial fold spells that: the chain arm closes one grid cell.
-    if {axis.name for spec in tile.output_specs for axis in spec.sweep} & (node.free_axes | owner.free_axes):
+    # only the serial fold spells that: the chain arm closes one grid cell. So does one that the operand the
+    # binder reaches the root through reads: it lowers ahead of every sweep (``_factor._swept_axis``).
+    above = next((edge for edge in tile.op.operands if any(site.node is owner for site in sites(edge))), owner)
+    if {axis.name for spec in tile.output_specs for axis in spec.sweep} & (node.free_axes | owner.free_axes | above.free_axes):
         return (Reduce(),)
     if node.observe is not None:
         # A prefix scan keeps every lane's inclusive state. Ordinary register partials, ``coop/v<n>`` runs,

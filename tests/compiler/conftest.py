@@ -52,6 +52,7 @@ def run_graph(request) -> Callable:
     if kind == "cpu":
         pytest.importorskip("llvmlite")
     if kind == "loop":
+        pytest.importorskip("cppyy")
         # If the test also takes a ``dtype`` fixture and it's fp16, skip
         # the loop backend (cppyy runner is f32-only — see
         # ``ir/loop/runner.py``). The fixture is opt-in, so tests that

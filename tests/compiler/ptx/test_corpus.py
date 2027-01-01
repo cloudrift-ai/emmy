@@ -26,35 +26,6 @@ def _texts(path: str) -> tuple[tuple[int, int], dict[str, str]]:
     return case.compute_cap, {node.op.kernel_name: node.op.kernel_source for node in graph.nodes.values() if isinstance(node.op, CudaOp)}
 
 
-@pytest.mark.known_gap(
-    "fused/gdn-conv-cut-inside-contraction_xfail_realized.json",
-    reason=(
-        "known gap (#1710, cut-gone): the case's decision is no cut the fresh kernel offers (the projection is "
-        "read at three places and is no longer one subroutine called at all three). The case is about a piece that "
-        "nothing reads, and no two cuts of the fresh kernel leave one: it needs another program, not another decision"
-    ),
-)
-@pytest.mark.known_gap(
-    "fused/softmax-pair-join-sm70_xfail_realized.json",
-    reason=(
-        "known gap (#1710, cut-gone): the case's decision is no cut the fresh kernel offers (the joined cut of two "
-        "softmaxes): the restamp drops it with its rows, so strict evidence has no arm; main realizes it"
-    ),
-)
-@pytest.mark.known_gap(
-    "reduce/sinkhorn-two-chains-sm70_xfail_realized.json",
-    reason=(
-        "known gap (#1710, cut-gone): the case's cut of the steps names them as they were stored, and the restamp "
-        "leaves a piece of the new cut with no row; main realizes it"
-    ),
-)
-@pytest.mark.known_gap(
-    "fused/recurrence-solve-launched-once-a-step_xfail_realized.json",
-    reason=(
-        "known gap (#1710, cut-gone): the case's cut of the steps names them as they were stored, and the restamp "
-        "drops it with its rows; main realizes it"
-    ),
-)
 @pytest.mark.parametrize("path", _CASES)
 def test_a_case_compiles_to_ptx_and_its_ptx_assembles(path):
     """Every kernel of the case compiles. A kernel's name stands in its PTX as its entry and in its parameter and

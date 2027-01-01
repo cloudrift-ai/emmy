@@ -191,11 +191,13 @@ def complete(
     """The document with a row for every kernel of each target's set and a routing row for every decision that
     mints one.
 
-    Each target is compiled with the document as its evidence; a kernel no row schedules gets a row of its own — that
-    kernel, the input regime, and the schedule row the compile realized on it (a traced-only row of it takes that
-    row); each kernel-set decision the compile took is recorded as the splice watcher reports it. A row naming a
-    kernel the set does not run — one a decision cuts, or one the compiler no longer mints — is dropped, and the
-    kernel standing in its place gets a fresh row. Strict evidence then has a row at every fork, each kernel's own.
+    Each traced program is compiled as the compiler receives it, with the document as its evidence: a kernel lowered
+    from its stored body instead may come in another order of statements, and a row is read in its own order alone. A
+    kernel no row schedules gets a row of its own — that kernel, the input regime, and the schedule row the compile
+    realized on it (a traced-only row of it takes that row); each kernel-set decision the compile took is recorded as
+    the splice watcher reports it. A row naming a kernel the set does not run — one a decision cuts, or one the
+    compiler no longer mints — is dropped, and the kernel standing in its place gets a fresh row. Strict evidence then
+    has a row at every fork, each kernel's own.
     ``settled`` maps a row name's prefix before the first ``.`` — the captured graph's key (``g000`` …) — to the weight
     layouts that program compiled with in its runner (``settled_layouts``), so the set completed is the set serving
     runs. ``pins`` maps the same prefix to the kernel-set pins that program was captured under, which its compile
@@ -208,12 +210,10 @@ def complete(
     from emmy.compiler.wire import kernel_bindings, kernel_tile  # noqa: PLC0415
 
     ran: set[str] = set()
-    for target in document.targets():
-        seed = next((row for row in document.rows if row.kernel == target.ref), None)
-        seed = seed or next(
-            row
-            for row in document.rows
-            if (document.path_to(row.kernel) or [None])[0] and document.path_to(row.kernel)[0].parent == target.ref
+    traced = {target.ref: target.traced for target in document.targets()}
+    for program in dict.fromkeys(traced.values()):
+        seed = next(
+            row for row in document.rows if traced.get(path[0].parent if (path := document.path_to(row.kernel)) else row.kernel) == program
         )
         regime = {str(name): value for name, value in seed.pins.items() if family_of(str(name)) not in KERNEL_DECISION_FAMILIES}
         taken: list = []
@@ -222,7 +222,7 @@ def complete(
         cuts = (pins or {}).get(seed.name.split(".", 1)[0], {})
         with evidence_scope([_measured(document)]), pinned_knobs({**regime, **cuts}), settled_layouts(layouts):
             ctx = Context.from_target(tuple(document.compute_cap))
-            graph = Pipeline.build(CUDA_PASSES).with_strategies(watcher).run(target.program({}), ctx=ctx, db=None)
+            graph = Pipeline.build(CUDA_PASSES).with_strategies(watcher).run(document.program(program), ctx=ctx, db=None)
         for parent, arm, pieces in taken:
             stored = document.add_kernel(definition(parent))
             children = [document.add_kernel(definition(piece)) for piece in pieces]
