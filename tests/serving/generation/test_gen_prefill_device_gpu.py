@@ -15,12 +15,6 @@ import pytest
 pytestmark = [pytest.mark.xdist_group("cuda")]
 
 
-@pytest.mark.skip(
-    reason="the cold-pool budget bounds the compile (~3 min, was >30 min), but a drawn schedule row exposes a latent "
-    "tile->kernel seam bug: 010_materialize's projection binding rejects the realized form with 'an output-tiled "
-    "root must own each output specification independently' (2026-08-28, RTX 5090). The row is walk-legal, so the "
-    "enumeration and the kernel binder disagree about legality — fix the seam, then un-skip; repro is this test"
-)
 def test_run_device_sym_matches_host_path():
     import torch
 
@@ -35,7 +29,7 @@ def test_run_device_sym_matches_host_path():
         vocab_size=64,
         hidden_size=64,
         intermediate_size=128,
-        num_hidden_layers=1,
+        num_hidden_layers=2,
         num_attention_heads=4,
         num_key_value_heads=2,
         max_position_embeddings=64,
@@ -59,9 +53,11 @@ def test_run_device_sym_matches_host_path():
     assert _ptr(runner._post_prefill[0], runner._post_prefill[0].output_names[0]) == _ptr(
         runner._pre_prefill[0], runner._pre_prefill[0].input_names[0]
     )
-    assert _ptr(runner._post_decode[0], runner._post_decode[0].output_names[0]) == _ptr(
-        runner._pre_decode[0], runner._pre_decode[0].input_names[0]
-    )
+    # The decode tier alternates two buffers between the layers: a post twin writes the one its own pre twin does not
+    # read, and the next layer's pre twin reads it there.
+    decode_in = [_ptr(program, program.input_names[0]) for program in runner._pre_decode]
+    decode_out = [_ptr(program, program.output_names[0]) for program in runner._post_decode]
+    assert decode_out[0] == decode_in[1] != decode_in[0] == decode_out[1]
 
     # A4 routing pins: ``post_attn_backing`` must return the ``attn_out`` input backing of the
     # SAME program ``forward_layer_post_device`` routes each width to; rider widths (no single
