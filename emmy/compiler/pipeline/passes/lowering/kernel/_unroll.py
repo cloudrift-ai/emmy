@@ -8,8 +8,9 @@ optimization does the rest: it folds each copy's index and computes once what tw
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from itertools import chain, count
+from math import inf
 
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, Var, apply_binop
 from emmy.compiler.ir.kernel.ir import Tile
@@ -74,9 +75,10 @@ def side_by_side(copies: Sequence[Sequence[Statement]]) -> list[Statement]:
     """The ``copies`` of one body as one body, each copy with names of its own. The copies of a loop are one loop where
     each walks the same range and they load a cell in common: the thread walks the range once and loads the cell once.
     Loops with no such cell stay one for each copy, since one loop would remove no work. The statements between two
-    loops that are joined stand copy by copy. A loop of at most ``FLAGGED_WHOLE`` trips stays one for each copy too: written
-    out in full it walks nothing. The copies stand one after the other where one may read what another
-    stores: the body holds more than :data:`NEUTRAL` statements, loads a buffer it stores, or stores one at two places."""
+    loops that are joined stand copy by copy. A loop that runs at most ``FLAGGED_WHOLE`` trips, those of the loops
+    inside it counted, stays one for each copy too: written out in full it walks nothing. The copies stand one after
+    the other where one may read what another stores: the body holds more than :data:`NEUTRAL` statements, loads a
+    buffer it stores, or stores one at two places."""
     stmts = tuple(Body(tuple(copies[0])).iter())
     stored = [stmt.output for stmt in stmts if isinstance(stmt, Write)]
     apart = len(set(stored)) == len(stored) and not any(isinstance(stmt, Load) and stmt.input in stored for stmt in stmts)
@@ -93,8 +95,7 @@ def _joined(copies: Sequence[Sequence[Statement]]) -> list[Statement]:
     for at, each in enumerate(zip(*copies, strict=True)):
         if len(each) == 1 or not all(isinstance(stmt, Loop) and stmt.with_bodies((each[0].body,)) == each[0] for stmt in each):
             continue
-        extent = each[0].axis.extent
-        if extent.is_static and extent.as_static() <= FLAGGED_WHOLE:
+        if _trips(each[0]) <= FLAGGED_WHOLE:
             continue
         loaded = [_cells(stmt) for stmt in each]
         if not frozenset.intersection(*loaded):
@@ -105,6 +106,22 @@ def _joined(copies: Sequence[Sequence[Statement]]) -> list[Statement]:
         since = at + 1
     out.extend(stmt for copy in copies for stmt in copy[since:])
     return out
+
+
+def _trips(loop: Statement) -> float:
+    """The trips ``loop`` and the loops inside it run in all, infinite where only the launch knows."""
+    inner = sum(_trips(stmt) for stmt in _loops(loop.body))
+    return loop.axis.extent.as_static() * max(1, inner) if loop.axis.extent.is_static else inf
+
+
+def _loops(body: Body) -> Iterator[Statement]:
+    """The loops of ``body`` that stand in no other loop of it."""
+    for stmt in body:
+        if isinstance(stmt, Loop):
+            yield stmt
+        else:
+            for nested in stmt.nested():
+                yield from _loops(nested)
 
 
 def _cells(loop: Statement) -> frozenset:
