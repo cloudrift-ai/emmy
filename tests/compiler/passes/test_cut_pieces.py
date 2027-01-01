@@ -37,7 +37,8 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     stored_as,
 )
 from emmy.compiler.pipeline.pipeline import ForkPoint, Run, _is_structural_option, _structural_domain
-from emmy.compiler.pipeline.search.db import RoutingRow, cell_text
+from emmy.compiler.pipeline.search.bench_record import kernel_row
+from emmy.compiler.pipeline.search.db import RoutingRow, SearchDB, cell_text
 from emmy.compiler.pipeline.search.golden import Measurements, Row, mint, restamp
 from emmy.compiler.pipeline.search.pins import (
     pinned_knobs,
@@ -1277,6 +1278,33 @@ def test_a_recorded_route_selects_the_arm_spelling_its_whole_cut_set() -> None:
     pair = spelled_arm(fork, {one: "cut", other: "cut"})
     assert pair is not None and pair[1] == {one: "cut", other: "cut"} and not any(pair[0] is option for option in options)
     assert spelled_arm(fork, {one: "cut", "PLACE@s_ffffffffffff": "cut"}) is None, "a key of another kernel: not this one's"
+
+
+@pytest.mark.parametrize("cuts", [1, 2])
+def test_a_stored_cut_does_not_win_over_a_placement_pin(cuts: int) -> None:
+    """A compile takes the cheapest decision stored on a kernel, the ballot's own or one it holds no arm of, and under a
+    pin the decision the pin names: a stored cut of another set of values is not built beside it."""
+    graph, node = _requant_kernel()
+    seams = sorted(_composed_arm(graph, node)[1])[:3]
+    stored, other = dict.fromkeys(seams[:cuts], "cut"), {seams[2]: "cut"}
+
+    def pieces(pins: dict, db: SearchDB) -> list[str]:
+        with pinned_knobs({"REDUCE": "", **pins}):  # no split beside the cuts
+            cut = Pipeline.build(["tile/cut"]).run(graph.copy(), ctx=_CTX, db=db)
+        kernels = [kernel_row(piece.op.with_io(cut, piece)) for piece in cut.nodes.values() if isinstance(piece.op, TileOp)]
+        for kernel in kernels:
+            db.record_kernel(kernel)
+        return sorted(kernel.exact_identity for kernel in kernels)
+
+    db = SearchDB()
+    (whole,), by_stored, by_other = (pieces({"PLACE": "fuse", **pins}, db) for pins in ({}, stored, other))
+    for identity in (whole, *by_stored):
+        db.record_perf(_CTX, identity, bindings={}, knobs={}, status="ok", us=100.0 if identity == whole else 1.0)
+    db.record_routing(RoutingRow(whole, stored, tuple(by_stored)))
+
+    assert pieces({}, db) == by_stored, "the stored cut is the cheapest"
+    assert pieces({"PLACE": "fuse"}, db) == [whole]
+    assert pieces({"PLACE": "fuse", **other}, db) == by_other
 
 
 def test_a_retry_replays_a_cut_the_ballot_offers_as_no_arm(monkeypatch) -> None:
