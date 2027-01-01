@@ -364,14 +364,6 @@ def test_the_split_fork_offers_a_traced_row_loop_its_steps_composed() -> None:
     assert [fork.knobs for fork in forks] == [{scan: ""}, {scan: "g7k3"}]
 
 
-@pytest.mark.known_gap(
-    "16-g15k4-3",
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chain-written-out): the first and the last step stay written out beside the recurrence, "
-        "which has 13 of the 15 steps, so a split into 15 parts is not offered; main offers it"
-    ),
-)
 @pytest.mark.parametrize(("rows", "pin", "batch"), [(8, "g7k3", "3"), (16, "g15k4", "3"), (8, "g7k3", "1, 3, 1")])
 def test_the_split_of_a_traced_row_loop_leaves_no_kernel_that_carries_a_state(rows: int, pin: str, batch: str) -> None:
     """A model's matrix has size-one dimensions among its batch (one sequence, one chunk): the pieces index every

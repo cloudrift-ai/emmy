@@ -348,6 +348,21 @@ a least and a most, and bounds of the whole. It is settled where an end of that 
 trips put at the ends of their ranges, the innermost first. Bounds of the whole that were known with a trip in it are
 dropped when the trip is replaced. Everything else, a range that may be empty included, leaves the test open.
 
+**A test that turns at the end of its range asks for that end** (`negative` in `fingerprint/free.rs`). Where the
+difference of the two sides is at most nought at every trip, it is below nought wherever it is not nought, and where
+it is at least minus one it is below nought where it is minus one. So `7 < i` over nine rows is `i == 8`, and every
+spelling of the last row or the first is one. This holds inside the range only: a recurrence read past its end is
+refused as before.
+
+**A row that a test pins is read at its number** (`read_at_pins` in `fingerprint/fold.rs`). Under `i == 1` the row `i`
+is the row 1, so in all that the test is multiplied with the number stands for the coordinate. It is done once, over
+the value a store leaves, and for the coordinates of a stored cell alone. A loop's own trip has another rule, the cut
+of its fold where a test turns, and the two would work against each other. The number reads no trip: `i == j` does not
+put one coordinate for the other, since that may join two kernels that are two. One key does not say that two kernels
+read the same cells: `X[3]` at every row reads past the end of two rows, and `X[i]` under `i == 3` never does. A
+reader that takes the code of one for the other has to ask that by itself. `Core/TestedTrips` in the proofs has both
+laws.
+
 **What a run remembers and shares.** A value of a step is remembered under the recurrences being run. A loop with the
 name of one around it takes a name of its own first (`nest::own_names`). A name that a trip binds by a value and that
 the loop folds is refused. A fold starts from what its first update says. A loop whose fold is started again or gone on
