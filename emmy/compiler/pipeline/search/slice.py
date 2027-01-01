@@ -151,4 +151,8 @@ def producers_graph(graph: Graph, node_id: str) -> Graph | None:
             sub.inputs.extend(src.buffer_names())
         if kid in read:
             sub.outputs.extend(src.buffer_names())
+    # A kernel further ahead may also store values for kernels that are not here. A program holds no buffer that nobody
+    # takes, so they go out too.
+    taken = {name for node in sub.nodes.values() for name in node.inputs}.union(sub.inputs, sub.outputs)
+    sub.outputs.extend(name for node in sub.nodes.values() for name in node.buffer_names() if name not in taken)
     return sub
