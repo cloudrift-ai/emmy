@@ -16,8 +16,14 @@ parameters.
   out to be shared, and the work that repeats is for a cut to take out. Loops over one range are one loop where neither
   reads a total of the other: folds with folds and stores with stores first, then a fold with a store.
 
-The written kernel has the key of the one it was read from, or the kernel is returned as it was given: the key decides.
-A kernel with no key, and one that holds what the writer does not read, keeps its loops.
+* **A buffer the kernel stores and loads**, the states of a recurrence, is two buffers here, one stored and one loaded,
+  since the key tells no kernel that does both. A load keeps its place behind the stores it stood behind, a loop that
+  stores cells and one that loads them are one only where each cell is stored by then, and a loop that mixes the cells
+  of a state opens behind the loop over its steps.
+
+The written kernel has the key of the one it was read from, and no load in it stands ahead of the store of its cell, or
+the kernel is returned as it was given. A kernel with no key, and one that holds what the writer does not read, keeps
+its loops.
 
 The writer works on the text of the statements, each value written from one statement the kernel already had.
 """
@@ -52,6 +58,12 @@ def spelled(text: str) -> tuple[str, str]:
     """The subroutines that stand ahead of a body or a statement in its text, and the text behind them."""
     at = re.match(r"(?:sub [^\n]*\n(?:[ ]+[^\n]*\n?)*)*", text).end()
     return text[:at], text[at:]
+
+
+def past(text: str, var: str) -> int | None:
+    """How far past `var` the place `text` is, a whole number of trips, or nothing."""
+    match = re.fullmatch(rf"{var}(?: ([+-]) (\d+))?", text)
+    return match and int(f"{match[1] or '+'}{match[2] or 0}")
 
 
 def paren(text: str) -> str:
@@ -494,9 +506,9 @@ class Writer:
             pairs = list(zip(stored, place, strict=True))
             if any(a != b and self.g.vars_of([a, b]) <= bound for a, b in pairs):
                 continue
-            steps = [(re.fullmatch(rf"{var}(?: \+ (\d+))?", a), re.fullmatch(rf"{at}(?: \+ (\d+))?", b)) for a, b in pairs]
+            steps = [(past(a, var), past(b, at)) for a, b in pairs]
             least = 0 if store.at <= reader.at else 1
-            if not any(a and b and int(a[1] or 0) - int(b[1] or 0) >= least for a, b in steps):
+            if not any(a is not None and b is not None and a - b >= least for a, b in steps):
                 return False
         return True
 
@@ -543,10 +555,11 @@ class Writer:
             late = waits[id(d)] = set()
 
             def scan(inst, top: bool) -> None:
-                if inst in seen:
-                    return
-                seen.add(inst)
                 func = g.funcs[inst[0]]
+                number = func[0] == "op" and not func[3] and re.fullmatch(r"-?\d[\w.+-]*", func[2])
+                if inst in seen or (number and top and not here_now):
+                    return  # A number is written beside each value that reads it: ahead of every loop, no kernel is one nest.
+                seen.add(inst)
                 if inst in here:
                     here[inst]["at"] = min(here[inst]["at"], d.at)
                 if func[0] == "so far" and (g.vars_of(inst[1][:-1]) & left) - {inst[1][-1]}:
@@ -557,7 +570,7 @@ class Writer:
                 if g.vars_of(inst[1]) <= bound_set and (here_now or free):
                     if top:
                         front.append(inst)
-                    if inst in avail or inst in here:
+                    if (inst in avail and not number) or inst in here:
                         return
                     if func[0] == "fold":
                         nb = func[4]
