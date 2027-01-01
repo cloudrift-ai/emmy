@@ -191,11 +191,12 @@ named. So two spellings may be two bodies.
 
 **The roll** (`normalize/roll.rs`). Fusion joins an unrolled recurrence as subroutines that call each other. A link is
 a state written with what stands between it and the state before expanded, so that it calls that state and, beside it,
-only what is computed of none. A state may be a value the kernel stores: the last one often is. A run of links is a
-recurrence where they are one body with one whole number in it: their texts are the same once every name is replaced
-by the order it is first met in and every whole number on a coordinate by a hole, and the numbers of each hole move by
-one stride. An index with no number beside its terms has the number zero. The step is that body, the seed the state
-ahead of the run, and a call of the k-th link a call at step k.
+only what is computed of none, or of the value the chain starts from: every row of a substitution may read a row of
+its matrix. A state may be a value the kernel stores: the last one often is. A run of links is a recurrence where they
+are one body with one whole number in it: their texts are the same once every name is replaced by the order it is
+first met in and every whole number on a coordinate by a hole, and the numbers of each hole move by one stride. An
+index with no number beside its terms has the number zero. The step is that body, the seed the state ahead of the run,
+and a call of the k-th link a call at step k.
 
 The ends of a run are often written another way: the first row of a triangle is one cell and has no loop. Such a link
 belongs to the run where the step at its place is the same kernel, told by the key. A first step that reads a buffer
@@ -235,7 +236,7 @@ it is first met in: a process holds one object for one content, and the names of
 later kernel follow what the process lowered before. One content at two expected sizes of a symbolic axis is two
 objects, for the same reason: a kernel reads its features, and the sizes its rows are stored at, off the axes. Two
 subroutines that are one value over the same cells, as a value of a recurrence's step and the same value behind the
-steps, are one (`normalize/twins.rs`): the text of the value written out, its parameters named in the order it reads
+steps, are one (`normalize/one_value.rs`): the text of the value written out, its parameters named in the order it reads
 them, says so. A value over some of the cells of another one stays a cut of its own. `loops_in_their_digits` returns the
 body as it is. None of them is a step of the body a kernel is written as, and no identity reads one.
 

@@ -357,18 +357,35 @@ def _wire_json(wire: dict) -> str:
     return json.dumps(wire, sort_keys=True, separators=(",", ":"))
 
 
-#: What the text of a shape starts with, as no exact identity does.
-_CELL = "cell "
+#: What the text of the kernels a cut leaves starts with, as no exact identity does.
+_LEFT = "left "
 
 
-def cell_text(shape: Iterable) -> str:
-    """``shape`` as :meth:`SearchDB.cells` compares it: its extents over one in no order, each symbolic size alike. A
+def _shape_text(shape: Iterable) -> str:
+    """``shape`` as two kernels' buffers are compared: its extents over one in no order, each symbolic size alike. A
     workspace is laid out as its reader walks it, and two kernels may name one size differently."""
     from emmy.compiler.dim import Dim  # noqa: PLC0415
 
     dims = [dim if isinstance(dim, (int, dict)) else Dim(dim) for dim in shape]
     sizes = [dim if isinstance(dim, int) else None if isinstance(dim, dict) or not dim.is_static else dim.as_static() for dim in dims]
-    return _CELL + "x".join(sorted("n" if size is None else str(size) for size in sizes if size != 1))
+    return "x".join(sorted("n" if size is None else str(size) for size in sizes if size != 1))
+
+
+def left_text(kernels: Iterable[tuple[Iterable, Iterable]]) -> str:
+    """The kernels a cut leaves (``DeferredFork.leaves_kernels``) as text, which :func:`can_price` reads and a compile
+    notes among what it read."""
+    return _LEFT + json.dumps(sorted([sorted(map(_shape_text, writes)), sorted(map(_shape_text, reads))] for writes, reads in kernels))
+
+
+def can_price(left: str, stored: Iterable[tuple[Counter, frozenset[str]]]) -> bool:
+    """Whether each of the kernels ``left`` (:func:`left_text`) may be one of ``stored`` (:meth:`SearchDB.shapes`): a kernel
+    is a stored one only over buffers of the same shapes, so one that writes and reads what none of them does has no
+    price, and a cut that leaves it has none either."""
+    stored = list(stored)
+    return all(
+        any(not Counter(writes) - written and read.issuperset(reads) for written, read in stored)
+        for writes, reads in json.loads(left.removeprefix(_LEFT))
+    )
 
 
 class SearchDB:
@@ -407,8 +424,8 @@ class SearchDB:
         self._keys: dict[tuple, KernelKey] = {}
         #: The types of the stored kernels compared with, each read off one lift.
         self._types: dict[str, list] = {}
-        #: The shapes each stored kernel writes and those it reads (:meth:`cells`).
-        self._cells: dict[str, tuple[set[str], set[str]]] = {}
+        #: The shapes each stored kernel writes and those it reads (:meth:`shapes`).
+        self._shapes: dict[str, tuple[Counter, frozenset[str]]] = {}
 
     @property
     def path(self) -> Path | None:
@@ -903,22 +920,24 @@ class SearchDB:
             is not None
         )
 
-    def cells(self, ctx: Context) -> set[str]:
-        """The shapes (:func:`cell_text`) of the buffers that one kernel ``ctx`` can price writes and one reads. A cut
-        that stores one value adds a buffer, which one of its pieces writes and another reads, and a kernel is a stored
-        one only over buffers of the same shapes: a cut whose shape is not here has no price, whatever its pieces are."""
+    def shapes(self, ctx: Context) -> list[tuple[Counter, frozenset[str]]]:
+        """The shapes of the buffers each kernel ``ctx`` can price writes and reads, one entry for the kernels of one
+        answer: what :func:`can_price` holds the kernels of a cut to before they are built."""
         kernels = self._conn.execute(
             "SELECT kernel FROM perf WHERE context = ? AND status = 'ok' UNION SELECT parent FROM routing", (self._context_of(ctx),)
         ).fetchall()
         for (kernel,) in kernels:
-            if kernel not in self._cells:
+            if kernel not in self._shapes:
                 (wire,) = self._conn.execute("SELECT loop_ir FROM kernel WHERE exact_identity = ?", (kernel,)).fetchone()
-                written, read = self._cells[kernel] = (set(), set())
+                written, read = Counter(), set()
                 for node in json.loads(wire)["nodes"]:
-                    cells = {cell_text(shape) for _name, _dtype, shape, *_alias in node["outputs"]}
-                    (read if node["op"] == "input" else written).update(cells)
-        held = [self._cells[kernel] for (kernel,) in kernels]
-        return set().union(*(written for written, _ in held)) & set().union(*(read for _, read in held))
+                    (read if node["op"] == "input" else written).update(
+                        _shape_text(shape) for _name, _dtype, shape, *_alias in node["outputs"]
+                    )
+                self._shapes[kernel] = written, frozenset(read)
+        return list(
+            {(tuple(sorted(written.items())), read): (written, read) for written, read in (self._shapes[k] for (k,) in kernels)}.values()
+        )
 
     def priced_arms(
         self, ctx: Context, kernel: str, *, bindings: dict, in_order: bool = True, held: Container[tuple[str, str]] | None = None
@@ -976,13 +995,14 @@ class SearchDB:
         """A digest of the evidence a compile under ``ctx`` that read ``kernels`` (exact identities:
         ``policy.greedy.evidence_reads``) picks from: their rows there, the decisions stored on them, the same of
         every piece those decisions reach, and whether the context holds any clean measurement at all, since a
-        compile under one that holds none prices no kernel-set arm from its pieces and so looks none of them up. A
-        shape among them (:func:`cell_text`) is that of a cut no kernel here could price: the digest moves once one can.
+        compile under one that holds none prices no kernel-set arm from its pieces and so looks none of them up. What a
+        cut leaves (:func:`left_text`) stands among them where no kernel here could price it: the digest moves once one can.
         Nothing else in this instance can move that compile's picks."""
         context = self._context_of(ctx)
         reached = set(kernels)
-        asked = {name for name in reached if name.startswith(_CELL)}
-        read: dict[str, object] = dict.fromkeys(asked & self.cells(ctx), True) if asked else {}
+        asked = {name for name in reached if name.startswith(_LEFT)}
+        stored = self.shapes(ctx) if asked else []
+        read: dict[str, object] = {left: True for left in asked if can_price(left, stored)}
         frontier = list(reached - asked)
         while frontier:
             kernel = frontier.pop()

@@ -238,6 +238,62 @@ Grid(axes=(i in 0..1048576), decode=(block_idx.x * 256 + thread_idx.x), block_th
     );
 }
 
+/// A buffer of 4 x 512 x 2048 x 1024 elements, and one of 64 x n x 16 x 1024: past the 32-bit range, the second where n is
+/// at its cap of 4096. Each coordinate meets its stride in 64 bits and is added in 64.
+#[test]
+fn an_address_in_a_buffer_past_the_32_bit_range_is_taken_in_64_bits() {
+    let address = |index: &str| {
+        let params = [
+            ("a", Input, Some(F32)),
+            ("o", Output, Some(F32)),
+            ("n", Int, None),
+        ];
+        let body = format!(
+            "
+Grid(axes=(b in 0..64, s in 0..512, c in 0..16), decode=(block_idx.x, block_idx.y, thread_idx.x), block_threads=16):
+    f32 x = load a[{index}]
+    f32 o[c] = x
+"
+        );
+        let got = code(&body, &params, EXACT);
+        let load = got.iter().position(|line| line.starts_with("ld.global"));
+        got[3..=load.unwrap()].to_vec()
+    };
+    assert_eq!(
+        address("(long long)b * 1073741824 + (long long)s * 2097152 + (long long)c * 1024 + 7"),
+        [
+            "cvt.s64.s32 %rd2, %r1",
+            "shl.b64 %rd3, %rd2, 32",
+            "add.s64 %rd4, %rd0, %rd3",
+            "cvt.s64.s32 %rd5, %r2",
+            "shl.b64 %rd6, %rd5, 23",
+            "add.s64 %rd7, %rd4, %rd6",
+            "cvt.s64.s32 %rd8, %r3",
+            "shl.b64 %rd9, %rd8, 12",
+            "add.s64 %rd10, %rd7, %rd9",
+            "ld.global.nc.f32 %f0, [%rd10+28]",
+        ]
+    );
+    assert_eq!(
+        address("(long long)b * (n * 16384) + (long long)s * 16384 + (long long)c * 1024 + 7"),
+        [
+            "cvt.s64.s32 %rd2, %r1",
+            "shl.b32 %r4, %r0, 14",
+            "cvt.s64.s32 %rd3, %r4",
+            "mul.lo.s64 %rd4, %rd2, %rd3",
+            "shl.b64 %rd5, %rd4, 2",
+            "add.s64 %rd6, %rd0, %rd5",
+            "cvt.s64.s32 %rd7, %r2",
+            "shl.b64 %rd8, %rd7, 16",
+            "add.s64 %rd9, %rd6, %rd8",
+            "cvt.s64.s32 %rd10, %r3",
+            "shl.b64 %rd11, %rd10, 12",
+            "add.s64 %rd12, %rd9, %rd11",
+            "ld.global.nc.f32 %f0, [%rd12+28]",
+        ]
+    );
+}
+
 /// A stride past the 32-bit range is a 64-bit product where its symbolic size is widened: `n * 2048 * 1024` wraps in 32
 /// bits from n = 1024 on.
 #[test]
@@ -1111,6 +1167,46 @@ fn a_bfloat16_selection_accumulator_steps_at_f32() {
             "cvt.rn.bf16.f32 %h1, %f2",
         ]
     );
+}
+
+/// An `f16` loop accumulator of a maximum or a minimum seeds at the finite binary16 bound (`0xfbff` = `-65504.0`,
+/// `0x7bff` = `65504.0`) instead of overflowing `+/-1e30` to `+/-inf` (`0xfc00` / `0x7c00`), while `bf16` keeps
+/// `-1e30` (`0xf14a`) and an explicit `init` literal `-inf` keeps `0xfc00`.
+#[test]
+fn a_half_selection_accumulator_is_seeded_at_its_finite_bound() {
+    let f16_got = under_grid(
+        "
+        init f16 z = -inf
+        for j in 0..8:
+            f16 x = load a[j]
+            f16 mx <- maximum(mx, x) over j
+            f16 mn <- minimum(mn, x) over j
+        f16 v = maximum(mx, z) + mn
+        f16 o[i] = v
+        ",
+        &[("a", Input, Some(F16)), ("o", Output, Some(F16))],
+        EXACT,
+    );
+    assert_eq!(
+        f16_got[..3],
+        [
+            "mov.b16 %h0, 64512",
+            "mov.b16 %h1, 64511",
+            "mov.b16 %h2, 31743",
+        ]
+    );
+
+    let bf16_got = under_grid(
+        "
+        for j in 0..8:
+            bf16 x = load a[j]
+            bf16 mx <- maximum(mx, x) over j
+        bf16 o[i] = mx
+        ",
+        &[("a", Input, Some(BF16)), ("o", Output, Some(BF16))],
+        EXACT,
+    );
+    assert_eq!(bf16_got[0], "mov.b16 %h0, 61770");
 }
 
 /// The half forms the other tests leave out: a product and a sum apart, a minimum, the truth of a half against a

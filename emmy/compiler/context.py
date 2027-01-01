@@ -86,7 +86,6 @@ class Context:
     """
 
     compute_capability: tuple[int, int]
-    static_smem_cap: int = STATIC_SMEM_CAP
     max_dynamic_smem: int = STATIC_SMEM_CAP  # overridden by from_target/probe
     # Hardware-universal per-CTA thread cap (CUDA compute capability ≥ 2.0).
     # Used by ``KernelOp.validate`` to filter autotune variants whose launch
@@ -97,14 +96,6 @@ class Context:
     # and warp-shuffle dispatch (``100_materialize_tile``) read a single
     # source of truth instead of redefining the constant module-locally.
     warp_size: int = gpu.WARP_SIZE
-    # Shared-memory vector-load width in bytes — ``LDS.128`` carries 128
-    # bits (16 bytes) per lane on every NVIDIA arch since Volta, so this
-    # is genuinely hardware-universal. Element counts are derived per
-    # dtype at the use site (``lds128_bytes // BYTES_PER_ELEM``): 4 fp32
-    # / 8 fp16 / 16 fp8 fuse into one transaction. ``007a`` uses it to
-    # pick the per-thread N-chunk width that keeps each LDS.128 phase
-    # bank-conflict-free.
-    lds128_bytes: int = 16
     # Live device SM (streaming-multiprocessor) count, or ``DEFAULT_SM_COUNT`` on
     # a GPU-less host. Physical SKU fact (an sm_120 laptop and an sm_120 RTX 5090
     # differ), so it can't be derived from ``compute_capability``. Read by the
@@ -264,11 +255,6 @@ class Context:
     def has_mma_m16n8k16(self) -> bool:
         """Whether the target has the Ampere ``mma.sync.m16n8k16`` family."""
         return self.compute_capability >= (8, 0)
-
-    @property
-    def has_ldmatrix(self) -> bool:
-        """Whether the target can issue ``ldmatrix`` (Turing, sm_75, or newer)."""
-        return self.compute_capability >= (7, 5)
 
     @property
     def has_cp_async(self) -> bool:

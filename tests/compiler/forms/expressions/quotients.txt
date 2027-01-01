@@ -153,6 +153,21 @@ with a0 in 0..seq_len, a2 in 0..1024
 with a0 in 0..seq_len, a2 in 0..2048
 ((a0 * 2048 + a2) // 2048) % seq_len -> a0
 
+# A flat coordinate whose lower digits run to a symbolic size, divided by what one step of its high digit is worth.
+with b in 0..4, s in 0..seq_len, k in 0..1024
+(b * (1024 * seq_len) + (s * 1024 + k)) / (1024 * seq_len) -> b
+(b * (1024 * seq_len) + (s * 1024 + k)) % (1024 * seq_len) -> 1024 * s + k
+(s * 1024 + k) / (1024 * seq_len) -> 0
+(2 * b * seq_len + s) / seq_len -> 2 * b
+with b in 0..4, h in 0..16, s in 0..seq_len, k in 0..128
+(b * (2048 * seq_len) + (h * (128 * seq_len) + (s * 128 + k))) / (128 * seq_len * 16) -> b
+(h * (128 * seq_len) + (s * 128 + k)) / (128 * seq_len) -> h
+# A digit that reaches past the size, or below zero, may carry: the quotient stays.
+with b in 0..4, s in 0..seq_len, k in 0..1025, j in -1..1024
+(b * (1024 * seq_len) + (s * 1024 + k)) / (1024 * seq_len) -> (b * (1024 * seq_len) + (s * 1024 + k)) / (1024 * seq_len)
+(s * 1024 + j) / (1024 * seq_len) -> (s * 1024 + j) / (1024 * seq_len)
+(s * 1024 + k) / (1024 * other) -> (s * 1024 + k) / (1024 * other)
+
 # A factor of a quotient of unknown values is an index's to drop. A quotient of coordinates is an index's anywhere.
 with i in 0..64, j in 0..8
 value 3 * x / (3 * y) -> 3 * x / (3 * y)

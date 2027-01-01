@@ -9,12 +9,12 @@ from emmy.compiler.ir.frontend.ir import LinearOp
 from emmy.compiler.ir.loop import Assign, Loop, LoopOp
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
-from tests.compiler.helpers import golden_lane, same_computation
+from tests.compiler.helpers import golden_lane, reduce_axis_names, same_computation
 from tests.compiler.passes.test_roll_recurrence import _SINKHORN, _delta
 
 
 def _nests_reduce(loop_op: LoopOp) -> bool:
-    reduce_names = loop_op.reduce_axis_names
+    reduce_names = reduce_axis_names(loop_op.body)
 
     def walk(body, inside_reduce: bool) -> bool:
         for stmt in body:
@@ -66,8 +66,8 @@ def test_nested_reduction_fusion_preserves_numerics() -> None:
 
 def _reduction_reading_at_a_symbolic_dim(kind: str) -> Graph:
     """``sum(square(rows), -1)`` over a symbolic ``num_tokens``, with ``rows`` read at an index that names
-    the dim: the last row, or two reshapes composed through a leading unit dimension, whose address
-    keeps a ``/ (8 * num_tokens)`` no range folds."""
+    the dim: the last row, or two reshapes composed under a leading dimension of two, whose address
+    keeps a quotient by a number over a multiple of ``num_tokens``, which no range folds."""
     from emmy.compiler import dtype as dt
     from emmy.compiler.dim import Dim
     from emmy.compiler.ir.frontend.ir import ReshapeOp, SliceOp
@@ -75,14 +75,15 @@ def _reduction_reading_at_a_symbolic_dim(kind: str) -> Graph:
 
     n = Dim("num_tokens")
     graph = Graph()
-    graph.add_node(InputOp(), [], Tensor("x", (n, Dim(8)), dt.F32), node_id="x")
     if kind == "last_row":
+        graph.add_node(InputOp(), [], Tensor("x", (n, Dim(8)), dt.F32), node_id="x")
         rows = (Dim(1), Dim(8))
         graph.add_node(SliceOp((1, 8), dim=0, start=-1), ["x"], Tensor("rows", rows, dt.F32), node_id="rows")
         graph.outputs = ["y"]
     else:
-        rows = (Dim(1), n, Dim(8))
-        graph.add_node(ReshapeOp((1, n, 2, 4)), ["x"], Tensor("heads", (Dim(1), n, Dim(2), Dim(4)), dt.F32), node_id="heads")
+        rows = (Dim(2), n, Dim(8))
+        graph.add_node(InputOp(), [], Tensor("x", rows, dt.F32), node_id="x")
+        graph.add_node(ReshapeOp((2, n, 2, 4)), ["x"], Tensor("heads", (Dim(2), n, Dim(2), Dim(4)), dt.F32), node_id="heads")
         graph.add_node(ReshapeOp(rows), ["heads"], Tensor("rows", rows, dt.F32), node_id="rows")
         graph.outputs = ["heads", "y"]
     graph.add_node(ElementwiseOp("square"), ["rows"], Tensor("sq", rows, dt.F32), node_id="sq")
@@ -99,15 +100,15 @@ def test_a_reduction_reading_at_a_symbolic_dim_fuses(kind: str) -> None:
     from emmy.compiler.backend.numpy import NumpyBackend
     from emmy.compiler.specialize import specialize_program
 
-    x = np.random.default_rng(0).standard_normal((5, 8)).astype(np.float32)
+    x = np.random.default_rng(0).standard_normal((5, 8) if kind == "last_row" else (2, 5, 8)).astype(np.float32)
     backend = NumpyBackend()
     fused = Pipeline.build(LOOP_PASSES).run(_reduction_reading_at_a_symbolic_dim(kind))
     # The exported ``heads`` is a loop beside the reduction, so the one kernel stores both.
     (kernel,) = [node for node in fused.nodes.values() if isinstance(node.op, LoopOp)]
     assert any("num_tokens" in index.free_vars() for load in kernel.op.written_out().body.loads for index in load.index)
-    bound = specialize_program(fused, {"num_tokens": len(x)})
+    bound = specialize_program(fused, {"num_tokens": x.shape[-2]})
     got = backend.run(backend.compile(bound), input_data={"x": x})[0].outputs["y"]
-    want = (x[-1:] if kind == "last_row" else x[None]) ** 2
+    want = (x[-1:] if kind == "last_row" else x) ** 2
     np.testing.assert_allclose(got, want.sum(-1, keepdims=True), rtol=1e-5, atol=1e-5)
 
 
