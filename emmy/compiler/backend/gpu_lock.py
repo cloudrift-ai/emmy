@@ -80,3 +80,16 @@ def gpu_lock() -> Iterator[None]:
         return
     with lock:
         yield
+
+
+@contextlib.contextmanager
+def torch_gpu_lock() -> Iterator[None]:
+    """The lock for PyTorch's own launches, which return before they end: released once they have. What PyTorch runs
+    outside a bench's event windows (a reference forward, Inductor's autotune and warmup) slows another process's bench
+    like any other launch, and Inductor picks its kernels by timing them."""
+    import torch  # noqa: PLC0415
+
+    with gpu_lock():
+        yield
+        if torch.cuda.is_initialized():
+            torch.cuda.synchronize()

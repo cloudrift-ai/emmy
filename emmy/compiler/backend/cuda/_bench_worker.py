@@ -218,6 +218,7 @@ async def _run_job(req: dict) -> dict:
                     eager_outputs_by_name,
                     strict_correctness_proof,
                 )
+                from emmy.compiler.backend.gpu_lock import torch_gpu_lock
                 from emmy.compiler.loader.binder import bind_inputs
 
                 input_data = bind_inputs(req["graph"], module, args_t, kwargs, checkpoint=payload.get("input"))
@@ -225,7 +226,7 @@ async def _run_job(req: dict) -> dict:
                 run_outputs = comparison_outputs(run_result.outputs, req["graph"])
                 reference_outputs = run_outputs
                 if req.get("accuracy") or req.get("strict_accuracy"):
-                    with reference_precision():
+                    with torch_gpu_lock(), reference_precision():
                         eager_out = eager_output(module, args_t, kwargs)
                     if req.get("strict_accuracy"):
                         correctness = strict_correctness_proof(run_outputs, eager_out)

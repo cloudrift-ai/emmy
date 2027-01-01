@@ -892,6 +892,69 @@ def test_the_schedules_of_one_kernel_start_from_bytes_made_once_outside_the_gpu_
             launch(None)
 
 
+def test_every_torch_forward_outside_the_timed_loop_holds_the_gpu_lock(monkeypatch) -> None:
+    """Two benches with one ``EMMY_GPU_LOCK`` ran at once on a V100 and every side read twice too long: the timed loop
+    held the lock, and the reference forward, Inductor's autotune and its warmup did not."""
+    import contextlib
+    from types import SimpleNamespace
+
+    import torch
+
+    import emmy.commands.compile as compile_mod
+    from emmy.compiler.backend import gpu_lock, torch_ref
+    from emmy.compiler.backend.cuda import backend as backend_mod
+    from emmy.compiler.backend.cuda import compare
+    from emmy.compiler.backend.cuda._bench_worker import _run_job
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.ir.tensor.ir import ElementwiseOp
+    from emmy.compiler.tensor import Tensor
+
+    held, seen = [0], []
+
+    @contextlib.contextmanager
+    def lock():
+        held[0] += 1
+        yield
+        held[0] -= 1
+
+    def forward(x):
+        seen.append(held[0] > 0)
+        return x * x
+
+    async def timed(*_args, torch_fns, **_kwargs):
+        assert not held[0], "the timed loop takes the lock for itself"
+        return dict.fromkeys(torch_fns, 1.0), BenchmarkResult(time_ms=1.0, captured=True), True
+
+    x = torch.arange(8.0)
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (8,)), node_id="x")
+    graph.add_node(ElementwiseOp("multiply"), ["x", "x"], Tensor("y", (8,)), node_id="y")
+    graph.inputs, graph.outputs = ["x"], ["y"]
+    backend = SimpleNamespace(
+        run=lambda _graph, *, input_data, taps=(): (SimpleNamespace(outputs={"y": (x * x).numpy()}, taps={}, time_ms=1.0), None)
+    )
+    monkeypatch.setattr(gpu_lock, "gpu_lock", lock)
+    monkeypatch.setattr(torch, "compile", lambda module, **_kwargs: module)
+    monkeypatch.setattr(compare, "to_cuda_tensor", lambda *_args: x)
+    monkeypatch.setattr(torch_ref, "build_callable", lambda *_args, **_kwargs: (forward, (x,)))
+    monkeypatch.setattr(compare, "_bench_interleaved_captured", timed)
+    results, *_ = asyncio.run(
+        compare.bench_lowered_vs_torch(graph, graph, backend, seed=0, do_bench=True, warmup=2, iters=1, bench_backends="eager,tcompile")
+    )
+    assert results.keys() == {"Eager PyTorch", "torch.compile"}
+    assert len(seen) == 1 + 7 + 2 and all(seen), "the reference, torch.compile's warmup and its check"
+
+    monkeypatch.setattr(compile_mod, "load_or_trace", lambda _ns: (None, None, (forward, (x,), {})))
+    monkeypatch.setattr(backend_mod, "CudaBackend", lambda **_kwargs: backend)
+    monkeypatch.setattr("emmy.compiler.loader.binder.bind_inputs", lambda *_args, **_kwargs: {"x": x.numpy()})
+    monkeypatch.setattr("emmy.compiler.backend.correctness.eager_output", lambda module, args, _kwargs: module(*args))
+    seen.clear()
+    request = {"graph": graph, "torch_spec": ("trace_args", {}), "bench_backends": "eager", "warmup": 1, "iters": 1, "accuracy": True}
+    monkeypatch.setattr(compare, "bench_full_model_real", lambda *args, **kwargs: timed(torch_fns=("eager",)))
+    asyncio.run(_run_job(request))
+    assert seen == [True]
+
+
 def test_a_kernel_alone_reads_what_the_kernels_ahead_store() -> None:
     """One kernel of a program is benched on what the kernels ahead of it computed: one draw of an input both read, and no
     value of their buffers drawn. Where one of them hangs, nothing of the kernel ran, and the worker's context is lost."""
