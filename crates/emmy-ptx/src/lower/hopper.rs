@@ -151,12 +151,13 @@ impl Lowerer {
     /// B is a descriptor. A predicate says whether the product adds to the accumulator or replaces it.
     pub(super) fn wgmma(&mut self, node: &WgmmaMma) -> Result<()> {
         self.requires(&WGMMA)?;
-        // The statement checks its own tile, 64 by a multiple of eight by 16, with a fragment every eight
-        // columns and A named once.
+        // The statement checks its own tile, 64 by a multiple of eight by the 32 bytes of K a product folds, with a
+        // fragment every eight columns, A named once and no transpose bit on operands of bytes.
         let Shape3(_, n, _) = node.shape;
         let ab = match &*node.ab_dtype {
             "f16" => Ty::F16,
             "bf16" => Ty::Bf16,
+            "e4m3" => Ty::E4m3,
             ab => return Err(self.no_rule(format_args!("a `wgmma` at {ab}"))),
         };
         let mut accumulator = Vec::with_capacity(node.c_frags.len() * 4);
@@ -174,12 +175,15 @@ impl Lowerer {
         let keeps = vec![Operand::Int(node.scale_d), Operand::Int(0)];
         let keeps = Inst::new(Opcode::Setp(Cmp::Ne), Ty::B32, Vec::new(), keeps);
         let keeps = self.b.value(keeps, Bank::Pred);
-        // The scales of A and B, which are one, then the transpose bit of each operand read through a descriptor.
+        // The scales of A and B, which are one, then the transpose bit of each operand read through a descriptor: the
+        // 16-bit forms alone take one.
         let mut operands = vec![a, b.into(), keeps.into(), Operand::Int(1), Operand::Int(1)];
-        if node.a_desc.is_some() {
-            operands.push(Operand::Int(node.trans_a));
+        if ab != Ty::E4m3 {
+            if node.a_desc.is_some() {
+                operands.push(Operand::Int(node.trans_a));
+            }
+            operands.push(Operand::Int(node.trans_b));
         }
-        operands.push(Operand::Int(node.trans_b));
         let product = Opcode::Wgmma { n: n as u16, ab };
         self.b
             .emit(Inst::new(product, Ty::F32, accumulator, operands));

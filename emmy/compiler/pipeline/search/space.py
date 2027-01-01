@@ -269,7 +269,7 @@ FP8_MMA = Knob(
     "FP8_MMA",
     KnobType.BOOL,
     hints=(False,),
-    help="Offer the native fp8 tensor-core atom forks (mma_m16n8k32_e4m3_f32 / _e5m2_f32 — both "
+    help="Offer the native fp8 tensor-core atom forks (mma_m16n8k32_e4m3_f32 / _e5m2_f32, wgmma_m64n*k32_e4m3_f32 — both "
     "multiplicands consumed as raw f8 bytes at k32, scale factors on the f32 epilogue). The "
     "instruction's effective accumulation precision is arch-dependent (reduced on sm_89, ~3e-4 rel "
     "vs the exact f32 decode-and-fma scalar path), so the fork family is precision-trading: pin 1 "
