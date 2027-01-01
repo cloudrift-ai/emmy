@@ -1787,3 +1787,66 @@ def test_only_a_cut_a_measured_kernel_can_price_is_built_and_the_cheapest_is_pic
     assert db.evidence_digest(_CTX, read) != before
     point, cuts = fork()
     assert min(_route_candidates(point, db), key=lambda found: found[1])[0].knobs == cuts[other].knobs
+
+
+_MIRROR = """
+for i in 0..4:
+  for k in 0..8:
+    u = load a[i, k]
+    f = exp(u)
+    s <- add(s, f) over k
+  for k in 0..8:
+    v = load b[i, k]
+    g = exp(v)
+    t <- add(t, g) over k
+  c = load x[i]
+  m = s * c
+  n = t * c
+  p[i] = m
+  q[i] = n
+"""
+
+
+@pytest.mark.parametrize("cut", ["1", "2"])
+def test_of_two_alike_values_the_cut_that_was_measured_is_taken(cut: str) -> None:
+    """Two values of one kind over two buffers, each stored by an output of its own. A cut of either leaves one kernel in two
+    orders, and where that kernel was cut again its pieces price both cuts alike. The rows of a piece are read in the order
+    it was measured in alone, so the pick takes the cut that was measured."""
+    from emmy.compiler.pipeline.search.bench_record import kernel_row
+    from emmy.compiler.pipeline.search.dataset.kernel import KernelKey
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.policy.greedy import greedy_decide
+
+    graph, root = _lifted(_MIRROR, {"a": (4, 8), "b": (4, 8), "x": (4,)}, {"p": (4,), "q": (4,)})
+    cutting = Pipeline.build(["tile/lift", "tile/cut"])
+    db = SearchDB()
+
+    def taken(node: Node, part: str) -> tuple[dict, list[Node]]:
+        """The one cut of ``node`` whose key has ``part``, stored as a decision, and the kernels it leaves."""
+        (arm,) = (dict(option.knobs) for option in _CUT._placement_forks(node, node.op) if any(part in key for key in option.knobs))
+        alone = Graph()
+        for name, tensor in node.op.inputs.items():
+            alone.add_node(InputOp(), [], tensor, node_id=name)
+        alone.add_node(node.op, list(node.op.inputs), outputs=tuple(node.op.outputs.values()), node_id=next(iter(node.op.outputs)))
+        alone.inputs, alone.outputs = list(node.op.inputs), list(node.op.outputs)
+        with pinned_knobs(arm):
+            left = Pipeline.build(["tile/cut"]).run(alone, ctx=_CTX)
+        nodes = [node for node in left.nodes.values() if isinstance(node.op, TileOp)]
+        for piece in nodes:
+            piece.op = replace(piece.op, placement_decided=False).with_io(left, piece)
+        for op in (node.op, *(piece.op for piece in nodes)):
+            db.record_kernel(kernel_row(op).keyed(op.identity_key(with_io=True), KernelKey.of(op)))
+        db.record_routing(
+            RoutingRow(node.op.identity_key(with_io=True), arm, tuple(piece.op.identity_key(with_io=True) for piece in nodes))
+        )
+        return arm, nodes
+
+    arm, pieces = taken(root, f".{cut}")
+    (value,) = (piece for piece in pieces if len(piece.op.outputs) == 1)
+    (rest,) = (piece for piece in pieces if piece is not value)
+    for piece in (value, *taken(rest, "store.")[1]):
+        # A kernel that sums and multiplies is dear, so keeping the values in the outputs' kernels does not pay.
+        us = 10.0 if len(piece.op.inputs) == 2 and "x" in piece.op.inputs and value.id not in piece.op.inputs else 1.0
+        db.record_perf(_CTX, piece.op.identity_key(with_io=True), bindings={}, knobs={"WORK": "w1x8"}, status="ok", us=us)
+    _, trace = Run(pipeline=cutting, ctx=_CTX).resolve(graph, greedy_decide(prior=None, db=db))
+    assert next(dict(decision.knob_delta) for decision in trace if decision.node_id == root.id) == arm
