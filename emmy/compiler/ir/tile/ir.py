@@ -942,13 +942,15 @@ class TileOp(Op):
 
     @property
     def extents(self) -> frozenset[str]:
-        """The symbolic sizes of this kernel's buffers and axes: the launch binds them, so the term reads one free,
-        like a coordinate the grid binds (a gather's wrap of a negative index adds its source's extent)."""
+        """The symbolic sizes this kernel reads: those of its buffers and axes, and those its Loop kernel names itself (a
+        bound worked out from a size alone reads no buffer that has it). The launch binds them, so the term reads one
+        free, like a coordinate the grid binds (a gather's wrap of a negative index adds its source's extent)."""
         dims = (
             *(dim for tensor in (*self.inputs.values(), *self.outputs.values()) for dim in tensor.shape),
             *(a.extent for a in self.axes),
         )
-        return frozenset(name for dim in dims for name in dim.expression.free_vars())
+        named = self.loop.body.free if self.loop is not None else frozenset()
+        return named | frozenset(name for dim in dims for name in dim.expression.free_vars())
 
     def scheduled(self) -> TileOp:
         """This kernel as the classic schedule addresses it and the kernel lowering takes it (``Fold.scheduled``):
