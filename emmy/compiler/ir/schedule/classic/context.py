@@ -148,6 +148,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
         if (
             self._relation.work is None
             or site in tile.shared_roots
+            or tile.swept_sites.get(site)
             or any(site in pair for pair in (*tile.chain_pairs, *(pair for pair, folded in tile.nested_tiles.items() if folded)))
         ):
             return replace(self._relation, nodes=self._taken)

@@ -728,12 +728,13 @@ def _ordered(loop: Statement, writes: set) -> bool:
     order = set()
     for writer in (0, 1):
         for buffer in stored[writer]:
-            # Where the other part reads the buffer, against the first store of it: a load after it reads the store, a
-            # load ahead of it reads what was there before.
+            # Where the other part reads the buffer, against the first store the writer makes in it: a load after it
+            # reads the store, a load ahead of it reads what was there before. The other part's own stores are other
+            # cells, the steps of the state this part seeds: a cell is stored once an iteration.
             touches = [
                 isinstance(inner, Write)
                 for at, inner in _placed(loop, ())
-                if (isinstance(inner, Write) and inner.output == buffer)
+                if (isinstance(inner, Write) and inner.output == buffer and ((buffer, tuple(inner.index)) in writes) == (writer == 0))
                 or (isinstance(inner, Load) and inner.input == buffer and at in loads[1 - writer])
             ]
             if False not in touches:
@@ -741,7 +742,7 @@ def _ordered(loop: Statement, writes: set) -> bool:
             if any(in_order(inner) and _writes(inner) & writes and _writes(inner) - writes for inner in Body((loop,)).iter()):
                 raise UnbindableProjection(f"a tile over the sweep reads {buffer} in the steps of another output of its loop")
             at = touches.index(True)
-            if buffer in stored[1 - writer] or (False in touches[:at] and False in touches[at + 1 :]):
+            if False in touches[:at] and False in touches[at + 1 :]:
                 raise UnbindableProjection(f"a tile over the sweep and another output of its loop both touch {buffer} out of order")
             order.add(writer == 0 if False not in touches[:at] else writer == 1)
     if not order:

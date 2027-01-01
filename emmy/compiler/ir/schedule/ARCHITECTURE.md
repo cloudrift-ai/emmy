@@ -193,8 +193,10 @@ both operands index or a sweep beside the two, is a coordinate the tile's cells 
 the outer side's loop stood and writes each such loop inside it around the tile, in order. The tile binds its own
 region, never the kernel's root, so the shared-root rule does not count it, and it is offered only where that region
 stores its cells once (`ops.swept_projection`, the binder's own reading): a region that loads what it stores carries a
-state's steps inside the sweep, where a tile walked outside them would never see them. There is one tile and two things
-it can be laid over: the kernel's `WORK=w<m>x<n>` is the warp grid of the grid tile and of every tile over the sweep,
+state's steps inside the sweep, where a tile walked outside them would never see them. One tile writes the region's
+stores, and every other product of the region is folded inside its cells, so of two products in one region the context
+offers one a tile. There is one tile and two things it can be laid over: the kernel's `WORK=w<m>x<n>` is the warp grid
+of the grid tile and of every tile over the sweep,
 read the same way, `TILE` is spelled the same, and the scalar sweeps share those threads. Its cells are the block's
 threads, so a kernel with no `WORK`, which shares out no sweep, takes none. Its K loop runs once a block of it and once
 a round, and a ring feeds it as it feeds the grid tile, with one difference. A ring's last chunk prefetches a copy
