@@ -364,9 +364,8 @@ pub(super) fn written_out(body: &Body) -> Result<Body> {
     // A chain of subroutines that are one step is one recurrence before anything is written out: written out, a
     // chain that reads the link before at two cells doubles at every link.
     // A chain that computes no state twice is the operations it is where the body ends written out.
-    let every =
-        std::cell::LazyCell::new(|| expanded(body, Expanded::Plain, HashSet::new()).is_err());
-    let rolled = super::roll::chains_rolled(body, &|| *every)?;
+    let ends = |body: &Body| expanded(body, Expanded::Plain, HashSet::new()).is_ok();
+    let rolled = super::roll::chains_rolled(body, &ends)?;
     let rolled = super::stacked::copies_read_as_one(&rolled)?;
     let held = expanded(&rolled, Expanded::Plain, HashSet::new())?;
     let out = simplify_body(&single_trips(&held))?;
