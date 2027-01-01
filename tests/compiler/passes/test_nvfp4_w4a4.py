@@ -658,9 +658,11 @@ def test_a_packed_weights_tensor_scale_stands_behind_the_sum(tmp_path, dtype, ac
     """The sum reads no tensor scale. Two packed operands are f16 in every model, so a card that multiplies no bf16 has a
     tile for them; one beside a value of the model keeps the model's type."""
     from emmy.compiler.context import Context
+    from emmy.compiler.ir.loop import LoopOp
     from emmy.compiler.ir.schedule.classic import refusals
     from emmy.compiler.ir.tile import TileOp
     from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+    from emmy.compiler.pipeline.passes.tile._row import lift_kernel
 
     volta = Context.from_target((7, 0))
     looped = Pipeline.build(LOOP_PASSES).run(_w4a4_linear(tmp_path, m=16, n=128, k=256, dtype=dtype, activations=activations))
@@ -669,6 +671,8 @@ def test_a_packed_weights_tensor_scale_stands_behind_the_sum(tmp_path, dtype, ac
     ((tile, con),) = [(tile, t) for tile in tiles for t in _folds(tile.op) if t.as_contraction() is not None and len(t.operands) == 2]
     assert not any(name.endswith("_scale_2") for name in _buffers_read(con))
     assert any(name.endswith("_scale_2") for name in _buffers_read(tile.op))
+    again = lift_kernel(LoopOp(body=tile.stored_body, inputs=tile.inputs, outputs=tile.outputs))
+    assert con in _folds(again.op), "a value counted in the unit is not split a second time"
     tail, _ = refusals._fragment_projection(tile, con)
     assert bool(refusals._atom_families(tile, volta, con, tail, tile.packed_reading(con))) == (activations or dtype == "f16")
 

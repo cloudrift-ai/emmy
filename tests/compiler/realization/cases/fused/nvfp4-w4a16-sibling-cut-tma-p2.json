@@ -160,7 +160,7 @@
   ]},"formed":true}
  ],
  "routing": [
-  {"parent":0,"arm":{"PLACE@store.b7":"cut"},"children":[1,2]}
+  {"parent":0,"arm":{"PLACE@store.b1":"cut"},"children":[1,2]}
  ],
  "rows": [
   {"name":"k_linear_reduce.c998bd6be458",

@@ -235,9 +235,7 @@ def _unpacks(stmt) -> bool:
     return isinstance(stmt, Assign) and stmt.value.operation is not None and stmt.value.operation.name == "from_f4e2m1"
 
 
-def _decode_split(
-    arg: str, plain: Body, defs: dict, exposed: dict, k_name: str, packed_dtype=None
-) -> tuple[Fold | tuple[Statement, ...], _Hoist] | None:
+def _decode_split(arg: str, plain: Body, defs: dict, exposed: dict, k_name: str) -> tuple[Fold | tuple[Statement, ...], _Hoist] | None:
     """A product argument that is a STORAGE DECODE times fold-invariant factors, split into ``(what the fold reads, its
     hoist)`` — or ``None`` for any other cone, which stays whole.
 
@@ -246,17 +244,16 @@ def _decode_split(
 
     - The cast of one raw slab. The slab's storage dtype absorbs it (every consumer converts a bits-carrier element by
       dtype, the mma fragment loaders included), so the fold reads the slab.
-    - A packed 4-bit code times its block's decoded scale. The fold reads their product in :data:`PACKED_UNIT`, which f16
-      holds exactly, computed by the statements returned; the unit goes behind the sum with the other factors. The kernel
-      rounds the scale on the way, to the format's f16 and to the operand's type, and those roundings are dropped: the
-      fold is exact for the stored numbers, not for the kernel as written. ``packed_dtype`` is the operand's type, the
-      argument's own where it is ``None``."""
+    - A packed 4-bit code times its block's decoded scale. The fold reads their product in :data:`PACKED_UNIT`, which a
+      16-bit float holds exactly, as the statements returned compute it; the unit goes behind the sum with the other factors. The
+      kernel rounds the scale on the way, to the format's f16 and to the operand's type, and those roundings are dropped:
+      the fold is exact for the stored numbers, not for the kernel as written."""
     stmt = defs.get(arg)
     if not isinstance(stmt, Assign):
         return None
     cone = plain.backward_cone((arg,)).members
-    packed = any(_unpacks(member) for member in cone)
-    leaves, divisors, followed = product_spine(stmt.value, defs, divide=True, rounded=packed)
+    (code,) = codes if len(codes := [member for member in cone if _unpacks(member)]) == 1 else (None,)
+    leaves, divisors, followed = product_spine(stmt.value, defs, divide=True, rounded=code is not None)
 
     def varies(leaf: Expression) -> bool:
         for name in leaf.free_vars():
@@ -269,33 +266,32 @@ def _decode_split(
                     return True
         return False
 
-    def decoded(leaf: Expression) -> Fold | None:
+    def raw_slab(leaf: Expression) -> Fold | None:
         """The raw slab ``leaf`` is the storage cast of."""
         # The leaf is the argument's own value when the argument is a bare decode, else a name the step defines (the
         # normal form names every operation node).
         named = defs.get(leaf.name) if isinstance(leaf, Var) else None
         decode = named.value if isinstance(named, Assign) else leaf
-        code = decode.operands[0] if decode.operation is not None and len(decode.operands) == 1 else None
-        if decode.operation is None or decode.operation.decodes is None or not isinstance(code, Var) or code.name not in exposed:
+        bits = decode.operands[0] if decode.operation is not None and len(decode.operands) == 1 else None
+        if decode.operation is None or decode.operation.decodes is None or not isinstance(bits, Var) or bits.name not in exposed:
             return None
-        slab = exposed[code.name].as_slab()
+        slab = exposed[bits.name].as_slab()
         if slab is None or (slab.load.dtype is not None and slab.load.dtype.name != decode.operation.decodes):
             return None
-        return exposed[code.name]
+        return exposed[bits.name]
 
-    if packed:
-        codes = [leaf for leaf in leaves if isinstance(leaf, Var) and _unpacks(defs.get(leaf.name))]
-        scales = [leaf for leaf in leaves if decoded(leaf) is not None]
-        kept = [*codes, *scales]
-        if len(codes) != 1 or len(scales) > 1 or all(isinstance(leaf, Literal) for leaf in leaves if leaf not in kept):
-            return None
-    else:
+    if code is None:
         kept = [leaf for leaf in leaves if varies(leaf)]
-        if len(kept) != 1 or (raw := decoded(kept[0])) is None:
-            return None
+    else:
+        kept = [leaf for leaf in leaves if leaf == Var(code.name) or raw_slab(leaf) is not None]
+        if Var(code.name) not in kept or all(isinstance(leaf, Literal) for leaf in leaves if leaf not in kept):
+            return None  # counted in the unit already, its scales behind the sum
+    decodes = [leaf for leaf in kept if raw_slab(leaf) is not None]
+    if len(decodes) != 1 or len(kept) != 1 + (code is not None):
+        return None
     if any(leaf in divisors if leaf in kept else varies(leaf) for leaf in leaves):
         return None
-    inner = [member for leaf in kept if isinstance(leaf, Var) for member in plain.backward_cone((leaf.name,)).members]
+    inner = plain.backward_cone([leaf.name for leaf in kept if isinstance(leaf, Var)]).members
     seen = {id(stmt), *(id(member) for member in (*followed, *inner))}
     stmts: list[Statement] = []
     terms: list[Fold] = []
@@ -314,18 +310,15 @@ def _decode_split(
         exposed[name] for member in stmts for name in member.deps() if name in exposed and all(exposed[name] is not t for t in terms)
     )
     factors = tuple((leaf, leaf in divisors) for leaf in leaves if leaf not in kept)
-    if not packed:
-        return raw, _Hoist(tuple(dict.fromkeys(terms)), tuple(stmts), factors)
-    dtype = packed_dtype or stmt.dtype
-    read = [member.replace(dtype=dtype) if _unpacks(member) else member for member in dict.fromkeys(inner)]
-    (code,) = codes
-    if scales:
-        unit = Assign(f"{arg}__unit", apply("multiply", scales[0], PACKED_UNIT), dtype=dtype)
-        read += [unit, Assign(arg, apply("multiply", code, unit.name), dtype=dtype)]
-        factors = (*factors, (Literal(1 / PACKED_UNIT, "float"), False))
-    else:
-        read.append(Assign(arg, code, dtype=dtype))
-    return tuple(read), _Hoist(tuple(dict.fromkeys(terms)), tuple(stmts), factors)
+    hoisted = _Hoist(tuple(dict.fromkeys(terms)), tuple(stmts), factors)
+    if code is None:
+        return raw_slab(decodes[0]), hoisted
+    counted = (
+        Assign(f"{arg}__code", code.value, dtype=code.dtype),
+        Assign(f"{arg}__unit", apply("multiply", decodes[0], PACKED_UNIT), dtype=code.dtype),
+        Assign(f"{arg}__counted", apply("multiply", f"{arg}__code", f"{arg}__unit"), dtype=code.dtype),
+    )
+    return counted, replace(hoisted, factors=(*factors, (Literal(1 / PACKED_UNIT, "float"), False)))
 
 
 def _accums_sum_names(body: Body) -> Body:
@@ -398,27 +391,25 @@ def _factor_products(
     edge_of: dict[str, Fold] = {}
     hoists: dict[str, _Hoist] = {}
     k_name = scope[-1].name
-    # Two packed operands hold in f16 whatever the model computes in (:data:`PACKED_UNIT`), so a card that multiplies no
-    # bf16 has a tile for them; beside another operand one keeps that operand's type.
-    unpacking = {arg for arg, cone in cones.items() if any(_unpacks(member) for member in cone.members)}
-    packed_dtype = F16 if all(unpacking.issuperset(_operand_names(product)) for product in products) else None
-    anew: dict[str, tuple[Statement, ...]] = {}
+    raw_names: dict[str, str] = {}  # a split argument's product reads the raw slab, or the counted value, in its place
+    counted: dict[str, tuple[Assign, ...]] = {}
     for arg in computed if hoist else ():
-        split = _decode_split(arg, plain, defs, exposed, k_name, packed_dtype)
-        if split is not None:
-            kept, hoists[arg] = split
-            if isinstance(kept, Fold):
-                edge_of[arg] = kept
-            else:
-                anew[arg] = kept
-    if anew:
-        gone = {id(member) for arg in anew for member in cones[arg].members}
-        gone -= {id(member) for arg, cone in cones.items() if arg not in anew for member in cone.members}
-        fresh = dict.fromkeys(stmt for stmts in anew.values() for stmt in stmts)
-        plain = Body((*fresh, *(stmt for stmt in plain if id(stmt) not in gone and stmt not in fresh)))
+        split = _decode_split(arg, plain, defs, exposed, k_name)
+        if split is None:
+            continue
+        reads, hoists[arg] = split
+        if isinstance(reads, Fold):
+            edge_of[arg], raw_names[arg] = reads, reads.exposes[0]
+        else:
+            counted[arg], raw_names[arg] = reads, reads[-1].name
+    if counted:
+        # Two packed operands hold in f16 whatever the model computes in (:data:`PACKED_UNIT`), so a card that multiplies
+        # no bf16 has a tile for them; beside another operand one keeps that operand's type.
+        if all(counted.keys() >= set(_operand_names(product)) for product in products):
+            counted = {arg: tuple(stmt.replace(dtype=F16) for stmt in stmts) for arg, stmts in counted.items()}
+        plain = Body((*(stmt for stmt in plain if id(stmt) not in product_ids), *(stmt for stmts in counted.values() for stmt in stmts)))
+        computed = tuple(raw_names[arg] if arg in counted else arg for arg in computed)
         cones = {arg: plain.backward_cone((arg,)) for arg in computed}
-    # A split argument's product reads the raw slab in its place.
-    raw_names = {arg: edge.exposes[0] for arg, edge in edge_of.items()}
     products = [product.replace(value=product.value.rename(raw_names)) for product in products]
     # Overlapping cones are one term exposing every root they share members with.
     groups: list[list[str]] = []
@@ -476,7 +467,7 @@ def _factor_products(
     consumed -= {id(edge) for edge in ordered}
     leftover = tuple(term for term in terms if id(term) not in consumed and all(term is not edge for edge in ordered))
     per_state = {
-        index: tuple(hoists[arg] for name in _operand_names(product) if (arg := split_names.get(name, name)) in hoists)
+        index: tuple(hoists[split_names[name]] for name in _operand_names(product) if name in split_names)
         for index, product in enumerate(products)
     }
     hoisted = {index: hoist for index, hoist in per_state.items() if any(h.factors for h in hoist)}  # a bare decode has no epilogue
