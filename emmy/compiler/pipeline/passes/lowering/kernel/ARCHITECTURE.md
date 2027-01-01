@@ -441,10 +441,12 @@ are never offered and a `smem-tma` pin refuses — Ada/Ampere have no
 `cp.async.bulk.tensor` and ptxas has no `sm_89a` target, so a TMA kernel there would fail to assemble. Unpinned, the
 schedule fork enumerates the resolver-gated stage grid (`ir/schedule/catalog.stage_moves`) alongside the tile / reduce
 moves;
-an `EMMY_STAGE` pin stays authoritative. A warp tile's TMA stage also takes an N that ends inside the tile: the part
-of a box past N reads as zeros, along the box's rows (a transposed B, or a weight read in its source layout) and along
-its columns alike, and the stores mask those columns. A cp.async stage takes such an N when B is N-major, where a copied
-row past N clamps to the last one as a masked M row does. Along a K-major B's rows a copy past N would read the next
+an `EMMY_STAGE` pin stays authoritative. A warp tile's TMA stage also takes an N that ends inside the tile,
+along the box's rows (a transposed B, or a weight read in its source layout) and along its columns alike. Past N a box
+holds zeros, or other columns of the weight where N is one block of them, and only the mask of the stores keeps them
+out. Nothing else reads them: a product under a reduction over N takes no transport of its own.
+A cp.async stage takes such an N when B is N-major, where a copied row past N clamps to the last one as a masked M row
+does. Along a K-major B's rows a copy past N would read the next
 row, so there it keeps direct loads. A Qwen3.5 vision MLP's fc1 (N = 4304, no tile divides it) had no staged schedule
 before, and keeps a cp.async one once its weight is paged, which TMA cannot read.
 

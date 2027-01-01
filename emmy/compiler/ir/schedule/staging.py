@@ -222,7 +222,9 @@ def _warp_tma(
     """TMA staging: STATIC tile-divisible K, a static N, and 16 B-aligned inner dims — each operand's
     box inner dim and gmem inner stride at its OWN element width (a byte-staged fp8 B sizes at
     1 B). A transposed B boxes N-major, so N drops out of the alignment gate. N may end inside a tile
-    either way: the part of a box past it reads as zeros, and the store masks those columns.
+    either way: past it a box holds zeros or other columns of the weight (an N that is one block of its columns), and
+    the store masks them. Nothing else reads them: a product under a reduction over N takes no transport of its own
+    (``TileOp.nested_sites``).
 
     ``ragged`` is :func:`_warp_vector_copy`'s flag, and drops the same K demand — with it the
     spans K measures drop out of the alignment gate too, which is sound only where K is no inner
