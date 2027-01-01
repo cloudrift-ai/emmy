@@ -194,10 +194,9 @@ impl Expansion {
             // The body of the subroutine under names of its own, its result under the call's name, at the
             // arguments of the call.
             let mut own: HashMap<Name, Name> = HashMap::new();
-            let held: Vec<Name> = (sub.body.defined().iter())
-                .chain(sub.body.axis_names().iter())
-                .copied()
-                .collect();
+            let axes = sub.body.iter_stmts();
+            let axes = axes.iter().flat_map(|stmt| stmt.binds_axes());
+            let held: Vec<Name> = (sub.body.defined().iter().copied()).chain(axes).collect();
             for name in held {
                 if name != sub.result && !own.contains_key(&name) {
                     own.insert(name, self.fresh(name));
