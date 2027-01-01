@@ -670,10 +670,10 @@ class Writer:
                 return sum(any(self.may_be_one((d, var), (e, at), bound_set) for at, _ in mine) for e, mine in others)
 
             # A demand with several loops of that range gives the one that may be one loop with the most of them, then
-            # the one whose axis the most of them are of.
-            axes = Counter(cls for _, mine in asked[pick].values() for _, cls in mine)
+            # the one whose axis the most of its kind are of: a fold's loop is seldom one with a store's.
+            axes = Counter((d.kind, cls) for d, mine in asked[pick].values() for _, cls in mine)
             for d, mine in asked[pick].values():
-                var, cls = max(mine, key=lambda at: (len(mine) > 1 and shared_with(d, at[0]), axes[at[1]]))
+                var, cls = max(mine, key=lambda at: (len(mine) > 1 and shared_with(d, at[0]), axes[d.kind, at[1]]))
                 loops.append({"members": [(d, var)], "cls": {cls}, "rng": pick})
                 left.remove(d)
 
