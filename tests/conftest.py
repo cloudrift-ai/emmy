@@ -5,9 +5,11 @@ import functools
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -376,6 +378,13 @@ def pytest_report_header() -> list[str]:
     letting it reappear as every CUDA test's individual failure."""
     reason = _cuda_unavailable_reason()
     return reason.splitlines() if reason else []
+
+
+def pytest_terminal_summary(terminalreporter):
+    """Count the skips of each module that is not installed: a green run says nothing of the code those tests cover."""
+    reasons = (re.search(r"No module named '([^']+)'", report.longrepr[2]) for report in terminalreporter.stats.get("skipped", ()))
+    for module, count in sorted(Counter(reason[1] for reason in reasons if reason).items()):
+        terminalreporter.write_line(f"{count} skipped tests and test modules need {module}, which is not installed", yellow=True)
 
 
 # xdist_group for every IN-PROCESS CUDA-touching test. The host only has

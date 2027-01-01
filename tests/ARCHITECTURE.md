@@ -387,6 +387,11 @@ the default lane (above); the measured replay is what the nightly's GPU is for.
 Optional adapter tests use `pytest.importorskip` for their own dependency extras. The network-free tiny Diffusers DiT
 trace runs when the `image` extra is installed; the real checkpoint/CUDA comparison is additionally `perf`-marked and
 requires `EMMY_RUN_DIT_PRETRAINED=1`, so normal CI never downloads the multi-gigabyte checkpoint.
+Neither `make setup` nor CI installs the `serving` extra, so every test that needs vLLM is skipped there, and a green
+`make test` does not cover the vLLM adapter. The run ends with a line that counts the skips of each module that is not
+installed (a test module skipped whole is one). After a change to the adapter, run its tests in an environment that
+has vLLM.
+
  `tests/compiler/helpers.py` exposes `device_compute_capability()`, the `requires_sm(major, minor)` marker, and
 `requires_sm90`. Tests pinning a particular instruction must name its minimum capability: sm_80 for cp.async and
 m16n8k16, sm_89 for FP8 mma, and sm_90 for TMA. Native block-scaled FP4 tests require sm_12x. Scalar and Volta
