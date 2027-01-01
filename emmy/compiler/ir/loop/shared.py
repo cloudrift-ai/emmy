@@ -811,7 +811,7 @@ class Writer:
                     for place, index in enumerate(d.index)
                     if own in IDENT.findall(index)
                 ]
-                var = g.var(f"L{min(at, default=9)}_")
+                var = g.var(f"L{max(at, default=9)}_")
                 g.parent[var] = min(loop["cls"])
                 self.lines.append(f"{pad}for {var} in {sub(loop['rng'], {'__self__': var})}:")
                 for d, own in loop["members"]:
@@ -948,10 +948,11 @@ def write(g: Graph) -> str:
         raise Skip("an update in place")
 
     def loops(root: Root) -> list[tuple[str, str]]:
-        """The loops of a store in the order its place names them, whatever order they were given in. In a kernel that
-        loads what it stores they stay: the loop over the steps of a state stands where it is."""
-        named = [] if g.carried else list(dict.fromkeys(IDENT.findall(" ".join(root.index))))
-        return sorted(root.loops, key=lambda loop: named.index(loop[0]) if loop[0] in named else len(named))
+        """The loops of a store in the order its place names them, whatever order they were given in, each where the last
+        coordinate that reads it stands: that one moves along the row. In a kernel that loads what it stores they stay:
+        the loop over the steps of a state stands where it is."""
+        named = {} if g.carried else {name: at for at, index in enumerate(root.index) for name in IDENT.findall(index)}
+        return sorted(root.loops, key=lambda loop: named.get(loop[0], len(root.index)))
 
     stores = [Demand("store", r.value, loops(r), {}, False, at=at, buffer=r.buffer, index=r.index) for at, r in enumerate(g.roots)]
     w.place(stores, [], {}, 0)
