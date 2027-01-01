@@ -759,7 +759,7 @@ copied once per attempt and resolved in place — no per-fork copies.
 in the current process, or one selected with `--realization NAME`. A named realization benches as a pinned row
 whatever its measurement state; the whole-file walk benches a name's verified rows and skips its proposals (the
 unmeasured rows). The ordinary strict run accepts only captured whole-forward
-timing with direct eager correctness at `rtol=atol=1e-3`. Process isolation and repeated observations come from
+timing with direct strict eager correctness. Process isolation and repeated observations come from
 independent command invocations, not a second orchestration layer inside `run`.
 
 **Greedy compares complete rows.** A branch carries only a partial schedule and is not a valid prior input. Measured

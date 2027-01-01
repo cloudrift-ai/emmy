@@ -2,9 +2,9 @@
 
 Two references and two strengths. The scaled check (:func:`check_accuracy`) compares against eager torch under
 tolerances wide enough for fp16 accumulation; the strict proof (:func:`strict_correctness_proof`,
-:func:`strict_eager_proof`) holds every element to ``rtol=atol=1e-3`` or to one rounding step of the output's
-format. A pinned bench row is compared against the greedy pick's own outputs (:func:`wrong_answer_flag`), and
-:func:`resolve_reference_disagreement` says when that reference does not reproduce.
+:func:`strict_eager_proof`) holds every element to a thousandth of its value plus a thousandth of its output's size,
+or to one rounding step of the output's format. A pinned bench row is compared against the greedy pick's own outputs
+(:func:`wrong_answer_flag`), and :func:`resolve_reference_disagreement` says when that reference does not reproduce.
 """
 
 from __future__ import annotations
@@ -237,6 +237,21 @@ def output_formats(outputs: dict, graph, computed_from: dict | None = None) -> d
     }
 
 
+def _beyond(name: str, actual, expected, reference: str, rtol: float, limit: float) -> str | None:
+    """Which finite values of output ``name`` lie further than ``limit + rtol * abs(expected)`` from the reference's, in
+    a sentence, or ``None`` where none does."""
+    import numpy as np  # noqa: PLC0415
+
+    absolute, tolerance = np.abs(actual - expected), limit + rtol * np.abs(expected)
+    if np.all(absolute <= tolerance):
+        return None
+    worst = int(np.argmax(absolute - tolerance))
+    return (
+        f"output {name!r} exceeds rtol={rtol:g}, atol={limit:g}: {int((absolute > tolerance).sum())}/{absolute.size} elements, "
+        f"worst at flat index {worst}: emmy={actual.flat[worst]:.6g} {reference}={expected.flat[worst]:.6g}"
+    )
+
+
 def strict_correctness_proof(
     outputs: dict,
     reference_out,
@@ -249,12 +264,15 @@ def strict_correctness_proof(
 ) -> dict:
     """Return a tolerance verdict against one named reference with reproducible error statistics.
 
-    The pass rule is the same elementwise rule used by ``torch.testing.assert_close`` for
-    compiler baselines: ``abs(actual - expected) <= atol + rtol * abs(expected)``, and a non-finite
-    value must match the reference exactly. Reference outputs may be tensors, a positional tensor
-    sequence, or an output-name mapping. ``cells`` gives each output's cells compared and its cells in all; where the
-    reference holds NaN the two differ. A proof that found no error is ``partial``, no ``pass``, there and where an
-    output is one value in every cell (:func:`compared_in_part`).
+    The pass rule is the elementwise one of ``torch.testing.assert_close``:
+    ``abs(actual - expected) <= limit + rtol * abs(expected)``, and a non-finite value must match the reference
+    exactly. ``limit`` follows the size of the output: ``atol`` times the root mean square of the reference's finite
+    values, never more than ``atol``. With a fixed limit an output of values around 0.01 passed with errors of a tenth
+    of them. Without exact values to weigh a failure against (``exact_out`` absent, or its evaluation unavailable) the
+    limit is ``atol``. The proof's ``atol`` says which limit each output was held to. Reference outputs may be tensors,
+    a positional tensor sequence, or an output-name mapping. ``cells`` gives each output's cells compared and its cells
+    in all; where the reference holds NaN the two differ. A proof that found no error is ``partial``, no ``pass``, there
+    and where an output is one value in every cell (:func:`compared_in_part`).
 
     ``exact_out`` is a high-precision (FP64) evaluation of the same graph on the same inputs. The
     reference is itself a low-precision evaluation, so a different summation order can round a few
@@ -296,7 +314,7 @@ def strict_correctness_proof(
                 "status": "fail",
                 "reference": reference,
                 "rtol": rtol,
-                "atol": atol,
+                "atol": {},
                 "max_abs_error": None,
                 "mean_abs_error": None,
                 "max_rel_error": None,
@@ -310,7 +328,7 @@ def strict_correctness_proof(
                 "status": "fail",
                 "reference": reference,
                 "rtol": rtol,
-                "atol": atol,
+                "atol": {},
                 "max_abs_error": None,
                 "mean_abs_error": None,
                 "max_rel_error": None,
@@ -321,9 +339,10 @@ def strict_correctness_proof(
     max_rel = 0.0
     abs_sum = 0.0
     count = 0
-    failure = None
+    failure = failure_at_atol = None
     structural = False
     one_code = {}
+    limits = {}
     references = {name: _as_float64(ref) for name, ref in zip(names, refs, strict=True)}
     for name, expected in references.items():
         actual = _as_float64(outputs[name])
@@ -339,40 +358,34 @@ def strict_correctness_proof(
         finite = np.isfinite(expected)
         actual, expected = actual[finite], expected[finite]
         absolute = np.abs(actual - expected)
-        tolerance = atol + rtol * np.abs(expected)
         if absolute.size:
+            limits[name] = atol if exact_out is None else atol * min(1.0, float(np.sqrt(np.mean(expected**2))))
             max_abs = max(max_abs, float(absolute.max()))
             max_rel = max(max_rel, float((absolute / np.maximum(np.abs(expected), atol)).max()))
             abs_sum += float(absolute.sum())
             count += int(absolute.size)
             fmt = (formats or {}).get(name)
-            if (
-                exact_out is None
-                and fmt in QUANTIZED_FORMATS
-                and not np.all(absolute <= tolerance)
-                and np.all(_adjacent_codes(actual, expected, fmt))
-            ):
+            over = _beyond(name, actual, expected, reference, rtol, limits[name])
+            if over and exact_out is None and fmt in QUANTIZED_FORMATS and np.all(_adjacent_codes(actual, expected, fmt)):
                 one_code[name] = int((actual != expected).sum())
-            elif failure is None and not np.all(absolute <= tolerance):
-                worst = int(np.argmax(absolute - tolerance))
-                failure = (
-                    f"output {name!r} exceeds rtol={rtol:g}, atol={atol:g}: "
-                    f"{int((absolute > tolerance).sum())}/{absolute.size} elements, "
-                    f"worst at flat index {worst}: emmy={actual.flat[worst]:.6g} {reference}={expected.flat[worst]:.6g}"
-                )
+            elif over:
+                failure = failure or over
+                failure_at_atol = failure_at_atol or _beyond(name, actual, expected, reference, rtol, atol)
 
     exact = None
     if failure is not None and not structural and exact_out is not None and count:
         values = exact_out() if callable(exact_out) else exact_out
-        exact = _exact_error_comparison(outputs, refs, values, names, formats or {}) if values is not None else None
-        if exact is not None and exact["candidate_no_less_accurate"]:
-            failure = None
+        if values is None:
+            failure, limits = failure_at_atol, dict.fromkeys(limits, atol)
+        else:
+            exact = _exact_error_comparison(outputs, refs, values, names, formats or {})
+            failure = None if exact["candidate_no_less_accurate"] else failure
     partial = compared_in_part(dict(zip(names, refs, strict=True)))
     proof = {
         "status": "fail" if failure else "partial" if partial else "pass",
         "reference": reference,
         "rtol": rtol,
-        "atol": atol,
+        "atol": limits,
         "max_abs_error": max_abs,
         "mean_abs_error": abs_sum / count if count else 0.0,
         "max_rel_error": max_rel,

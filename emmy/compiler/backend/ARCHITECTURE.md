@@ -59,11 +59,11 @@ gets the same vs-torch comparison as a static one (benched at the `Dim` hint by
 `commands/run.py::bench_lowered_vs_torch`, which sizes its random inputs by hint-resolving symbolic dims). Used to
 benchmark decoded golden programs and in-memory provenance slices against torch.
 
-The strict run path evaluates Emmy and eager on the same inputs and returns a direct `rtol=atol=1e-3` proof with
-error statistics; an elementwise failure is then weighed against an FP64 evaluation of the frontend graph
-(`torch_ref.build_callable(..., compute_dtype=torch.float64)`). The isolated CUDA worker transports that proof, the
-eager reference outputs and the FP64 outputs back to the parent, so exact-pinned rows are checked against the same
-references rather than against another Emmy realization.
+The strict run path evaluates Emmy and eager on the same inputs and returns a direct proof with error statistics: each
+value within a thousandth of itself plus a thousandth of its output's size; an elementwise failure is then weighed
+against an FP64 evaluation of the frontend graph (`torch_ref.build_callable(..., compute_dtype=torch.float64)`). The
+isolated CUDA worker transports that proof, the eager reference outputs and the FP64 outputs back to the parent, so
+exact-pinned rows are checked against the same references rather than against another Emmy realization.
 
 ## Backend ABC (`base.py`)
 
