@@ -270,7 +270,7 @@ A worker also keeps nothing from one test to the next that the next test does no
 the heap it once used: what a cache freed at the end of the run is still the worker's. The gate builds a golden's
 pools on a forked process that sends back only the pools (40 MB for the RTX 5090's placement pools, where the build
 left 1 GB in the process that ran it). And the root `conftest.py` empties the compiler's process-wide memos after every
-test: the body memos (`emmy_ir.clear_memos`, which also drops the statement wrappers only they kept alive), the pieces
+test (`ranking.forget_kernels`, which an export worker calls after each pool too): the body memos (`emmy_ir.clear_memos`, which also drops the statement wrappers only they kept alive), the pieces
 a cut lifted and the featurizer's schedule geometry. A test meets its own bodies again, the next test seldom does.
 Kept, they filled to their bounds in every worker of a CI run. It then asks glibc to give the freed heap back
 (`malloc_trim`, 2 ms), which glibc does only when asked. Restamping thirty programs of a golden takes the same time

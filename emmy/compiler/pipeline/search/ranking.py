@@ -14,11 +14,14 @@ schedule row's structural signature (``features.tile_signature``).
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import logging
+import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from multiprocessing import get_context
 from types import MappingProxyType
 
@@ -176,6 +179,34 @@ def _pool_identity(gpu: str, tier: str, shape: str, packed) -> tuple:
 POSITIVE_WITHIN = 1.1
 
 
+#: glibc's ``malloc_trim``, which gives the heap a process freed back to the system; ``None`` off glibc.
+_MALLOC_TRIM = getattr(ctypes.CDLL(None), "malloc_trim", None) if sys.platform == "linux" else None
+
+
+def forget_kernels() -> None:
+    """Empty the compiler's process-wide memos and give the freed heap back to the system: the body memos, with the
+    Python wrappers of the statements they hold; the pieces a cut lifted; the walk of each kernel's decisions; the
+    featurizer's schedule geometry. They serve a process that meets its kernels again. One that goes from kernel to
+    kernel fills them to their bounds for nothing."""
+    from emmy.compiler.pipeline.passes.tile._row import _WALKS, _lift_formed  # noqa: PLC0415
+    from emmy.emmy_ir import clear_memos  # noqa: PLC0415
+
+    clear_memos()
+    _lift_formed.cache_clear()
+    _WALKS.clear()
+    features._GEOMETRY_MEMO.clear()
+    if _MALLOC_TRIM is not None:
+        _MALLOC_TRIM(0)
+
+
+def _and_forget(fn: Callable, task):
+    """``fn(task)``, with nothing of its kernel kept: a worker that kept each pool's grew by 12 MB a pool."""
+    try:
+        return fn(task)
+    finally:
+        forget_kernels()
+
+
 def _enumerate_packed(task: tuple) -> tuple[_Packed | None, list[tuple[str, str, str]], str | None]:
     """One pool's share of :func:`build_golden_groups` — the work one worker process does: enumerate the pool
     under its own card's context, locate its golden rows among the candidates, featurize and pack them. ``task``
@@ -313,7 +344,7 @@ def build_golden_groups(
     # Spawned: the one start method every platform has, and a fresh interpreter per worker, so what a worker
     # imports is the whole contract (the kernel definition imports the IR it decodes with).
     results = timed_map(
-        _enumerate_packed,
+        partial(_and_forget, _enumerate_packed),
         tasks,
         name="golden pools",
         jobs=jobs,
@@ -718,7 +749,7 @@ def build_placement_groups(pools: Sequence[GoldenPool], *, jobs: int = 1) -> tup
             continue
         tasks.append((pool, placement_decisions(pools, pool), priced_arms(pools, pool)))
     results = timed_map(
-        _walk_packed,
+        partial(_and_forget, _walk_packed),
         tasks,
         name="placement pools",
         jobs=jobs,
