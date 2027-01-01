@@ -31,10 +31,11 @@ import re
 from collections import Counter
 
 from emmy import emmy_ir as ir
-from emmy.compiler.ir.stmt import Body, parse_body, pretty_body
+from emmy.compiler.ir.stmt import Body, parse_body
 
 LIMIT = 2_000_000  # the statements a run of the key may take
 IDENT = re.compile(r"(?<!\w)[A-Za-z_]\w*")
+STORE = "store"  # of an operation: it is a store under a test, which stands in all of its loops and names no value
 
 
 class Skip(Exception):
@@ -43,6 +44,12 @@ class Skip(Exception):
 
 def sub(text: str, mapping: dict[str, str]) -> str:
     return IDENT.sub(lambda m: mapping.get(m.group(0), m.group(0)), text) if mapping else text
+
+
+def spelled(text: str) -> tuple[str, str]:
+    """The subroutines that stand ahead of a body or a statement in its text, and the text behind them."""
+    at = re.match(r"(?:sub [^\n]*\n(?:[ ]+[^\n]*\n?)*)*", text).end()
+    return text[:at], text[at:]
 
 
 def paren(text: str) -> str:
@@ -63,6 +70,7 @@ class Graph:
         self.roots: list[Root] = []
         self.bound_class: dict[int, list[str]] = {}
         self.loaded: set[str] = set()
+        self.subroutines = ""  # the text of those the kernel still calls
         self.fresh = 0
         self.taken: set[str] = set()  # the names the kernel holds as it is read
         # A load, by its function: the sets of ranges that may take no trip which a read of it stood under.
@@ -162,7 +170,8 @@ def read(body, told: dict | None = None) -> Graph:
     """The graph of `body`. With `told`, what the key's run says of each statement by its place and name
     (`key_functions`), the functions the key says are one are one."""
     g = Graph()
-    g.taken = set(IDENT.findall("\n".join(pretty_body(body))))
+    text = str(body)
+    g.taken, g.subroutines = set(IDENT.findall(text)), spelled(text)[0]
     stored: set[str] = set()
     told = told or {}
 
@@ -213,7 +222,7 @@ def read(body, told: dict | None = None) -> Graph:
         for at, st in stmts:
             here = f"{path}.{at}" if path else str(at)
             kind = type(st).__name__
-            line = str(st)
+            line = spelled(str(st))[1]
             if kind == "Loop":
                 header = line.split("\n", 1)[0]
                 axis = st.axis.name
@@ -249,12 +258,16 @@ def read(body, told: dict | None = None) -> Graph:
                 else:
                     env[st.name] = g.ref(("load", st.input, dtype, len(index)), index)
                 g.under.setdefault(env[st.name][0], set()).add(g.guard(frames))
-            elif kind in ("Assign", "Let", "Select"):
+            elif kind in ("Assign", "Let", "Select", "Call"):
                 match = re.match(rf"((?:\w+ )*){re.escape(st.name)} = ", line)
                 if not match:
                     raise Skip(f"a value written as `{line}`")
                 prefix = typed(st, match.group(1), env)
                 env[st.name] = op_node(line[match.end() :], prefix, env, rename, running)
+                called = re.search(r" = call \w+\[([^]]*)\]", line)
+                if called:  # It loads what it is given, where it stands.
+                    g.loaded.update(called.group(1).split(", "))
+                    g.under.setdefault(env[st.name][0], set()).add(g.guard(frames))
                 if (here, st.name) in told:
                     g.certify(env[st.name], told[(here, st.name)], ids)
                 try:
@@ -274,6 +287,13 @@ def read(body, told: dict | None = None) -> Graph:
                     value = env[st.value]
                 stored.add(st.output)
                 g.roots.append(Root(st.output, tuple(sub(str(e), rename) for e in st.index), value, list(frames)))
+            elif kind == "Cond":
+                if not re.fullmatch(r"if [^\n]*:\n  [^\n]* = [^\n]*", line) or type(st.body[0]).__name__ != "Write":
+                    raise Skip("a test of more than one store")
+                # The store with its test is an operation on what both read, and no value names it.
+                write = st.body[0]
+                stored.add(write.output)
+                g.roots.append(Root(None, (), op_node(line, STORE, env, rename, running), list(frames)))
             elif kind == "Accum":
                 raise Skip("a fold outside the loop it folds")
             else:
@@ -467,7 +487,9 @@ class Writer:
                 if func[0] == "so far" and (g.vars_of(inst[1][:-1]) & left) - {inst[1][-1]}:
                     # A fold so far starts again with its loop, so that loop opens behind all else the fold reads.
                     late.add(inst[1][-1])
-                if g.vars_of(inst[1]) <= bound_set and (here_now or self.loads_allowed(inst, ranges, allowed)):
+                under_test = func[0] == "op" and func[1] == STORE
+                free = not under_test and self.loads_allowed(inst, ranges, allowed)
+                if g.vars_of(inst[1]) <= bound_set and (here_now or free):
                     if top:
                         front.append(inst)
                     if inst in avail or inst in here:
@@ -658,7 +680,7 @@ class Writer:
                     for i, dep in enumerate(self.operands(what)):
                         mapping[f"__o{i}__"] = names[dep]
                     text = sub(func[2], mapping).replace("\n", "\n" + pad)
-                    self.lines.append(f"{pad}{func[1]}{name} = {text}")
+                    self.lines.append(pad + text if func[1] == STORE else f"{pad}{func[1]}{name} = {text}")
             elif kind == "loop":
                 loop = loops[what]
                 var = g.var("L")
@@ -673,10 +695,10 @@ class Writer:
             else:
                 d = what
                 value = names[self.inst(d.value, d.sigma)]
-                if d.kind == "store":
+                if d.kind == "store" and d.buffer is not None:
                     index = ", ".join(strip(sub(e, d.sigma)) for e in d.index)
                     self.lines.append(f"{pad}{d.buffer}[{index}] = {value}")
-                else:
+                elif d.kind == "fold":
                     over = ", ".join(d.opened)
                     self.lines.append(f"{pad}{d.acc} <- {d.func[1]}({d.acc}, {value}) over {over}")
 
@@ -795,7 +817,24 @@ def write(g: Graph) -> str:
     paired(Writer(g))
     w = Writer(g)
     w.place([Demand("store", r.value, list(r.loops), {}, False, buffer=r.buffer, index=r.index) for r in g.roots], [], {}, 0)
-    return "\n".join(w.lines) + "\n"
+    return g.subroutines + "\n".join(w.lines) + "\n"
+
+
+def written(body: Body) -> Body:
+    """`body` with its loops written from what it computes, or itself where the writer does not read it or the key does
+    not take what was written for it. A kernel with no key is refused by name (`NotTold`)."""
+    key = ir.fingerprint(body, LIMIT, True)
+    read_as, found = ir.key_functions(body, LIMIT)
+    at: dict = {}
+    for path, name, function, loops in found:
+        at.setdefault((path, name), set()).add((function, tuple(loops)))
+    # A statement the run took more than once has no one function.
+    told = {place: (function, dict(loops)) for place, left in at.items() if len(left) == 1 for function, loops in left}
+    try:
+        made = parse_body(write(read(read_as, told)))
+    except Skip:
+        return body
+    return made if ir.fingerprint(made, LIMIT, True) == key else body
 
 
 def loops_shared(body: Body) -> Body:
@@ -803,17 +842,23 @@ def loops_shared(body: Body) -> Body:
     key, holds what the writer does not read, or the key does not take what was written for the same kernel. Nothing
     that names a kernel reads it."""
     try:
-        key = ir.fingerprint(body, LIMIT, True)
-        read_as, found = ir.key_functions(body, LIMIT)
+        return written(body)
+    except ir.NotTold:
+        pass
+    # The key tells no kernel with a number its type does not hold. Each number is read as a cell nothing is known of,
+    # which makes fewer kernels one and never more, and is put back in what was written.
+    subroutines, text = spelled(str(body))
+    numbers: list[str] = []
+
+    def apart(match: re.Match) -> str:
+        if match.group(3) not in numbers:
+            numbers.append(match.group(3))
+        return f"{match.group(1)} {match.group(2)} = load number__{numbers.index(match.group(3))}[0]"
+
+    unknown = re.sub(r"let (\w+) (\w+) = (-?\d[\w.+-]*)$", apart, text, flags=re.M)
+    try:
+        made = written(parse_body(subroutines + unknown))
     except ir.NotTold:
         return body
-    at: dict = {}
-    for path, name, function, loops in found:
-        at.setdefault((path, name), set()).add((function, tuple(loops)))
-    # A statement the run took more than once has no one function.
-    told = {place: (function, dict(loops)) for place, left in at.items() if len(left) == 1 for function, loops in left}
-    try:
-        written = parse_body(write(read(read_as, told)))
-    except Skip:
-        return body
-    return written if ir.fingerprint(written, LIMIT, True) == key else body
+    back = lambda m: f"let {m.group(1)} {m.group(2)} = {numbers[int(m.group(3))]}"  # noqa: E731
+    return parse_body(re.sub(r"(\w+) (\w+) = load number__(\d+)\[0\]", back, str(made)))
