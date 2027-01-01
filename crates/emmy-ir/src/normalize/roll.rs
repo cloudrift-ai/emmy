@@ -614,12 +614,14 @@ fn states_before(
     // What may be a state, and what is computed of one. Any other subroutine is an input of the chain, which every step
     // may read: the rows of a chunk, one for each step.
     let alike: HashSet<usize> = states.iter().map(|(_, other)| key(other)).collect();
-    // What the chain starts from is a state with none behind it.
-    let later: HashSet<usize> = (alike.iter().copied())
+    let of_a_state: HashSet<usize> = (all.iter())
         .filter(|at| {
-            let (state, _, _) = &found[at];
-            !reach(state, found, known).is_disjoint(&alike)
+            alike.contains(at)
+                || found
+                    .get(at)
+                    .is_some_and(|(sub, _, _)| !reach(sub, found, known).is_disjoint(&alike))
         })
+        .copied()
         .collect();
     // The nearest first: the one that reaches the most.
     states.sort_by_key(|(reached, other)| (std::cmp::Reverse(*reached), other.name));
@@ -642,11 +644,8 @@ fn states_before(
         if beside || alone() {
             nearest.push(state.clone());
         }
-        out.extend(nearest);
     }
-    let mut met = HashSet::new();
-    out.retain(|state| met.insert(key(state)));
-    out
+    nearest
 }
 
 /// What `sub` computes from `state` on, told by its own statements and by what it calls: a number that two links of one
