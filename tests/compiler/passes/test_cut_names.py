@@ -2,6 +2,7 @@
 holds it is written, so a stored decision is found by the pieces it minted."""
 
 from dataclasses import replace
+from itertools import combinations, permutations
 
 import pytest
 
@@ -127,9 +128,9 @@ def test_a_decision_of_several_cuts_leaves_the_same_pieces_whatever_order_names_
     """A decision is a set of cuts. A pin names them alphabetically, the compiler in the kernel's own order: a stored row
     is read in the order of its kernel's statements, so the pieces may not follow the order of the names."""
     tile = _tile(_KERNEL)
-    keys = list(_reads(tile))
-    pieces = [[piece.name for piece in _cut(tile, *named)] for named in (keys, keys[::-1], sorted(keys), keys[2:] + keys[:2])]
-    assert len(pieces[0]) > 2 and all(found == pieces[0] for found in pieces)
+    for cuts in (chosen for count in range(2, 6) for chosen in combinations(_reads(tile), count)):
+        pieces = {tuple(piece.name for piece in _cut(tile, *named)) for named in permutations(cuts)}
+        assert len(pieces) == 1, cuts
 
 
 def test_two_alike_values_have_one_name_and_a_number_by_what_the_key_calls_their_buffers() -> None:
