@@ -87,9 +87,9 @@ class Case:
         return tuple(self.document.compute_cap)
 
     def context(self) -> Context:
-        """The case's own context — its declared capability, never the live card's. This is what makes the GPU-free
-        stages machine-independent, so an sm_70 lockout is exercised on any box."""
-        return Context.from_target(self.compute_cap)
+        """The case's own context — its declared capability and its regime, never the live ones. This is what makes the
+        GPU-free stages machine-independent, so an sm_70 lockout is exercised on any box."""
+        return Context.from_target(self.compute_cap, precision=self.regime)
 
     def program(self):
         """The target kernel as a standalone program, its weights bound beside its twin's — what every stage starts from."""
