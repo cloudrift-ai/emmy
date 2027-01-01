@@ -441,11 +441,12 @@ are never offered and a `smem-tma` pin refuses — Ada/Ampere have no
 `cp.async.bulk.tensor` and ptxas has no `sm_89a` target, so a TMA kernel there would fail to assemble. Unpinned, the
 schedule fork enumerates the resolver-gated stage grid (`ir/schedule/catalog.stage_moves`) alongside the tile / reduce
 moves;
-an `EMMY_STAGE` pin stays authoritative. A warp tile's TMA and cp.async stages also take an N that ends inside the
-tile when B is N-major (a transposed B, or a weight read in its source layout): the box rows past N read as zeros, a
-copied row past N clamps to the last one as a masked M row does, and the stores mask their columns. A Qwen3.5 vision
-MLP's fc1 (N = 4304, no tile divides it) had no staged schedule before, and keeps a cp.async one once its weight is
-paged, which TMA cannot read. A K-major B with a masked N still keeps direct loads.
+an `EMMY_STAGE` pin stays authoritative. A warp tile's TMA stage also takes an N that ends inside the tile: the part
+of a box past N reads as zeros, along the box's rows (a transposed B, or a weight read in its source layout) and along
+its columns alike, and the stores mask those columns. A cp.async stage takes such an N when B is N-major, where a copied
+row past N clamps to the last one as a masked M row does. Along a K-major B's rows a copy past N would read the next
+row, so there it keeps direct loads. A Qwen3.5 vision MLP's fc1 (N = 4304, no tile divides it) had no staged schedule
+before, and keeps a cp.async one once its weight is paged, which TMA cannot read.
 
 **Slab addresses.** A swizzled slab's element index is permuted by an XOR of its own row bits into its 16-byte
 chunk bits, and that XOR is linear over bit-disjoint parts: `swz(a | b) = swz(a) ^ swz(b)`. Every staged address is
