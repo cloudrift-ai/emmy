@@ -679,53 +679,76 @@ def test_embedded_reference_survives_later_greedy_timing_failure(monkeypatch) ->
     assert response["result"] is None and response["results"] is None
 
 
-@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("kind", ["frontend_graph", "trace_args"])
 @pytest.mark.parametrize("fails", [False, True])
 @pytest.mark.parametrize("initial", [(True, True), (False, False)])
-def test_strict_reference_precision_is_scoped_to_worker_job(monkeypatch, request, strict, fails, initial) -> None:
+def test_a_strict_job_times_torch_with_its_defaults(monkeypatch, request, kind, fails, initial) -> None:
+    """Only the eager forward the outputs are checked against gives up Torch's reduced-precision sums. What is timed is
+    the library a user runs, so the same job times the same Torch with ``--strict`` and without, and a job that fails
+    leaves the next one Torch as it was."""
+    import contextlib
+    from types import SimpleNamespace
+
+    import numpy as np
     import torch
 
+    from emmy.compiler.backend import correctness
     from emmy.compiler.backend.cuda import _bench_worker
-    from emmy.compiler.backend.cuda import backend as backend_mod
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.tensor import Tensor
 
     matmul = torch.backends.cuda.matmul
-    fp16 = torch._C._get_cublas_allow_fp16_reduced_precision_reduction()
-    bf16 = torch._C._get_cublas_allow_bf16_reduced_precision_reduction()
-    request.addfinalizer(lambda: setattr(matmul, "allow_fp16_reduced_precision_reduction", fp16))
-    request.addfinalizer(lambda: setattr(matmul, "allow_bf16_reduced_precision_reduction", bf16))
-    setting = initial if hasattr(matmul, "allow_fp16_reduced_precision_reduction_split_k") else initial[0]
-    matmul.allow_fp16_reduced_precision_reduction = setting
-    matmul.allow_bf16_reduced_precision_reduction = setting
+    for dtype in ("fp16", "bf16"):
+        flag = f"allow_{dtype}_reduced_precision_reduction"
+        before = getattr(torch._C, f"_get_cublas_{flag}")()
+        request.addfinalizer(lambda flag=flag, before=before: setattr(matmul, flag, before))
+        setattr(matmul, flag, initial if hasattr(matmul, f"{flag}_split_k") else initial[0])
 
-    async def compare(*_args, **_kwargs):
-        assert matmul.allow_fp16_reduced_precision_reduction == (initial[0] and not strict)
-        assert matmul.allow_bf16_reduced_precision_reduction == (initial[0] and not strict)
-        assert getattr(matmul, "allow_fp16_reduced_precision_reduction_split_k", initial[1]) == initial[1]
-        assert getattr(matmul, "allow_bf16_reduced_precision_reduction_split_k", initial[1]) == initial[1]
+    def reduces() -> tuple:
+        flags = [f"allow_{dtype}_reduced_precision_reduction" for dtype in ("fp16", "bf16")]
+        return tuple((getattr(matmul, flag), getattr(matmul, f"{flag}_split_k", initial[1])) for flag in flags)
+
+    defaults, full = (initial, initial), ((False, initial[1]),) * 2
+    seen: dict[str, tuple] = {}
+
+    def checked(*_args, **_kwargs):
+        seen["checked"] = reduces()
+        return torch.ones(1)
+
+    async def timed(*_args, **_kwargs):
+        seen["timed"] = reduces()
         if fails:
             raise RuntimeError("comparison failed")
-        return {}, None, True, True, None, None, None
+        bench = SimpleNamespace(captured=True)
+        return ({}, bench, True) if kind == "trace_args" else ({}, bench, True, True, None, None, None)
 
-    monkeypatch.setattr(backend_mod, "CudaBackend", lambda **_kwargs: object())
-    monkeypatch.setattr("emmy.compiler.backend.cuda.compare.bench_lowered_vs_torch", compare)
-    request = {
-        "graph": "LOWERED",
-        "torch_spec": ("frontend_graph", "FRONTEND"),
+    graph, outputs = Graph(), {"y": np.ones(1, np.float32)}
+    graph.add_node(InputOp(), [], Tensor("y", (1,)), node_id="y")
+    graph.outputs = ["y"]
+    backend = SimpleNamespace(run=lambda *_args, **_kwargs: (SimpleNamespace(outputs=outputs), None))
+    monkeypatch.setattr("emmy.compiler.backend.cuda.backend.CudaBackend", lambda **_kwargs: backend)
+    monkeypatch.setattr("emmy.compiler.backend.cuda.compare.bench_lowered_vs_torch", timed)
+    monkeypatch.setattr("emmy.compiler.backend.cuda.compare.bench_full_model_real", timed)
+    monkeypatch.setattr("emmy.commands.compile.load_or_trace", lambda _args: (object(), "slug", (object(), (), {})))
+    monkeypatch.setattr("emmy.compiler.loader.binder.bind_inputs", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(correctness, "eager_output", checked)
+    job = {
+        "graph": graph,
+        "torch_spec": (kind, "FRONTEND" if kind == "frontend_graph" else {}),
         "bench_backends": "eager,emmy",
         "warmup": 1,
         "iters": 1,
         "seed": 0,
-        "strict_accuracy": strict,
+        "strict_accuracy": True,
     }
-    if fails:
-        with pytest.raises(RuntimeError, match="comparison failed"):
-            asyncio.run(_bench_worker._run_job(request))
-    else:
-        asyncio.run(_bench_worker._run_job(request))
-    assert matmul.allow_fp16_reduced_precision_reduction == initial[0]
-    assert matmul.allow_bf16_reduced_precision_reduction == initial[0]
-    assert getattr(matmul, "allow_fp16_reduced_precision_reduction_split_k", initial[1]) == initial[1]
-    assert getattr(matmul, "allow_bf16_reduced_precision_reduction_split_k", initial[1]) == initial[1]
+    with pytest.raises(RuntimeError, match="comparison failed") if fails else contextlib.nullcontext():
+        asyncio.run(_bench_worker._run_job(job))
+    assert seen["timed"] == reduces() == defaults
+    if kind == "frontend_graph":
+        # The proof of a kernel runs its own eager forward, ahead of the timed ones.
+        monkeypatch.setattr("emmy.compiler.backend.torch_ref.build_callable", lambda *_args, **_kwargs: (checked, ()))
+        assert correctness.strict_eager_proof(graph, {}, outputs, graph, {})[0]["status"] == "pass"
+    assert seen["checked"] == full and reduces() == defaults
 
 
 def test_frontend_graph_worker_returns_execution_symbolic_environment(monkeypatch) -> None:
