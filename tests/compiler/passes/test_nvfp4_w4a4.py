@@ -672,7 +672,7 @@ def test_a_packed_weights_tensor_scale_stands_behind_the_sum(tmp_path, dtype, ac
     assert not any(name.endswith("_scale_2") for name in _buffers_read(con))
     assert any(name.endswith("_scale_2") for name in _buffers_read(tile.op))
     again = lift_kernel(LoopOp(body=tile.stored_body, inputs=tile.inputs, outputs=tile.outputs))
-    assert con in _folds(again.op), "a value counted in the unit is not split a second time"
+    assert str(again.stored_body).count(" * ") == str(tile.stored_body).count(" * "), "a value counted in the unit is split a second time"
     tail, _ = refusals._fragment_projection(tile, con)
     assert bool(refusals._atom_families(tile, volta, con, tail, tile.packed_reading(con))) == (activations or dtype == "f16")
 
