@@ -908,14 +908,33 @@ def arm(root: Node, decision, seams: tuple[Seam, ...] | None = None) -> Deferred
     if cut and kept and reads_kept(tile, cut, kept):
         return None
     if cut:
-        # One value stored: a piece writes its workspace and another reads it, one that joins an output region too, which
-        # does not read the value (:func:`join_pairs`).
         values = [seam.target for seam in cut if seam.target is not None]
-        cell = None
-        if len(values) == 1 and not kept:
-            cell = lambda: _workspace_shape(values[0], None, values[0] in _kept_last(outlined(tile), values))  # noqa: E731
-        return DeferredFork(lambda: realize(root, cut, joins=joins, keeps=kept), taken, structural=True, output=output_map(root), cell=cell)
+        known = None if kept or len(values) > 1 else lambda: _shapes_left(root, cut, joins)
+        return DeferredFork(
+            lambda: realize(root, cut, joins=joins, keeps=kept), taken, structural=True, output=output_map(root), leaves_kernels=known
+        )
     return DeferredFork(lambda: realize_kept(root, kept), taken, structural=True, output=output_map(root))
+
+
+def _shapes_left(root: Node, cut: tuple[Seam, ...], joins: tuple) -> tuple[tuple[tuple, tuple], ...]:
+    """The kernels the cut of ``root`` at ``cut`` leaves, which stores one value at most, as the shapes of the buffers each
+    writes and of the workspace where it reads that: one for each output region, one for the outputs left and one for the
+    value, which a region of ``joins`` stores with its own outputs. Of several kernels that store outputs nothing here
+    says which reads the workspace, only that one does."""
+    shape = {name: tuple(tensor.shape) for name, tensor in zip(root.buffer_names(), root.outputs, strict=True) if name in output_map(root)}
+    regions = [seam.outputs for seam in cut if seam.outputs]
+    taken = {name for outputs in regions for name in outputs}
+    writes = [[shape[name] for name in outputs] for outputs in (*regions, tuple(name for name in shape if name not in taken)) if outputs]
+    values = [seam.target for seam in cut if seam.target is not None]
+    if not values:
+        return tuple((tuple(each), ()) for each in writes)
+    stored = _workspace_shape(values[0], None, values[0] in _kept_last(outlined(root.op), values))
+    if joins:
+        writes[regions.index(joins[0][1].outputs)].append(stored)
+        return (*((tuple(each), ()) for each in writes), ((), (stored,)))
+    if len(writes) == 1:
+        return ((tuple(writes[0]), (stored,)), ((stored,), ()))
+    return (*((tuple(each), ()) for each in writes), ((stored,), ()), ((), (stored,)))
 
 
 def _workspace_shape(target: Subroutine, order: tuple[int | None, ...] | None, last: bool) -> tuple[Dim, ...]:

@@ -456,7 +456,7 @@ def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
     keeping it whole. A schedule fork has none."""
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
     from emmy.compiler.pipeline.pipeline import _structural_domain  # noqa: PLC0415
-    from emmy.compiler.pipeline.search.db import cell_text  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.db import can_price, left_text  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import fork_ahead, spelled_arm  # noqa: PLC0415
 
     root = fp.root_op
@@ -477,14 +477,15 @@ def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
     if db is not None and db.has_perf(fp.ctx):
         # Pricing a splice builds its pieces; a regime with no measurement prices none, and a cut offering
         # dozens of seams would otherwise realize every one of them to learn that.
-        # A cut that adds a buffer of a shape no measured kernel has is priced by none, so it is not built to learn it.
-        cells, splices = db.cells(fp.ctx), []
+        # A cut that leaves a kernel over buffers of shapes no measured kernel has is priced by none, so it is not built to
+        # learn it.
+        stored, splices = db.shapes(fp.ctx), []
         for splice in fp.splices:
-            cell = cell_text(splice.cell()) if getattr(splice, "cell", None) is not None else None
-            if cell is None or cell in cells:
+            leaves = getattr(splice, "leaves_kernels", None)
+            if leaves is None or can_price(left := left_text(leaves()), stored):
                 splices.append(splice)
             else:
-                note_reads((cell,))
+                note_reads((left,))
         parallel_expand(splices, workers=config.workers())
         priced = [(splice, *found) for splice in splices if (found := _pieces_price(splice, fp.ctx, db)) is not None]
         out.extend((splice, us) for splice, us, in_order in priced if in_order)
