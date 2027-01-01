@@ -40,13 +40,6 @@ def _program_parameters():
     return parameters
 
 
-@pytest.mark.known_gap(
-    "Qwen3.6-35B-A3B-FP8/rtx5090_sm120.json/program-78",
-    reason=(
-        "known gap (#1710, roll-not-found): fusion refuses the program by name: the body written out passes 256 "
-        "statements for each and the roll finds no chain; main fuses it"
-    ),
-)
 @pytest.mark.parametrize(("path", "traced"), _program_parameters())
 def test_a_repository_golden_is_the_fresh_lowering(path: Path, traced: int) -> None:
     """A restamp onto the fresh lowering of one traced program changes nothing: the file holds every kernel the
@@ -166,22 +159,18 @@ def test_restamp_follows_a_key_whose_subroutine_was_renamed() -> None:
 
 @pytest.mark.known_gap(
     "0",
-    run=False,
+    raises=AssertionError,
     reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
-        "splice_loops, simplify), so the restamp takes minutes and the kernel no longer offers the cut; under 35 s "
-        "on main. Not run: it takes up to 26 minutes"
+        "known gap (#1710, cut-gone): the case's cut of the steps names them as they were stored, and the restamp "
+        "finds no cut of the fresh kernel that leaves the stored pieces; main realizes it"
     ),
 )
 @pytest.mark.known_gap(
     "1",
-    run=False,
+    raises=AssertionError,
     reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
-        "splice_loops, simplify), so the restamp takes minutes and the kernel no longer offers the cut; under 35 s "
-        "on main. Not run: it takes up to 27 minutes"
+        "known gap (#1710, cut-gone): the case's cut of the steps names them as they were stored, and the restamp "
+        "finds no cut of the fresh kernel that leaves the stored pieces; main realizes it"
     ),
 )
 @pytest.mark.parametrize("seam", [0, 1])
@@ -202,8 +191,8 @@ def test_restamp_follows_a_cut_whose_subroutine_was_renamed(seam: int) -> None:
     strict=True,
     raises=StopIteration,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "golden holds no carried kernel with a row at its serial form; main holds one"
+        "known gap (#1710, golden-holds-no-row): no kernel of the golden that carries a state has a row at its serial "
+        "form until a record run on the card adds one; main holds one"
     ),
 )
 def test_restamp_keys_a_carried_kernels_rows_against_its_serial_form() -> None:

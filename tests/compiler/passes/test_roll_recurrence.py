@@ -1,13 +1,11 @@
 """An unrolled recurrence fuses with its producers and its readers into one kernel, rolled or written out.
 
-A chunked delta rule traces as a Python loop. Fusion writes the chain of its states out where the kernel ends written
-out, and else reads the chain: one step between two of the states, the steps one body at a stride, which it replaces
-with a recurrence. Either is a right body, so a traced chain is held to one kernel and to its values. A recurrence is
-a value like any other, so the kernel that holds it merges with what it reads and what reads it.
+A chunked delta rule traces as a Python loop. Fusion reads the chain of its states: one step between two of them, the
+steps one body at a stride, which it replaces with a recurrence. A chain that computes no state twice is written out.
+A recurrence is a value like any other, so the kernel that holds it merges with what it reads and what reads it.
 The lift holds that kernel whole, each recurrence a loop of its term; cut out, a recurrence is the kernel of its
 own steps. The numerics are checked against eager PyTorch. Steps that are not one body at a stride stay available
-for ordinary fusion. A chain of one function taken again and again may be written out or rolled: either is a right
-body, and it is held to its values alone.
+for ordinary fusion.
 """
 
 from __future__ import annotations
@@ -219,14 +217,6 @@ def _inputs(graph) -> dict[str, np.ndarray]:
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the kernel of its steps, or its own buffer, is not offered; main offers it"
-    ),
-)
 def test_a_kernel_that_holds_a_recurrence_parts_its_outputs_where_they_share_no_step() -> None:
     """An output region counts a recurrence as computed in common, through any reduction: the chunks' outputs read the
     state through a product and the last state is its last step, so the two are one region, and the doubled values,
@@ -289,14 +279,6 @@ def _steps_on_the_gpu(code: str, pins: dict, inputs: tuple[str, ...] = ("q", "k"
     return compiled.nodes[node_id].op, kernel
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the kernel of its steps, or its own buffer, is not offered; main offers it"
-    ),
-)
 def test_where_nothing_is_measured_the_pick_cuts_the_steps_of_a_kernel_with_a_grid() -> None:
     """A kernel with a grid keeps its recurrences at the lift, and its placement fork offers keeping them whole. The
     pick takes that arm on evidence or a pin alone (``greedy.recurrence_unmeasured``): where none of its arms is
@@ -317,14 +299,6 @@ def test_where_nothing_is_measured_the_pick_cuts_the_steps_of_a_kernel_with_a_gr
     assert recurrence_unmeasured(SimpleNamespace(**{**vars(fork), "options": options[1:2]})) is None, "a fork the pins decided is no ballot"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the kernel of its steps, or its own buffer, is not offered; main offers it"
-    ),
-)
 def test_a_retired_cut_of_the_steps_is_not_built_again_by_the_policy() -> None:
     """The policy builds its cut of the steps off the ballot (``greedy.recurrence_unmeasured``). Once a retry retires
     that decision at the kernel's fork, the fork decides again over the rest: the decision is not built again."""
@@ -356,14 +330,6 @@ def test_a_retired_cut_of_the_steps_is_not_built_again_by_the_policy() -> None:
     assert taken and taken[0][1] != pins
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the kernel of its steps, or its own buffer, is not offered; main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_the_region_that_runs_the_steps_matches_eager_on_the_gpu() -> None:
@@ -388,14 +354,6 @@ def _matches_eager(graph, module, arrays) -> None:
         np.testing.assert_allclose(arrays[name].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the kernel of its steps, or its own buffer, is not offered; main offers it"
-    ),
-)
 def test_a_nest_that_reads_the_heads_in_groups_shares_their_batch() -> None:
     """The blocks' loop runs over a coordinate that spells a head and a block of its values in one, and reads the
     state at that coordinate over the blocks a head holds. It is a loop over the heads around a loop over a head's
@@ -417,28 +375,12 @@ def test_a_nest_that_reads_the_heads_in_groups_shares_their_batch() -> None:
     _matches_eager(cut, module, _run(cut, _inputs(cut)))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the kernel of its steps, or its own buffer, is not offered; main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_a_nest_that_reads_the_heads_in_groups_matches_eager_on_the_gpu() -> None:
     _steps_on_the_gpu(_GROUPED, _heads_apart())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the kernel of its steps, or its own buffer, is not offered; main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize("width", [32, 128])
@@ -565,14 +507,6 @@ def test_a_port_holds_a_slot_for_every_step_of_a_symbolic_count() -> None:
     assert held.outputs[port].shape[0] == 2 and not in_place
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the kernel of its steps, or its own buffer, is not offered; main offers it"
-    ),
-)
 def test_an_integer_state_is_kept_at_its_own_type() -> None:
     """A count that starts from a number is no running sum: it is a recurrence with an integer state. The roll takes
     it as it takes any chain. The kernel keeps the state in a buffer of its own at the state's type, and its step
@@ -657,14 +591,6 @@ def _lifted_output(code: str, *inputs: str) -> tuple[np.ndarray, np.ndarray]:
     return arrays[out].reshape(reference.shape), reference
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "known gap (#1710, roll-seed): fusion refuses a traced chain whose seed is a computed value once it has to "
-        "be rolled (UnfusableStmt 'a recurrence's seed is a subroutine over its cell', splice_loops): Sinkhorn of "
-        "8 or 20 iterations does not compile (4 is written out and right), main compiles 20"
-    ),
-)
 def test_a_recurrence_from_a_traced_state_with_alternating_steps_fuses_and_matches_eager() -> None:
     """Sinkhorn: the state is the softmax rather than zeros, so the seed is the softmax the kernel
     computes before its first step, and a row step and a column step alternate, so the step
@@ -837,12 +763,11 @@ def _state_shapes(graph) -> tuple[list[int], list[int]]:
 
 @pytest.mark.xfail(
     strict=True,
-    run=False,
+    raises=AssertionError,
     reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
-        "splice_loops, simplify), so the kernel holds no recurrence and takes minutes to lower; under 35 s on "
-        "main. Not run: it takes up to 16 minutes"
+        "known gap (#1710, all-slots): a step reads the row it is about to define, which still holds the start. The "
+        "start is computed (a lower triangle), so that stays a read of the state, and the state keeps two slots where "
+        "one is enough; main keeps one"
     ),
 )
 def test_a_triangular_solve_is_updated_in_place() -> None:
@@ -1030,36 +955,38 @@ def test_a_step_that_reads_its_state_steps_back_matches_on_the_gpu(back: int, wo
 def _reads_column_0(columns: int = 6, back: int = 1) -> tuple[Graph, dict[str, np.ndarray], np.ndarray]:
     """A recurrence whose steps read column 0 of its state ``back`` steps back, whatever column they store, and its
     steps by hand. The normal form keeps the loop over the columns inside the steps; where it stands around them, column
-    0 is an earlier round of each, and the lift moves it inside them where the read is one step back."""
+    0 is an earlier round of each, and the lift moves it inside them where the read is one step back. The row a step
+    reads there is the one the step it reads changed: another row would hold the start, and a schedule reads it so."""
+    rows = 5 + back
     text = f"""\
-sub start(b in 0..2, i in 0..6, j in 0..{columns}) -> v0:
+sub start(b in 0..2, i in 0..{rows}, j in 0..{columns}) -> v0:
   v0 = load x[b, i, j]
-sub state(p0 in 0..5, b in 0..2, i in 0..6, j in 0..{columns}) -> v2 seed start[x]:
+sub state(p0 in 0..5, b in 0..2, i in 0..{rows}, j in 0..{columns}) -> v2 seed start[x]:
   in0 = load k[p0, b, i, j]
-  r0 = recur(p0 - {back}, b, p0 + 1, 0)
+  r0 = recur(p0 - {back}, b, p0, 0)
   v1 = in0 + r0
   old = recur(p0 - 1, b, i, j)
   v2 = select:
-    v1 when i == p0
+    v1 when i == p0 + {back}
     old when true
 for b in 0..2:
-  for i in 0..6:
+  for i in 0..{rows}:
     for j in 0..{columns}:
       v0 = call state[k, x](4, b, i, j)
       last[b, i, j] = v0
 """
-    shapes = {"x": (2, 6, columns), "k": (5, 2, 6, columns)}
+    shapes = {"x": (2, rows, columns), "k": (5, 2, rows, columns)}
     graph = Graph()
     for name, shape in shapes.items():
         graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
-    graph.add_node(LoopOp(body=parse_body(text)), list(shapes), Tensor("last", (2, 6, columns), "f32"), node_id="last")
+    graph.add_node(LoopOp(body=parse_body(text)), list(shapes), Tensor("last", (2, rows, columns), "f32"), node_id="last")
     graph.inputs, graph.outputs = list(shapes), ["last"]
     rng = np.random.default_rng(0)
     given = {name: rng.random(shape, dtype=np.float32) for name, shape in shapes.items()}
     states = [given["x"]] * back
     for p0 in range(5):
         state = states[-1].copy()
-        state[:, p0] = given["k"][p0, :, p0] + states[-back][:, p0 + 1, :1]
+        state[:, p0 + back] = given["k"][p0, :, p0 + back] + states[-back][:, p0, :1]
         states.append(state)
     return graph, given, states[-1]
 
@@ -1072,8 +999,8 @@ def fill(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str
     fromloop = import_module("emmy.compiler.pipeline.passes.tile._fromloop")
     seeded = fromloop.seeded
 
-    def each_its_own(nests: Body, seeds: dict) -> tuple[Body, dict]:
-        body, extents = seeded(nests, seeds)
+    def each_its_own(*given) -> tuple[Body, dict]:
+        body, extents = seeded(*given)
         (batch,) = body
         (columns,) = batch.body
         seed, steps, last = columns.body
@@ -1284,16 +1211,6 @@ for b in 0..2:
     np.testing.assert_allclose(got["kept"], np.einsum("sbik,sbkj->sbij", given["q"], np.stack(reads)), rtol=1e-5)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    run=False,
-    reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
-        "splice_loops, simplify), so the kernel holds no recurrence and takes minutes to lower; under 35 s on "
-        "main. Not run: on a card it does not end in 4 minutes"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_a_triangular_solve_updated_in_place_matches_eager_on_the_gpu() -> None:
@@ -1337,14 +1254,6 @@ m(torch.randn(1, {t}, {d}), torch.randn(1, {t}, {d}), torch.randn(1, {t}, {d}), 
 """
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of rows inside a chain of chunks is not rolled into "
-        "two recurrences of one kernel; main rolls both"
-    ),
-)
 def test_a_recurrence_inside_the_step_of_another_rolls_into_one_kernel_and_matches_eager() -> None:
     """The rows of a chunk roll first, into a recurrence that starts from what the chunk computes. The chunks then
     roll over steps that each hold it: one kernel holds both recurrences, the rows with the chunk among their cells
@@ -1384,26 +1293,6 @@ def test_a_recurrence_inside_the_step_of_another_rolls_into_one_kernel_and_match
 _NESTED_SIZES = pytest.mark.parametrize("d", [8, 16])
 
 
-@pytest.mark.known_gap(
-    "16",
-    run=False,
-    reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
-        "splice_loops, simplify), so the pick takes minutes and finds no recurrence to part; under 35 s on main. "
-        "Not run: it takes up to 4 minutes"
-    ),
-)
-@pytest.mark.known_gap(
-    "8",
-    run=False,
-    reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
-        "splice_loops, simplify), so the pick takes minutes and finds no recurrence to part; under 35 s on main. "
-        "Not run: it takes up to 5 minutes"
-    ),
-)
 @_NESTED_SIZES
 def test_where_nothing_is_measured_the_pick_cuts_out_a_recurrence_its_kernel_has_no_grid_for(d: int) -> None:
     """One sequence of one head: the kernel that holds the chunks and the rows inside their steps has no grid, and
@@ -1437,16 +1326,6 @@ def test_where_nothing_is_measured_the_pick_cuts_out_a_recurrence_its_kernel_has
         np.testing.assert_allclose(arrays[name].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    run=False,
-    reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement, and the work it runs grows about 9 times a row, so the kernel at size 8 does not end "
-        "within the 62 s the runtime gives a launch. Not run at either size: the launch holds the card until "
-        "its process is killed"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @_NESTED_SIZES
@@ -1469,15 +1348,6 @@ def test_a_recurrence_inside_the_step_of_another_matches_eager_on_the_gpu(d: int
         np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    run=False,
-    reason=(
-        "known gap (#1710, chain-too-long): a traced chain of steps that ends written out is not rolled, so the kernel "
-        "holds no recurrence, and what it runs does not end within the 62 s the runtime gives a launch. Not run: the "
-        "launch holds the card until its process is killed"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_the_kernel_of_the_rows_matches_eager_under_a_work_split_over_both_its_axes() -> None:
@@ -1533,15 +1403,6 @@ m(torch.randn(1, 16, 2, 8), torch.randn(1, 16, 2, 8), torch.randn(1, 16, 2, 8), 
 """
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a recurrence of every row and every chunk (it holds 2 of 3 chunks and 5 of "
-        "7 rows) is not offered; main offers it"
-    ),
-)
 def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() -> None:
     """Qwen3.5's own chunk rule. Its step contracts over the previous state (``k_cumdecay @ S``),
     its zero state enters the first step through a broadcast that belongs to the step, it keeps
@@ -1557,12 +1418,11 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
     decays, chunks, rows = sorted(_recurrences(rolled.body), key=lambda target: len(target.axes))
     assert [target.axes[0].extent.as_static() for target in (decays, chunks, rows)] == [8, 3, 7]
     # The value a chunk computes beside its state (``v_new``) is one subroutine: the state's step calls it, and the
-    # output of a chunk, a subroutine itself, calls it naming the state.
+    # output of each chunk calls it naming the state.
     bodies = (rolled.body, *(target.body for target in definitions(rolled.body)))
-    (named,) = (stmt for body in bodies for stmt in body.iter_of_type(Call) if stmt.recur is not None)
-    state = named.recur
-    assert named.target.open and [axis.extent.as_static() for axis in state.axes] == [axis.extent.as_static() for axis in chunks.axes]
-    assert [stmt.recur for stmt in state.body.iter_of_type(Call) if stmt.target is named.target] == [None]
+    ((value, state),) = {(stmt.target, stmt.recur) for body in bodies for stmt in body.iter_of_type(Call) if stmt.recur is not None}
+    assert value.open and [axis.extent.as_static() for axis in state.axes] == [axis.extent.as_static() for axis in chunks.axes]
+    assert [stmt.recur for stmt in state.body.iter_of_type(Call) if stmt.target is value] == [None]
 
     rng = np.random.default_rng(0)
     arrays: dict[str, np.ndarray] = {}
@@ -1615,38 +1475,22 @@ def _held_pins(case: str) -> dict:
 
 
 def _held(kernel: KernelOp) -> set[str]:
-    """The buffers ``kernel`` holds in shared memory, each stored and loaded again inside the launch."""
-    held = {stmt.name for stmt in kernel.body.iter() if isinstance(stmt, Smem)}
+    """The buffers of the kernel's own ``kernel`` holds in shared memory, each stored and loaded again inside the
+    launch. A slab a product stages its operand in is none: which stage a product takes is the pick's."""
+    slabs = {stmt.name for stmt in kernel.body.iter() if isinstance(stmt, Smem)}
+    held = {name for name in slabs if name.endswith("__held")}
     stored = {stmt.output for stmt in kernel.body.iter() if isinstance(stmt, Write)}
-    assert stored & {stmt.input for stmt in kernel.body.iter() if isinstance(stmt, Load)} == held
+    assert stored & {stmt.input for stmt in kernel.body.iter() if isinstance(stmt, Load)} - (slabs - held) == held
     return held
 
 
 @pytest.mark.known_gap(
-    "grouped",
+    "gated",
     raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the kernel of its steps, or its own buffer, is not offered; main offers it"
-    ),
-)
-@pytest.mark.known_gap(
-    "gated",
-    run=False,
-    reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
-        "splice_loops, simplify), so the kernel holds no recurrence and takes minutes to lower; under 35 s on "
-        "main. Not run: on a card it does not end in 4 minutes"
-    ),
-)
-@pytest.mark.known_gap(
-    "one chunk",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart, so four products of one output each take a tile. The binder has no form for two of them, and no row "
+        "is left that lowers the kernel; main lowers it"
     ),
 )
 @requires_cuda
@@ -1664,31 +1508,12 @@ def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_
 
 
 @pytest.mark.known_gap(
-    "grouped",
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the kernel of its steps, or its own buffer, is not offered; main offers it"
-    ),
-)
-@pytest.mark.known_gap(
-    "one chunk",
-    "every value kept",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
-    ),
-)
-@pytest.mark.known_gap(
     "gated",
     run=False,
     reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
-        "splice_loops, simplify), so the test does not end; under 35 s on main. Not run: it does not end in an "
-        "hour"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart, so four products of one output each take a tile. The binder has no form for two of them, and no row "
+        "is left that lowers the kernel; main lowers it. Not run: it takes over 2 minutes"
     ),
 )
 @pytest.mark.parametrize("case", [*_HELD, "every value kept"])
@@ -1744,50 +1569,23 @@ def _one_held() -> dict:
     return {**pins, min(cells, key=cells.__getitem__): ""}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KeyError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
-    ),
-)
 def test_each_buffer_of_the_kernels_own_has_its_own_storage() -> None:
     """One state in shared memory, each row of it a column longer than the state's so that threads a row apart meet no
     bank conflict, and the other in global memory: a buffer the launch owns."""
     compiled, node_id, kernel = _steps(_ONE_CHUNK, _one_held(), Context.from_target((12, 0)))
-    (held,) = (stmt for stmt in kernel.body.iter() if isinstance(stmt, Smem))
+    (held,) = (stmt for stmt in kernel.body.iter() if isinstance(stmt, Smem) and stmt.name.endswith("__held"))
     (owned,) = compiled.nodes[node_id].op.own_buffers
     scheduled = _scheduled(compiled.nodes[node_id].op)
     (state,) = (name for name in scheduled.own_buffers if f"{name}__held" == held.name)
     assert owned != state and held.extents[-1] == scheduled.outputs[state].shape[-1].as_static() + 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KeyError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_a_state_in_shared_memory_beside_one_in_global_memory_matches_eager_on_the_gpu() -> None:
     _steps_on_the_gpu(_ONE_CHUNK, _one_held(), _HELD["one chunk"][1])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
-    ),
-)
 def test_the_buffers_shared_memory_holds_fit_together() -> None:
     """Each buffer is offered shared memory where a block's room holds it alone, and no row keeps more there than the
     room holds together: with room for either state and not both, every row holds one, or none."""
@@ -1810,15 +1608,6 @@ def test_the_buffers_shared_memory_holds_fit_together() -> None:
     assert rows(max(taken.values())) == (taken, {frozenset(), first, second})
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
-    ),
-)
 def test_pins_that_name_buffers_for_shared_memory_no_row_can_hold_are_an_error() -> None:
     """Refused with the sizes where the schedule first reads the kernel, in a piece of a cut too, since each key names
     one buffer by its content: no other row of the kernel is tried. A row the compile follows is refused quietly."""
@@ -1848,15 +1637,6 @@ def test_pins_that_name_buffers_for_shared_memory_no_row_can_hold_are_an_error()
         first(replace(term, row=one, validate_pins=False))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
-    ),
-)
 def test_a_row_the_lowered_kernel_has_no_room_for_is_not_taken(monkeypatch) -> None:
     """The room the schedule reads is of the kernel's own buffers alone. Where the lowered kernel needs more, the row
     is declined and its kernel is left unlowered, which moves the pick on: none is built that says it keeps a buffer
@@ -1884,16 +1664,6 @@ def test_a_block_owns_the_cells_its_coordinates_spell_as_digits() -> None:
     assert block_positions([(a * Literal(2, "int") + b, row)], block) is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    run=False,
-    reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
-        "splice_loops, simplify), so the kernel holds no recurrence and takes minutes to lower; under 35 s on "
-        "main. Not run: it takes up to 17 minutes"
-    ),
-)
 def test_a_state_kept_in_global_memory_is_a_buffer_the_launch_owns() -> None:
     """Compiled for the card, which needs no card: a state the kernel keeps in global memory is one of the node's
     buffers the launch stores and loads again, so its CUDA op and the slab planner both name it."""
@@ -1926,9 +1696,8 @@ def _every_value_held() -> tuple[dict[str, str], int]:
     strict=True,
     raises=AssertionError,
     reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
+        "known gap (#1710, no-keep): the kernel's one subroutines are its recurrences, so kernel_seams offers no "
+        "`keep` for a value that reads one and each reader computes it; main keeps it in a buffer"
     ),
 )
 def test_a_kernel_that_runs_its_recurrences_keeps_every_value_that_reads_one() -> None:
@@ -2054,15 +1823,6 @@ for i in 0..2:
     assert tuple(cells.as_static() for cells in port.shape) == (2, 48)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory for a state, or a value to keep, is not offered; main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_a_kernel_that_keeps_every_value_that_reads_a_recurrence_matches_eager_on_the_gpu() -> None:
@@ -2092,14 +1852,6 @@ def test_the_traced_chunk_rule_is_the_body_written_by_hand(chunk: int, tokens: i
     assert key(rolled.body) == key(hand)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the kernel of its steps, or its own buffer, is not offered; main offers it"
-    ),
-)
 def test_the_rolled_kernel_lowers_to_one_launch_per_step() -> None:
     """Cut out, the recurrence is the kernel of its own steps, launched once a step. Its serial axis reaches the CUDA
     op as a runtime ``int`` and a launch count; the body holds no loop over it, and reads the slot the step before
@@ -2108,7 +1860,9 @@ def test_the_rolled_kernel_lowers_to_one_launch_per_step() -> None:
 
     graph, _, _ = graph_from_code(_delta())
     _, steps = launched(_lifted(graph_from_code(_delta())[0]))
-    with pinned_knobs(steps):
+    # The kernel may run its steps in one launch too, and which it does is the prior's pick: this is of the launches.
+    once = state_pins(graph, {"STAGE": "serial"}, pins=steps)
+    with pinned_knobs({**steps, **once}):
         lowered, kernels = compile_with_kernels(graph, ctx=Context.from_target((9, 0)))
 
     ((node_id, step),) = ((node_id, node.op) for node_id, node in lowered.nodes.items() if isinstance(node.op, CudaOp) and node.op.serial)

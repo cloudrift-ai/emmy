@@ -895,8 +895,9 @@ def test_a_moved_seam_is_re_spelled_by_the_pieces_it_minted() -> None:
     strict=True,
     raises=AssertionError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
+        "offered; main offers it"
     ),
 )
 @pytest.mark.parametrize("position", range(4))
@@ -923,8 +924,9 @@ def test_a_moved_keep_is_re_spelled_by_the_kernel_it_left(position: int) -> None
     strict=True,
     raises=StopIteration,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
+        "offered; main offers it"
     ),
 )
 def test_a_moved_keep_is_re_spelled_beside_the_cut_its_decision_takes() -> None:

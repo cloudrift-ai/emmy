@@ -12,6 +12,7 @@ from emmy.compiler.dtype import F16, F32, F64
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.cuda import CudaOp
+from emmy.compiler.ir.expression import BinaryExpression, Literal, Var
 from emmy.compiler.ir.kernel import Smem
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.stmt import Body, Cond, Load, Write, parse_body
@@ -56,7 +57,7 @@ def _body(n=40, *, masked=True, extra_reader=False, last=False, batch_inside=Fal
                             left = load state[t - 1, {at(owner, row if masked else "r", "k")}]
                             right = load state[t - 1, {at(owner, "k", "c")}]
                             product = multiply(left, right)
-                            sum <- add(sum, product)
+                            sum <- add(sum, product) over k
                         old = load state[t - 1, {at("b", "r", "c")}]
                         updated = add(old, sum)
                         {value}
@@ -66,7 +67,6 @@ def _body(n=40, *, masked=True, extra_reader=False, last=False, batch_inside=Fal
     )
     if not seed_turned:
         return recurrent(body, {"state": "seed"})
-    from emmy.compiler.ir.expression import Var  # noqa: PLC0415
     from emmy.compiler.ir.loop.analysis import BodyAnalysis  # noqa: PLC0415
     from emmy.compiler.ir.loop.assembly import recurrence  # noqa: PLC0415
     from emmy.compiler.ir.stmt import Subroutine  # noqa: PLC0415
@@ -96,26 +96,71 @@ def _out_cells(body) -> tuple[str, ...]:
     return tuple(entry.name for entry in store.index)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory, a launch a step or a block a column is not offered; main offers it"
-    ),
-)
 def test_discarded_clamps_do_not_change_the_state_owner():
     """The batch is the state's own on every path that consumes a read, a clamped coordinate included. So is the
     column: the step folds over the row alone."""
     # A recurrence names its state by its content: the body's one state.
-    plain, states = stored_form(_body())
+    plain, states = stored_form(_body(), used=True)
     (state,) = states.values()
     _, batch, row, column = _out_cells(plain)
     assert set(own_cells(plain, state.store, states)) == {batch, column}
-    plain, states = stored_form(_body(extra_reader=True))
+    plain, states = stored_form(_body(extra_reader=True), used=True)
     (state,) = states.values()
     assert own_cells(plain, state.store, states) == (), "an unmasked reader can observe the other batch"
+
+
+@pytest.mark.parametrize("read", ["the row it defines", "the row before"])
+@pytest.mark.parametrize(("steps", "batch", "n"), [(1, 1, 1), (1, 2, 2), (2, 1, 2), (2, 2, 3), (3, 2, 5), (6, 3, 8)])
+def test_every_term_of_a_masked_walk_computes_the_kernel(read: str, steps: int, batch: int, n: int):
+    """The terms a schedule takes read the state where a step uses it: at the side of a clamp its mask takes, and from
+    the seed where no step has changed the cell. Run on the host, each gives what the kernel gives. A read of the row
+    the step before defined is of the state in every one."""
+    pytest.importorskip("cppyy")
+    from emmy.compiler.ir.loop.runner import execute_loop_op_cpp  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import schedule_terms  # noqa: PLC0415
+
+    row = f"t + {n - steps}"
+    source = row if read == "the row it defines" else f"0 < {row} ? {row} - 1 : 0"
+    mask = f"r == {row} && c < {row} + 1"
+    body = f"""
+        for t in 0..{steps}:
+            for b in 0..{batch}:
+                for r in 0..{n}:
+                    for c in 0..{n}:
+                        for k in 0..{n}:
+                            left = load state[t - 1, {mask} ? b : 0, {source}, k]
+                            right = load state[t - 1, {mask} ? b : 0, k, {mask} ? c : 0]
+                            product = multiply(left, right)
+                            sum <- add(sum, product) over k
+                        old = load state[t - 1, b, r, c]
+                        updated = add(old, sum)
+                        next = select:
+                            updated when {mask}
+                            old when true
+                        state[t, b, r, c] = next
+                        out[t, b, r, c] = next
+        """
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("seed", (batch, n, n), F32), node_id="seed")
+    out = Tensor("out", (steps, batch, n, n), F32)
+    graph.add_node(LoopOp(body=recurrent(parse_body(body), {"state": "seed"})), ["seed"], out, node_id="out")
+    graph.inputs, graph.outputs = ["seed"], ["out"]
+    arrays = {"seed": (np.random.default_rng(0).standard_normal((batch, n, n)) * 0.5).astype(np.float32)}
+    want = execute_loop_op_cpp(graph.nodes["out"].op, arrays, {"out": (steps, batch, n, n)})
+
+    ctx = Context.from_target((7, 0))
+    tile = Pipeline.build(["tile/lift"]).run(graph, ctx=ctx).nodes["out"].op
+    terms = schedule_terms(tile, ctx, "out")
+    assert len(terms) == (2 if steps > 1 else 1), "one step is no loop to launch a kernel along"
+    for term in terms:
+        run = LoopOp(body=term.tile.stored_body)
+        shapes = {name: tuple(dim.as_static() for dim in tile.outputs[name].shape) for name in run.outputs}
+        got = dict(zip(run.outputs, execute_loop_op_cpp(run, arrays, shapes), strict=True))
+        np.testing.assert_allclose(got["out"], want, rtol=1e-5, atol=1e-6)
+        ((port, _),) = ((name, shape) for name, shape in shapes.items() if name != "out")
+        reads = {str(load.index[-2]) for load in run.body.loads if load.input == port}
+        if steps > 1:
+            assert len(reads) == (2 if read == "the row it defines" else 3), "the rows of the state the steps read"
 
 
 def _port_untouched(kernels) -> bool:
@@ -125,22 +170,13 @@ def _port_untouched(kernels) -> bool:
     return bool(ports) and not touched & ports
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory, a launch a step or a block a column is not offered; main offers it"
-    ),
-)
 def test_shared_storage_reads_the_seed_where_no_step_has_been():
-    """The normal form reads the seed where no step has been: a step's coefficients come from the row it is about
+    """A schedule reads the seed where no step has been: a step's coefficients come from the row it is about
     to define, which no earlier step touched. The block holds the cells of the state that are its own in shared
     memory, filled from the seed; it reads that row from the seed, and every read of the state comes from what it
     holds."""
-    plain, _ = stored_form(LoopOp(body=_body()).body)
-    assert [load.input for load in plain.loads].count("seed") == 1, "the normal form spells the coefficient's row as the seed's"
+    plain, _ = stored_form(LoopOp(body=_body()).body, used=True)
+    assert [load.input for load in plain.loads].count("seed") == 1, "the coefficient's row is read as the seed's"
 
     with pinned_knobs({**_PINS, _scan(): "d1/smem"}):
         compiled, kernels = compile_with_kernels(_graph(), ctx=Context.from_target((7, 0)))
@@ -184,15 +220,6 @@ def test_shared_storage_keeps_the_steps_inside_one_launch():
     assert len(compiled.nodes["out"].outputs) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory, a launch a step or a block a column is not offered; main offers it"
-    ),
-)
 def test_both_terms_spell_the_state_at_one_key_and_the_step_s_operand_at_its_own_route():
     """The scan stages an operand inside its step. The kernel in one launch reads it one loop deeper than the kernel
     launched once a step, so the operand's key follows each term's nest; the state's key is the kernel's, whatever
@@ -244,15 +271,6 @@ def test_recorded_shared_storage_is_picked_again_without_a_pin(tmp_path):
     assert op.knobs[_scan()] == "d1/smem" and not op.serial
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory, a launch a step or a block a column is not offered; main offers it"
-    ),
-)
 def test_launched_once_a_step_the_kernel_reads_the_state_s_port_one_launch_back():
     """The lift gives the state a port on the node. Launched once a step, each launch reads the state the launch
     before stored in it, and stores the next."""
@@ -411,15 +429,6 @@ def test_a_bare_stage_pin_names_the_state_where_it_is_the_kernel_s_one_stage_sit
     assert op.knobs[_scan(_column_step())] == storage and bool(op.serial) == (storage == "serial")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and shared "
-        "memory, a launch a step or a block a column is not offered; main offers it"
-    ),
-)
 def test_ordered_launches_store_a_scan_s_last_state_at_the_last_launch_alone():
     """A store the step does not index is stored over by the next launch, so only the last launch writes it."""
     with pinned_knobs({**_PINS, _scan(_graph(last=True)): "serial"}):
@@ -427,7 +436,9 @@ def test_ordered_launches_store_a_scan_s_last_state_at_the_last_launch_alone():
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
     (kernel,) = kernels.values()
     assert op.serial and op.knobs[_scan(_graph(last=True))] == "serial"
-    guarded = {id(store) for cond in statements(kernel, Cond) if "2 == " in str(cond.cond) for store in cond.nested()[0].iter()}
+    ((step, _),) = op.serial
+    last = BinaryExpression("==", Var(step), Literal(2, "int"))
+    guarded = {id(store) for cond in statements(kernel, Cond) if cond.cond == last for store in cond.nested()[0].iter()}
     stores = [store for store in statements(kernel, Write) if store.output == "out"]
     assert stores and all(id(store) in guarded for store in stores)
 

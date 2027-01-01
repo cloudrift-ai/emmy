@@ -21,7 +21,9 @@ These are the owner's. Do not reopen them; build within them.
 - The key is the identity. No kernel owes one written text, and no pass may ask for one.
 - Normalization takes no knob and no rule for one shape. Fusion has no gate.
 - A clamp stays in the index. A reader that needs the range of a masked step takes it from the mask.
-- The roll takes a step of several subroutines only where the body would not end written out (2026-12-28).
+- The roll may take every chain of steps it finds, if it measures well (2026-12-31; it replaces the decision of
+  2026-12-28). What it takes: a chain is a recurrence where writing it out would compute a state more than once. Any
+  other chain is the operations it is, and is rolled only where the body does not end written out.
 - Work out a method with the proofs before adding a workaround.
 
 The design notes of #1710 left the tree with it. Fetch the PR's history with `git fetch origin pull/1710/head`, then
@@ -30,42 +32,53 @@ there too. They are long, and parts of them are superseded: the `ARCHITECTURE.md
 
 ## Order of work
 
-### 1. Chains of steps that are not rolled
+### 1. Chains of steps: what the roll leaves
 
-The largest group: 108 of the 209 marked tests. Causes `chain-written-out`, `chain-too-long`, `roll-not-found`,
-`roll-seed`.
+The roll finds the recurrences a model writes as separate steps, also one inside the step of another, from the first
+step to the last. `crates/emmy-ir/ARCHITECTURE.md` owns the rule. It asks whether writing the chain out computes a state
+more than once, because of whole layers that read a history of four tokens as a sum of four terms, written term by term:
+rolled, one such layer (program 418 of the RTX 5090 golden) compiled to 4 kernels instead of 2.
 
-A model writes a recurrence as separate steps:
+What is left:
 
-```text
-s1 = f(s0, x[0])
-s2 = f(s1, x[1])
-s3 = f(s2, x[2])
-```
+- **The outputs of the chunks stay apart** (`chunks-copied`). The next step. A model stacks what each chunk gives, so
+  the kernel holds one copy of the output's work for each chunk, each under a test on the chunk. They are one value
+  read at the chunk. Until they are, a value of a step cannot be kept, a tile over the sweep is not offered, and the
+  kernel grows with the chunks. The smallest case is `_KEPT` of `test_kept_value.py` at two chunks:
 
-Rolled, this is one loop over `t`, launched once a step, with a buffer for the state. Written out, `s3` holds the text
-of `s2`, which holds the text of `s1`. The kernel then has no state to cut at or to keep, and the text grows with each
-step.
-
-- **Where:** `chains_rolled` in the crate's `normalize/roll.rs`, and the limit of 256 statements for each one the body
-  came with in `normalize/plain.rs`.
-- **Worst cases:** a Gated DeltaNet prefill of 8 chunks of 8 tokens would write 2.4e20 statements. Program 78 of the
-  Qwen3.6 RTX 5090 golden is refused by name.
-- **On the card such a kernel hangs.** Three GPU tests are not run for it: a launch passes the runtime's 62 s limit, and
-  then holds the card until its process is killed. End the process before you run the next test.
-- **Needs the owner first:** a short chain ends written out, so by the rule above it is not rolled. Most of these tests
-  need it rolled. Ask whether the roll should take every chain it finds. Bring the count of goldens whose identity would
-  move, and the time of a compile.
+  ```text
+  for c in 0..2:  o[c] = select: f(s0, q[0]) when c == 0;  f(s1, q[1]) when true
+  ```
+- **A chain whose steps also read what it starts from is not rolled** (`chain-written-out`). `a = a + eye[i] * (low[i]
+  @ a)` starts from `low` and reads it at every step (`_INVERSE` of `test_carry_split.py`). With another matrix in the
+  place of `low[i]` its 7 steps are one loop.
+- **The first and the last step of a row loop stay apart past 8 rows** (`chain-written-out`): 13 of 15 steps of 16 rows
+  are rolled, 7 of 7 of 8 rows. The key goes through every trip of a loop of 8 or fewer, so the likely cause, not
+  shown, is that it has no law past that for a test that pins a coordinate to one number.
+- **Two tiles of one output**: a row that tiles the products of two chunks is offered, and the binder refuses it.
+- **The Qwen3.5 delta rule compiles slowly**: 9, 20, 36 and 190 s at 1, 2, 4 and 8 chunks of 8 tokens. Name the pass
+  that takes the time first.
+- **Three corpus cases** store a cut that names the steps as they were (`cut-gone`): record them again on their card.
 
 ### 2. A fold that names no loop
 
-The mark `fold-names-no-loop`, two tests. Its fix turns four masked tests red until item 3 is in.
+Done: no mark of `fold-names-no-loop` is left.
 
 ### 3. State under a mask
 
-Cause `mask-clamp`, 16 tests. A masked step reads the state at `mask ? b : 0`. The reader does not use the mask, so it
-cannot see that the block reads only its own cells, and shared memory for the state is not offered. By the decision
-above the fix is in the reader (`own_cells`), not in how the body is written.
+Cause `mask-clamp`, 16 tests: done. The written kernel keeps the clamp, and the form a schedule takes reads each state
+where a step uses it (`states_where_used`). One of the tests had another cause, and its mark says it now: it asks to
+keep a value that reads a recurrence (`no-keep`), and the kernel's one subroutines are its recurrences, so no value has
+a name to be kept under.
+
+One chunk of the gated delta rule (8 tokens, 48 heads, width 128) takes 39 us on an RTX 5090 as the compile picks it
+with nothing measured: it cuts the kernel. It took 113 us before #1710. Open is only that kernel forced whole: 2.2 ms
+as the cost model picks it, and at `WORK=t32` 22.8 ms with its states in global memory and 71.2 ms in shared memory,
+against 0.9 ms before #1710. The likely cause is that every cell computes the norms of the rows again: a value a loop
+repeats has no name any more, so nothing stores it once.
+
+Cause `mask-range`, 1 test, is another thing and is open. A causal mask bounds the keys a query folds, and the split of
+a reduction reads the loop's extent alone, so 512 keys are split where 128 are folded.
 
 ### 4. Kernels that got slower
 
@@ -124,6 +137,11 @@ many more schedules and takes over ten minutes.
 
 - **Two RTX 5090 rows do not finish.** `emmy golden realize` compiled them for almost two hours each before it was
   stopped. Find them with a time limit a row; they are likely chains of item 1.
+- **Two rows of other cards are as slow.** Row 166 of the RTX 4090 golden and row 0 of the V100 golden of
+  Qwen3.8-27B-AWQ-INT4 are one whole layer over 512 tokens, with the chunks of its recurrence written out. The lift
+  takes 65 s and a compile over ten minutes. They are chains of item 1. The lift reads the products of such a layer
+  apart, each with a copy of the sums they share: 189,000 statements for 70,000. Today only dead constants hide it from
+  the stored kernel.
 
 ## How to check a fix
 

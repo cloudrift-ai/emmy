@@ -89,15 +89,6 @@ def test_a_kernel_pool_opens_the_candidates_its_golden_program_opens(tmp_path):
     assert dataset.provenance["sources"] == {"golden:case": 1} and back.provenance == dataset.provenance
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, mask-clamp): a step under a mask keeps the clamp of its mask in every index (`c ? b : "
-        "0`; the writer does not use the select's test), so own_cells sees no cell of the block's own and the row "
-        "launched once a step is not offered; main offers it"
-    ),
-)
 def test_a_carried_kernels_pool_offers_both_storages_and_a_golden_lands_on_its_own():
     """A kernel whose carried state fits shared memory offers its schedule rows in both storages, so the fit can
     learn either, and a golden row recorded in shared storage lands on that row, not on the global one of its
