@@ -110,15 +110,9 @@ to `k`. A step that reads a neighbour's cell of the same step keeps two. Nothing
 a buffer, and a value the kernel keeps, is one of the kernel's own buffers (`TileOp.own_buffers`): the node owns it as a
 port and its launch keeps it live. The nests such a kernel holds share every loop they may (`loops_shared`, once each
 stands behind the stores it reads). A nest that walks a state shares its outermost loops in its own order, the steps
-among them. Every grid axis of the kernel is bound around the whole term: a round of it holds every nest, in order. A
-loop may stand around the steps while a step reads its state at another position of it, such as column 0 from every
-column, which is an earlier round of each. The lift moves it inside them (`steps_outside`), where every load inside it
-of a buffer it stores is at the store's position along it, or of the state one step back, or of the seed stored ahead of
-the steps in the state's first slot, which no step stores. Each step then runs its columns side by side, and they wait
-on each other once a step. The statements beside the steps take a loop of their own each, the seed's ahead of them;
-where a value one of them defines is read in another, the loop stays, and runs its rounds in order. It is the one place
-the lift moves a loop inside another that the kernel as it was given has outside it: both orders are readings of the
-same body, and which one a kernel runs is a matter of barriers, which Loop IR does not have.
+among them. Every grid axis of the kernel is bound around the whole term: a round of it holds every nest, in order.
+Where a step reads its state at another position of a loop, such as column 0 from every column, that loop opens inside
+the steps: each step then runs its columns side by side, and they wait on each other once a step.
 
 A kernel runs the steps of a recurrence in a nest of their own, and the nest merge puts that nest into the loop its
 readers share where there is one (the output of a chunk loop reads the state the chunk before left). The loop may run

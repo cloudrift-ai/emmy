@@ -263,7 +263,10 @@ statements compute one value where they have one function and their loop variabl
 parameters (`fingerprint/memo.rs`). The kernel is read as it was given there, its loops neither joined nor cut in
 digits: in a nest that stores, the run names the coordinate of the stored cell and no loop, so the loop variables are
 what ties a value to its loops. None of it is part of a key. The written kernel is held to the key of the one it was
-read from, so the reading is right wherever the key is, and a kernel with no key keeps its loops.
+read from, so the reading is right wherever the key is, and a kernel with no key keeps its loops. Two kinds of kernel
+have no key as they stand and are read in a spelling that has one: a number its type does not hold is read as a cell
+nothing is known of, and a buffer the kernel both stores and loads, the states of a recurrence, as two buffers. That a
+load still stands behind the store of its cell is then asked of the written kernel (`normalize/behind.rs`).
 an error; its tests hold drawn kernels to a run in the order written.
 
 **A key is the text of what a kernel stores** (`fingerprint/symbol.rs`). The kernel is run once with a symbol in place
