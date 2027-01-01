@@ -20,7 +20,6 @@ its only users.
 from __future__ import annotations
 
 import heapq
-import itertools
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -616,7 +615,7 @@ class Graph(Wire):
         self.inputs: list[str] = []
         self.outputs: list[str] = []
         self.hints: Hints = Hints()
-        self._id_counter = itertools.count()
+        self._next_node = 0  # a plain number: Python 3.14 no longer pickles itertools.count
         # Both indexes are keyed by BUFFER name (== node id for primary
         # outputs): ``_users`` maps buffer → consumer node ids, ``_producers``
         # maps buffer → (producing node id, output slot). Mutation methods
@@ -626,7 +625,8 @@ class Graph(Wire):
 
     def _next_id(self) -> str:
         while True:
-            nid = f"n{next(self._id_counter)}"
+            nid = f"n{self._next_node}"
+            self._next_node += 1
             if nid not in self.nodes:
                 return nid
 
@@ -1382,7 +1382,8 @@ class Graph(Wire):
     def copy(self) -> Graph:
         """Return a deep copy of the graph."""
         g = Graph()
-        g._id_counter = itertools.count(next(self._id_counter))
+        g._next_node = self._next_node
+        self._next_node += 1
         g.hints = Hints.from_dict(self.hints.to_dict())
         for nid, node in self.nodes.items():
             g.nodes[nid] = Node(

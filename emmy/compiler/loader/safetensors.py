@@ -121,6 +121,18 @@ def checkpoint_weight_names(model_id_or_path: str, revision: str | None = None) 
     return list(json.loads(index.read_text())["weight_map"])
 
 
+def stored_dtype(model_id_or_path: str, name: str) -> str | None:
+    """The type a checkpoint stores the tensor ``name`` in, as safetensors spells it (``F8_E4M3``, ``BF16``), read off
+    its shard's header, or ``None`` when the checkpoint has no such tensor."""
+    from safetensors import safe_open
+
+    shard = _build_index(_resolve_model_dir(model_id_or_path)).get(name)
+    if shard is None:
+        return None
+    with safe_open(shard, framework="numpy") as f:
+        return f.get_slice(name).get_dtype()
+
+
 def _build_index(model_dir: Path) -> dict[str, Path]:
     """Map each tensor name in the model to the safetensors shard it lives in.
 

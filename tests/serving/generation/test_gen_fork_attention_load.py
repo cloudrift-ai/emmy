@@ -252,6 +252,24 @@ def test_qwen_sparse_attention_keys_land_where_the_fork_expects_them():
             assert param.loads == [None], f"{dest}: loads {param.loads}"
 
 
+def test_qwen_sparse_attention_keys_land_where_upstream_vllm_expects_them():
+    """Upstream vLLM's sparse attention packs the indexer's projection behind the query, key and value (its
+    ``fuse_indexer_projection``) and numbers the four shards; the 1Cat fork keeps the indexer's own and names three."""
+    dests = sorted({dest for dest, _shard in QSA_DEST.values()} - {"indexer.index_qk_proj.weight"})
+    layer = _FakeAttention(dests)
+    layer.fuse_indexer_projection = True
+    model, _head = _model([layer])
+    model.start_layer, model.end_layer = 3, 4
+    stream = [("lm_head.weight", torch.zeros(8, 4))]
+    stream += [(f"model.language_model.layers.3.self_attn.{key}", torch.zeros(2)) for key in QSA_DEST]
+
+    loaded = vllm_model_gen.EmmyGenModel.load_weights(model, iter(stream))
+
+    params = dict(layer.named_parameters())
+    assert {name for name in loaded if name.startswith("fork_attn.")} == {f"fork_attn.0.{dest}" for dest in params}
+    assert sorted(params["qkv_proj.weight"].loads) == [0, 1, 2, 3]
+
+
 # A Qwen3.8-Flash-Next Gated DeltaNet layer's keys (relative to ``model.language_model.layers.N.linear_attn.``), from
 # the published checkpoint's index, and where vLLM's ``QwenGatedDeltaNetAttention`` holds each one.
 GDN_DEST = {

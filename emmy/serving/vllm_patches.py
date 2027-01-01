@@ -36,7 +36,10 @@ def clamp_dummy_run_seq_lens() -> None:
     against vLLM main as of 2026-08-25. Drop this patch once the vllm pin reaches a release
     that closes it.
     """
-    from vllm.v1.worker.gpu_model_runner import GPUModelRunner
+    try:
+        from vllm.v1.worker.gpu_model_runner import GPUModelRunner
+    except ImportError:  # vLLM 0.35 has Model Runner V2 alone, whose dummy batches are legal
+        return
 
     if getattr(GPUModelRunner, "_emmy_seq_lens_clamped", False):
         return

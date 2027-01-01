@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING
 
 from emmy.compiler.loader.exl3 import coded_tensor_storage
 from emmy.serving.coded_head import Nvfp4HeadSpec, head_graph, nvfp4_head_stored
-from emmy.serving.release import EXPERT_GROUP, EXPERT_PREFILL_M, SUMMED_SLOT_ROWS, slot_widths
+from emmy.serving.release import EXPERT_GROUP, EXPERT_PREFILL_M, QWEN4_EXP_TEXT_TYPES, SUMMED_SLOT_ROWS, slot_widths
 
 if TYPE_CHECKING:
     from emmy.compiler.graph import Graph
@@ -456,7 +456,7 @@ def capture_twin_graphs(
         chunk = slot_width if expert_slices > 1 and slot_width > 1 and not transposed else 1
         # A Qwen4Exp program of up to ``SUMMED_SLOT_ROWS`` rows also weights its picks by the router's scores, sums
         # them and adds the shared expert's output: the layer's routed sum (``ExpertFFN.slots_sum``).
-        qwen4_exp = getattr(text, "model_type", None) == "qwen4_exp_text"
+        qwen4_exp = getattr(text, "model_type", None) in QWEN4_EXP_TEXT_TYPES
         for rows in (1, *slot_widths(chunk)) if top_k else ():
             summed = qwen4_exp and rows <= SUMMED_SLOT_ROWS
             count = int(parts[1].gate_up_proj.shape[0])
@@ -608,7 +608,7 @@ def capture_twin_graphs(
         graphs["embed-sym"] = embed_gather_graph(vocab, hidden, td)
     # The query and key norms and rope of the sparse attention the 1Cat fork hosts (Qwen3.8-Flash-Next), one program
     # for every such layer, whose weights are its inputs, at a rank's heads.
-    if getattr(text, "model_type", None) == "qwen4_exp_text":
+    if getattr(text, "model_type", None) in QWEN4_EXP_TEXT_TYPES:
         heads, kv_heads, head_dim = text.num_attention_heads, text.num_key_value_heads, text.head_dim
         rotary = int(head_dim * text.rope_parameters.get("partial_rotary_factor", 1.0))
         graphs["qk-norm-rope-sym"] = query_key_graph(

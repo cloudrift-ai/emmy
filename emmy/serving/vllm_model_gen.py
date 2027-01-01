@@ -31,6 +31,8 @@ See ``_SharedRawEmbedding``.
 
 from __future__ import annotations
 
+import importlib.util
+import inspect
 import logging
 import re
 from dataclasses import dataclass, fields
@@ -56,7 +58,7 @@ from vllm.model_executor.layers.rotary_embedding.yarn_scaling_rope import YaRNSc
 from vllm.model_executor.layers.vocab_parallel_embedding import ParallelLMHead
 from vllm.model_executor.model_loader.weight_utils import default_weight_loader
 from vllm.model_executor.models.interfaces import IsHybrid, SupportsMRoPE, SupportsPP
-from vllm.model_executor.models.utils import AutoWeightsLoader, PPMissingLayer, make_empty_intermediate_tensors_factory
+from vllm.model_executor.models.utils import AutoWeightsLoader, PPMissingLayer, WeightsMapper, make_empty_intermediate_tensors_factory
 from vllm.sequence import IntermediateTensors
 from vllm.utils.torch_utils import async_tensor_h2d
 from vllm.v1.attention.backends.linear_attn import (
@@ -355,16 +357,16 @@ def _fork_attention_key(name):
     return None
 
 
-def _fork_attention_shards(rel):
+def _fork_attention_shards(rel, packed_indexer=False):
     """The shards a fork attention parameter needs from the checkpoint: ``{None}`` for a whole one."""
     if rel.startswith("qkv_proj."):
-        return {"q", "k", "v"}
+        return {0, 1, 2, 3} if packed_indexer else {"q", "k", "v"}
     if rel.startswith("in_proj_qkvz."):
         return {(0, 1, 2), 3}
     return {0, 1} if "fused_" in rel or rel.startswith("in_proj_ba.") else {None}
 
 
-def _fork_attention_dest(rel):
+def _fork_attention_dest(rel, packed_indexer=False):
     """A checkpoint attention key, relative to the attention sublayer → ``(module-relative param
     name, shard_id)``, spelled the way the fork's own loader spells it. DeepSeek V4: the published
     ``.scale`` sibling is the fp8 block scale (``weight_scale_inv``), the attention-level compressor
@@ -375,7 +377,13 @@ def _fork_attention_dest(rel):
     matching does). Qwen3.8-Flash-Next: ``q_proj`` (query and output gate), ``k_proj`` and
     ``v_proj`` load as the ``q``, ``k`` and ``v`` shards of ``qkv_proj``; a Gated DeltaNet layer's ``in_proj_qkv``
     loads as the first three shards of ``in_proj_qkvz`` and ``in_proj_z`` as the fourth, ``in_proj_b`` and
-    ``in_proj_a`` as the two of ``in_proj_ba``, as vLLM's Qwen3.5 loader spells them."""
+    ``in_proj_a`` as the two of ``in_proj_ba``, as vLLM's Qwen3.5 loader spells them. Upstream vLLM's sparse attention
+    packs the indexer's projection behind them (``packed_indexer``, the layer's ``fuse_indexer_projection``), and that
+    projection numbers its four shards."""
+    if packed_indexer:
+        for shard, source in enumerate(("q_proj.", "k_proj.", "v_proj.", "indexer.index_qk_proj.")):
+            if rel.startswith(source):
+                return "qkv_proj." + rel[len(source) :], shard
     if rel.endswith(".scale"):
         rel = rel[: -len(".scale")] + ".weight_scale_inv"
     if rel.startswith("compressor."):
@@ -428,18 +436,23 @@ def _build_fork_attention(vllm_config, runner, n_layers, prefix):
 
     config = getattr(vllm_config.model_config.hf_config, "text_config", vllm_config.model_config.hf_config)
     if getattr(config, "indexer_n_heads", None) is not None:
-        if not getattr(vllm_config, "use_v2_model_runner", False):
-            # The fork picks that runner by architecture name, and this class's is not one of its own.
+        if not getattr(vllm_config, "use_v2_model_runner", True):
+            # The fork picks that runner by architecture name, and this class's is not one of its own. Upstream
+            # vLLM has that runner alone, and no switch.
             raise ValueError(
                 "the 1Cat fork lays out Qwen3.8-Flash-Next's sparse-attention ring cache only in its Model Runner V2; "
                 "serve with VLLM_USE_V2_MODEL_RUNNER=1"
             )
+        # Upstream's sparse attention imports only after its model module.
+        import vllm.models.qwen4_exp.nvidia.model as hosted_model
         from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import QwenGatedDeltaNetAttention
         from vllm.models.qwen4_exp.nvidia.qsa import Qwen4ExpQSAAttention
 
+        # The fork's indexer selects tokens, upstream's the compressed blocks, whose count its model module gives.
+        width = getattr(hosted_model, "get_qsa_topk_buffer_width", None)
         topk_indices_buffer = torch.empty(
             vllm_config.scheduler_config.max_num_batched_tokens,
-            config.indexer_budget + config.indexer_compress_ratio - 1,
+            width(config) if width else config.indexer_budget + config.indexer_compress_ratio - 1,
             dtype=torch.int32,
         )
         layers = []
@@ -462,8 +475,9 @@ def _build_fork_attention(vllm_config, runner, n_layers, prefix):
                     topk_indices_buffer=topk_indices_buffer,
                 )
             )
-        _fork_fp16_projections(layers)
-        _fork_one_pass_norms(layers)
+        if _SM70_FORK:
+            _fork_fp16_projections(layers)
+            _fork_one_pass_norms(layers)
         return layers
 
     from vllm.models.deepseek_v4.nvidia.model import DeepseekV4Attention
@@ -503,7 +517,8 @@ def _emmy_query_key(layers, rows, dtype, positions):
 
     arena, plans = BufferArena(), PlanTemplateCache()
     for layer in layers:
-        if not isinstance(layer, Qwen4ExpQSAAttention):
+        # Upstream's layer runs these norms and the rope inside its own fused kernel, and never calls the method below.
+        if not isinstance(layer, Qwen4ExpQSAAttention) or getattr(layer, "use_fused_qsa_prepare", False):
             continue
         # The cache the fork's rope reads for a query of the model dtype.
         rope = layer.rotary_emb
@@ -531,6 +546,11 @@ def _emmy_query_key(layers, rows, dtype, positions):
             return query, key, qkv[:, 2 * layer.q_size + layer.kv_size :], gate
 
         layer._project_qkv_gate = project
+
+
+# The 1Cat fork, vLLM for Volta cards, where Emmy hosts these layers beside upstream vLLM's. Its two Volta kernels below
+# exist nowhere else.
+_SM70_FORK = importlib.util.find_spec("vllm.models.qwen4_exp.nvidia.sm70_fp16_gemv") is not None
 
 
 def _fork_fp16_projections(layers):
@@ -592,12 +612,22 @@ def _build_fork_ple(vllm_config, runner, n_layers, prefix):
     if not ids:
         return {}
     import vllm.envs as envs
+    import vllm.models.qwen4_exp.nvidia.model  # noqa: F401  upstream's PLE imports only after its model module
     from vllm.models.qwen4_exp.nvidia.ple_layer import Qwen4ExpPLELayer
 
-    if envs.VLLM_PLE_CPU_OFFLOAD:
+    if getattr(envs, "VLLM_PLE_CPU_OFFLOAD", False):
         # The fork's offload process builds the model again by its architecture, on the meta device, which Emmy's
         # runner cannot be built on.
         raise ValueError("Emmy reads Qwen3.8-Flash-Next's n-gram table inside the worker; serve with VLLM_PLE_CPU_OFFLOAD=0")
+    if not _SM70_FORK and getattr(config, "ple_embedding_dtype", None) is None:
+        # Upstream's layer picks the table's format when it is built, off the quantization config serving hides from
+        # vLLM or off this field. The checkpoint says how it stores the rows.
+        from emmy.compiler.loader.safetensors import stored_dtype
+
+        layer = min(ids) - 1
+        table = f"model.language_model.layers.{layer}.ple.ple_embedding.ngram_embedding.shard_0.weight"
+        if stored_dtype(pinned_model_id(vllm_config.model_config), table) == "F8_E4M3":
+            config.ple_embedding_dtype = "float8_e4m3fn"
 
     return {
         str(i): Qwen4ExpPLELayer(
@@ -743,7 +773,7 @@ class _GdnMetadataBuilder(_CountingLinearBuilder):
         else:
             drafting = num_decode_draft_tokens_cpu[:n] >= 0
             verify = tuple(drafting.tolist())
-            mode = self.vllm_config.cache_config.mamba_cache_mode
+            mode = getattr(self.vllm_config.cache_config, "mamba_cache_mode", "align")
             table = mamba_get_block_table_tensor(m.block_table_tensor, m.seq_lens, self.kv_cache_spec, mode)[:n, : 1 + self._draft_tokens]
             writes = self._writes[:n, : table.shape[1]]
             writes.copy_(table)
@@ -972,7 +1002,11 @@ class EmmyGenModel(nn.Module, SupportsPP, SupportsMRoPE):
             self.fork_ple = nn.ModuleDict(_build_fork_ple(vllm_config, self.runner, n_layers, prefix))
             # The sublayers' one argument beside positions and hidden states: DeepSeek's takes
             # ``llama_4_scaling``, Qwen's sparse attention an ``output`` buffer.
-            self._fork_attn_args = {"output": None} if getattr(config, "indexer_n_heads", None) is not None else {"llama_4_scaling": None}
+            self._fork_attn_args = {"llama_4_scaling": None}
+            if getattr(config, "indexer_n_heads", None) is not None:
+                # The fork's Qwen layers write into a buffer they are handed; upstream's return their output.
+                self._fork_fills_output = any("output" in inspect.signature(type(m).forward).parameters for m in self.fork_attn)
+                self._fork_attn_args = {"output": None} if self._fork_fills_output else {}
             self.attn = nn.ModuleList()
             self.rotary_emb = nn.ModuleList()
         else:
@@ -1138,12 +1172,14 @@ class EmmyGenModel(nn.Module, SupportsPP, SupportsMRoPE):
             x = self.runner.forward_layer_pre_device(layer, carrier)
             x = (x[0] if isinstance(x, tuple) else x).to(self.dtype)
             mixer = self.fork_attn[layer]
-            if isinstance(mixer, MambaBase):
-                # A Gated DeltaNet layer writes its output into the buffer it is handed, as the fork's layer calls it:
-                # the post program's own input.
+            if isinstance(mixer, MambaBase) and self._fork_fills_output:
+                # The fork's Gated DeltaNet layer writes its output into the buffer it is handed, as the fork's layer
+                # calls it: the post program's own input.
                 attn_out = self.runner.seam_input("post", layer, x)
                 attn_out = torch.empty_like(x) if attn_out is None else attn_out
                 mixer(hidden_states=x, output=attn_out)
+            elif isinstance(mixer, MambaBase):
+                attn_out = mixer(hidden_states=x)
             else:
                 attn_out = mixer(positions=positions, hidden_states=x, **self._fork_attn_args)
             hidden = self.runner.forward_layer_post_device(layer, attn_out, carrier, token_ids=token_ids)
@@ -1192,7 +1228,7 @@ class EmmyGenModel(nn.Module, SupportsPP, SupportsMRoPE):
                 "EmmyGenHybridModel, which declares their per-request state to vLLM"
             )
         if hosted:
-            if vllm_config.cache_config.mamba_cache_mode == "all":
+            if getattr(vllm_config.cache_config, "mamba_cache_mode", "align") == "all":
                 raise NotImplementedError(
                     "the fork's own model refuses mamba_cache_mode 'all' for its Gated DeltaNet layers; serve with --mamba-cache-mode align"
                 )
@@ -1380,6 +1416,14 @@ class EmmyGenModel(nn.Module, SupportsPP, SupportsMRoPE):
         fork_params = None
         if fork_attn is not None:
             fork_params = [dict(module.named_parameters()) for module in fork_attn]
+            packed_indexer = [getattr(module, "fuse_indexer_projection", False) for module in fork_attn]
+            # Upstream's PLE packs its key and value projections into one, as its own model's loader maps them.
+            ple_mappers = {
+                local: WeightsMapper(orig_to_new_stacked={"key_proj": ("kv_proj", 0), "value_proj": ("kv_proj", 1)})
+                if hasattr(module, "kv_proj")
+                else None
+                for local, module in fork_ple.items()
+            }
             fork_loaded: dict[tuple[int, str], set] = {}
         if (is_last_rank and coded is None) or self.sinks is not None or fork_params is not None:
             for name, w in weights:
@@ -1402,14 +1446,14 @@ class EmmyGenModel(nn.Module, SupportsPP, SupportsMRoPE):
                     # The PLE loads itself, as under the fork's own loader: the n-gram table arrives as row shards.
                     local = str(int(ple[1]) - self.start_layer)
                     if local in fork_ple:
-                        claimed = AutoWeightsLoader(fork_ple[local]).load_weights([(ple[2], w)])
+                        claimed = AutoWeightsLoader(fork_ple[local]).load_weights([(ple[2], w)], mapper=ple_mappers[local])
                         loaded |= {f"fork_ple.{local}.{key}" for key in claimed}
                 elif fork_params is not None and (site := _fork_attention_key(name)) is not None:
                     layer, rel = site
                     if not (self.start_layer <= layer < self.end_layer):
                         continue  # another pipeline rank's attention
                     local = layer - self.start_layer
-                    rel, shard = _fork_attention_dest(rel)
+                    rel, shard = _fork_attention_dest(rel, packed_indexer[local])
                     params = fork_params[local]
                     if rel not in params:
                         raise ValueError(
@@ -1438,7 +1482,7 @@ class EmmyGenModel(nn.Module, SupportsPP, SupportsMRoPE):
         if fork_params is not None:
             for local, params in enumerate(fork_params):
                 for rel in params:
-                    need = _fork_attention_shards(rel)
+                    need = _fork_attention_shards(rel, packed_indexer[local])
                     got = fork_loaded.get((local, rel), set())
                     if got != need:
                         raise ValueError(
