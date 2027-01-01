@@ -633,8 +633,8 @@ class Writer:
                 rng = sub(rng, d.sigma)
                 if g.vars_of([rng]) <= bound_set and var not in waits[id(d)]:
                     out.append((var, g.find(var), rng))
-            # A loop that mixes the cells of a state opens behind the loop over its steps.
-            return [offer for offer in out if self.behind(d, offer[0], d, offer[0], bound_set)] or out[:1]
+            # A loop that mixes the cells of a state opens behind the loop over its steps. The first as given may open.
+            return [offer for at, offer in enumerate(out) if not at or self.behind(d, offer[0], d, offer[0], bound_set)]
 
         # The loop opened first is the one the most demands have, then the one the most have first as they were
         # written, then the one written first. Every demand that has a loop of that range takes it, so a loop inside
