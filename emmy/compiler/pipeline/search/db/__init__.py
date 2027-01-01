@@ -253,6 +253,7 @@ _OBSOLETE_TABLES = (
 #: names of the cuts in a decision's arm and context key, and what a context's regime measures. A file holding another
 #: is re-created; bump when any changes. The DB tests pin kernel and context identities.
 #: 79: a loop is read over its blocks only where the two nests walk one buffer.
+#: 79: a cut is named by its value whether chains of steps in it are spelled as subroutines or as statements.
 VERSION = 79
 
 # What one perf read selects, in ``_row_to_perf`` order: the context's columns, then the row's.

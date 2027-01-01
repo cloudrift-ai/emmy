@@ -160,6 +160,7 @@ mod roll;
 mod simplify;
 mod states;
 pub(crate) mod subroutines;
+mod twins;
 
 pub use canonical::{
     AffineTerms, affine_node, affine_sum, affine_terms, canonical_values, distinct_names,
