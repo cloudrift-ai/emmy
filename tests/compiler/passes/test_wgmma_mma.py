@@ -47,17 +47,17 @@ def _family(names: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def test_family_is_offered_on_hopper_only_and_moves_no_option_0() -> None:
-    for dtype, tag in ((F16, "k16_f16"), (BF16, "k16_bf16"), (F8E4M3, "k32_e4m3")):
+    for dtype, tag, widths in ((F16, "k16_f16", (64, 128, 256)), (BF16, "k16_bf16", (64, 128, 256)), (F8E4M3, "k32_e4m3", (64, 128))):
         offered = atoms_for(dtype, ctx=Context.from_target((9, 0)))
         assert offered[0] == f"mma_m16n8{tag}_f32"
-        assert _family(offered) == tuple(f"wgmma_m64n{n}{tag}_f32" for n in (64, 128, 256))
+        assert _family(offered) == tuple(f"wgmma_m64n{n}{tag}_f32" for n in widths)
         for cap in ((8, 0), (8, 9), (10, 0), (12, 0)):
             assert _family(atoms_for(dtype, ctx=Context.from_target(cap))) == (), cap
     assert atoms_for(F16) == ("mma_m16n8k16_f16_f32",)
 
 
 def test_cell_is_the_warp_sub_cell_of_its_instruction() -> None:
-    assert len(WGMMA) == 9
+    assert len(WGMMA) == 8
     for name in WGMMA:
         atom = ATOM_REGISTRY[name]
         assert atom.shape[:2] == (16, 8) and atom.atom_k * atom.operand_dtype("a").nbytes == 32 and atom.is_wgmma
@@ -134,7 +134,7 @@ def test_bytes_take_the_warp_group_cell_only_where_both_operands_are_stored_alon
     """The FP8 form of the instruction has no transpose bit, so a weight stored along N keeps the ``mma.sync`` cell."""
     tile = _matmul(b_trans, "f8e4m3", "f8e4m3")
     atoms = classic._warp_atoms(tile, Context.from_target((9, 0)), tile.op)
-    assert atoms[0] == "mma_m16n8k32_e4m3_f32" and len(_family(atoms)) == (3 if b_trans else 0)
+    assert atoms[0] == "mma_m16n8k32_e4m3_f32" and len(_family(atoms)) == (2 if b_trans else 0)
 
 
 def test_a_slab_of_bytes_a_descriptor_reads_has_no_pad() -> None:
