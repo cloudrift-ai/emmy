@@ -22,6 +22,7 @@ verbatim without extraction (the escape hatch for a hypothetical name clash).
 """
 
 import argparse
+import functools
 import json
 import logging
 import os
@@ -173,12 +174,19 @@ def _spec_query_len(vllm_args: list[str]) -> int:
     return int(cfg.get("num_speculative_tokens", 0) or 0) + 1
 
 
+@functools.cache
+def _warn_unread_config(model: str, error: str) -> None:
+    """Cached: one launch probes the config several times, and every probe fails alike."""
+    logger.warning("Cannot read the config of %s, so none of its special cases apply to this serve: %s", model, error)
+
+
 def _hf_config(model: str, vllm_args: list[str], *, local: bool = True):
     """The checkpoint's HF config. Read LOCALLY by default (``local_files_only``) so command
     construction stays hermetic — offline test doubles and uncached models resolve to ``None``
     in milliseconds; ``local=False`` fetches it from the hub, what vLLM itself reads at boot to
     resolve its runner. ``--trust-remote-code`` / ``--revision`` forward so custom-code
-    checkpoints still probe. Every caller treats a ``None`` as "no special case"."""
+    checkpoints still probe. Every caller treats a ``None`` as "no special case", so a failure other
+    than a config that is not there to read is logged."""
     try:
         from transformers import AutoConfig  # noqa: PLC0415
 
@@ -189,7 +197,9 @@ def _hf_config(model: str, vllm_args: list[str], *, local: bool = True):
         if revision:
             kwargs["revision"] = revision
         return AutoConfig.from_pretrained(model, **kwargs)
-    except Exception:  # noqa: BLE001 — any probe failure: let the serve proceed un-special-cased
+    except Exception as e:  # noqa: BLE001 -- any probe failure: let the serve proceed un-special-cased
+        if not isinstance(e.__cause__, FileNotFoundError):  # hub's: not in the cache, or the hub is out of reach
+            _warn_unread_config(model, str(e))
         return None
 
 
@@ -583,7 +593,7 @@ def handle_serve(args):
     # twins all read it, and a repo publishing one quantization rung per branch is a DIFFERENT
     # model on each, so the default branch is never a safe stand-in. vLLM takes the two apart, and
     # leaving them joined does not merely lose the pin: every local config probe downstream
-    # (``_hf_config``) fails on the unresolvable id and silently returns ``None``, so the
+    # (``_hf_config``) fails on the unresolvable id and returns ``None``, so the
     # coded-checkpoint unquantized override and the MoE capture-size cap both no-op.
     model, revision = split_revision(args.model)
     if revision and not _has_flag(vllm_args, "--revision"):
