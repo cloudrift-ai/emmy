@@ -802,7 +802,16 @@ class Writer:
                     self.lines.append(pad + text if func[1] == STORE else f"{pad}{func[1]}{name} = {text}")
             elif kind == "loop":
                 loop = loops[what]
-                var = g.var("L")
+                # The lift breaks a tie between the two sides of a product by the names of their loops. So a loop is
+                # named by where it stands in the place of an output, and the rows come ahead of the columns.
+                at = [
+                    place
+                    for d, own in loop["members"]
+                    if d.kind == "store" and f"{d.buffer}{OWN}" not in g.loaded
+                    for place, index in enumerate(d.index)
+                    if own in IDENT.findall(index)
+                ]
+                var = g.var(f"L{min(at, default=9)}_")
                 g.parent[var] = min(loop["cls"])
                 self.lines.append(f"{pad}for {var} in {sub(loop['rng'], {'__self__': var})}:")
                 for d, own in loop["members"]:
