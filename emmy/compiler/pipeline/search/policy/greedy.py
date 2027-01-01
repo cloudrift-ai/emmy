@@ -487,7 +487,12 @@ def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
             else:
                 note_reads((left,))
         parallel_expand(splices, workers=config.workers())
-        out.extend((splice, us) for splice in splices if (us := _pieces_price(splice, fp.ctx, db)) is not None)
+        priced = [(splice, *found) for splice in splices if (found := _pieces_price(splice, fp.ctx, db)) is not None]
+        out.extend((splice, us) for splice, us, in_order in priced if in_order)
+        # A cut of one of two alike values leaves the kernel a cut of the other leaves, in another order: one price for
+        # both, and no row of it is read there. So the cut whose pieces were measured stands alone.
+        least = min((us for _, us in out), default=float("inf"))
+        out.extend((splice, us) for splice, us, in_order in priced if not in_order and us < least)
     if out and not in_order and (us := db.whole_time(fp.ctx, kernel, bindings=bindings)) is not None:
         # No row of a kernel in another order is read, but a cut must not win for that: a row that names nothing spells
         # the arm that keeps the kernel whole.
@@ -554,13 +559,14 @@ def _layout_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
     return out
 
 
-def _pieces_price(splice: object, ctx: Context, db) -> float | None:
+def _pieces_price(splice: object, ctx: Context, db) -> tuple[float, bool] | None:
     """A splice's price as the sum of its pieces' best rows (:meth:`SearchDB.best_per_op_time`), each piece
     named by the exact identity it carries once spliced, all-or-nothing — the price a routing row gets, for
-    an arm whose pieces were benched with no routing row recorded (a sweep's split)."""
+    an arm whose pieces were benched with no routing row recorded (a sweep's split) — and whether every piece is its
+    measured kernel in the same order (:func:`_evidence_key`)."""
 
     fragment = _leaf_graph(splice)
-    total = 0.0
+    total, same = 0.0, True
     for node in fragment.nodes.values():
         if node.op.identity_key(with_io=True) is None:  # no body: no kernel (an arm's worker computed this one)
             continue
@@ -569,8 +575,8 @@ def _pieces_price(splice: object, ctx: Context, db) -> float | None:
         us = db.best_per_op_time(ctx, kernel, bindings=bindings, in_order=in_order) if kernel is not None else None
         if us is None:
             return None
-        total += us
-    return total
+        total, same = total + us, same and in_order
+    return total, same
 
 
 def _direct_measured_pick(fp: ForkPoint, blocked, db) -> tuple[object, dict, float] | None:

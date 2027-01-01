@@ -46,6 +46,7 @@ from emmy import config
 from emmy.compiler.pipeline.search.golden.repository import hardware_golden_paths
 from tests import stale_goldens
 from tests.compiler.helpers import golden_lane
+from tests.off_lane import asked_for
 
 #: The fraction of a slice's pools whose recorded decision the shipped prior must re-decide, in either space: every
 #: one. The slices the priors miss a pool of are listed in ``KNOWN_MISSES``.
@@ -159,7 +160,7 @@ def gate_runs(config: pytest.Config) -> bool:
     """Whether this session runs the gate: its marker is selected, and the gate does not wait for the stored goldens
     (``tests/stale_goldens.py``)."""
     waits = any(name.endswith("::test_the_shipped_priors_reproduce_the_goldens") for name in stale_goldens.FUNCTIONS)
-    return "goldens" in (config.getoption("-m") or "") and not waits
+    return asked_for(config, "goldens") and not waits
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
