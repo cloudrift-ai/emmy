@@ -16,10 +16,12 @@ from pathlib import Path
 
 import pytest
 
+from emmy.commands.trace import graph_from_code
 from emmy.compiler.pipeline.search import golden
 from emmy.compiler.pipeline.search.golden import GoldenFile, inventory, restamp, scope_digest
 from emmy.compiler.pipeline.search.golden.repository import _RECORDS_DIR, document_of, repository_golden_paths
-from tests.compiler.helpers import golden_lane
+from tests.compiler.helpers import golden_lane, inventory_document
+from tests.compiler.passes.test_roll_recurrence import _ONE_CHUNK
 from tests.compiler.realization import helpers as corpus
 
 
@@ -125,15 +127,6 @@ def test_restamp_respells_a_rows_site_keys() -> None:
     assert not restamp(document)[1].changed
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=IndexError,
-    reason=(
-        "known gap (#1710, case-loses-its-row): the restamped corpus case is left with no row "
-        "(recurrence-mma-tile-over-the-sweep: the roll): its decision names nothing the fresh kernel offers; main "
-        "realizes it"
-    ),
-)
 def test_restamp_follows_a_key_whose_subroutine_was_renamed() -> None:
     """A key scoped by a subroutine names it by its content, so a change to how the value is written renames the site:
     the key moves to the one offered site that names a subroutine and is not the row's already, and the row loses its
@@ -141,8 +134,9 @@ def test_restamp_follows_a_key_whose_subroutine_was_renamed() -> None:
     from emmy.compiler.pipeline.search.golden.format import Measurements
     from emmy.compiler.pipeline.search.golden.restamp import restamp
 
-    document = GoldenFile.load(corpus.CASES_DIR / "scan/recurrence-mma-tile-over-the-sweep_xfail_realized.json")
+    document = inventory_document(graph_from_code(_ONE_CHUNK)[0])
     (row,) = document.rows
+    (row,) = (document := corpus.complete(document, pins={row.name.split(".", 1)[0]: {"PLACE": "fuse"}})).rows
     named = sorted(key for key in row.knobs if key.startswith("STAGE@s_"))
     assert len(named) == 2
     renamed = {key.replace(named[0], "STAGE@s_000000000000"): value for key, value in row.knobs.items()}
