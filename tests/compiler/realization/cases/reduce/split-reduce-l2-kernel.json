@@ -24,13 +24,13 @@
   {"loop_ir":{"inputs":["x"],"outputs":["sqrt__partial"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[4,1024]]]},
    {"id":"sqrt__partial","op":"loop","attrs":{"body":[
-    "for _a1__c2_ks in 0..2:",
-    "  for a0 in 0..4:",
-    "    for a1__c2 in _a1__c2_ks * 512.._a1__c2_ks * 512 + 512 of 1024 window(parent=a1__c2 in 0..1024, partition=true):",
-    "      f32 in0__0__c3 = load x[a0, a1__c2]",
-    "      in0__1__c1 = in0__0__c3 * in0__0__c3",
-    "      in0__2 <- add(in0__2, in0__1__c1) over a1__c2",
-    "    sqrt__partial[_a1__c2_ks, a0] = in0__2"
+    "for _L11_ks in 0..2:",
+    "  for L6 in 0..4:",
+    "    for L11 in _L11_ks * 512.._L11_ks * 512 + 512 of 1024 window(parent=L11 in 0..1024, partition=true):",
+    "      f32 v13 = load x[L6, L11]",
+    "      f32 v12 = v13 * v13",
+    "      acc10 <- add(acc10, v12) over L11",
+    "    sqrt__partial[_L11_ks, L6] = acc10"
    ]},"inputs":["x"],"outputs":[["sqrt__partial","f32",[2,4]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["sqrt__partial"],"outputs":["sqrt"],"nodes":[

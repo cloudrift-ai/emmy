@@ -707,9 +707,9 @@ def _summed_twice_pins(stage: str) -> dict:
 
 
 @pytest.mark.parametrize("stage", ["d1/smem-async", "d2/smem-tma"])
-def test_two_sums_of_one_product_are_two_channels_of_the_block_scaled_cell(stage):
-    """A kernel may sum one product of packed operands twice, and the lift folds both over one loop: two channels over one
-    weight edge. The pair has a side for each channel, so every channel's slabs and its per-tensor scale are there."""
+def test_a_product_summed_twice_is_one_channel_of_the_block_scaled_cell(stage):
+    """A kernel may be spelled with one product of packed operands summed twice. The lift reads the two as the one sum
+    they are, so the kernel stages the weight and its scales once."""
     from emmy.compiler.context import Context
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
@@ -718,7 +718,7 @@ def test_two_sums_of_one_product_are_two_channels_of_the_block_scaled_cell(stage
         _, kernels = compile_with_kernels(twice, ctx=Context.from_target((12, 0)))
     (kernel,) = _native(kernels)
     slabs = {slab.name for slab in statements(kernel, Smem)}
-    assert {"_b_smem", "_bs_smem", "_b1_smem", "_b1s_smem"} <= slabs
+    assert {"_b_smem", "_bs_smem"} <= slabs and not {"_b1_smem", "_b1s_smem"} & slabs
 
 
 @requires_cuda

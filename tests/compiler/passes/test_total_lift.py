@@ -709,7 +709,7 @@ def test_the_sides_of_a_product_follow_the_output_and_not_the_loops(order: tuple
 O[s, m, n] = acc
 """
     tile = _tile(parse_body(loops + indent(cell, " " * 12)))
-    assert [axis.name for axis in tile.place.free] == ["s", "m", "n"]
+    assert [axis.extent.as_static() for axis in tile.place.free] == [8, 64, 1024], "the output's s, m and n"
     (product,) = (site.node for site in sites(tile.op) if site.node.as_contraction() is not None)
     assert [{load.input for load in loaded_buffers(side)} for side in product.operands[:2]] == [{"A"}, {"W", "S"}]
 
@@ -729,4 +729,4 @@ def test_a_grid_ends_with_one_axis_of_each_side_of_its_product(stored: str) -> N
                         acc <- add(acc, p) over k
                     O[{stored}] = acc
         """
-    assert [axis.name for axis in _tile(parse_body(body)).place.free] == ["h", "t", "d"]
+    assert [axis.extent.as_static() for axis in _tile(parse_body(body)).place.free] == [24, 64, 256], "h, t and d"

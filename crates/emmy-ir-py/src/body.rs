@@ -1234,6 +1234,32 @@ pub fn labelled_key(
     ))
 }
 
+/// Where a statement stands, its name, the function it computes, and of each loop around it the name and what its
+/// variable is as a function of the same parameters.
+type Computed = (String, String, String, Vec<(String, String)>);
+
+/// The kernel with its names distinct, and for each of its statements the function it computes by the key's run, with
+/// what the variable of each loop around it is as a function of the same parameters
+/// (`emmy_ir::fingerprint::memo::functions`): what the writer of a kernel's loops reads.
+#[pyfunction]
+pub fn key_functions<'py>(
+    body: &Bound<'py, PyAny>,
+    limit: u64,
+) -> PyResult<(Bound<'py, PyBody>, Vec<Computed>)> {
+    let (read, found) =
+        emmy_ir::fingerprint::memo::functions(&PyBody::from_iterable(body)?, limit).py()?;
+    let found = found
+        .into_iter()
+        .map(|(path, name, function, loops)| {
+            let loops = (loops.into_iter())
+                .map(|(axis, at)| (axis.to_string(), at))
+                .collect();
+            (path, name.to_string(), function, loops)
+        })
+        .collect();
+    Ok((PyBody::wrap(body.py(), &read)?, found))
+}
+
 /// The fingerprints of several kernels, as a key is taken (`emmy_ir::fingerprint::alike`): what a comparison of two
 /// kernels reads. With `named`, the buffers are told
 /// by their names, else each kernel by its key.
@@ -1450,6 +1476,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fingerprint, m)?)?;
     m.add_function(wrap_pyfunction!(fingerprints_alike, m)?)?;
     m.add_function(wrap_pyfunction!(labelled_key, m)?)?;
+    m.add_function(wrap_pyfunction!(key_functions, m)?)?;
     m.add_function(wrap_pyfunction!(in_store_order, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_lambda_body, m)?)?;

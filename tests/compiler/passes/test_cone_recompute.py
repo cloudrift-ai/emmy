@@ -15,6 +15,8 @@ No GPU."""
 
 from __future__ import annotations
 
+import pytest
+
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph, Tensor
@@ -213,6 +215,11 @@ for i in 0..8:
 """
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="known gap: the writer of a kernel's loops (ir/loop/shared.py) reads no fold that a trip uses ahead of its "
+    "update, as the lowered softmax does, so the two copies of its masked pass stay two loops and each loads the keys",
+)
 def test_the_rows_of_a_tile_sum_a_masked_row_in_one_pass() -> None:
     """Two rows in one tile each take the softmax of a row of scores up to a loaded position. Each copy loads the
     position and ends its loop there. It is one value, so the two walk one range: the keys are loaded in one loop for

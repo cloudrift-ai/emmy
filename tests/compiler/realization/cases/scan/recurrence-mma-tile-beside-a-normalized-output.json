@@ -199,5 +199,5 @@
   {"name":"k_cbbfb4b100bc.k_cbbfb4b100bc",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"TILE@map.3/map.2/inner":"","TILE@map.4/inner":"mma_m16n8k16_bf16_f32/f1x1","STAGE@map.3/map.2/inner":"","STAGE@map.4/inner":"","STAGE@s_fd20e0ed6265":"","WORK":"w1x2","RASTER":""}}
+   "knobs":{"TILE@map.4/map.1/inner":"","TILE@map.3/inner":"mma_m16n8k16_bf16_f32/f1x1","STAGE@map.4/map.1/inner":"","STAGE@map.3/inner":"","STAGE@s_fd20e0ed6265":"","WORK":"w1x2","RASTER":""}}
  ]}
