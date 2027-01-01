@@ -1,6 +1,6 @@
 """Focused tests for greedy schedule-space traversal."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import import_module
 from types import SimpleNamespace
 
@@ -308,35 +308,53 @@ def test_streamed_degenerate_pools() -> None:
     assert leaf_knobs(leaf) == rows[0]
 
 
+@dataclass(frozen=True)
+class _BoundedFork(Fork):
+    """A tree that says its pool is too large to walk."""
+
+    inner: Fork = None
+    knobs: dict = field(default_factory=dict)
+    expansions: list = field(default_factory=list, compare=False)
+    pool_id: str = "test-pool"
+    pool_bound = 10**9
+    is_leaf = False
+
+    def expand(self):
+        self.expansions.append(None)
+        return self.inner.expand()
+
+
+class _CountingPrior(_BarePrior):
+    def __init__(self, score=_score):
+        self.scored, self.score = 0, score
+
+    def mean_scores_features(self, rows):
+        self.scored += len(rows)
+        return [self.score(row) for row in rows]
+
+
+def test_a_large_pool_is_searched_near_the_best_drawn_rows(monkeypatch) -> None:
+    """Whatever the draw, the search ends on the model's best row, though it scores a part of the pool: here two knobs
+    agree at the best, so no better row is one knob away from most rows, and the last one is free of them."""
+    monkeypatch.setenv("EMMY_POOL_DRAW", "16")
+    monkeypatch.setattr(greedy, "Featurizer", SimpleNamespace(of=lambda _: SimpleNamespace(features=lambda _, knobs: knobs)))
+    rows = [{"TILE": str(t), "STAGE": str(s), "RASTER": str(r)} for t in range(24) for s in range(24) for r in range(24)]
+
+    def score(row):
+        tile, stage, raster = (int(row[name]) for name in ("TILE", "STAGE", "RASTER"))
+        return 10 * abs(tile - stage) + abs(tile - 17) + 3 * abs(raster - 5)
+
+    for pool in range(8):
+        point, prior = _point(rows), _CountingPrior(score)
+        point.options = [_BoundedFork(inner=point.options[0], pool_id=f"pool-{pool}")]
+        _, knobs, price, _ = _stream_tiers(point, prior, None, None)
+        assert (knobs, price) == ({"TILE": "17", "STAGE": "17", "RASTER": "5"}, 0)
+        assert prior.scored < len(rows) / 2
+
+
 def test_budgeted_pool_ranks_a_deterministic_drawn_subset(monkeypatch) -> None:
-    """Above the cold-pool budget the scan ranks seeded descents instead of walking: the pick is
-    a legal complete row, identical across calls (the RNG seeds from the pool identity), and the
-    model scores at most the draw, never the pool."""
-    from dataclasses import dataclass, field
-
-    from emmy.compiler.pipeline.fork import Fork
-
-    @dataclass(frozen=True)
-    class _BoundedFork(Fork):
-        inner: Fork = None
-        knobs: dict = field(default_factory=dict)
-        expansions: list = field(default_factory=list, compare=False)
-        pool_bound = 10**9
-        pool_id = "test-pool"
-        is_leaf = False
-
-        def expand(self):
-            self.expansions.append(None)
-            return self.inner.expand()
-
-    class _CountingPrior(_BarePrior):
-        def __init__(self):
-            self.scored = 0
-
-        def mean_scores_features(self, rows):
-            self.scored += len(rows)
-            return super().mean_scores_features(rows)
-
+    """Above the cold-pool budget the scan ranks seeded descents and the rows near the best of them instead of walking:
+    the pick is a legal complete row, identical across calls (the RNG seeds from the pool identity)."""
     monkeypatch.setenv("EMMY_POOL_DRAW", "64")
     rows = _rows(30, 20)  # 600 leaves ≫ the draw
     all_rows = {(r["TILE"], r["STAGE"]) for r in rows}
@@ -348,7 +366,6 @@ def test_budgeted_pool_ranks_a_deterministic_drawn_subset(monkeypatch) -> None:
     leaf, knobs, price, _tier = got
     assert (knobs["TILE"], knobs["STAGE"]) in all_rows  # a legal complete row off the real tree
     assert leaf_knobs(leaf) == knobs  # the drawn row built back to its own leaf
-    assert prior.scored <= 64  # the draw, never the pool
     prior2 = _CountingPrior()
     again = _stream_tiers(point, prior2, None, None)
     assert again[1] == knobs and again[2] == price  # seeded off the pool identity → reproducible
