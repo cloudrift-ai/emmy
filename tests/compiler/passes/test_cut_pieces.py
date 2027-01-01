@@ -3,6 +3,7 @@ full-projection cut, the restamp of nested cuts, and the cross-CTA splits of a c
 
 from __future__ import annotations
 
+import json
 import math
 from collections import Counter
 from dataclasses import replace
@@ -37,7 +38,7 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     stored_as,
 )
 from emmy.compiler.pipeline.pipeline import ForkPoint, Run, _is_structural_option, _structural_domain
-from emmy.compiler.pipeline.search.db import RoutingRow, cell_text
+from emmy.compiler.pipeline.search.db import RoutingRow, can_price, left_text
 from emmy.compiler.pipeline.search.golden import Measurements, Row, mint, restamp
 from emmy.compiler.pipeline.search.pins import (
     pinned_knobs,
@@ -943,6 +944,49 @@ def test_a_projection_owning_more_than_it_binds_offers_one_full_projection_cut()
     assert sorted(knobs) == sorted(seam.spelling for seam in full_projection_seams(node.op, seams))
 
 
+def test_the_pinned_full_projection_cut_is_the_arm_the_fork_offers() -> None:
+    """A piece that stores several values writes them in the order of the cut, and its exact identity is of that order. Pins
+    are read in the order of their names and take the arm the fork offers all the same, which a golden's decision is
+    read as: a kernel recorded under pins is the kernel a later compile builds."""
+    from emmy.compiler.pipeline.search.features import kernel_pieces
+
+    graph, node = _lifted(
+        """
+for m in 0..8:
+  for j in 0..4:
+    for k in 0..16:
+      ev = load a[m, k]
+      fv = load e[k, j]
+      p2 = multiply(ev, fv)
+      third <- add(third, p2) over k
+    out1[m, j] = third
+  for n in 0..8:
+    for k in 0..16:
+      av = load a[m, k]
+      bv = load b[k, n]
+      p0 = multiply(av, bv)
+      first <- add(first, p0) over k
+    for k in 0..16:
+      cv = load c[m, k]
+      dv = load d[k, n]
+      p1 = multiply(cv, dv)
+      second <- add(second, p1) over k
+    both = multiply(first, second)
+    out0[m, n] = both
+""",
+        {"a": (8, 16), "b": (16, 8), "c": (8, 16), "d": (16, 8), "e": (16, 4)},
+        {"out0": (8, 8), "out1": (8, 4)},
+    )
+    offered, knobs = _composed_arm(graph, node)
+
+    def identities(arm) -> list[str]:
+        return [op.identity_key(with_io=True) for op, _ in kernel_pieces(arm.expand()[0])]
+
+    assert list(knobs) != sorted(knobs), "the pins, read in the order of their names, stand in another order"
+    with pinned_knobs(knobs):
+        assert identities(_CUT.rewrite(_match(graph, node), node, _CTX)) == identities(offered)
+
+
 def _mimo_kernel() -> tuple[Graph, Node]:
     """Two matmuls over their own inputs, each stored to an output of its own."""
     return _lifted(
@@ -1277,6 +1321,36 @@ def test_a_recorded_route_selects_the_arm_spelling_its_whole_cut_set() -> None:
     pair = spelled_arm(fork, {one: "cut", other: "cut"})
     assert pair is not None and pair[1] == {one: "cut", other: "cut"} and not any(pair[0] is option for option in options)
     assert spelled_arm(fork, {one: "cut", "PLACE@s_ffffffffffff": "cut"}) is None, "a key of another kernel: not this one's"
+
+
+@pytest.mark.parametrize("cuts", [1, 2])
+def test_a_stored_cut_does_not_win_over_a_placement_pin(cuts: int) -> None:
+    """A compile takes the cheapest decision stored on a kernel, the ballot's own or one it holds no arm of, and under a
+    pin the decision the pin names: a stored cut of another set of values is not built beside it."""
+    from emmy.compiler.pipeline.search.bench_record import kernel_row
+    from emmy.compiler.pipeline.search.db import SearchDB
+
+    graph, node = _requant_kernel()
+    seams = sorted(_composed_arm(graph, node)[1])[:3]
+    stored, other = dict.fromkeys(seams[:cuts], "cut"), {seams[2]: "cut"}
+
+    def pieces(pins: dict, db) -> list[str]:
+        with pinned_knobs({"REDUCE": "", **pins}):  # no split beside the cuts
+            cut = Pipeline.build(["tile/cut"]).run(graph.copy(), ctx=_CTX, db=db)
+        kernels = [kernel_row(piece.op.with_io(cut, piece)) for piece in cut.nodes.values() if isinstance(piece.op, TileOp)]
+        for kernel in kernels:
+            db.record_kernel(kernel)
+        return sorted(kernel.exact_identity for kernel in kernels)
+
+    db = SearchDB()
+    (whole,), by_stored, by_other = (pieces({"PLACE": "fuse", **pins}, db) for pins in ({}, stored, other))
+    for identity in (whole, *by_stored):
+        db.record_perf(_CTX, identity, bindings={}, knobs={}, status="ok", us=100.0 if identity == whole else 1.0)
+    db.record_routing(RoutingRow(whole, stored, tuple(by_stored)))
+
+    assert pieces({}, db) == by_stored, "the stored cut is the cheapest"
+    assert pieces({"PLACE": "fuse"}, db) == [whole]
+    assert pieces({"PLACE": "fuse", **other}, db) == by_other
 
 
 def test_a_retry_replays_a_cut_the_ballot_offers_as_no_arm(monkeypatch) -> None:
@@ -1744,33 +1818,42 @@ for a0 in 0..2:
 
 
 @pytest.mark.parametrize(
-    ("body", "cells"),
-    [(_LAST_STEP, ["cell 4"]), (_LAST_STEP.replace("walk[a](2, a1)", "walk[a](a0 + 1, a1)"), ["cell 3x4"])],
+    ("body", "stored"),
+    [(_LAST_STEP, (4,)), (_LAST_STEP.replace("walk[a](2, a1)", "walk[a](a0 + 1, a1)"), (3, 4))],
     ids=["the last step alone", "more than one step"],
 )
-def test_a_cut_of_a_recurrence_says_the_shape_of_the_steps_it_stores(body: str, cells: list[str]) -> None:
+def test_a_cut_of_a_recurrence_says_the_shape_of_the_steps_it_stores(body: str, stored: tuple[int, ...]) -> None:
     _, root = _lifted(body, {"a": (3, 4), "c": (2, 4)}, {"out": (2, 4)})
-    assert _held_to_their_cells(root) == cells
+    assert _held_to_what_they_leave(root) == [left_text([(((2, 4),), (stored,)), ((stored,), ())])]
 
 
-def _held_to_their_cells(root: Node) -> list[str]:
-    """The shape each cut of one value on the ballot says it adds (``DeferredFork.cell``), each held to the buffer that
-    one piece of the cut, once built, writes and another reads."""
+def _held_to_what_they_leave(root: Node) -> list[str]:
+    """What each cut of the ballot says it leaves (``DeferredFork.leaves_kernels``), each held to the kernels it leaves
+    once built: as many, over the same buffers."""
     said = []
     for option in _CUT._placement_forks(root, root.op):
-        if option.cell is not None:
-            nodes = option.expand()[0].nodes.values()
-            read = {name for node in nodes for name in node.inputs}
-            (added,) = (tensor for node in nodes if isinstance(node.op, TileOp) for tensor in node.outputs if tensor.name in read)
-            assert cell_text(option.cell()) == cell_text(added.shape), option.knobs
-            said.append(cell_text(added.shape))
+        if option.leaves_kernels is not None:
+            nodes = [node for node in option.expand()[0].nodes.values() if isinstance(node.op, TileOp)]
+            named = {tensor.name: tuple(tensor.shape) for node in nodes for tensor in node.outputs}
+            built = [
+                (tuple(tuple(tensor.shape) for tensor in node.outputs), tuple(named[name] for name in node.inputs if name in named))
+                for node in nodes
+            ]
+            left = option.leaves_kernels()
+            assert sum(bool(writes) for writes, _ in left) == len(built), option.knobs
+            kernels = [
+                (Counter(map(str, writes)), frozenset(map(str, reads))) for writes, reads in json.loads(left_text(built)[len("left ") :])
+            ]
+            assert can_price(left_text(left), kernels), option.knobs
+            said.append(left_text(left))
     return said
 
 
 def test_only_a_cut_a_measured_kernel_can_price_is_built_and_the_cheapest_is_picked() -> None:
-    """A cut has a price where each of its pieces is a measured kernel, so one that adds a buffer of a shape no measured
-    kernel writes and reads has none: the pick does not build it to learn that. The cut whose pieces are measured keeps
-    its price. The shape asked in vain is part of what the compile read, so a row that changes the answer moves the digest."""
+    """A cut has a price where each of its pieces is a measured kernel, so one that leaves a kernel over buffers no
+    measured kernel has the shapes of has none: the pick does not build it to learn that. The cut whose pieces are
+    measured keeps its price. What was asked in vain is part of what the compile read, so a row that changes the answer
+    moves the digest."""
     from emmy.compiler.pipeline.search.bench_record import kernel_row
     from emmy.compiler.pipeline.search.db import SearchDB
     from emmy.compiler.pipeline.search.policy.greedy import _route_candidates, evidence_reads
@@ -1782,13 +1865,15 @@ def test_only_a_cut_a_measured_kernel_can_price_is_built_and_the_cheapest_is_pic
     for name, tensor in tile.inputs.items():
         alone.add_node(InputOp(), [], tensor, node_id=name)
     root = alone.add_node(tile, list(tile.inputs), next(iter(tile.outputs.values())), node_id=next(iter(tile.outputs)))
-    cells = _held_to_their_cells(alone.nodes[root])
-    assert len(set(cells)) > 1, "cuts of one shape alone would show nothing"
+    left = _held_to_what_they_leave(alone.nodes[root])
+    assert len(set(left)) > 1, "cuts of one shape alone would show nothing"
 
     def fork() -> tuple[ForkPoint, list]:
         options = _CUT._placement_forks(alone.nodes[root], tile)
         match = Match(graph=alone, root_node_id=root, rule=Rule(name="test", pattern=[]))
-        return ForkPoint(match=match, options=options, root_op=tile, ctx=_CTX), [option for option in options if option.cell is not None]
+        return ForkPoint(match=match, options=options, root_op=tile, ctx=_CTX), [
+            option for option in options if option.leaves_kernels is not None
+        ]
 
     def measured(db, pieces, us: float) -> None:
         for piece in pieces:
@@ -1800,17 +1885,17 @@ def test_only_a_cut_a_measured_kernel_can_price_is_built_and_the_cheapest_is_pic
         return [node.op.with_io(fragment, node) for node in fragment.nodes.values() if isinstance(node.op, TileOp)]
 
     _, cuts = fork()
-    other = next(at for at, cell in enumerate(cells) if cell != cells[0])
+    other = next(at for at, each in enumerate(left) if each != left[0])
     db = SearchDB()
     measured(db, pieces_of(cuts[0]), 1.0)
-    known = db.cells(_CTX)
-    assert cells[0] in known
+    known = [can_price(each, db.shapes(_CTX)) for each in left]
+    assert known[0] and not known[other]
     point, cuts = fork()
     with evidence_reads() as read:
         priced = _route_candidates(point, db)
     assert [option.knobs for option, _ in priced] == [cuts[0].knobs]
-    assert [("_built" in cut.__dict__) for cut in cuts] == [cell in known for cell in cells]
-    assert {cell for cell in cells if cell not in known} == {name for name in read if name.startswith("cell ")}
+    assert [("_built" in cut.__dict__) for cut in cuts] == known
+    assert {each for each, priced in zip(left, known, strict=True) if not priced} == {name for name in read if name.startswith("left ")}
 
     before = db.evidence_digest(_CTX, read)
     measured(db, pieces_of(fork()[1][other]), 0.1)
