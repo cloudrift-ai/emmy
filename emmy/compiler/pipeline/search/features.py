@@ -494,12 +494,15 @@ class Featurizer:
         whatever a cut beside it would save, and a tree that saw no kernel of its size cannot tell that much of it is
         waste. A split and a layout remove no work, so their arms carry neither."""
         offered = list(offered)
-        rows = [self.features(kernel, knobs, pieces=pieces) for knobs, pieces in offered]
+        rows = [
+            {**self.features(kernel, knobs, pieces=pieces), "P_max_cell_trips": max(_cell_trips(op) for op, _ in kernel_pieces(pieces))}
+            for knobs, pieces in offered
+        ]
         if any(family_of(name) == "PLACE" for knobs, _ in offered for name in knobs):
-            for of, short in (("trips", "trips"), ("varying_trips", "varying")):
-                work = [row.get(f"P_sum_ext_{of}", 0.0) for row in rows]
-                for row, own in zip(rows, work, strict=True):
-                    row[f"P_{short}_over_least"] = own / max(min(work), 1.0)
+            for work, name in (("P_sum_ext_trips", "trips"), ("P_sum_ext_varying_trips", "varying"), ("P_max_cell_trips", "cell_trips")):
+                least = max(min(row.get(work, 0.0) for row in rows), 1.0)
+                for row in rows:
+                    row[f"P_{name}_over_least"] = row.get(work, 0.0) / least
         return rows
 
     def schedule(self, kernel: Op, knobs: Mapping) -> Mapping:
@@ -564,6 +567,14 @@ def kernel_pieces(option: Graph | Op) -> list[tuple[Op, bool]]:
     else:
         ops = [option]
     return [(op, op.op is not None and op.op.tiles_whole()) for op in ops]
+
+
+def _cell_trips(kernel: Op) -> float:
+    """The statements ``kernel`` runs for one cell of its grid, which is all its blocks can share before any schedule: two
+    sums that share no axis run in one block, whatever each could open alone, and the statement count does not say so."""
+    tile = kernel_tile(kernel)
+    cells = math.prod(float(axis.hint_extent) for axis in tile.place.free) if tile is not None else 1.0
+    return stamps(kernel).get("S_ext_trips", 0.0) / max(cells, 1.0)
 
 
 def piece_features(left: list[tuple[Op, bool | None]]) -> dict[str, float]:
