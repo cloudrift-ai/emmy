@@ -382,8 +382,12 @@ def pytest_report_header() -> list[str]:
 
 def pytest_terminal_summary(terminalreporter):
     """Count the skips of each module that is not installed: a green run says nothing of the code those tests cover."""
-    reasons = (re.search(r"No module named '([^']+)'", report.longrepr[2]) for report in terminalreporter.stats.get("skipped", ()))
-    for module, count in sorted(Counter(reason[1] for reason in reasons if reason).items()):
+    counts: Counter[str] = Counter()
+    for report in terminalreporter.stats.get("skipped", ()):
+        reason = report.longrepr[2] if isinstance(report.longrepr, tuple) and len(report.longrepr) > 2 else report.longrepr
+        if isinstance(reason, str) and (match := re.search(r"No module named '([^']+)'", reason)):
+            counts[match[1]] += 1
+    for module, count in sorted(counts.items()):
         terminalreporter.write_line(f"{count} skipped tests and test modules need {module}, which is not installed", yellow=True)
 
 
