@@ -676,3 +676,76 @@ def test_a_pair_the_block_scaled_cell_cannot_bind_takes_the_atoms_of_its_decoded
     mixed = replace(pair, b=(*pair.b, replace(pair.b[0], bits=pair.a.scale)))
     assert offered(blackwell, mixed) == {1}
     assert offered(Context.from_target((8, 9)), pair) == {1}
+
+
+def _one_product_summed_twice():
+    """The corpus's W4A4 linear as a program, and the same with a second output, half of the same sum computed again."""
+    import re
+    from pathlib import Path
+
+    from emmy.compiler.pipeline.search.golden import GoldenFile
+
+    case = Path(__file__).parents[1] / "realization/cases/matmul/nvfp4-w4a4-packed-slab.json"
+    document = GoldenFile.load(case, repository=False)
+    once = document.executable(document.kernels[0], {})
+    program = document.kernels[0].loop_ir
+    node = program["nodes"][-1]
+    nest = node["attrs"]["body"].splitlines()
+    again = [re.sub(r"\b((?:in|idx|acc)\w*__\w+)\b", r"\1_b", line) for line in nest[2:-1]]
+    node["attrs"]["body"] = "\n".join([*nest, *again, "    half = 0.5 * acc__23_b", "    halved[a0, a2] = half"])
+    node["outputs"].append(["halved", *node["outputs"][0][1:]])
+    program["outputs"].append("halved")
+    twice = Graph.from_wire(program)
+    for name in once.nodes.keys() - {"linear"}:  # the constants as the program binds them, the pair tables' values among them
+        twice.nodes[name].op = once.nodes[name].op
+    twice.inputs = list(once.inputs)
+    return once, twice
+
+
+def _summed_twice_pins(stage: str) -> dict:
+    return {"FAST_MATH": False, "WORK": "w2x8", "TILE": "mma_m16n8k64_e2m1_f32/f1x2/k4", "REDUCE": "", "STAGE": stage}
+
+
+@pytest.mark.parametrize("stage", ["d1/smem-async", "d2/smem-tma"])
+def test_two_sums_of_one_product_are_two_channels_of_the_block_scaled_cell(stage):
+    """A kernel may sum one product of packed operands twice, and the lift folds both over one loop: two channels over one
+    weight edge. The pair has a side for each channel, so every channel's slabs and its per-tensor scale are there."""
+    from emmy.compiler.context import Context
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    _, twice = _one_product_summed_twice()
+    with pinned_knobs(_summed_twice_pins(stage)):
+        _, kernels = compile_with_kernels(twice, ctx=Context.from_target((12, 0)))
+    (kernel,) = _native(kernels)
+    slabs = {slab.name for slab in statements(kernel, Smem)}
+    assert {"_b_smem", "_bs_smem", "_b1_smem", "_b1s_smem"} <= slabs
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.skipif((device_compute_capability() or (0, 0))[0] != 12, reason="block-scaled FP4 mma requires sm_12x")
+def test_two_sums_of_one_product_are_each_the_sum():
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    once, twice = _one_product_summed_twice()
+    rng, feed = np.random.default_rng(0), {}
+    for name, node in twice.nodes.items():
+        if name == "linear" or name.endswith("_f4_pairs"):
+            continue
+        shape = tuple(int(extent.as_static()) for extent in node.output.shape)
+        # The bytes of positive e4m3 scales around one; every byte is a pair of codes.
+        feed[name] = (
+            rng.uniform(0.5, 2, shape).astype(np.float32)
+            if name.endswith("_2")
+            else rng.integers(*((0x30, 0x48) if "scale" in name else (0, 256)), shape, np.uint8)
+        )
+    outputs = []
+    for graph in (once, twice):
+        with pinned_knobs(_summed_twice_pins("d2/smem-async")):
+            compiled, _ = compile_with_kernels(graph)
+            outputs.append(CudaBackend().run(compiled, input_data=feed)[0].outputs)
+    (single, both) = outputs
+    assert np.abs(single["linear"]).max() > 1
+    np.testing.assert_array_equal(both["linear"], single["linear"])
+    np.testing.assert_array_equal(both["halved"], 0.5 * single["linear"])
