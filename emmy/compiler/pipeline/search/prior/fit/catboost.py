@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -62,6 +62,10 @@ DEFAULT_NEGATIVES = 500
 # 2026-11-09 fit (8133 forks) left 71 training forks ranked second to fourth — split forks of the A100, H100 and V100
 # linear kernels whose 5090 twin records a smaller split — which the gate reports as red hardware-golden slices.
 PLACEMENT_ITERATIONS = 3000
+# How many fits, each with its own seed, the placement model is the average of. The forks of a kernel nobody recorded can
+# be near ties that one fit decides by chance: over the goldens of 2027-01-01, five of eight single fits left an untuned
+# Gated DeltaNet layer with a kernel whose count of statements says it never ends, and none of six averages did.
+PLACEMENT_FITS = 4
 # Mining rounds. Round 0 is the uniform draw; each further round adds the rows the current model ranks near the
 # golden. ONE by default — mining is implemented and reachable (``--rounds 2``), but it is not on, because every
 # measurement of it says it hurts. Over the 1278-group golden dataset, round 1 moved top-1 from 545 to 517 and the
@@ -101,6 +105,8 @@ class CatBoostTrainer:
     negatives: int = DEFAULT_NEGATIVES
     rounds: int = DEFAULT_ROUNDS
     random_state: int = 0
+    #: The fitted model is the average of this many fits, seeded from ``random_state`` up.
+    fits: int = 1
     scale: float = DEFAULT_SCALE
 
     def fit(self, groups: list[GoldenGroup]) -> CatBoostFit:
@@ -110,9 +116,13 @@ class CatBoostTrainer:
         rather than continuing the previous one: continuing would weight the early uniform rows by however many
         rounds they have survived, and the point of mining is to shift the distribution, not to accumulate
         emphasis on the first draw."""
-        rng = np.random.default_rng(self.random_state)
         cols = list(self.feature_names)
         pools = [g.matrix(cols) for g in groups]
+        if self.fits > 1:
+            parts = [replace(self, fits=1, random_state=self.random_state + i).fit(groups) for i in range(self.fits)]
+            model = CatBoostModel.average([part.model for part in parts])
+            return CatBoostFit(model, self._ranks(model, pools, groups), rows=parts[0].rows)
+        rng = np.random.default_rng(self.random_state)
         # Sampled negative indices per pool, grown each round. The pinned rows and the labeled negatives are added at
         # assembly time, and no measured row is drawn, so a verified row is never sampled in as a negative.
         sampled = [self._uniform(len(m), _measured(g), rng) for m, g in zip(pools, groups, strict=True)]
