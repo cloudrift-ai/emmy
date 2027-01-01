@@ -81,7 +81,7 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     region_seams,
     stored_as,
 )
-from emmy.compiler.pipeline.pipeline import Run
+from emmy.compiler.pipeline.pipeline import Run, _structural_domain
 from emmy.compiler.pipeline.search.bench_record import kernel_row
 from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json, perf_key
 from emmy.compiler.pipeline.search.inventory import KernelInventory
@@ -194,10 +194,10 @@ def _replay(
     """The shared recorded-route replay, keeping both its live graph and the definitions a restamp consumes."""
     ref_of: dict[str, int] = {root.exact_identity: path[0].parent}  # a fresh kernel's identity -> its ``ref`` in the file
     by_parent = {route.parent: route for route in path}
-    # The layouts the path recorded are the program's: the replay compiles under them settled, as serving and the
-    # bench walk compile a program whose family settled them, so a sibling the path says nothing about reads the
-    # weight the way the recorded kernel does.
-    settled = {str(key).partition("@")[2]: str(value) for route in path for key, value in route.arm.items() if family_of(key) == "LAYOUT"}
+    # A layout is taken on the kernel its route names: a kernel the path splits first is split as it was recorded, and
+    # only a piece of it may read the weight another way. A kernel the path says nothing about reads the weight the way
+    # the recorded one does, as serving and the bench walk compile a program whose family settled it.
+    layouts = {key: value for route in path for key, value in route.arm.items() if family_of(key) == "LAYOUT"}
     out: list[tuple[RoutingRow, bool, list[Kernel]]] = []
 
     def decide(fp):
@@ -210,6 +210,8 @@ def _replay(
                 # The fresh parent does not offer the stored decision: the restamp drops it, and nothing under it
                 # is worth building — the first leaf would leave every piece open, a fork tree of arms deep.
                 raise _NotTaken(route)
+            if layouts and _structural_domain(fp.options) == ("LAYOUT",) and (arm := spelled_arm(fp, layouts)) is not None:
+                return arm[0]
         return next(fp.leaves())
 
     def on_routing(parent, arm, pieces, _ids) -> None:
@@ -231,9 +233,9 @@ def _replay(
 
     pipeline = Pipeline.build(CUT_PASSES).with_strategies(KernelInventory(on_routing=on_routing))
     graph = None
-    with unpinned_decisions(), settled_layouts(settled):
+    with unpinned_decisions(), settled_layouts({}):
         program = (
-            document.executable(root, bindings or {}) if document is not None and (settled or bindings is not None) else root.program({})
+            document.executable(root, bindings or {}) if document is not None and (layouts or bindings is not None) else root.program({})
         )
         try:
             graph, _ = Run(pipeline=pipeline, ctx=ctx).resolve(program, decide)
