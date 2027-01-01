@@ -242,6 +242,27 @@ def test_trips_count_every_statement_once_per_enclosing_trip():
     assert feats["S_ext_trips"] == 8 * (16 * (32 * 2 + 2) + 1)
 
 
+def test_trips_count_a_value_the_cells_of_a_row_share_once_a_cell():
+    """The body computes a row's norm once and divides every cell of the row by it. Each cell of the grid is computed
+    on its own and sums the row again, so the work is one cell's times the cells; the count of what varies stays."""
+    body = parse_body(
+        """
+        for i in 0..8:
+            for k in 0..64:
+                x = load a[i, k]
+                s <- add(s, x)
+            for j in 0..64:
+                y = load a[i, j]
+                z = y / s
+                o[i, j] = z
+        """
+    )
+    shared, run = structure_features(body), structure_features(body, cells={"i", "j"})
+    assert shared["S_ext_trips"] == 8 * (64 * 2 + 64 * 3)
+    assert run["S_ext_trips"] == 8 * 64 * (64 * 2 + 3)
+    assert {name for name in run if run[name] != shared[name]} == {"S_ext_trips"}
+
+
 def test_trips_saturate():
     huge = parse_body(
         f"""

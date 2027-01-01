@@ -442,9 +442,9 @@ width, store a constant in its source layout — each featurized by the same `Fe
 The `P_*` block describes the kernels the arm leaves (`features.piece_features`: the piece count, each `S_*` stamp
 summed and maxed over the pieces, and the number of kernel roots that fold a whole contraction, which separates cuts
 with equal Loop histograms but different projection placement). Among the stamps is the kernel's work, `S_ext_trips`:
-the statement executions its body performs, every leaf once per trip of the static loops around it, free loops
-included, so a cone recomputed per output counts per output where the per-cell `S_ext_serial_cell_work` and the
-flat extent products cannot see the recompute; and the arm's `P_trips_ratio` reads its pieces' work against the
+the statements one cell of the grid runs, times the cells. Before a schedule every cell is computed on its own, so a value the body
+computes once for all the cells of a row, such as its norm, counts once per cell, where the per-cell
+`S_ext_serial_cell_work` and the flat extent products cannot see the recompute; and the arm's `P_trips_ratio` reads its pieces' work against the
 kernel the fork decides — 1 for the arm that keeps it whole, far below it for a cut that computes a cone once. A
 whole Gated DeltaNet decode kernel recomputes its chunk's solve per output element, and before this column every
 arm but one left that recompute standing and the prior could not tell them apart. Beside it stands

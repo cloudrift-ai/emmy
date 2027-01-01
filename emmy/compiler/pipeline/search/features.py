@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import chain
@@ -92,7 +92,8 @@ CTX_PREFIX = "H_"
 # Version 19 reads the blocks, the threads and the split of a schedule row off the kernel's launch. Before, every node of
 # the kernel that carries a schedule counted its own and the counts were added up, no side was rounded up to whole
 # blocks, and a block of scalar cells counted as one cell. The threads that share a loop the block runs had no column.
-# Five columns that were 0 on every row are gone.
+# Five columns that were 0 on every row are gone. And it counts in ``S_ext_trips`` what the cells of the grid run: a value
+# that the cells of a row share in the body, such as the row's norm, counted once a row, where each cell computes it.
 # Earlier datasets and weights must be rebuilt.
 FEATURIZER_VERSION = 19
 
@@ -619,7 +620,8 @@ def stamps(op: Op) -> dict[str, float]:
     cached = kernel.__dict__.get("_stamps")
     if cached is None:
         body = kernel.written_out().body if isinstance(kernel, LoopOp) else getattr(kernel, "loop_body", None)
-        cached = structure_features(stored_in_place(body)[0], {**kernel.outputs, **kernel.inputs}) if body is not None else {}
+        cells = {axis.name for axis in kernel.place.free} if kernel_tile(op) is not None else ()
+        cached = structure_features(stored_in_place(body)[0], {**kernel.outputs, **kernel.inputs}, cells) if body is not None else {}
         kernel.__dict__["_stamps"] = cached
     return cached
 
@@ -1124,14 +1126,15 @@ def _coerce_float(v: object) -> float | None:
 # ---------------------------------------------------------------------------
 
 
-def structure_features(body: Body, buffers: Mapping | None = None) -> dict[str, float]:
+def structure_features(body: Body, buffers: Mapping | None = None, cells: Collection[str] = ()) -> dict[str, float]:
     """Flat ``S_``-prefixed structural feature dict for a Loop IR ``body``:
     the extent-free skeleton merged with the ``S_ext_*`` loop extents.
 
     ``buffers`` (a kernel's io: buffer name to ``Tensor``) supplies operand dtypes for the ``S_dtype_*``
-    multiset; omit it (an ad-hoc caller with a bare body) to skip dtype features.
+    multiset; omit it (an ad-hoc caller with a bare body) to skip dtype features. ``cells`` names the axes of the
+    kernel's grid, each point of which is computed on its own (:func:`_extents`); without them the body is one cell.
     Values are floats so the dict drops straight into the numeric feature row."""
-    return {**_skeleton(body, buffers), **_extents(body)}
+    return {**_skeleton(body, buffers), **_extents(body, cells)}
 
 
 def _skeleton(body: Body, buffers: Mapping | None) -> dict[str, float]:
@@ -1231,11 +1234,8 @@ def _serial_cell_work(body: Body, steps: Callable[[Loop], float]) -> float:
 
 
 def _trips(body: Body, steps: Callable[[Loop], float]) -> float:
-    """The statement executions ``body`` performs: every leaf statement once per trip of the loops around it,
-    free and reduce alike, so a cone recomputed inside an output loop is counted once per output; saturates at the
-    largest finite float. Where :func:`_serial_cell_work` says how long one thread's cell takes,
-    this says how much work the kernel does in all, which is what a cut that computes a cone once instead of per
-    output removes."""
+    """The statement executions ``body`` performs: every leaf statement once per trip of the loops around it, free and
+    reduce alike; saturates at the largest finite float."""
     total = 0.0
     for s in body:
         if isinstance(s, Loop):
@@ -1275,15 +1275,24 @@ def _varying_trips(body: Body, steps: Callable[[Loop], float]) -> float:
     return walk(body, ())
 
 
-def _extents(body: Body) -> dict[str, float]:
+def _extents(body: Body, cells: Collection[str]) -> dict[str, float]:
     """Continuous ``S_ext_*`` loop extents, split by free vs reduce axis
     (``Loop.is_reduce``), each loop at the steps it takes (:func:`_steps`), here and in the work features;
-    ``S_ext_n_symbolic_axis`` says how many are symbolic."""
+    ``S_ext_n_symbolic_axis`` says how many are symbolic.
+
+    ``S_ext_trips`` is the work the kernel does in all: the statements one cell of the grid runs (``cells`` names the
+    grid's axes), times the cells. Before a schedule every cell is computed on its own, so a value the body computes outside
+    an output loop, for all the cells of a row, is counted once a cell. That is what a cut that stores the value removes, where
+    :func:`_serial_cell_work` says how long one cell takes."""
     free: list[float] = []
     reduce_: list[float] = []
     steps = _steps(body)
     for loop in body.loops:
         (reduce_ if loop.is_reduce else free).append(steps(loop))
+    grid = {loop.axis.name: steps(loop) for loop in body.loops if loop.axis.name in cells}
+
+    def of_cell(loop: Loop) -> float:
+        return 1.0 if loop.axis.name in grid else steps(loop)
 
     def bounded_product(values: list[float]) -> float:
         """Multiply extent features without constructing an unbounded Python integer."""
@@ -1301,6 +1310,6 @@ def _extents(body: Body) -> dict[str, float]:
         "S_ext_reduce_max": float(max(reduce_)) if reduce_ else 0.0,
         "S_ext_n_symbolic_axis": float(sum(not loop.axis.extent.is_static for loop in body.loops)),
         "S_ext_serial_cell_work": _serial_cell_work(body, steps),
-        "S_ext_trips": _trips(body, steps),
+        "S_ext_trips": _bounded_mul(_trips(body, of_cell), bounded_product(list(grid.values()))),
         "S_ext_varying_trips": _varying_trips(body, steps),
     }
