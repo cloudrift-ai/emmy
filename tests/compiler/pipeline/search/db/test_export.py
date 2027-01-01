@@ -248,7 +248,24 @@ for m in 0..seq_len:
     regime = regime_of(False, {"FAST_MATH": True})
     pool = GoldenPool(GPU_5090, (12, 0), regime, kernel, {"seq_len": 512}, (GoldenRow({seam.spelling: "cut"}, 1.0, "golden:a"),))
 
-    groups, _skipped = build_placement_groups([pool])
+    # The statistic alone, timed: a piece nobody timed or decided has no group.
+    statistic = Graph()
+    statistic.add_node(InputOp(), [], Tensor("w", (64, 256), "f32"), node_id="w")
+    alone = """
+for n in 0..64:
+  for k in 0..256:
+    wv = load w[n, k]
+    sq = multiply(wv, wv)
+    acc <- add(acc, sq) over k
+  out[n] = acc
+"""
+    statistic.add_node(LoopOp(body=parse_body(alone)), ["w"], Tensor("out", (64,), "f32"), node_id="out")
+    statistic.inputs, statistic.outputs = ["w"], ["out"]
+    whole = (GoldenRow({}, 1.0, "golden:a"),)
+    timed = replace(pool, kernel=KernelDef(loop_ir=statistic.to_wire(), formed=True), rows=whole, priced=whole)
+
+    groups, _skipped = build_placement_groups([pool, timed])
+    groups = [group for group in groups if group.name == pool.name]
 
     assert groups and all((group.tier == "dyn") == group.dynamic for group in groups)
     assert {group.tier == "dyn" for group in groups} == {True, False}
@@ -361,7 +378,7 @@ def test_a_layout_decision_on_another_kernel_steers_no_cut():
 def test_placement_export_includes_weight_layout_from_golden_program(tmp_path):
     """A kernel body alone has no constant provenance; the constants its golden program binds, filed at import,
     supply the layout fork."""
-    from emmy.compiler.pipeline.search.ranking import placement_decisions, pool_context, walk_placement
+    from emmy.compiler.pipeline.search.ranking import placement_decisions, pool_context, priced_arms, walk_placement
 
     document = GoldenFile.load(Path(__file__).parents[5] / "emmy/compiler/pipeline/search/golden/records/rtx5090_sm120.json")
     row = next(row for row in document.rows if row.name.startswith("linear.sq.k3584.m512.") and row.knobs)
@@ -371,7 +388,9 @@ def test_placement_export_includes_weight_layout_from_golden_program(tmp_path):
     assert import_constants(db, document, [row], source=source) > 0
     pools = placement_pools(db, golden_pools(db)[0])
     [pool] = [pool for pool in pools if pool.kernel.name == document.kernel(row.kernel).name]
-    forks, unmatched = walk_placement(pool, pool_context(pool), placement_decisions(pools, pool), own=True)
+    # The row is the kernel's own time, which is what says that its weight stays folded.
+    decisions, priced = placement_decisions(pools, pool), priced_arms(pools, pool)
+    forks, unmatched = walk_placement(pool, pool_context(pool), decisions, own=True, priced=priced)
     assert unmatched == []
     [layout] = [fork for fork in forks if fork.tier == "layout"]
     assert (layout.labels, layout.positives) == (["folded", "source"], [0])
@@ -456,7 +475,7 @@ def test_a_several_seam_cut_is_walked_one_seam_at_a_time():
     cut positive; the last such piece is a piece of the set and stays whole. No arm cuts several seams at once, and the
     reproduction gate grades every fork on the way."""
     from emmy.compiler.pipeline.search.prior.reproduce import reproduce_placement, reproduction_rate
-    from emmy.compiler.pipeline.search.ranking import placement_decisions, pool_context, walk_placement
+    from emmy.compiler.pipeline.search.ranking import placement_decisions, pool_context, priced_arms, walk_placement
 
     golden = GoldenFile.load(Path(__file__).parents[5] / "recipes" / "DeepSeek-V4-Flash-0731" / "golden" / "v100_sm70.json")
     # The first kernel of the file a recorded route cuts at several seams: named by its place, so a re-key moves nothing.
@@ -464,13 +483,16 @@ def test_a_several_seam_cut_is_walked_one_seam_at_a_time():
     target = golden.kernel(several.parent).name
     row = next(row for row in golden.rows if any(golden.kernel(route.parent).name == target for route in golden.path_to(row.kernel)))
     db = SearchDB()
-    import_rows(db, regime_context(golden, row.pins), golden, [row], source="golden:case")
+    # Every row of the kernel set: a piece with neither a time nor a decision has no fork.
+    rows = [each for each in golden.rows if each.kernel in golden.kernel_set(several.parent) and each.pins == row.pins]
+    import_rows(db, regime_context(golden, row.pins), golden, rows, source="golden:case")
     pools = placement_pools(db, golden_pools(db)[0])
     parent = next(pool for pool in pools if pool.kernel.name == target and pool.rows)
     seams = sum(value == "cut" for value in parent.rows[0].knobs.values())
     assert seams == len(several.arm) > 1
 
-    forks, unmatched = walk_placement(parent, pool_context(parent), placement_decisions(pools, parent), own=True)
+    decisions, priced = placement_decisions(pools, parent), priced_arms(pools, parent)
+    forks, unmatched = walk_placement(parent, pool_context(parent), decisions, own=True, priced=priced)
 
     assert unmatched == [] and [fork.tier for fork in forks] == ["place"] * (seams + 1)
     assert all(" " not in label for fork in forks for label in fork.labels), "no arm cuts several seams at once"

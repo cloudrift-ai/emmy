@@ -113,17 +113,8 @@ def _pools(path: Path, space: str) -> list:
 #: number moves with the golden's pools, the kernel does not. The fork of each has the features of another fork whose
 #: recorded arm is another one, so no fit on these features reproduces both.
 KNOWN_MISSES: dict[tuple[str, str, int], str] = {
-    ("a100_sm80.json", "placement", 16): "k_023bf1ff252e: splits g16k, recorded unsplit",
-    ("a100_sm80.json", "placement", 21): "k_532be703da0e: splits g8k, recorded unsplit",
-    ("rtxpro6000_se_sm120.json", "placement", 30): "k_33a2f01f92b0: splits g4k, recorded unsplit",
-    ("rtxpro6000_se_sm120.json", "placement", 36): "k_39a052d01ccf at 4096 cache tokens: splits g16k, recorded g4k",
-    ("rtxpro6000_se_sm120.json", "placement", 47): "k_3c41da327e70 at 4096 cache tokens: splits g64k, recorded g32k",
-    # One fork in five kernels: k_3b888fcb7052, a piece of the other four.
-    ("rtx4090_sm89.json", "placement", 8): "k_552f75d8703f at 512 tokens: keeps k_3b888fcb7052 whole, recorded cut at v_100ec1679b52",
-    ("rtx4090_sm89.json", "placement", 15): "k_ae52c494e7ed at 512 tokens: keeps k_3b888fcb7052 whole, recorded cut at v_100ec1679b52",
-    ("rtx4090_sm89.json", "placement", 16): "k_366c874df6f2 at 512 tokens: keeps k_3b888fcb7052 whole, recorded cut at v_100ec1679b52",
-    ("rtx4090_sm89.json", "placement", 24): "k_3b888fcb7052 at 512 tokens: stays whole, recorded cut at v_100ec1679b52",
-    ("rtx4090_sm89.json", "placement", 30): "k_bfe541866f88 at 512 tokens: keeps k_3b888fcb7052 whole, recorded cut at v_100ec1679b52",
+    ("a100_sm80.json", "placement", 13): "k_023bf1ff252e: splits g16k, recorded unsplit",
+    ("rtxpro6000_se_sm120.json", "placement", 35): "k_33a2f01f92b0: splits g4k, recorded unsplit",
 }
 
 
