@@ -62,11 +62,11 @@ def test_a_recurrence_launched_once_a_step_matches_eager_on_the_gpu(case: str) -
 
 @pytest.mark.known_gap(
     "four chunks",
-    run=False,
+    raises=TypeError,
     reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out apart "
-        "under a test on the chunk, so the one kernel holds the output's work once a chunk; main holds one copy. Not "
-        "run: on a card it did not end in the two minutes it had, and what takes them is not known"
+        "known gap (#1710, chunks-copied): the chunks are one value now and the kernel compiles in 45 s, but the "
+        "schedule that is picked has a tile the binder refuses, since it and another output of its loop both touch "
+        "the state out of order, so the kernel has no code"
     ),
 )
 @requires_cuda

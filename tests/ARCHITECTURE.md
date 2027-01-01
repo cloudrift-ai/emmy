@@ -249,7 +249,10 @@ module gave it. `test_durations.py` checks on every `make test` worker that the 
 The prior reproduction gate runs under the `goldens` marker, off the PR lane: on the CI run of 2026-12-08 its RTX 5090
 nodes alone were 164 of the test phase's 284 CPU-minutes, and its longest chain set the phase's 43 minutes. `make
 test` holds its proxy instead, four nodes of about a minute on a dev box. Off the `goldens` lane the gate's module
-counts no pools at collection, where the count took a minute and a half of every worker.
+counts no pools at collection, where the count took a minute and a half of every worker. In the same lane
+`test_untuned_work.py` compiles three Gated DeltaNet programs and the plain blocks of two small models by the placement
+prior alone and bounds the work of the kernels it leaves: where no hardware golden records a kernel, the gate would not see
+a fit that leaves it endless.
 
 The groups do more than route CUDA work: the prior reproduction gate's groups bound how many workers build a
 hardware golden's pools, minutes each on a CI runner. pytest-xdist carries a
@@ -313,7 +316,11 @@ mark on anything else silently drops it from `make test` even on GPU machines (t
 correctness pins for a while). GPU correctness tests guard themselves with `requires_cuda` / `importorskip` instead.
 
 The `sweep` marker is gated the same way. It holds the tests that put every f32 bit pattern through a math function
-of the PTX compiler on the card (`tests/compiler/ptx/test_math.py`); the default suite samples the same functions.
+of the PTX compiler on the card (`tests/compiler/ptx/test_math.py`; the default suite samples the same functions), and
+those that bind every offered schedule of a tile over a store's sweep in 16-bit operands
+(`tests/compiler/passes/test_sweep_tile.py`, minutes each, no card). No CI lane runs them: run them by hand for a change
+to that tile. A run asks for a marker only where its `-m` expression takes tests because of it, so `-m "not goldens"`
+asks for none (`tests/off_lane.py`).
 
 A lane whose torch has no CUDA hides the device from the compiler as well (`tests/conftest.py` empties
 `CUDA_VISIBLE_DEVICES`). The CI runners carry a GTX 1080 Ti that CPU-only torch cannot use, yet the runtime reached

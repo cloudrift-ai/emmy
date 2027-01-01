@@ -91,6 +91,12 @@ class Case:
         GPU-free stages machine-independent, so an sm_70 lockout is exercised on any box."""
         return Context.from_target(self.compute_cap, precision=self.regime)
 
+    def live_context(self) -> Context:
+        """This machine's card under the case's regime. A context keeps the regime of the moment it is made, and a row
+        is found under its own alone, so one made under the process's setting finds none of the case's."""
+        with pinned_knobs(self.regime):
+            return Context.probe()
+
     def program(self):
         """The target kernel as a standalone program, its weights bound beside its twin's — what every stage starts from."""
         return self.document.executable(self.target, {})
@@ -203,7 +209,6 @@ def complete(
     from emmy.compiler.pipeline.search.golden import evidence_scope  # noqa: PLC0415
     from emmy.compiler.wire import kernel_bindings, kernel_tile  # noqa: PLC0415
 
-    ctx = Context.from_target(tuple(document.compute_cap))
     ran: set[str] = set()
     traced = {target.ref: target.traced for target in document.targets()}
     for program in dict.fromkeys(traced.values()):
@@ -216,6 +221,7 @@ def complete(
         layouts = (settled or {}).get(seed.name.split(".", 1)[0], {})
         cuts = (pins or {}).get(seed.name.split(".", 1)[0], {})
         with evidence_scope([_measured(document)]), pinned_knobs({**regime, **cuts}), settled_layouts(layouts):
+            ctx = Context.from_target(tuple(document.compute_cap))
             graph = Pipeline.build(CUDA_PASSES).with_strategies(watcher).run(document.program(program), ctx=ctx, db=None)
         for parent, arm, pieces in taken:
             stored = document.add_kernel(definition(parent))
@@ -392,7 +398,7 @@ def correct(case: Case) -> None:
     from emmy.compiler.backend.cuda.backend import CudaBackend  # noqa: PLC0415
     from emmy.compiler.backend.numpy import NumpyBackend  # noqa: PLC0415
 
-    compiled, _taken = lowered(case, Context.probe())
+    compiled, _taken = lowered(case, case.live_context())
     program = case.program()
     sources = {}
     feed = seeded_inputs(program, sources=sources)
@@ -406,7 +412,8 @@ def correct(case: Case) -> None:
         want, _ = reference.run(reference.compile(specialize_program(twin, bindings)), input_data=twin_feed)
     else:
         greedy = CudaBackend()
-        want, _ = greedy.run(greedy.compile(program.copy()), input_data=dict(feed))
+        with pinned_knobs(case.regime):
+            want, _ = greedy.run(greedy.compile(program.copy()), input_data=dict(feed))
     narrow = _has_narrow_operand(program)
     for name in program.outputs:
         got, reference = np.asarray(result.outputs[name]), np.asarray(want.outputs[name])

@@ -131,10 +131,17 @@ impl Tile {
 impl WgmmaMma {
     pub fn validate(&self) -> Result<()> {
         let crate::field::Shape3(m, n, k) = self.shape;
-        if (m, k) != (64, 16) || n % 8 != 0 || !(8..=256).contains(&n) {
+        let bytes = &*self.ab_dtype == "e4m3";
+        let depth = if bytes { 32 } else { 16 };
+        if (m, k) != (64, depth) || n % 8 != 0 || !(8..=256).contains(&n) {
             return Err(Error::Value(format!(
-                "wgmma: the shape is m64n<8..256, a multiple of 8>k16, got ({m}, {n}, {k})"
+                "wgmma: the shape is m64n<8..256, a multiple of 8>k{depth}, got ({m}, {n}, {k})"
             )));
+        }
+        if bytes && (self.trans_a, self.trans_b) != (0, 0) {
+            return Err(Error::Value(
+                "wgmma: an operand of bytes is K-major (the 16-bit forms alone have a transpose bit)".into(),
+            ));
         }
         if self.c_frags.len() as i64 != n / 8 {
             return Err(Error::Value(format!(
@@ -322,6 +329,17 @@ mod tests {
             ..cell("a_desc=aD")
         };
         assert!(refusal(mma_sync).contains("m64n"));
+        let bytes = WgmmaMma {
+            ab_dtype: "e4m3".into(),
+            ..cell("a_desc=aD")
+        };
+        assert!(refusal(bytes.clone()).contains("k32"));
+        let stored_by_n = WgmmaMma {
+            shape: Shape3(64, 64, 32),
+            trans_b: 1,
+            ..bytes
+        };
+        assert!(refusal(stored_by_n).contains("K-major"));
     }
 
     /// An expression field admits its class and refuses the rest: an index is integer arithmetic over axes, built-ins,

@@ -276,6 +276,25 @@ for i in 0..4:
 """
 
 
+#: Two sums over a row, of one kind and of two buffers, and a cell that tells them apart.
+_ALIKE = """
+for i in 0..4:
+    for k in 0..5:
+        f32 xv = load x[i, k]
+        xe = exp(xv)
+        s <- add(s, xe) over k
+    for k in 0..5:
+        f32 vv = load v[i, k]
+        ve = exp(vv)
+        n <- add(n, ve) over k
+    for j in 0..6:
+        f32 uv = load z[i, j]
+        o = s / n
+        q = o * uv
+        y[i, j] = q
+"""
+
+
 @pytest.mark.parametrize("other", ("exp(vv)", "vv * vv"), ids=("alike", "apart"))
 def test_a_kernel_a_decision_leaves_twice_is_a_value_at_each_place(other: str) -> None:
     """A cut can leave one kernel twice, and a file stores it once, under the names of one of the two. The decision cuts
@@ -290,6 +309,32 @@ def test_a_kernel_a_decision_leaves_twice_is_a_value_at_each_place(other: str) -
     assert arm_of_pieces(tile, decision, kept) == dict.fromkeys(keys, "cut")
     with pytest.raises(Unnamed):
         arm_of_pieces(tile, decision, list(stored.values()))
+
+
+def test_a_decision_on_one_of_two_alike_values_is_told_by_the_kernels_it_leaves() -> None:
+    """Two decisions each cut one of two alike values, and the piece of either is one kernel, which a file stores once with the
+    buffers of the first. So the buffers say only which value to try first, and the kernel left over says which it is."""
+    tile = _tile(_ALIKE, shapes={**_SHAPES, "v": _SHAPES["x"]})
+    first, second = (seam.spelling for seam in cuttable_seams(tile) if seam.spelling.partition(".")[2] in ("1", "2"))
+    (piece, _), (_, rest) = _cut(tile, first), _cut(tile, second)
+    rest = _named(rest.loop, {"y__placed": "y"})  # a file names a parent's output as the parent does
+    assert arm_of_pieces(tile, {"PLACE@s_000000000000": "cut"}, [piece, rest]) == {second: "cut"}
+
+
+@pytest.mark.parametrize("cut", ["1", "2"])
+def test_where_either_cut_leaves_one_kernel_the_order_it_was_stored_in_tells_them_apart(cut: str) -> None:
+    """Two alike values, each stored by an output of its own: the kernel left over is one kernel in two orders, so the keys of
+    the pieces fit both cuts. Whatever buffers the piece was stored with, the exact identities fit one."""
+    alike = _ALIKE.replace(
+        "o = s / n\n        q = o * uv\n        y[i, j] = q", "o = s * uv\n        y[i, j] = o\n        q = n * uv\n        w[i, j] = q"
+    )
+    tile = _tile(alike, shapes={**_SHAPES, "v": _SHAPES["x"], "w": _SHAPES["y"]})
+    (key,) = (seam.spelling for seam in cuttable_seams(tile) if seam.spelling.endswith(f".{cut}"))
+    (other,) = (seam.spelling for seam in cuttable_seams(tile) if seam.spelling.endswith(f".{3 - int(cut)}"))
+    piece, rest = _cut(tile, key)
+    for stored in (piece, _cut(tile, other)[0]):
+        for name in (key, other, "PLACE@s_000000000000"):
+            assert arm_of_pieces(tile, {name: "cut"}, [stored, rest]) == {key: "cut"}
 
 
 def _elsewhere(piece: TileOp, at: int) -> TileOp:

@@ -46,6 +46,7 @@ from emmy import config
 from emmy.compiler.pipeline.search.golden.repository import hardware_golden_paths
 from tests import stale_goldens
 from tests.compiler.helpers import golden_lane
+from tests.off_lane import asked_for
 
 #: The fraction of a slice's pools whose recorded decision the shipped prior must re-decide, in either space: every
 #: one. The slices the priors miss a pool of are listed in ``KNOWN_MISSES``.
@@ -113,9 +114,9 @@ def _pools(path: Path, space: str) -> list:
 #: number moves with the golden's pools, the kernel does not. The fork of ``k_33a2f01f92b0`` has the features of another
 #: fork whose recorded arm is another one, so no fit on these features reproduces both.
 KNOWN_MISSES: dict[tuple[str, str, int], str] = {
-    ("rtxpro6000_se_sm120.json", "placement", 23): "k_33a2f01f92b0: splits g4k, recorded unsplit",
-    ("rtxpro6000_se_sm120.json", "placement", 45): "k_8c9fd111629f: whole, recorded cut; k_b5b0741a4b2b: splits g8k, recorded unsplit",
-    ("rtxpro6000_se_sm120.json", "placement", 57): "k_8caba11a3491: cuts v_07937adf052c, recorded store.b2",
+    ("rtxpro6000_se_sm120.json", "placement", 16): "k_33a2f01f92b0: splits g4k, recorded unsplit",
+    ("rtxpro6000_se_sm120.json", "placement", 51): "k_8c9fd111629f: whole, recorded cut",
+    ("rtxpro6000_se_sm120.json", "placement", 56): "k_b5b0741a4b2b: splits g8k, recorded unsplit",
 }
 
 
@@ -159,7 +160,7 @@ def gate_runs(config: pytest.Config) -> bool:
     """Whether this session runs the gate: its marker is selected, and the gate does not wait for the stored goldens
     (``tests/stale_goldens.py``)."""
     waits = any(name.endswith("::test_the_shipped_priors_reproduce_the_goldens") for name in stale_goldens.FUNCTIONS)
-    return "goldens" in (config.getoption("-m") or "") and not waits
+    return asked_for(config, "goldens") and not waits
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
@@ -246,7 +247,7 @@ def _proxy_build(node: int) -> tuple[list, list, list[str]]:
     wanted = {pool.kernel.exact_identity for pool in share}
 
     def root(row):
-        path = document.path_to(row.kernel)
+        path = document.path_to(row.kernel, past_targets=True)
         return path[0].parent if path else row.kernel
 
     import_constants(db, document, [row for row in document.rows if identity.get(root(row)) in wanted], source=source)

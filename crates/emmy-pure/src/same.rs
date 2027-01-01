@@ -16,7 +16,6 @@
 //! A statement the reader does not know is refused by name (`NotTold`), and the term then stays alone.
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use emmy_ir::axis::{Axis, spell_extent, spell_window};
@@ -31,7 +30,7 @@ use crate::fold::Fold;
 use crate::lambda::Lambda;
 
 /// A value of a term's graph.
-enum Node {
+pub(crate) enum Node {
     /// A coordinate or a size.
     Name(Name),
     /// A literal, a builtin: told by its text.
@@ -45,19 +44,26 @@ enum Node {
         carried: Name,
         width: usize,
         component: usize,
-        index: Vec<Rc<Node>>,
+        index: Vec<Arc<Node>>,
     },
     Op {
         op: String,
         dtype: Option<DType>,
         unordered: bool,
-        operands: Vec<Rc<Node>>,
+        operands: Vec<Arc<Node>>,
     },
     /// Component `component` of what the fold `term` leaves.
     Fold { term: Fold, component: usize },
 }
 
-type Env = HashMap<Name, Rc<Node>>;
+type Env = HashMap<Name, Arc<Node>>;
+
+/// The lift of a term read as a graph: its results, and every value it names, its parameters among them. A term keeps
+/// its own, so the terms of a tree are read once, whatever is asked of them.
+pub(crate) struct Graph {
+    results: Vec<Arc<Node>>,
+    values: Env,
+}
 
 fn refused<T>(what: &str) -> Result<T> {
     Err(Error::NotTold(format!(
@@ -65,189 +71,150 @@ fn refused<T>(what: &str) -> Result<T> {
     )))
 }
 
-/// The graph of one side's terms. A parameter bound to an operand IS the operand's node.
-#[derive(Default)]
-struct Reader {
-    values: HashMap<(usize, usize), Rc<Node>>,
-    lifts: HashMap<usize, Rc<Vec<Rc<Node>>>>,
-    /// Every value a term's lift names, its parameters among them.
-    envs: HashMap<usize, Rc<Env>>,
-    /// The terms read, held so that no address is given to another term while the comparison runs.
-    held: Vec<Fold>,
+/// Component `component` of `term`: a term with no axis is read through to its lift's result.
+fn value(term: &Fold, component: usize) -> Result<Arc<Node>> {
+    if term.axis().is_some() {
+        return Ok(Arc::new(Node::Fold {
+            term: term.clone(),
+            component,
+        }));
+    }
+    match graph(term)?.results.get(component) {
+        Some(found) => Ok(found.clone()),
+        None => refused("a component a term does not have"),
+    }
 }
 
-impl Reader {
-    /// Component `component` of `term`: a term with no axis is read through to its lift's result.
-    fn value(&mut self, term: &Fold, component: usize) -> Result<Rc<Node>> {
-        let key = (term.address(), component);
-        if let Some(found) = self.values.get(&key) {
-            return Ok(found.clone());
-        }
-        let node = match term.axis() {
-            None => {
-                let lift = self.lift(term)?;
-                let Some(found) = lift.get(component) else {
-                    return refused("a component a term does not have");
-                };
-                found.clone()
-            }
-            Some(_) => {
-                self.held.push(term.clone());
-                Rc::new(Node::Fold {
-                    term: term.clone(),
-                    component,
-                })
-            }
-        };
-        self.values.insert(key, node.clone());
-        Ok(node)
+/// The lift of `term` as a graph: a parameter bound to an operand IS the operand's node.
+fn graph(term: &Fold) -> Result<&Graph> {
+    let kept = term.readings().graph();
+    if let Some(found) = kept.get() {
+        return Ok(found);
     }
-
-    /// The results of `term`'s lift, each parameter the value it is bound to.
-    fn lift(&mut self, term: &Fold) -> Result<Rc<Vec<Rc<Node>>>> {
-        if let Some(found) = self.lifts.get(&term.address()) {
-            return Ok(found.clone());
-        }
-        self.held.push(term.clone());
-        let mut env = Env::new();
-        for binding in term.bindings() {
-            let operand = &term.operands()[binding.operand];
-            env.insert(binding.param, self.value(operand, binding.component)?);
-        }
-        let (out, env) = self.body(term.lift(), env)?;
-        let out = Rc::new(out);
-        self.lifts.insert(term.address(), out.clone());
-        self.envs.insert(term.address(), Rc::new(env));
-        Ok(out)
+    let mut env = Env::new();
+    for binding in term.bindings() {
+        let operand = &term.operands()[binding.operand];
+        env.insert(binding.param, value(operand, binding.component)?);
     }
+    let (results, values) = read(term.lift(), env)?;
+    Ok(kept.get_or_init(|| Graph { results, values }))
+}
 
-    /// The value `name` stands for in `term`'s lift: what a statement defines, the operand a parameter is bound to,
-    /// or the name itself, a coordinate.
-    fn named(&mut self, term: &Fold, name: Name) -> Result<Rc<Node>> {
-        self.lift(term)?;
-        Ok(named(&self.envs[&term.address()], name))
+/// The results of `lambda` over `env`, and `env` with every value the body names.
+fn read(lambda: &Lambda, mut env: Env) -> Result<(Vec<Arc<Node>>, Env)> {
+    // A literal that reads through as itself is one written in place, whatever names it: the values that read it
+    // are spelled as they are over the literal (`g / c` over `c = 1024.0` is `g * 2^-10`).
+    let literals: HashMap<Name, Expression> = (lambda.body().stmts().iter())
+        .filter_map(|stmt| literal_binding(stmt))
+        .map(|(name, literal)| (*name, literal.clone()))
+        .collect();
+    let mut stated = lambda.body().clone();
+    if !literals.is_empty() {
+        let through = stated.map_each(&mut |stmt| Statement::substitute(stmt, &literals));
+        stated = canonical_values(&through, lambda.params());
     }
-
-    /// The results of `lambda` over `env`, and `env` with every value the body names.
-    fn body(&mut self, lambda: &Lambda, mut env: Env) -> Result<(Vec<Rc<Node>>, Env)> {
-        // A literal that reads through as itself is one written in place, whatever names it: the values that read it
-        // are spelled as they are over the literal (`g / c` over `c = 1024.0` is `g * 2^-10`).
-        let literals: HashMap<Name, Expression> = (lambda.body().stmts().iter())
-            .filter_map(|stmt| literal_binding(stmt))
-            .map(|(name, literal)| (*name, literal.clone()))
-            .collect();
-        let mut stated = lambda.body().clone();
-        if !literals.is_empty() {
-            let through = stated.map_each(&mut |stmt| Statement::substitute(stmt, &literals));
-            stated = canonical_values(&through, lambda.params());
-        }
-        for stmt in stated.stmts() {
-            match &**stmt {
-                Statement::Load(load) => {
-                    let index: Vec<Rc<Node>> = (load.index.iter())
-                        .map(|at| self.expr(at, &env, None))
-                        .collect();
-                    for (component, name) in load.names.iter().enumerate() {
-                        let node = Node::Load {
-                            buffer: load.input,
-                            dtype: load.dtype,
-                            carried: load.carried,
-                            width: load.names.len(),
-                            component,
-                            index: index.clone(),
-                        };
-                        env.insert(*name, Rc::new(node));
-                    }
-                }
-                Statement::Assign(assign) => {
-                    let value = self.expr(&assign.value, &env, assign.dtype);
-                    env.insert(assign.name, value);
-                }
-                Statement::Let(bound) => {
-                    let dtype = bound.dtype.filter(|_| literal_binding(stmt).is_none());
-                    let value = self.expr(&bound.value, &env, dtype);
-                    env.insert(bound.name, value);
-                }
-                Statement::Select(select) => {
-                    let mut operands = Vec::new();
-                    for branch in select.branches.iter() {
-                        operands.push(self.expr(&branch.select, &env, None));
-                        operands.push(named(&env, branch.value));
-                    }
-                    let node = Node::Op {
-                        op: "select".into(),
-                        dtype: None,
-                        unordered: false,
-                        operands,
+    for stmt in stated.stmts() {
+        match &**stmt {
+            Statement::Load(load) => {
+                let index: Vec<Arc<Node>> =
+                    (load.index.iter()).map(|at| expr(at, &env, None)).collect();
+                for (component, name) in load.names.iter().enumerate() {
+                    let node = Node::Load {
+                        buffer: load.input,
+                        dtype: load.dtype,
+                        carried: load.carried,
+                        width: load.names.len(),
+                        component,
+                        index: index.clone(),
                     };
-                    env.insert(select.name, Rc::new(node));
+                    env.insert(*name, Arc::new(node));
                 }
-                other => return refused(&format!("a {} in a lambda", other.ty())),
             }
+            Statement::Assign(assign) => {
+                let value = expr(&assign.value, &env, assign.dtype);
+                env.insert(assign.name, value);
+            }
+            Statement::Let(bound) => {
+                let dtype = bound.dtype.filter(|_| literal_binding(stmt).is_none());
+                let value = expr(&bound.value, &env, dtype);
+                env.insert(bound.name, value);
+            }
+            Statement::Select(select) => {
+                let mut operands = Vec::new();
+                for branch in select.branches.iter() {
+                    operands.push(expr(&branch.select, &env, None));
+                    operands.push(named(&env, branch.value));
+                }
+                let node = Node::Op {
+                    op: "select".into(),
+                    dtype: None,
+                    unordered: false,
+                    operands,
+                };
+                env.insert(select.name, Arc::new(node));
+            }
+            other => return refused(&format!("a {} in a lambda", other.ty())),
         }
-        let results = (lambda.results().iter())
-            .map(|result| named(&env, *result))
-            .collect();
-        Ok((results, env))
     }
+    let results = (lambda.results().iter())
+        .map(|result| named(&env, *result))
+        .collect();
+    Ok((results, env))
+}
 
-    /// `expression` over `env`, stated at `dtype` where a statement states one.
-    fn expr(&mut self, expression: &Expression, env: &Env, dtype: Option<DType>) -> Rc<Node> {
-        let op = |op: String, unordered: bool, operands: Vec<Rc<Node>>| {
-            Rc::new(Node::Op {
-                op,
-                dtype,
-                unordered,
-                operands,
-            })
-        };
-        // A name or a literal stated at a type is that value converted.
-        let stated = |value: Rc<Node>| match dtype {
-            None => value,
-            Some(_) => op("to".into(), false, vec![value]),
-        };
-        match &**expression {
-            Expr::Var(name) => stated(named(env, *name)),
-            Expr::Literal(_) | Expr::Builtin(_) => {
-                stated(Rc::new(Node::Leaf(expression.to_string())))
-            }
-            Expr::Apply(operation, args) => {
-                let operands = args.iter().map(|arg| self.expr(arg, env, None)).collect();
-                op(operation.name().into(), operation.commutative(), operands)
-            }
-            Expr::Ternary(cond, if_true, if_false) => {
-                let operands = [cond, if_true, if_false].map(|part| self.expr(part, env, None));
-                op("?".into(), false, operands.into())
-            }
-            Expr::Cast(target, inner) => {
-                let operands = vec![self.expr(inner, env, None)];
-                op(format!("cast {target:?}"), false, operands)
-            }
-            Expr::FlatIndex(buffer, index) => {
-                let operands = index.iter().map(|at| self.expr(at, env, None)).collect();
-                op(format!("flat {buffer}"), false, operands)
-            }
+/// `expression` over `env`, stated at `dtype` where a statement states one.
+fn expr(expression: &Expression, env: &Env, dtype: Option<DType>) -> Arc<Node> {
+    let op = |op: String, unordered: bool, operands: Vec<Arc<Node>>| {
+        Arc::new(Node::Op {
+            op,
+            dtype,
+            unordered,
+            operands,
+        })
+    };
+    // A name or a literal stated at a type is that value converted.
+    let stated = |value: Arc<Node>| match dtype {
+        None => value,
+        Some(_) => op("to".into(), false, vec![value]),
+    };
+    match &**expression {
+        Expr::Var(name) => stated(named(env, *name)),
+        Expr::Literal(_) | Expr::Builtin(_) => stated(Arc::new(Node::Leaf(expression.to_string()))),
+        Expr::Apply(operation, args) => {
+            let operands = args.iter().map(|arg| expr(arg, env, None)).collect();
+            op(operation.name().into(), operation.commutative(), operands)
+        }
+        Expr::Ternary(cond, if_true, if_false) => {
+            let operands = [cond, if_true, if_false].map(|part| expr(part, env, None));
+            op("?".into(), false, operands.into())
+        }
+        Expr::Cast(target, inner) => {
+            let operands = vec![expr(inner, env, None)];
+            op(format!("cast {target:?}"), false, operands)
+        }
+        Expr::FlatIndex(buffer, index) => {
+            let operands = index.iter().map(|at| expr(at, env, None)).collect();
+            op(format!("flat {buffer}"), false, operands)
         }
     }
 }
 
-fn named(env: &Env, name: Name) -> Rc<Node> {
-    (env.get(&name).cloned()).unwrap_or_else(|| Rc::new(Node::Name(name)))
+fn named(env: &Env, name: Name) -> Arc<Node> {
+    (env.get(&name).cloned()).unwrap_or_else(|| Arc::new(Node::Name(name)))
 }
 
 /// Pairs of axes two folds bind, the innermost last.
 type Bound = Vec<(Name, Name)>;
 
-/// The comparison of two sides' graphs. It keeps what it read and what it told, so a caller that asks of many values
-/// of two terms asks one comparison.
+/// The comparison of two sides' graphs. It keeps what it told, so a caller that asks of many values of two terms, or of
+/// many terms of one tree, asks one comparison.
 pub struct Same<'a> {
     /// The axes each side's folds bind.
     axes: [&'a [Arc<Axis>]; 2],
-    sides: [Reader; 2],
     memo: HashMap<(usize, usize, Bound), bool>,
-    free: [HashMap<usize, Rc<HashSet<Name>>>; 2],
-    /// Every node compared, held for the same reason a reader holds its terms.
-    held: Vec<Rc<Node>>,
+    free: [HashMap<usize, Arc<HashSet<Name>>>; 2],
+    /// Every node compared, held so that no address is given to another while the comparison runs.
+    held: Vec<Arc<Node>>,
 }
 
 impl<'a> Same<'a> {
@@ -256,7 +223,6 @@ impl<'a> Same<'a> {
     pub fn of(axes: [&'a [Arc<Axis>]; 2]) -> Self {
         Same {
             axes,
-            sides: [Reader::default(), Reader::default()],
             memo: HashMap::new(),
             free: [HashMap::new(), HashMap::new()],
             held: Vec::new(),
@@ -273,10 +239,25 @@ impl<'a> Same<'a> {
         start: &[(Name, Name)],
     ) -> Result<bool> {
         let (u, v) = (
-            self.sides[0].named(x.0, x.1)?,
-            self.sides[1].named(y.0, y.1)?,
+            named(&graph(x.0)?.values, x.1),
+            named(&graph(y.0)?.values, y.1),
         );
         self.same(&u, &v, &start.to_vec())
+    }
+
+    /// Whether the terms `x` and `y` leave the same values, each at its place, as [`same`] compares them.
+    pub fn terms(&mut self, x: &Fold, y: &Fold, start: &[(Name, Name)]) -> Result<bool> {
+        if x.exposes().len() != y.exposes().len() {
+            return Ok(false);
+        }
+        let bound: Bound = start.to_vec();
+        for component in 0..x.exposes().len() {
+            let (u, v) = (value(x, component)?, value(y, component)?);
+            if !self.same(&u, &v, &bound)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// What is declared of the axis `name` of one side: its extent and its window.
@@ -291,8 +272,8 @@ impl<'a> Same<'a> {
     }
 
     /// The names `node` reads from around it.
-    fn names(&mut self, node: &Rc<Node>, side: usize) -> Result<Rc<HashSet<Name>>> {
-        let key = Rc::as_ptr(node) as usize;
+    fn names(&mut self, node: &Arc<Node>, side: usize) -> Result<Arc<HashSet<Name>>> {
+        let key = Arc::as_ptr(node) as usize;
         if let Some(found) = self.free[side].get(&key) {
             return Ok(found.clone());
         }
@@ -311,7 +292,7 @@ impl<'a> Same<'a> {
                 }
             }
             Node::Fold { term, .. } => {
-                for result in self.sides[side].lift(term)?.iter() {
+                for result in &graph(term)?.results {
                     out.extend(self.names(result, side)?.iter().copied());
                 }
                 out.remove(&term.axis().expect("a fold binds an axis"));
@@ -321,13 +302,13 @@ impl<'a> Same<'a> {
                 }
             }
         }
-        let out = Rc::new(out);
+        let out = Arc::new(out);
         self.held.push(node.clone());
         self.free[side].insert(key, out.clone());
         Ok(out)
     }
 
-    fn same(&mut self, u: &Rc<Node>, v: &Rc<Node>, bound: &Bound) -> Result<bool> {
+    fn same(&mut self, u: &Arc<Node>, v: &Arc<Node>, bound: &Bound) -> Result<bool> {
         if heads_differ(u, v) {
             return Ok(false);
         }
@@ -338,7 +319,7 @@ impl<'a> Same<'a> {
             let (read, other) = (self.names(u, 0)?, self.names(v, 1)?);
             bound.retain(|(a, b)| read.contains(a) || other.contains(b));
         }
-        let key = (Rc::as_ptr(u) as usize, Rc::as_ptr(v) as usize, bound);
+        let key = (Arc::as_ptr(u) as usize, Arc::as_ptr(v) as usize, bound);
         if let Some(found) = self.memo.get(&key) {
             return Ok(*found);
         }
@@ -348,7 +329,7 @@ impl<'a> Same<'a> {
         Ok(found)
     }
 
-    fn all(&mut self, us: &[Rc<Node>], vs: &[Rc<Node>], bound: &Bound) -> Result<bool> {
+    fn all(&mut self, us: &[Arc<Node>], vs: &[Arc<Node>], bound: &Bound) -> Result<bool> {
         if us.len() != vs.len() {
             return Ok(false);
         }
@@ -360,7 +341,7 @@ impl<'a> Same<'a> {
         Ok(true)
     }
 
-    fn compared(&mut self, u: &Rc<Node>, v: &Rc<Node>, bound: &Bound) -> Result<bool> {
+    fn compared(&mut self, u: &Arc<Node>, v: &Arc<Node>, bound: &Bound) -> Result<bool> {
         match (&**u, &**v) {
             (Node::Name(a), Node::Name(b)) => {
                 // The innermost pair that holds either name decides.
@@ -412,7 +393,7 @@ impl<'a> Same<'a> {
                     return Ok(true);
                 }
                 let joined = op == "multiply";
-                let parts = |operands: &[Rc<Node>]| match joined {
+                let parts = |operands: &[Arc<Node>]| match joined {
                     true => (operands.iter())
                         .flat_map(|part| collected(part, op, *dtype))
                         .collect(),
@@ -475,8 +456,8 @@ impl<'a> Same<'a> {
         if let (Some(range), Some(range2)) = (f.range(), g.range()) {
             for (part, part2) in [(&range.0, &range2.0), (&range.1, &range2.1)] {
                 let (part, part2) = (
-                    self.sides[0].expr(part, &Env::new(), None),
-                    self.sides[1].expr(part2, &Env::new(), None),
+                    expr(part, &Env::new(), None),
+                    expr(part2, &Env::new(), None),
                 );
                 if !self.same(&part, &part2, bound)? {
                     return Ok(false);
@@ -485,7 +466,7 @@ impl<'a> Same<'a> {
         }
         let mut inner = bound.clone();
         inner.push(axes);
-        let (lift, lift2) = (self.sides[0].lift(f)?, self.sides[1].lift(g)?);
+        let (lift, lift2) = (&graph(f)?.results, &graph(g)?.results);
         let ops = |term: &Fold| match term.base().and_then(Lambda::components) {
             Some(ops) => Ok(ops),
             None => refused("a fold whose base is no operation for each state"),
@@ -502,19 +483,19 @@ impl<'a> Same<'a> {
         }
         // An observer's parameters are given by the loop: the axis, then the states, each at its place.
         if let (Some(observe), Some(observe2)) = (f.observe(), g.observe()) {
-            let read = |reader: &mut Reader, observe: &Lambda, axis: Name| {
+            let observed = |observe: &Lambda, axis: Name| {
                 let mut env = Env::new();
                 for (at, param) in observe.params().iter().enumerate() {
                     let node = match at {
                         0 => Node::Name(axis),
                         _ => Node::State(at - 1),
                     };
-                    env.insert(*param, Rc::new(node));
+                    env.insert(*param, Arc::new(node));
                 }
-                Ok::<_, Error>(reader.body(observe, env)?.0)
+                Ok::<_, Error>(read(observe, env)?.0)
             };
-            let seen = read(&mut self.sides[0], observe, axes.0)?;
-            let seen2 = read(&mut self.sides[1], observe2, axes.1)?;
+            let seen = observed(observe, axes.0)?;
+            let seen2 = observed(observe2, axes.1)?;
             if !self.all(&seen, &seen2, &inner)? {
                 return Ok(false);
             }
@@ -532,7 +513,7 @@ impl<'a> Same<'a> {
                 names(ops(f)?) == names(ops(g)?)
             }
         };
-        Ok(one_fold && c == d && f.init() == g.init() && self.all(&lift, &lift2, &inner)?)
+        Ok(one_fold && c == d && f.init() == g.init() && self.all(lift, lift2, &inner)?)
     }
 }
 
@@ -580,11 +561,11 @@ fn is_sum(op: &str) -> bool {
 /// at the stated type `dtype` or at none, and through a product by a literal one. `top` is the node asked about,
 /// whose stated type is its own.
 fn summands(
-    node: &Rc<Node>,
+    node: &Arc<Node>,
     dtype: Option<DType>,
     minus: bool,
     top: bool,
-    out: &mut Vec<(bool, Rc<Node>)>,
+    out: &mut Vec<(bool, Arc<Node>)>,
 ) {
     if let Node::Op {
         op,
@@ -617,7 +598,7 @@ fn summands(
 
 /// The operands of the collection `node` is part of: its own where it is the same operation at the same stated type
 /// or at none, else itself.
-fn collected(node: &Rc<Node>, op: &str, dtype: Option<DType>) -> Vec<Rc<Node>> {
+fn collected(node: &Arc<Node>, op: &str, dtype: Option<DType>) -> Vec<Arc<Node>> {
     match &**node {
         Node::Op {
             op: inner,
@@ -636,21 +617,7 @@ fn collected(node: &Rc<Node>, op: &str, dtype: Option<DType>) -> Vec<Rc<Node>> {
 /// caller, the innermost last. `NotTold` where a term holds what the comparison does not read: the two are then not
 /// known to be one.
 pub fn same(x: &Fold, y: &Fold, axes: [&[Arc<Axis>]; 2], start: &[(Name, Name)]) -> Result<bool> {
-    if x.exposes().len() != y.exposes().len() {
-        return Ok(false);
-    }
-    let mut same = Same::of(axes);
-    let bound: Bound = start.to_vec();
-    for component in 0..x.exposes().len() {
-        let (u, v) = (
-            same.sides[0].value(x, component)?,
-            same.sides[1].value(y, component)?,
-        );
-        if !same.same(&u, &v, &bound)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Same::of(axes).terms(x, y, start)
 }
 
 /// Whether two lambdas are one function of their parameters, each parameter of one the parameter of the other at
@@ -661,11 +628,11 @@ pub fn same_lambdas(x: &Lambda, y: &Lambda) -> Result<bool> {
     }
     let mut same = Same::of([&[], &[]]);
     let mut results = Vec::new();
-    for (side, lambda) in [x, y].into_iter().enumerate() {
+    for lambda in [x, y] {
         let env = (lambda.params().iter().enumerate())
-            .map(|(place, param)| (*param, Rc::new(Node::State(place))))
+            .map(|(place, param)| (*param, Arc::new(Node::State(place))))
             .collect();
-        results.push(same.sides[side].body(lambda, env)?.0);
+        results.push(read(lambda, env)?.0);
     }
     same.all(&results[0], &results[1], &Vec::new())
 }

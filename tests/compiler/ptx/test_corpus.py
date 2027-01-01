@@ -26,14 +26,6 @@ def _texts(path: str) -> tuple[tuple[int, int], dict[str, str]]:
     return case.compute_cap, {node.op.kernel_name: node.op.kernel_source for node in graph.nodes.values() if isinstance(node.op, CudaOp)}
 
 
-@pytest.mark.known_gap(
-    "scan/recurrence-mma-tile-over-the-sweep_xfail_realized.json",
-    reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart under a test on the chunk, so no one loop reads the state and a value to keep and the tiles over the "
-        "sweep are not offered; main offers it"
-    ),
-)
 @pytest.mark.parametrize("path", _CASES)
 def test_a_case_compiles_to_ptx_and_its_ptx_assembles(path):
     """Every kernel of the case compiles. A kernel's name stands in its PTX as its entry and in its parameter and

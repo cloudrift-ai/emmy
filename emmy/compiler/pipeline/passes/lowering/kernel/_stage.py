@@ -140,9 +140,18 @@ def cp_async_fill(
     each swizzle row exactly as the TMA hardware would — the staged ``LdmatrixLoad`` drain
     reads back through the same XOR, so fill and drain agree by construction and the un-XORed
     NONE-swizzle kernel is bit-identical. This is the sm_89 bank-conflict fix: the plain
-    row-major slab leaves the drain 4-way (64 B rows) / 8-way (128 B rows) conflicted."""
+    row-major slab leaves the drain 4-way (64 B rows) / 8-way (128 B rows) conflicted.
+
+    ``valid`` holds for the cells inside the source: a copy of 16 bytes writes zeros where it does not. A narrower copy
+    has no such form, so a slab too narrow for 16 bytes declines the row."""
     slab_rows, slab_cols = shape
     v = copy_width(slab_cols, elem_bytes)
+    if valid is not None and v * elem_bytes != 16:
+        from emmy.compiler.pipeline import RuleSkipped  # noqa: PLC0415 — avoid an import cycle
+
+        raise RuleSkipped(
+            f"a slab row of {slab_cols} cells copies {v * elem_bytes} bytes at once, and only a copy of 16 zeros", reject=True
+        )
     n_chunks = (slab_rows * slab_cols) // v
     stripe = cta.n_threads * v  # the elements one trip of the whole CTA copies
     if n_chunks % cta.n_threads == 0 and stripe % slab_cols == 0:

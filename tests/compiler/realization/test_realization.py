@@ -87,14 +87,6 @@ def _spell(cap: tuple[int, int]) -> str:
 # ``ruff format --check`` / ``make format``.
 
 
-@pytest.mark.known_gap(
-    "scan/recurrence-mma-tile-over-the-sweep_xfail_realized.json",
-    reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart under a test on the chunk, so no one loop reads the state and a value to keep and the tiles over the "
-        "sweep are not offered; main offers it"
-    ),
-)
 @pytest.mark.parametrize("path", helpers.case_files(), ids=lambda path: path.relative_to(helpers.CASES_DIR).as_posix())
 def test_case_derived_half_is_current(path):
     """The stored kernels' bodies and the canonical knobs still equal what this compiler derives from the case's
