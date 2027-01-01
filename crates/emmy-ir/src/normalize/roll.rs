@@ -472,10 +472,10 @@ fn stored(body: &Body) -> Result<Vec<Stored>> {
             continue;
         };
         if let Some((value, at)) = super::plain::stored_subroutine(body, write.output)? {
-            let twin = told(&value).and_then(|told| held.get(&told).cloned());
+            let same = told(&value).and_then(|told| held.get(&told).cloned());
             out.push(Stored {
                 output: write.output,
-                value: twin.unwrap_or(value),
+                value: same.unwrap_or(value),
                 at,
             });
         }

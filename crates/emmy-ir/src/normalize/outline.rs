@@ -10,7 +10,7 @@
 //! column read at `2 * a + b` is a value over the columns, and a key head read at `h / 2` a value over the key heads
 //! ([`over_what_it_reads`]). Two values whose bodies are one text over their parameters are calls of one
 //! subroutine, over the box of what the calls read between them ([`Outline::boxed`]), and so are two that are one value over
-//! the same cells however each is spelled ([`super::twins`]).
+//! the same cells however each is spelled ([`super::one_value`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -28,11 +28,11 @@ use crate::{Name, Result};
 /// `body` with each reduction and each value that is repeated work a call of a subroutine, named by its content: what the cut
 /// reads. A value of a step stays where it stands, since no kernel ahead of the steps can compute it.
 pub(super) fn reductions_outlined(body: &Body) -> Result<Body> {
-    super::twins::twins_called(&before_twins(body)?)
+    super::one_value::one_value_called(&values_apart(body)?)
 }
 
 /// [`reductions_outlined`] with a value that is spelled in two ways twice in it.
-pub(super) fn before_twins(body: &Body) -> Result<Body> {
+pub(super) fn values_apart(body: &Body) -> Result<Body> {
     let mut outline = Outline::default();
     // What a recurrence's step computes, or its start, is outlined in the subroutine that holds it.
     let held = body.map_reached(&mut |sub| {

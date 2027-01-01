@@ -193,21 +193,6 @@ class CompilerDump:
         return {name: graph.copy() for name, graph in self._frontend_reproducers.items()}
 
     @classmethod
-    def frontend_reproducer_graph(cls, input_graph: Graph, node, *, absorbed=()) -> Graph | None:
-        """Return the standalone frontend graph implemented by ``node``.
-
-        Callers that need reproducers without a full compiler dump use this seam so
-        provenance slicing has one implementation. ``None`` means the lowered node carries no frontend
-        provenance. ``absorbed`` carries compute producers which the target's
-        fold-aware lowering consumes (for example, flash attention's score
-        producer), so the reproducer covers the complete tuning target.
-        """
-        from emmy.compiler import provenance  # noqa: PLC0415
-
-        origins = {oid for lowered in (node, *absorbed) for oid in provenance.get(lowered) if oid in input_graph.nodes}
-        return cls._frontend_repro_subgraph_from(input_graph, origins) if origins else None
-
-    @classmethod
     def frontend_reproducer_from_origins(cls, input_graph: Graph, origins: set[str]) -> Graph:
         """Build the standalone tuning slice selected by stable frontend origins.
 
