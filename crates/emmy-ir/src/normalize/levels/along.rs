@@ -38,7 +38,9 @@ pub(super) fn along_calls(body: &Body, written: &Body) -> Option<Body> {
     if loads.iter().any(|buffer| stores.contains(buffer)) {
         return None;
     }
+    let t = std::time::Instant::now();
     let named = reductions_outlined(body).ok()?;
+    let t1 = t.elapsed();
     // A subroutine with one call names nothing that is computed twice.
     let mut calls: HashMap<usize, usize> = HashMap::new();
     let mut within = vec![named.clone()];
@@ -58,8 +60,22 @@ pub(super) fn along_calls(body: &Body, written: &Body) -> Option<Body> {
     if calls.is_empty() {
         return None;
     }
+    let t2 = t.elapsed();
     let tied = as_written(&expand_calls_but(&named, calls.into_keys().collect()).ok()?).ok()?;
+    let t3 = t.elapsed();
     let read = as_written(&expand_calls_but(&tied, HashSet::new()).ok()?).ok()?;
+    let t4 = t.elapsed();
+    let _ = (folds_again(&read), folds_again(written));
+    let t5 = t.elapsed();
+    let f = |x: std::time::Duration, y: std::time::Duration| (x - y).as_secs_f64() * 1e3;
+    println!(
+        "T\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}",
+        t1.as_secs_f64() * 1e3,
+        f(t2, t1),
+        f(t3, t2),
+        f(t4, t3),
+        f(t5, t4)
+    );
     let order = |body: &Body| (folds_again(body), body.loops().len());
     if order(&read) >= order(written) {
         return None;
