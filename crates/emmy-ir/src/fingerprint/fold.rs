@@ -245,7 +245,7 @@ impl Put {
             return table(|t| t.of_atom(node));
         }
         let out = match held {
-            Node::Free(Free::Trip(_)) => self.by,
+            Node::Free(Free::Trip(_) | Free::Cell(_)) => self.by,
             Node::Free(Free::State(_, at)) => symbol::free(Free::State(self.own, at)),
             Node::Free(_) => table(|t| t.of_atom(node)),
             Node::Load(label, place) => symbol::load(label, &self.all(&place)),
@@ -367,6 +367,147 @@ pub(super) fn is_nought(value: &Value) -> Value {
         return found;
     }
     applied(NOUGHT, &[table(|t| t.unscaled(value))])
+}
+
+/// The trip that has one number wherever `value` is nought, and that number: `value` is the trip, or that turned, and a rest
+/// that reads no trip.
+pub(super) fn pinned(value: &Value) -> Option<(u64, Value)> {
+    let (_, terms) = terms(value);
+    let mut moving = terms.iter().filter(|(_, of)| symbol::reads(of) != 0);
+    let (by, of) = moving.next()?;
+    if moving.next().is_some() {
+        return None;
+    }
+    let level = table(|t| {
+        let [(term, _)] = t.of(of).terms[..] else {
+            return None;
+        };
+        match &t.term_of(term).clone().0[..] {
+            [(node, 1)] => match t.node_of(*node).0 {
+                Node::Free(Free::Trip(level)) => Some(level),
+                Node::Free(Free::Cell(at)) => Some(symbol::CELLS + at),
+                _ => None,
+            },
+            _ => None,
+        }
+    })?;
+    let back = match by {
+        by if *by == Q::whole(1) => false,
+        by if *by == Q::whole(-1) => true,
+        _ => return None,
+    };
+    let rest = match back {
+        true => value.plus(of),
+        false => value.minus(of),
+    };
+    Some((level, if back { rest } else { rest.negated() }))
+}
+
+/// `value` with what is taken a test times read where the test holds: a test that a coordinate is a number settles that
+/// coordinate in all it is multiplied with.
+pub(super) fn read_at_pins(value: &Value) -> Value {
+    Pins::default().sum(at(value))
+}
+
+#[derive(Default)]
+struct Pins {
+    sums: WordMap<u32, Value>,
+    nodes: WordMap<u32, Value>,
+}
+
+impl Pins {
+    fn sum(&mut self, sum: u32) -> Value {
+        if let Some(held) = self.sums.get(&sum) {
+            return *held;
+        }
+        let (held, known) = table(|t| t.sum_of(sum).clone());
+        if known.reads >> symbol::CELLS == 0 {
+            return table(|t| t.value(sum));
+        }
+        let mut out = Adding(Vec::new(), Some(held.literal));
+        for (term, by) in &held.terms {
+            let factors = table(|t| t.term_of(*term).0.clone());
+            let held = self.product(&factors, |out, by| symbol::times(out, by));
+            out.take(&held, by);
+        }
+        let out = out.whole();
+        self.sums.insert(sum, out);
+        out
+    }
+
+    fn product(&mut self, factors: &Factors, times: impl Fn(&Value, &Value) -> Value) -> Value {
+        let (mut tests, mut rest) = (Vec::new(), one());
+        for (node, count) in factors {
+            let value = self.node(*node);
+            let asked = table(|t| match t.node_of(*node).0.clone() {
+                Node::Op(name, of) if name.as_str() == NOUGHT => Some(t.value(of[0])),
+                _ => None,
+            });
+            match asked.and_then(|of| pinned(&of)) {
+                Some(pin) if pin.0 >= symbol::CELLS => tests.push((value, pin)),
+                _ => rest = (0..*count).fold(rest, |out, _| times(&out, &value)),
+            }
+        }
+        for (_, (level, at)) in &tests {
+            rest = put(&rest, *level, at, *level);
+        }
+        tests.iter().fold(rest, |out, (test, _)| times(&out, test))
+    }
+
+    fn node(&mut self, node: u32) -> Value {
+        if let Some(held) = self.nodes.get(&node) {
+            return *held;
+        }
+        let (held, known) = table(|t| t.node_of(node).clone());
+        if known.reads >> symbol::CELLS == 0 {
+            return table(|t| t.of_atom(node));
+        }
+        let mut all = |of: &[u32]| of.iter().map(|of| self.sum(*of)).collect::<Vec<Value>>();
+        let out = match held {
+            Node::Free(_) => table(|t| t.of_atom(node)),
+            Node::Load(label, place) => symbol::load(label, &all(&place)),
+            Node::Sum(sum) => self.sum(sum),
+            Node::Whole(factors) => {
+                let mut out = one();
+                for (term, times) in factors {
+                    let inner = table(|t| t.term_of(term).0.clone());
+                    let value = self.product(&inner, |out, by| out.by_place(by));
+                    out = (0..times).fold(out, |out, _| out.by_place(&value));
+                }
+                out
+            }
+            Node::Most(of, literal) => {
+                most(all(&of.into_iter().chain(literal).collect::<Vec<_>>()))
+            }
+            Node::Op(name, of) => {
+                let of = all(&of);
+                match name.as_str() {
+                    DIGIT => low_digit(&of[0], &of[1]),
+                    BELOW => below(&of[0]),
+                    NOUGHT => is_nought(&of[0]),
+                    _ => symbol::applied(name, &of),
+                }
+            }
+            Node::Fold(fold, level, of) => {
+                let of = all(&of);
+                match fold {
+                    Fold::Sum => summed_from(&of[0], level, &Value::whole(0), &of[1], true, false),
+                    Fold::Terms => summed(&of[0], level, &of[1], &of[2], false),
+                    Fold::Product => multiplied(&of[0], level, &of[1], &of[2]),
+                    Fold::Most(sure) => most(most_over(&of[0], level, &of[1], &of[2], sure)),
+                    Fold::Carried(at, sure) => {
+                        let (starts, steps) = in_turn(&of[2..]);
+                        carried(&starts, &steps, level, (&of[1], &of[0]), sure)[at as usize]
+                    }
+                }
+            }
+        };
+        if symbol::is_doubted(node) {
+            symbol::doubted(&out);
+        }
+        self.nodes.insert(node, out);
+        out
+    }
 }
 
 /// A way to count the trips of a loop: the trip is `bare - from`, or that turned.
