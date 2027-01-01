@@ -177,6 +177,11 @@ fn cells_of(part: &Subroutine, whole: &Subroutine) -> Result<Option<Vec<Expressi
     let ranges = ranges(&part.axes);
     let mut cell = Vec::with_capacity(whole.axes.len());
     for axis in whole.axes.iter() {
+        if !(its.iter()).any(|read| read.free_vars().contains(&axis.name)) {
+            // The value is the same at each of its cells along an axis it does not read, as one of a single cell.
+            cell.push(Expression::int(0));
+            continue;
+        }
         let alone = its.iter().zip(&mine).find_map(|(its, mine)| {
             let of = affine_terms(its, ExprClass::Index);
             let [(1.0, term)] = &of.terms[..] else {
@@ -519,6 +524,30 @@ mod tests {
             part(128, 32, "128 * (h / 2) + q + 2048", "h / 2 + 16").len(),
             1
         );
+    }
+
+    /// A whole value with an axis of one cell, which nothing in it reads, is stored at that cell.
+    #[test]
+    fn a_whole_value_with_an_axis_of_one_cell_has_parts() {
+        let body = parse_body(
+            "sub whole(a in 0..1, p in 0..8) -> s:\n  for k in 0..4:\n    f32 w = load W[p, k]\n    s <- add(s, w) over k\n\
+             sub part(q in 0..4) -> s:\n  for k in 0..4:\n    f32 w = load W[q + 4, k]\n    s <- add(s, w) over k\n\
+             for p in 0..8:\n  v = call whole[W](0, p)\n  O[p] = v\nfor q in 0..4:\n  u = call part[W](q)\n  Q[q] = u\n",
+        )
+        .unwrap();
+        let mut wholes = Vec::new();
+        body.map_reached(&mut |sub| {
+            if sub.axes.len() == 2 {
+                wholes.push(sub.clone());
+            }
+            Ok::<_, crate::Error>(sub)
+        })
+        .unwrap();
+        let found = parts_of(&body, &wholes).unwrap();
+        let cells: Vec<Vec<String>> = (found.iter())
+            .map(|(_, _, cell)| cell.iter().map(|at| at.text()).collect())
+            .collect();
+        assert_eq!(cells, [["0", "q + 4"]]);
     }
 
     /// Rows past the last one the whole value has are no rows of it.
