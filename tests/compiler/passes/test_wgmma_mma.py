@@ -2,12 +2,12 @@
 
 The ``wgmma_m64k16_{f16,bf16}_f32`` atoms are the m16n8k16 warp cell whose PTX instruction four
 M-adjacent warps issue together, so the accumulator, epilogue and P→A repack keep the mma.sync lane
-maps and only the schedule carries the group: a ``w<4k>x1`` warp grid, one fragment row of whole
-instructions (``f1x<C>``, ``C`` a multiple of ``N/8``), a K chunk of one 128-byte swizzle row (``k4``)
+maps and only the schedule carries the group: a ``w<4k>x1`` warp grid, one fragment row, which one
+instruction computes whole (``f1x<C>``, ``C`` a multiple of 4: 16-byte stores), a K chunk of one 128-byte swizzle row (``k4``)
 and every operand staged in shared memory. Each rule drops an unpinned row silently and refuses a
 pinned one with its own message. An N-contiguous B stages ATOM-MAJOR — its 128-byte swizzle atoms
 stacked along the slab rows, one TMA box per atom — which is the descriptor's MN-major canonical
-layout at any tile width. sm_90 only. No GPU: the atom registry, the classic domains, and the
+layout at any width of whole atoms. sm_90 only. No GPU: the atom registry, the classic domains, and the
 staged operand geometry the lowering builds.
 """
 
@@ -121,8 +121,9 @@ def _problem(monkeypatch, b_trans: bool = False):
 @pytest.mark.parametrize("b_trans", [False, True])
 def test_domain_offers_only_group_aligned_wgmma_rows_and_stages_them(monkeypatch, b_trans: bool) -> None:
     """The catalog keeps every wgmma row whose grid, fragment grid and K chunk the group allows. An N-contiguous B
-    stages atom-major, so its tile is whole swizzle atoms of 64 columns. And the compatibility join lets none of them read a direct stage — while
-    the mma.sync rows beside them still do, so the drop is the rule's, not the stage domain's."""
+    stages atom-major, so a tile over one holds whole swizzle atoms of 64 columns. And the compatibility join lets none
+    of them read a direct stage, while the mma.sync rows beside them still do, so the drop is the rule's, not the stage
+    domain's."""
     tile, target, offers = _problem(monkeypatch, b_trans=b_trans)
     site = tile.node_sites[0]
 
@@ -141,8 +142,27 @@ def test_domain_offers_only_group_aligned_wgmma_rows_and_stages_them(monkeypatch
     assert not set(WGMMA) & direct and "mma_m16n8k16_bf16_f32" in direct
 
 
+@pytest.mark.parametrize(("columns", "widths"), [(3072, {12}), (12288, {12, 24}), (28672, {28}), (8192, set())])
+def test_a_tile_is_as_wide_as_fills_the_card_and_one_instruction_computes_it(columns: int, widths: set[int]) -> None:
+    """Four rows of blocks of a 512-row output on the H100's 132 SMs: 96 columns make 128 blocks of 3072, 192 make 256 of
+    12288, and a power of two fills the card at 8192. The widths come from the output and the card, so they are no list."""
+    m, n, k = Axis("m", 512), Axis("n", columns), Axis("k", 3072)
+    a, b = parse_body("a_e = load a[m, k]\nb_e = load b[n, k]")
+    tile = TileOp(
+        op=contraction(k, a, (b, "acc")),
+        place=Placement(free=(m, n)),
+        axes=(m, n, k),
+        inputs={"a": Tensor("a", (512, 3072), "f16"), "b": Tensor("b", (columns, 3072), "f16")},
+        outputs={"out": Tensor("out", (512, columns), "f16")},
+    )
+    problem = ClassicProblem(tile, Context.from_target((9, 0), gpu_name="NVIDIA H100 80GB"))
+    plans = [choice.tile for choice in problem.node_site(tile.node_sites[0]).nodes if isinstance(choice, ReductionSchedule)]
+    found = {plan.reg_n for plan in plans if plan.is_warp and plan.atom.is_wgmma and plan.units == (8, 1)}
+    assert found - {4, 8, 16, 32} == widths
+
+
 def test_a_row_past_the_register_envelope_is_not_offered(monkeypatch) -> None:
-    """Sixteen warps leave each lane 128 registers: an m64n128 row's 64 accumulators fit, a 128-accumulator
+    """Sixteen warps leave each lane 128 registers: the 64 accumulators of 128 columns fit, a 128-accumulator
     row does not (ptxas refuses such a kernel outright rather than spilling)."""
     moves = classic.warp_tile_moves
     monkeypatch.setattr(classic, "scalar_tile_moves", lambda: [Tile()])

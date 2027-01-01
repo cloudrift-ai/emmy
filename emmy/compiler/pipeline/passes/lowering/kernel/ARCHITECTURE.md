@@ -361,7 +361,7 @@ structurally different primitives — sit behind one `fill`/`commit`/`wait` seam
 supplies only the slab drain leaf via `_AtomOps.staged_drain` (the shared inner fragment drain
 `_staged_inner_atom_loop` — `ldmatrix` on modern atoms, paired wide loads or a cooperative gather on Volta — or the
 scalar `_scalar_drain`, or the warp-group drain `_wgmma_drain` on a `wgmma` atom: no operand fragments, one
-matrix descriptor per operand and k16 step, one `WgmmaMma` per group of N/8 accumulator cells, the chunk closed
+matrix descriptor per operand and k16 step, one `WgmmaMma` as wide as the tile, the chunk closed
 by a commit and a wait so the ring slot may be released (under `STAGE` `/p2` the wait leaves that group running,
 and the ring's refill moves past the next chunk's barrier, one chunk later: `_in_flight_kloop`, and the release is
 one chunk late on the producer band too; the last chunk is written out behind the loop and closed by the wait for all
