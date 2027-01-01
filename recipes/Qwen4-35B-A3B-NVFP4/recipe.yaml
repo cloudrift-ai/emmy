@@ -1,0 +1,47 @@
+# Qwen4-35B-A3B at NVFP4 (NVIDIA's checkpoint) on one RTX 5090, served by stock vLLM. Text only.
+#
+# 22.1 GiB of text weights load on the card, every expert among them, plus 1.8 GiB for the multi-token prediction
+# (MTP) layer. The 19.1 GiB n-gram table stays in the checkpoint files and vLLM reads the rows it needs from disk, so
+# the first read of a long prompt depends on the disk. Measured in experiments/Qwen4-35B-A3B-NVFP4/serving and
+# reported in RESULTS.md, with the choice between MTP and twice the context.
+tags:
+  - best-effort
+  - emmy-blocked
+
+model:
+  huggingface: nvidia/Qwen4-35B-A3B-NVFP4
+  revision: 8e5a3e908c39c939720386f56dccabdcc4da79d1
+  rationale: "NVFP4 checkpoint of Qwen4-35B-A3B: the whole model fits one 32 GB card, with no expert in host memory."
+  heat: 0
+  task: generate
+
+engine:
+  llm:
+    tensor_parallel_size: 1
+    pipeline_parallel_size: 1
+    gpu_memory_utilization: 0.97
+    context_length: 262144
+    max_concurrent_requests: 16
+    vllm:
+      image: "vllm/vllm-openai@sha256:dcf6956985060928409ca5a818d8de1a0e40a3c907231ed7ebab1806f15e31e2"
+      extra_env:
+        # The image asks for a CUDA 13.2 driver; the card's host has 580 (CUDA 13.0). Minor-version compatibility
+        # covers the text path measured here. A host with a 595 driver does not need this.
+        NVIDIA_DISABLE_REQUIRE: "1"
+      extra_args: >-
+        --language-model-only
+        --engram-config.disk_offload true
+        --kv-cache-dtype nvfp4
+        --attention-config.indexer_kv_dtype fp8
+        --max-num-batched-tokens 4096
+        --no-enable-prefix-caching
+        --enable-auto-tool-choice
+        --tool-call-parser qwen4
+        --reasoning-parser qwen4
+        --speculative-config '{"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}'
+
+matrices:
+  deploy.gpu: NVIDIA GeForce RTX 5090
+  deploy.gpu_count: 1
+  # The slowest of three requests that fill the context (261,632 prompt tokens, 512 generated), in seconds.
+  engine.llm.full_context_latency_s: 55

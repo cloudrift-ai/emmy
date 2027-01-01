@@ -1,0 +1,108 @@
+# Qwen4-35B-A3B NVFP4 (NVIDIA's checkpoint) on one RTX 5090: the serving protocol behind recipes/Qwen4-35B-A3B-NVFP4.
+#
+# Fit. 22.1 GiB of text weights load on the card, every expert among them. The 19.1 GiB n-gram table stays in the
+# checkpoint files and vLLM reads each step's rows from disk (disk_offload), because the host has 23.5 GiB of RAM.
+# The multi-token prediction (MTP) layer takes another 1.8 GiB, which is what halves the context: 262,144 with it,
+# 524,288 without. The native 1,048,576 needs 6.04 GiB of key/value cache and 5.62 GiB are left.
+model:
+  huggingface: nvidia/Qwen4-35B-A3B-NVFP4
+  revision: 8e5a3e908c39c939720386f56dccabdcc4da79d1
+  task: generate
+
+engine:
+  llm:
+    tensor_parallel_size: 1
+    pipeline_parallel_size: 1
+    gpu_memory_utilization: 0.97
+    context_length: 262144
+    max_concurrent_requests: 16
+    vllm:
+      image: "vllm/vllm-openai@sha256:dcf6956985060928409ca5a818d8de1a0e40a3c907231ed7ebab1806f15e31e2"
+      extra_env:
+        # The image asks for a CUDA 13.2 driver; the card's host has 580 (CUDA 13.0). Minor-version compatibility
+        # covers the text path measured here. A host with a 595 driver does not need this.
+        NVIDIA_DISABLE_REQUIRE: "1"
+      extra_args: >-
+        --language-model-only
+        --engram-config.disk_offload true
+        --kv-cache-dtype nvfp4
+        --attention-config.indexer_kv_dtype fp8
+        --max-num-batched-tokens 4096
+        --no-enable-prefix-caching
+        --enable-auto-tool-choice
+        --tool-call-parser qwen4
+        --reasoning-parser qwen4
+        --speculative-config '{"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}'
+
+benchmark:
+  seed: 0
+  temperature: 0
+  ignore_eos: true
+  num_warmups: 2
+  repeats: 1
+
+matrices:
+  # MTP with three draft tokens, the recipe's configuration: the consumer rows, then a prefill ladder.
+  - &mtp
+    deploy.gpu: "NVIDIA GeForce RTX 5090"
+    deploy.gpu_count: 1
+    benchmark.random_input_len:  [4096, 4096, 4096, 8192, 1000, 32768, 131072]
+    benchmark.random_output_len: [4096, 4096, 4096, 256,  1000, 64,    64]
+    benchmark.max_concurrency:   [1,    4,    8,    4,    16,   1,     1]
+    benchmark.num_prompts:       [8,    32,   64,   20,   80,   4,     3]
+    benchmark.repeats:           [3,    1,    1,    1,    1,    1,     1]
+  - <<: *mtp
+    engine.llm.max_concurrent_requests: 64
+    benchmark.random_input_len: 256
+    benchmark.random_output_len: 256
+    benchmark.max_concurrency: 64
+    benchmark.num_prompts: 320
+    benchmark.repeats: 1
+  # Full-context latency lane: three non-streaming requests, one at a time, each filling the context. A request has
+  # the 290 s a deployed request has before Relay abandons it.
+  - <<: *mtp
+    benchmark.session_calls: 1
+    benchmark.session_request_timeout_s: 290
+    benchmark.random_input_len: 261632
+    benchmark.random_output_len: 512
+    benchmark.max_concurrency: 1
+    benchmark.num_prompts: 3
+    benchmark.num_warmups: 0
+    benchmark.repeats: 1
+  # Comparison lane without MTP: twice the context and more cache for concurrent requests.
+  - &plain
+    <<: *mtp
+    engine.llm.context_length: 524288
+    engine.llm.vllm.extra_args: >-
+      --language-model-only
+      --engram-config.disk_offload true
+      --kv-cache-dtype nvfp4
+      --attention-config.indexer_kv_dtype fp8
+      --max-num-batched-tokens 4096
+      --no-enable-prefix-caching
+      --enable-auto-tool-choice
+      --tool-call-parser qwen4
+      --reasoning-parser qwen4
+    benchmark.random_input_len:  [4096, 4096, 4096, 8192, 1000]
+    benchmark.random_output_len: [4096, 4096, 4096, 256,  1000]
+    benchmark.max_concurrency:   [1,    4,    8,    4,    16]
+    benchmark.num_prompts:       [8,    32,   64,   20,   80]
+    benchmark.repeats:           [3,    1,    1,    1,    1]
+  - <<: *plain
+    engine.llm.max_concurrent_requests: 64
+    benchmark.random_input_len: 256
+    benchmark.random_output_len: 256
+    benchmark.max_concurrency: 64
+    benchmark.num_prompts: 320
+    benchmark.repeats: 1
+  # Full-context latency lane: three non-streaming requests, one at a time, each filling the context. A request has
+  # the 290 s a deployed request has before Relay abandons it.
+  - <<: *plain
+    benchmark.session_calls: 1
+    benchmark.session_request_timeout_s: 290
+    benchmark.random_input_len: 523776
+    benchmark.random_output_len: 512
+    benchmark.max_concurrency: 1
+    benchmark.num_prompts: 3
+    benchmark.num_warmups: 0
+    benchmark.repeats: 1
