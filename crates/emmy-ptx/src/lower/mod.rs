@@ -552,6 +552,15 @@ impl Lowerer {
     fn seed_constant(&self, ty: VTy, value: f64) -> Result<Operand> {
         match ty {
             VTy::F32 => Ok(Operand::f32(value as f32)),
+            // The bounded stand-in (+/-1e30) overflows binary16 to +/-inf, whose difference in a
+            // twisted combine is NaN; clamp f16 selection seeds to the finite half bounds.
+            VTy::F16
+                if [Operation::Maximum, Operation::Minimum]
+                    .iter()
+                    .any(|op| op.seed() == Some(value)) =>
+            {
+                Ok(Operand::Int(if value < 0.0 { 0xfbff } else { 0x7bff }))
+            }
             VTy::F16 | VTy::Bf16 => Ok(Operand::Int(i64::from(value::half_bits(ty, value)))),
             // An integer state holds a seed its type holds.
             ty if ty.is_int() && int::holds_seed(ty, value) => Ok(Operand::Int(value as i64)),

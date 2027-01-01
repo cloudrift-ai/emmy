@@ -753,6 +753,20 @@ def _reduce_decomp(knobs: dict) -> _Decomp:
     )
 
 
+def _packed_cells(knobs: dict) -> int:
+    """Cells stacked per CTA by ``packed_works`` (``WORK=t<coop>x<cells>``); 1 otherwise."""
+    from emmy.compiler.ir.schedule import Work  # noqa: PLC0415
+
+    work, _tile, _stage, _reduce = _row_values(knobs)
+    if not work:
+        return 1
+    try:
+        inv = Work.parse(work)
+    except ValueError:
+        return 1
+    return inv.units[1] if inv.kind == "thread" and len(inv.units) > 1 else 1
+
+
 def tile_signature(knobs: dict) -> tuple:
     """Schema-agnostic structural identity of a tile config: the free-axis slots, the slab
     K-chunk, the primary reduce decomposition, and the atom kind — read from the native codec
@@ -765,7 +779,10 @@ def tile_signature(knobs: dict) -> tuple:
     Operand staging (the ``STAGE`` codec) is part of the identity — a staged and a gmem-direct
     config are different variants — but defaults to ``None`` when absent, so a golden recorded
     without a ``STAGE`` still matches a native unstaged candidate (both ``None``)."""
-    return (_free_slots(knobs), _tile_bk(knobs), _reduce_decomp(knobs), mma_atom(knobs), _stage_sig(knobs))
+    slots = _free_slots(knobs)
+    decomp = _reduce_decomp(knobs)
+    packed = _packed_cells(knobs) if slots is None and decomp.coop > 1 else 1
+    return (slots, _tile_bk(knobs), decomp, mma_atom(knobs), _stage_sig(knobs), packed)
 
 
 def _tile_bk(knobs: dict) -> int:
@@ -919,6 +936,7 @@ def _geom_feats(
 # (``area=1`` makes ``#CTAs = free_prod·splitk`` — exactly the per-output-cell reduce grid).
 _REDUCE_FEATURE_KEYS = (
     "D_threads",
+    "D_cells",
     "D_pow2_threads",
     "D_splitk",
     "D_splitk_excess",
@@ -951,12 +969,14 @@ def _reduce_features(knobs: dict) -> dict[str, float]:
     if not any(family_of(k) == "REDUCE" for k in knobs):
         return {}
     d = _reduce_decomp(knobs)
+    cells = _packed_cells(knobs) if d.coop > 1 else 1
+    k_ext = float(knobs.get("S_ext_reduce_prod") or 0.0)
     g = _geom_feats(
         knobs,
-        threads=d.coop,
-        cells=1,
+        threads=d.coop * cells,
+        cells=cells,
         tile_m=1,
-        tile_n=1,
+        tile_n=cells,
         splitk=d.cta,
         bn=0,
         bm=0,
@@ -969,6 +989,7 @@ def _reduce_features(knobs: dict) -> dict[str, float]:
     )
     out = {k: g[k] for k in _REDUCE_FEATURE_KEYS if k in g}
     out["D_reduce_ilp"] = math.log2(max(float(d.fold), 1.0))
+    out["D_coop_excess"] = math.log2(max(float(d.coop) / k_ext, 1.0)) if k_ext > 0 else 0.0
     # The ``coop-t`` transposed band: same thread count as its interleaved twin, entirely different
     # kernel (k-major lane sweep, smem-tree combine) — without this flag the two featurize
     # byte-identically. Coop moves enumerate on the TILE-less / per-cell tier only, so this block

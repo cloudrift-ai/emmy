@@ -284,14 +284,6 @@ m(torch.randn(2, {n}, {n}) * 0.1)
 """
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, chain-written-out): each step reads what the chain starts from beside the state, so the "
-        "chain is not rolled, the kernel holds no recurrence and the split of its steps is not offered; main offers it"
-    ),
-)
 @pytest.mark.parametrize("pin", ["", "g2k", "g6k", "g6k1", "g6k2", "g6k3"])
 def test_the_row_substitution_composes_to_its_last_state_and_matches_eager(pin: str) -> None:
     """The substitution stores its state alone, each step over the last one's, so parts running side by
@@ -489,14 +481,6 @@ def test_the_delta_rule_splits_and_matches_eager() -> None:
     np.testing.assert_allclose(np.concatenate([arrays[name] for name in chunks], axis=1), reference, rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.known_gap(
-    "g2k",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, chain-written-out): each step reads what the chain starts from beside the state, so the "
-        "chain is not rolled, the kernel holds no recurrence and the split of its steps is not offered; main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize("pin", ["g2k", "g6k", "g6k3"])

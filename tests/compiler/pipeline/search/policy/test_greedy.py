@@ -674,6 +674,8 @@ def test_a_kernel_in_another_order_reads_the_cuts_and_no_schedule() -> None:
     assert picked() == {"PLACE": "fuse"}, "the stored kernel ran whole in 1 us, the cut in 7"
     db.record_perf(ctx, key, bindings={}, knobs={"WORK": "w1x8"}, status="ok", us=9.0)
     assert picked() == cut.knobs
+    pinned = SimpleNamespace(**{**vars(point), "options": [cut], "leaves": lambda: iter([cut])})
+    assert greedy._route_candidates(pinned, db) == [(cut, 7.0)], "under a pin of the cut no arm keeps the kernel whole"
     db._conn.execute("DELETE FROM routing")
     assert greedy._route_candidates(point, db) == [], "with no cut to compare, the whole kernel's time decides nothing"
 
