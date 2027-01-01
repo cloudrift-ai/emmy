@@ -22,7 +22,6 @@ verbatim without extraction (the escape hatch for a hypothetical name clash).
 """
 
 import argparse
-import functools
 import json
 import logging
 import os
@@ -174,10 +173,7 @@ def _spec_query_len(vllm_args: list[str]) -> int:
     return int(cfg.get("num_speculative_tokens", 0) or 0) + 1
 
 
-@functools.cache
-def _warn_unread_config(model: str, error: str) -> None:
-    """Cached: one launch probes the config several times, and every probe fails alike."""
-    logger.warning("Cannot read the config of %s, so none of its special cases apply to this serve: %s", model, error)
+_UNREAD_CONFIG_WARNINGS: set[tuple[str, str]] = set()
 
 
 def _hf_config(model: str, vllm_args: list[str], *, local: bool = True):
@@ -198,8 +194,11 @@ def _hf_config(model: str, vllm_args: list[str], *, local: bool = True):
             kwargs["revision"] = revision
         return AutoConfig.from_pretrained(model, **kwargs)
     except Exception as e:  # noqa: BLE001 -- any probe failure: let the serve proceed un-special-cased
-        if not isinstance(e.__cause__, FileNotFoundError):  # hub's: not in the cache, or the hub is out of reach
-            _warn_unread_config(model, str(e))
+        if not isinstance(e, FileNotFoundError) and not isinstance(e.__cause__, FileNotFoundError):  # hub's: not cached or unreachable
+            key = (model, str(e))
+            if key not in _UNREAD_CONFIG_WARNINGS:  # one launch probes the config several times
+                _UNREAD_CONFIG_WARNINGS.add(key)
+                logger.warning("Cannot read the config of %s, so none of its special cases apply to this serve: %s", model, key[1])
         return None
 
 
