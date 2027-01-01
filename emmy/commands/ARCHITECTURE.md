@@ -297,7 +297,8 @@ and compared with the PTX `golden realize --ptx DIR` wrote for it before the cha
 measurement, whether or not the kernel was re-keyed; changed bytes, or a row that no longer realizes, lose it, and
 the command names each such row. A row the baseline holds no PTX for stays as the plain restamp left it. A
 whole-target timing is kept when every kernel it timed still stands and every measured row of those kernels kept its
-code. Every command that reads a golden by path loads it
+code; a kernel of it with no measured row has to be as it was stored, unless a decision cuts it, so that it never runs.
+Every command that reads a golden by path loads it
 through `GoldenFile.load`, which validates a repository golden strictly and anything else as a working file.
 
 `emmy candidates {build,check,restamp,realize}` maintains the candidate files (GLOSSARY, "Candidate file"; the module
