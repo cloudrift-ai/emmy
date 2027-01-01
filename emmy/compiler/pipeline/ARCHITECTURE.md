@@ -1430,8 +1430,8 @@ fresh child — no escalation modes, no `os._exit`.
 
 Plus `--json PATH` — a machine-readable record of the whole comparison (backends / greedy kernels / pinned rows with
 their flags and a `status` field: `ok` / `pin_unmatched` / `bench_fail` / `compile_timeout` (the config's compile ran
-past its budget, so nothing about it was measured and the row is reported but never recorded); a failed greedy block carries
-`status: bench_fail` and an `error`, with null timings), so a sweep's judgments can be traced to flagged fields
+past its budget, so nothing about it was measured and the row is reported but never recorded) / `lock_timeout` (the
+same: the bench ended while it waited for the GPU lock); a failed greedy block carries `status: bench_fail` and an `error`, with null timings), so a sweep's judgments can be traced to flagged fields
 instead of to parsed terminal text. Each kernel row also carries **`record_knobs`**: the tuning knobs the compile
 actually produced, validated as one complete exact classic row by `knob.complete_kernel_row`. That is the map to
 copy verbatim into a golden file `knobs:` entry; no recording helper fills absent choices or drops scopes. Golden

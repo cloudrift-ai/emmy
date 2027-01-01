@@ -24,6 +24,8 @@ Protocol (length-prefixed pickle on stdin/stdout):
   "_retire_worker": bool}`` on exception — the two kind flags rebuild parent-side the exception
   kinds a pickled string loses; ``_retire_worker`` is the child's own verdict that its context is
   done for (both response shapes carry it).
+- Ahead of its response the worker sends ``{"waiting": True}`` when it starts to wait for the GPU lock and
+  ``{"waiting": False}`` once it holds it: the parent's time limit stands still in between.
 - Worker imports the runtime / torch lazily on first request, writes ``<8-byte length><pickled response>``.
 - EOF on stdin (or parent SIGKILL) terminates the worker.
 
@@ -295,10 +297,20 @@ def main() -> None:
     # directory. With ``EMMY_DUMP_DIR`` inherited from the parent that would wipe the
     # parent's dump while the run still reads it.
     from emmy import config
+    from emmy.compiler.backend import gpu_lock
 
     os.environ.pop(config.DUMP_DIR, None)
     in_fd = sys.stdin.buffer.fileno()
     out_fd = sys.stdout.buffer.fileno()
+
+    def send(resp: dict) -> None:
+        payload = pickle.dumps(resp, protocol=pickle.HIGHEST_PROTOCOL)
+        for part in (len(payload).to_bytes(8, "little"), payload):
+            pending = memoryview(part)
+            while pending:
+                pending = pending[os.write(out_fd, pending) :]
+
+    gpu_lock.on_wait = lambda waiting: send({"waiting": waiting})
     while True:
         header = _read_n(in_fd, 8)
         if len(header) < 8:
@@ -336,11 +348,7 @@ def main() -> None:
                 # candidate before its first launch.
                 "_retire_worker": dirty,
             }
-        payload = pickle.dumps(resp, protocol=pickle.HIGHEST_PROTOCOL)
-        for part in (len(payload).to_bytes(8, "little"), payload):
-            pending = memoryview(part)
-            while pending:
-                pending = pending[os.write(out_fd, pending) :]
+        send(resp)
         if dirty:
             # Corrupted context — don't serve more requests from it. Exit so the
             # parent respawns a fresh context on its next bench (program.py

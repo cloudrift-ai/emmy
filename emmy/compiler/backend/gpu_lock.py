@@ -26,12 +26,20 @@ nested calls inside the same process don't deadlock against themselves.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from emmy import config
 
 _LOCK_CACHE: dict[str, object] = {}
+
+#: Told ``True`` when this process starts to wait for a lock another one holds, ``False`` once it has it. The bench
+#: worker passes both on to its parent, whose time limit stands still in between.
+on_wait: Callable[[bool], None] | None = None
+
+
+class GpuLockTimeout(RuntimeError):
+    """A bench was ended while it waited for the GPU lock: its kernels never ran, so nothing is recorded of them."""
 
 
 def _device_scoped(path: str) -> str:
@@ -78,8 +86,20 @@ def gpu_lock() -> Iterator[None]:
     if lock is None:
         yield
         return
-    with lock:
+    from filelock import Timeout  # noqa: PLC0415 — optional dep, deferred
+
+    try:
+        lock.acquire(blocking=False)
+    except Timeout:
+        if on_wait is not None:
+            on_wait(True)
+        lock.acquire()
+        if on_wait is not None:
+            on_wait(False)
+    try:
         yield
+    finally:
+        lock.release()
 
 
 @contextlib.contextmanager

@@ -178,6 +178,65 @@ def test_worker_wall_timeout_error_carries_stderr_tail() -> None:
         asyncio.run(_job_then_close(worker, {"torch_spec": None, "kwargs": {}}, wall_timeout_s=2.0))
 
 
+@pytest.mark.parametrize("hangs", ["never", "waiting", "holding"])
+def test_the_time_limit_of_a_job_stands_still_while_it_waits_for_the_gpu_lock(monkeypatch, hangs) -> None:
+    """A job that waits for another process's bench is as far from its limit as before, and one ended in its wait says
+    so: its kernels never ran. Once it holds the lock the limit counts again."""
+    from emmy.compiler.backend.cuda import program
+    from emmy.compiler.backend.gpu_lock import GpuLockTimeout
+
+    child = textwrap.dedent(
+        f"""
+        import pickle, sys, time
+        def send(resp):
+            body = pickle.dumps(resp)
+            sys.stdout.buffer.write(len(body).to_bytes(8, "little") + body)
+            sys.stdout.flush()
+        send({{"waiting": True}})
+        time.sleep(600 if {hangs == "waiting"} else 3)
+        send({{"waiting": False}})
+        time.sleep(600 if {hangs == "holding"} else 0)
+        send({{"ok": True, "result": "R"}})
+        sys.stdin.buffer.read()
+        """
+    )
+    monkeypatch.setattr(program, "_LOCK_WAIT_S", 2.0 if hangs == "waiting" else 60.0)
+    job = _job_then_close(_scripted_worker(child), {"torch_spec": None}, wall_timeout_s=2.0)
+    if hangs == "never":
+        assert asyncio.run(job)["result"] == "R"
+        return
+    with pytest.raises(RuntimeError, match="GPU lock" if hangs == "waiting" else "wall budget") as failure:
+        asyncio.run(job)
+    assert isinstance(failure.value, GpuLockTimeout) == (hangs == "waiting")
+
+
+def test_a_process_says_when_it_waits_for_the_gpu_lock_and_when_it_holds_it(monkeypatch, tmp_path) -> None:
+    import threading
+
+    from filelock import FileLock
+
+    from emmy.compiler.backend import gpu_lock
+
+    told, taken = [], threading.Event()
+    monkeypatch.setenv("EMMY_GPU_LOCK", str(tmp_path / "gpu.lock"))
+    monkeypatch.setattr(gpu_lock, "_device_scoped", lambda path: path)
+    monkeypatch.setattr(gpu_lock, "on_wait", told.append)
+    with gpu_lock.gpu_lock(), gpu_lock.gpu_lock():
+        assert not told, "a free lock is no wait"
+
+    def another_process() -> None:
+        with FileLock(tmp_path / "gpu.lock"):
+            taken.set()
+            time.sleep(0.5)
+
+    other = threading.Thread(target=another_process)
+    other.start()
+    taken.wait()
+    with gpu_lock.gpu_lock():
+        assert told == [True, False]
+    other.join()
+
+
 async def _job_then_close(worker, req: dict, *, wall_timeout_s: float):
     """Run one job and tear the worker down inside the same event loop (its subprocess
     transport binds to the loop)."""
@@ -937,7 +996,7 @@ def test_every_torch_forward_outside_the_timed_loop_holds_the_gpu_lock(monkeypat
     monkeypatch.setattr(torch, "compile", lambda module, **_kwargs: module)
     monkeypatch.setattr(compare, "to_cuda_tensor", lambda *_args: x)
     monkeypatch.setattr(torch_ref, "build_callable", lambda *_args, **_kwargs: (forward, (x,)))
-    monkeypatch.setattr(compare, "_bench_interleaved_captured", timed)
+    monkeypatch.setattr(compare, "_bench_interleaved", timed)
     results, *_ = asyncio.run(
         compare.bench_lowered_vs_torch(graph, graph, backend, seed=0, do_bench=True, warmup=2, iters=1, bench_backends="eager,tcompile")
     )
