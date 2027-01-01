@@ -733,17 +733,25 @@ def _ordered(loop: Statement, writes: set) -> bool:
     # Each part is ``loop`` restricted: one statement, with where it took its statements from.
     stored = [{inner.output for inner in Body((part[0][0],)).iter() if isinstance(inner, Write)} for part in parts]
     loads = [{at for at, inner in _kept(loop, part[0][1][1], ()) if isinstance(inner, Load)} for part in parts]
+    bound = {name for inner in Body((loop,)).iter() for name in ({inner.axis.name} if isinstance(inner, Loop) else inner.defines())}
     order = set()
     for writer in (0, 1):
         for buffer in stored[writer]:
             # Where the other part reads the buffer, against the first store the writer makes in it: a load after it
             # reads the store, a load ahead of it reads what was there before. The other part's own stores are other
-            # cells, the steps of the state this part seeds: a cell is stored once an iteration.
+            # cells, the steps of the state this part seeds: a cell is stored once an iteration. A load of a slot no
+            # iteration stores, the one an earlier step left, reads the same on either side of the stores.
+            stores = [index for output, index in _writes(loop) if output == buffer and ((output, index) in writes) == (writer == 0)]
             touches = [
                 isinstance(inner, Write)
                 for at, inner in _placed(loop, ())
-                if (isinstance(inner, Write) and inner.output == buffer and ((buffer, tuple(inner.index)) in writes) == (writer == 0))
-                or (isinstance(inner, Load) and inner.input == buffer and at in loads[1 - writer])
+                if (isinstance(inner, Write) and inner.output == buffer and tuple(inner.index) in stores)
+                or (
+                    isinstance(inner, Load)
+                    and inner.input == buffer
+                    and at in loads[1 - writer]
+                    and not all(_apart(index, inner.index, bound) for index in stores)
+                )
             ]
             if False not in touches:
                 continue
@@ -758,6 +766,17 @@ def _ordered(loop: Statement, writes: set) -> bool:
     if len(order) > 1:
         raise UnbindableProjection("a tile over the sweep and another output of its loop each read what the other stores")
     return order.pop()
+
+
+def _apart(stored: tuple, loaded: tuple, bound: set[str]) -> bool:
+    """Whether no iteration of a loop loads at ``loaded`` a cell that one stores at ``stored``: an entry of the two
+    indices reads none of the names ``bound`` inside the loop, and differs at every value of the coordinates around it."""
+    for to, at in zip(stored, loaded, strict=True):
+        names = to.free_vars() | at.free_vars()
+        coordinates = SimplifyCtx({name: Interval(0, 1 << 30) for name in names})
+        if not names & bound and BinaryExpression("==", to, at).simplify(coordinates) == Literal(0, "int"):
+            return True
+    return False
 
 
 def _placed(stmt: Statement, at: tuple):
