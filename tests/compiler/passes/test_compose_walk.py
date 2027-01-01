@@ -412,14 +412,6 @@ def test_the_composition_matches_the_row_loop_on_the_gpu() -> None:
     np.testing.assert_allclose(np.asarray(result.outputs["out"]).reshape(arrays["a"].shape), _row_loop(arrays["a"]), rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chain-written-out): the first and the last step stay written out beside the recurrence, "
-        "which has 13 of the 15 steps, so a split into 15 parts is not offered; main offers it"
-    ),
-)
 @requires_cuda
 def test_the_split_of_a_traced_row_loop_matches_pytorch_on_the_gpu() -> None:
     """The arm through the whole pipeline: the fork takes it under the pin, its pieces are scheduled and lowered like
