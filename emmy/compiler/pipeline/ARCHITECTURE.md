@@ -464,7 +464,7 @@ left to carve, until it is itself a piece of the set and stays whole; a naturall
 seams. A split fork's positive is the width the golden took; the first arm, which keeps the kernel as it is, is the
 positive where it took none. A decision of several seams — the one a pinned compile took them as — steers no walk and
 is no arm of the ballot: a cold compile never offers one. A kernel set no single-seam walk reaches is skipped by name.
-Dataset version 6 requires re-exporting older labels; the feature vocabulary and artifact version are unchanged. A
+Dataset version 8 requires re-exporting older labels; the feature vocabulary and artifact version are unchanged. A
 fork's group carries the report tier of its domain — `place`, `split` or `layout` — or `dyn` where the kernel has a
 symbolic axis, as every golden group of a symbolic kernel does. The tier comes from the root kernel's derived shape
 and must agree with the dynamic flag in every arm's features. The greedy asks it at every kernel-set fork no
@@ -482,7 +482,9 @@ The export prices nothing: the label is what the golden did. A golden therefore 
 decision that won there: an arm that was measured and lost keeps its pieces' measured rows and no
 routing row, which the fit would read as the kernel's label. The import marks every decision on the way down to a
 golden row as taken under that row's card, precision regime and sizes (the `taken` table), whether or not the row
-holds a time, so a golden that cut a kernel marks the cut and one that kept it whole marks keep-fused. A routing row
+holds a time, so a golden that cut a kernel marks the cut and one that kept it whole marks keep-fused. Two
+decisions on one kernel can share a piece, and one way down names one of them, so a decision whose pieces all have a
+time is taken too where it beats the times of the whole kernel and of the named ones; the fastest one is the label. A routing row
 names no card, so it cannot mark a cut on a card whose golden did not take it. Shared cut parents receive one pool
 per context a golden cut them under, and the walk keeps decisions within it.
 At that same fork, a natural arm leaving the same exact kernel identities, with multiplicity, also matches the
