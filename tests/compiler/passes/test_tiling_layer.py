@@ -12,11 +12,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from emmy.compiler.dim import Dim
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.schedule import Side
 from emmy.compiler.ir.stmt import Body, parse_body
-from emmy.compiler.pipeline.passes.lowering.kernel._tiling import atomize, grid_tile, register_tile, shrink_axis, unit_tile
+from emmy.compiler.pipeline.passes.lowering.kernel._tiling import atomize, grid_tile, register_tile, unit_tile
 
 
 def _side(name: str, extent: int, *, tile: int, units: int, reg: int) -> Side:
@@ -107,13 +108,15 @@ def test_the_cells_the_callables_receive_are_the_register_grid() -> None:
     assert len(t.body) == 2  # one Write spliced per cell
 
 
-def test_shrink_axis_keeps_a_symbolic_extent_symbolic() -> None:
-    """The grid axis for a register-tiled free axis is `ceil(E / reg)`, so a dynamic extent sizes
-    the launch from the runtime value rather than collapsing to a static count."""
-    assert shrink_axis(Axis("m", 128), 1) == Axis("m", 128)  # reg 1 is the identity
-    shrunk = shrink_axis(Axis("m", 128), 4)
-    assert shrunk.extent.as_static() == 32
-    assert shrunk.window is not None and shrunk.window.parent.name == "m"
+def test_a_sides_blocks_round_up_and_keep_a_symbolic_extent_symbolic() -> None:
+    """The launch has ``ceil(E / tile)`` blocks along a side, and a dynamic extent sizes it from the runtime value rather
+    than collapsing to a static count."""
+
+    def side(extent, tile):
+        return Side(axis=Axis("m", extent), tile=tile, units=1, reg=1, block="m_b", unit="m_u")
+
+    assert [side(512, tile).blocks.as_static() for tile in (1, 128, 192, 1024)] == [512, 4, 3, 1]
+    assert side(Dim("seq_len", hint=512), 192).blocks.expression.eval({"seq_len": 600}) == 4
 
 
 def test_the_layer_needs_no_node_ctx_or_algebra() -> None:

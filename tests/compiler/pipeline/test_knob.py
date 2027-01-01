@@ -684,7 +684,7 @@ def test_knob_features_geometry_memo_is_invisible():
     rows = [
         {"TILE": "f2x4", "WORK": "t32x8"},
         {"TILE": "f2x4", "WORK": "t32x8", "S_ext_free_prod": 2048.0, "H_sm_count": 128.0},
-        {"TILE": "f2x4", "WORK": "t32x8", "S_masked_m": 1.0, "S_ext_free_prod": 2048.0, "H_sm_count": 84.0},
+        {"TILE": "f2x4", "WORK": "t32x8", "S_ext_free_prod": 2048.0, "H_sm_count": 84.0},
         {"TILE": "mma_m16n8k16_f16_f32/f2x2/k2", "WORK": "w2x2", "S_ext_free_prod": 2048.0 * 2048.0, "H_sm_count": 128.0},
         {"TILE": "mma_m16n8k16_f16_f32/f1x1", "REDUCE": "coop", "STAGE": "d2/smem-async", "WORK": "w4x2"},
         {"STAGE": "d3/smem-tma"},

@@ -10,15 +10,18 @@ the 3.5 µs mma golden, ~330x). Nothing carries it now: the featurizer asks the 
 
 from __future__ import annotations
 
+import math
+
 from emmy.compiler import dtype as _dt
 from emmy.compiler.context import Context
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import InputOp
+from emmy.compiler.ir.cuda.ir import CudaOp
 from emmy.compiler.ir.frontend.ir import MatmulOp
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.ir.tile import Placement, TileOp
-from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline
+from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.fork import Fork, leaf_knobs
 from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.features import Featurizer
@@ -123,3 +126,21 @@ def test_the_register_fill_counts_every_product_of_the_kernel() -> None:
         fills.append(Featurizer.of(ctx).features(node.op.with_io(graph, node), row)["D_register_fill"])
     # Of 255 registers: 4 fragments of 2 for the shared operand, and for each product 4 of 2 and 16 accumulators of 8.
     assert fills == [(8 + 8 + 128) / 255, (8 + 2 * (8 + 128)) / 255]
+
+
+def test_the_block_count_of_a_row_is_the_launchs() -> None:
+    """The occupancy columns count the blocks the kernel is launched with, each side rounded up: 80 rows under a tile of 48
+    take two blocks, not 1.67. A count without the rounding takes a tile that overhangs the output for a fuller wave."""
+    ctx = Context.from_target((12, 0), gpu_name="NVIDIA GeForce RTX 5090")
+    for tile, blocks in (("f3x2", 2 * 4), ("f3x4", 2 * 2), ("f1x1", 5 * 8)):
+        row = {"WORK": "w1x1", "TILE": f"mma_m16n8k16_f16_f32/{tile}", "STAGE": "", "REDUCE": "", "RASTER": ""}
+        with pinned_knobs({"PLACE": "fuse", **row}):
+            (kernel,) = [
+                n.op
+                for n in Pipeline.build(CUDA_PASSES).run(_matmul_graph(80, 64, 64, "fp16"), ctx=ctx).nodes.values()
+                if isinstance(n.op, CudaOp)
+            ]
+            tiled = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(_matmul_graph(80, 64, 64, "fp16"), ctx=ctx)
+        (node,) = [node for node in tiled.nodes.values() if isinstance(node.op, TileOp)]
+        columns = Featurizer.of(ctx).features(node.op.with_io(tiled, node), row)
+        assert math.prod(math.prod(side) for side in kernel.grid) == blocks == round(2 ** columns["D_log2_ctas"])

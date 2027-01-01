@@ -38,15 +38,6 @@ from emmy.compiler.ir.stmt import Body, Cond, Statement
 from emmy.compiler.pipeline.passes.lowering.kernel._unroll import side_by_side
 
 
-def shrink_axis(axis: Axis, reg: int) -> Axis:
-    """The grid (cell) axis for a register-tiled free axis: ``ceil(E / reg)`` cells, each a
-    per-thread ``reg``-wide register sub-tile. ``Dim.ceil_div`` keeps a symbolic extent
-    symbolic (``(seq_len+reg-1)//reg``) so the launch grid sizes from the runtime extent."""
-    if reg <= 1:
-        return axis
-    return Axis(name=axis.name, extent=axis.extent.ceil_div(reg), window=Window(parent=axis.source_axis or axis))
-
-
 @dataclass(frozen=True)
 class AxisOffset:
     """One output axis's per-register-cell coordinate, accumulated across the tiling levels (atom →
@@ -152,9 +143,7 @@ def grid_tile(
     guards the stores to the compute band — an aux thread's wrapped decode aliases a compute cell,
     so an unguarded ``store`` would double-write it."""
     offset = tuple(replace(o, block_var=s.block) if s is not None else o for o, s in zip(t.offset, mn, strict=True))
-    block_axes = tuple(
-        shrink_axis(Axis(name=s.block, extent=s.axis.extent, window=Window(parent=s.axis)), s.tile) for s in mn if s is not None
-    )
+    block_axes = tuple(Axis(name=s.block, extent=s.blocks, window=Window(parent=s.axis)) for s in mn if s is not None)
     lane_axes = (Axis(name="_lane", extent=lanes),) if lanes > 1 else ()
     axes = (*lead_axes, *block_axes, *t.axes, *lane_axes)
 

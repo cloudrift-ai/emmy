@@ -51,6 +51,7 @@ from dataclasses import dataclass
 from dataclasses import replace as dc_replace
 from functools import cached_property
 
+from emmy.compiler.dim import Dim
 from emmy.compiler.ir.atom import SCALAR_ATOM, Atom, AtomKind, atom_for
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Expression, Literal
@@ -1083,6 +1084,11 @@ class Side:
     @property
     def name(self) -> str:
         return self.axis.name
+
+    @property
+    def blocks(self) -> Dim:
+        """The blocks the launch has along the axis: the last one stands whole where the tile does not divide it."""
+        return self.axis.extent.ceil_div(self.tile)
 
     @property
     def mask(self) -> bool:

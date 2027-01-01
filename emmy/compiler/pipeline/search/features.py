@@ -20,6 +20,7 @@ from sys import float_info
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from emmy.compiler.dim import Dim
 from emmy.compiler.ir.stmt import Accum, Assign, Body, Cond, Loop
 from emmy.compiler.pipeline.knob import _SITE_FAMILIES, KnobType, axis_of, family_of, family_value, get
 from emmy.compiler.wire import kernel_tile
@@ -254,14 +255,15 @@ class NodeSlice(Mapping):
         return NotImplemented
 
 
-def node_slices(knobs: dict) -> tuple[NodeSlice, ...]:
+def node_slices(knobs: dict, covered: Mapping[str, float] = MappingProxyType({})) -> tuple[NodeSlice, ...]:
     """Project a row into one geometry slice per classic consumer node.
 
     ``TILE@<route>``, ``REDUCE@<route>`` and ``STAGE@<route>`` name their node by its route, so
     one route groups the complete node choice — tile and transport together. Generic
     non-classic ``@`` scopes retain their literal grouping for the schema-agnostic feature
     tools. A bare group represents an analytical branch prefix; complete
-    runtime schedule rows remain exact-site only.
+    runtime schedule rows remain exact-site only. ``covered`` says by scope how far the blocks of a site's tile
+    reach over the output (:meth:`Featurizer.tile_facts`); its slice carries it as ``covered``.
     """
     groups: list[str] = []
     keys_by_group: dict[str, list[str]] = {}
@@ -291,6 +293,8 @@ def node_slices(knobs: dict) -> tuple[NodeSlice, ...]:
         # against it; empty TILE itself is always the per-cell choice.
         if knobs.get("WORK") or (work_by_presence and "WORK" in knobs):
             sub["WORK"] = knobs["WORK"]
+        if "" in covered:
+            sub["covered"] = covered[""]
         return NodeSlice(sub)
 
     if not groups:  # one bare branch prefix: the whole row's geometry projection
@@ -305,6 +309,8 @@ def node_slices(knobs: dict) -> tuple[NodeSlice, ...]:
         )
         if knobs.get("WORK") and (needs_work or len(groups) == 1):
             sub["WORK"] = knobs["WORK"]
+        if group in covered:
+            sub["covered"] = covered[group]
         out.append(NodeSlice(sub))
     if has_bare:
         out.append(bare_slice(work_by_presence=False))
@@ -378,7 +384,7 @@ def _node_geometry(sl: NodeSlice) -> Mapping:
     return block
 
 
-def knob_features(knobs: dict) -> dict[str, float]:
+def knob_features(knobs: dict, covered: Mapping[str, float] = MappingProxyType({})) -> dict[str, float]:
     """Convert a knob dict into a flat numeric feature vector for the planner priors — the single
     featurizer over the whole dict.
 
@@ -425,7 +431,7 @@ def knob_features(knobs: dict) -> dict[str, float]:
             feats[f"{name}_frac"] = pop / len(s) if s else 0.0
         # STR knobs with no custom featurizer: no generic numeric encoding.
     # Per-node schedule geometry: featurize each schedule-bearing node's slice and sum-pool the blocks.
-    for sl in node_slices(knobs):
+    for sl in node_slices(knobs, covered):
         for name, val in _node_geometry(sl).items():
             feats[name] = feats.get(name, 0.0) + val
     feats.setdefault("MMA_tier", 0.0)  # scalar tier / no schedule node = no warp atom
@@ -475,8 +481,11 @@ class Featurizer:
             base["D_state_shared"] = float(knobs[key] == "d1/smem")
             base["D_state_reg"] = float(knobs[key] == "d1/reg")
             knobs = {name: value for name, value in knobs.items() if name != key}
-        if pieces is None and (fill := self.register_fill(kernel, knobs)):
-            base["D_register_fill"] = fill
+        covered: Mapping = MappingProxyType({})
+        if pieces is None:
+            fill, covered = self.tile_facts(kernel, knobs)
+            if fill:
+                base["D_register_fill"] = fill
         left = [(kernel, None)] if pieces is None else kernel_pieces(pieces)
         of_pieces = piece_features(left)
         if base.get("S_ext_trips"):
@@ -486,7 +495,7 @@ class Featurizer:
             # The same against the work that is left once nothing is recomputed (``_varying_trips``): far above 1
             # where the pieces do work the kernel never did, as dense maps composed for a rank-one step.
             of_pieces["P_varying_ratio"] = of_pieces["P_sum_ext_varying_trips"] / base["S_ext_varying_trips"]
-        return {**knob_features({**base, **knobs}), **of_pieces}
+        return {**knob_features({**base, **knobs}, covered), **of_pieces}
 
     def schedule(self, kernel: Op, knobs: Mapping) -> Mapping:
         """``knobs``, a schedule row of ``kernel``, read at the sites of the kernel's walk (``_row.kernel_offers``): at
@@ -507,29 +516,40 @@ class Featurizer:
                 return {**{key: value for key, value in knobs.items() if key not in offers}, **sites}
         return knobs
 
-    def register_fill(self, kernel: Op, knobs: Mapping) -> float:
-        """How full the fragments of a tensor-core tile make the registers its threads may hold (``register_envelope``):
-        the accumulators and the operand of every product the kernel sums at the tile's site, and the operand they
-        share once. The products of one kernel are live together, so a tile that fits one product spills where the
-        kernel holds two, and no other column joins the tile with their number. The fullest tile's where a kernel has
-        several; 0 without one."""
+    def tile_facts(self, kernel: Op, knobs: Mapping) -> tuple[float, dict[str, float]]:
+        """What the tiles of a schedule row make of the kernel they stand on, which the row does not say.
+
+        How full the fragments of a tensor-core tile make the registers its threads may hold (``register_envelope``): the
+        accumulators and the operand of every product the kernel sums at the tile's site, and the operand they share
+        once. The products of one kernel are live together, so a tile that fits one product spills where the kernel
+        holds two. The fullest tile's where a kernel has several; 0 without one.
+
+        And by the scope of each ``TILE`` key, the output cells the launch's blocks cover over those there are
+        (``Side.blocks``): above 1 where the tile does not divide a side, since the last block stands whole."""
         from emmy.compiler.ir.schedule.classic.refusals import register_envelope  # noqa: PLC0415
         from emmy.compiler.ir.schedule.classic.schedule import classic_node_key  # noqa: PLC0415
         from emmy.compiler.pipeline.passes.tile._row import kernel_offers  # noqa: PLC0415
 
+        fill, covered = 0.0, {}
         tile = kernel_tile(kernel)
         if tile is None or tile.op is None or self.ctx is None or self.ctx.backend_name == "cpu":
-            return 0.0
-        fill = 0.0
+            return fill, covered
         for term, _ in kernel_offers(tile, self.ctx):
             for site in term.tile.family_sites["TILE"]:
-                plan = _tile_plan({"TILE": knobs.get(classic_node_key(term.tile, "TILE", site)) or "", "WORK": knobs.get("WORK") or ""})
-                if plan is not None and plan.is_warp:
+                key = classic_node_key(term.tile, "TILE", site)
+                plan = _tile_plan({"TILE": knobs.get(key) or "", "WORK": knobs.get("WORK") or ""})
+                if plan is None or not plan.is_tiled:
+                    continue
+                node = term.tile.sites[site].node
+                if plan.is_warp:
                     a, b, c = (plan.atom.fragment_registers(role) for role in "abc")
-                    products = len(term.tile.sites[site].node.bilinear_channels())
-                    held = plan.reg_m * a + products * (plan.reg_n * b + plan.reg_m * plan.reg_n * c)
+                    held = plan.reg_m * a + len(node.bilinear_channels()) * (plan.reg_n * b + plan.reg_m * plan.reg_n * c)
                     fill = max(fill, held / register_envelope(plan.block_threads))
-        return fill
+                if (sides := term.tile.grid_sched.mn_of(node)) is not None:
+                    covered[axis_of(key) or ""] = math.prod(
+                        _covered(axis.hint_extent, width) for axis, width in zip(sides, (plan.tile_m, plan.tile_n), strict=True)
+                    )
+        return fill, covered
 
     def warp_eligible(self, kernel: Op) -> bool:
         """Whether the classic schedule space of ``kernel`` holds a warp plan on this card — the scheduling
@@ -602,6 +622,12 @@ def _serial_cell_trips(knobs: dict) -> float:
         return 0.0
     decomp = _reduce_decomp(knobs)
     return work / max(decomp.cta * decomp.coop, 1)
+
+
+@lru_cache(maxsize=4096)
+def _covered(size: int, width: int) -> float:
+    """The cells the launch's blocks of ``width`` cover along a side of ``size`` cells, over its cells."""
+    return Dim(size).ceil_div(width).as_static() * width / size
 
 
 def _free_slots(knobs: dict) -> tuple[int, int, int, int] | None:
@@ -742,9 +768,10 @@ def _geom_feats(
 
     ``warp`` selects the tier. ``free_prod`` is the output free-dim
     product (``S_ext_free_prod``); when present the occupancy terms are added —
-    ``#CTAs ≈ M·N / tile_area · SPLITK`` (ceil-free, needs only the product the
+    ``#CTAs = M·N / tile_area · SPLITK`` (needs only the product the
     ``S_*`` features carry, not the per-axis split). ``BN``/``BM`` are the OFF
-    sentinel ``0`` on a warp row; the K-chunk ``bk`` is a live knob on the warp
+    sentinel ``0`` on a warp row. ``covered`` in the slice corrects that count to the launch's, which rounds each
+    side up: 512 rows under a tile of 192 take three blocks and not 2.67. The K-chunk ``bk`` is a live knob on the warp
     tier only today (the ``TILE`` codec's ``k<n>``, atom_k multiples — the scalar
     codec spells no K token, so the scalar ``D_l2_bk`` stays 0), riding
     tier-split features (``D_l2_bk`` scalar vs ``D_w_l2_bk`` warp)."""
@@ -755,9 +782,6 @@ def _geom_feats(
     area = max(tile_m * tile_n, 1)
     reuse = area / (tile_m + tile_n) if (tile_m + tile_n) else 0.0
     aspect = l2(tile_m) - l2(tile_n)
-    masked_m = float(knobs.get("S_masked_m", 0.0) or 0.0)
-    masked_n = float(knobs.get("S_masked_n", 0.0) or 0.0)
-    masked_k = float(knobs.get("S_masked_k", 0.0) or 0.0)
     k_ext = float(knobs.get("S_ext_reduce_prod") or 0.0)
     kchunks = max((k_ext / br) / bk, 1.0) if k_ext > 0 else 1.0
     out = {
@@ -772,11 +796,6 @@ def _geom_feats(
         # a periodic predicate no split on ``D_threads`` can express
         "D_pow2_threads": 1.0 if threads > 0 and (threads & (threads - 1)) == 0 else 0.0,
         "D_near_kchunks": -abs(l2(kchunks) - 5.0),
-        # Per-role masked-tile penalties: split M / N / K so the prior can weight K-masking
-        # distinctly. Negative = penalty.
-        "D_neg_masked_m": -masked_m,
-        "D_neg_masked_n": -masked_n,
-        "D_neg_masked_k": -masked_k,
         # thread-tier geometry bands (raw BN/BM/BK/SPLITK; 0 on a warp row)
         "D_l2_bn": l2(bn),
         "D_l2_bm": l2(bm),
@@ -799,7 +818,8 @@ def _geom_feats(
         "D_scalar_on_warp_eligible": 1.0 if (not warp and float(knobs.get("S_warp_eligible", 0.0) or 0.0) > 0) else 0.0,
     }
     if free_prod:
-        ctas = float(free_prod) / area * splitk
+        free_ctas = float(free_prod) * float(knobs.get("covered") or 1.0) / area
+        ctas = free_ctas * splitk
         waves = math.log2(max(ctas / sm, 1e-3))
         out["D_log2_ctas"] = l2(ctas)
         out["D_log2_waves"] = waves  # CTAs relative to SM count
@@ -814,7 +834,6 @@ def _geom_feats(
         # small tile" (golden, free) from "≈2 waves via heavy split-K on a big tile"
         # (atomic-bound) — both score the same waves. This credits split-K up to the
         # need and penalizes the excess.
-        free_ctas = float(free_prod) / area
         # Split-K is justified to (a) lift occupancy toward ~2 waves AND (b) hide the K-streaming
         # latency of a K-HEAVY GEMM — a long reduction per output tile parallelizes across the split
         # CTAs even when the free dims already fill the machine. The occupancy-only ``needed`` mispriced
