@@ -245,7 +245,9 @@ One content at two expected sizes of a symbolic axis is two objects, for the sam
 and the sizes its rows are stored at, off the axes. Two subroutines that are one value over the same cells, as a value
 of a recurrence's step and the same value behind the steps, are one (`normalize/one_value.rs`): the text of the value
 written out, its parameters named in the order it reads them, says so. A value over some of the cells of another one
-stays a cut of its own. `loops_in_their_digits` returns the body as it is. None of them is a step of the body a kernel
+stays a cut of its own, and `parts_of` says which cells they are: the whole value's text with the part's cell in the
+place of its parameters, simplified under the ranges of the part, is the part's text, and the cell lies inside the whole.
+A cut that stores the whole value reads the part there. `loops_in_their_digits` returns the body as it is. None of them is a step of the body a kernel
 is written as, and no identity reads one.
 
 **The exact identity** (`identity.rs`) is a hash of the body's text with every name replaced by the order it is first

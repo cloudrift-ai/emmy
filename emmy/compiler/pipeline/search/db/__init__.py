@@ -252,10 +252,9 @@ _OBSOLETE_TABLES = (
 #: The schema and cached identities (``PRAGMA user_version``): kernel wire, exact kernel identity, kernel key, the
 #: names of the cuts in a decision's arm and context key, and what a context's regime measures. A file holding another
 #: is re-created; bump when any changes. The DB tests pin kernel and context identities.
-#: 80: a cut is named by its value whether a block of columns is spelled by the column or beside it.
-#: 80: the pieces of a decision come in the kernel's own order of its cuts.
-#: 80: a row that a test pins is read at its number, and the last row of a range is that row however a test says it.
-VERSION = 80
+#: 81: the key reads a pinned row and a range's last row at its number, and a block of columns however it is spelled; a decision's
+#: pieces come in the kernel's own order of its cuts, and one that needs a part of a stored value reads it from there.
+VERSION = 81
 
 # What one perf read selects, in ``_row_to_perf`` order: the context's columns, then the row's.
 _PERF_SEL = "c.gpu_name, c.arch, c.backend, p.kernel, p.bindings, p.schedule, p.status, p.us, p.error, p.source, c.cold_cache, c.precision"
