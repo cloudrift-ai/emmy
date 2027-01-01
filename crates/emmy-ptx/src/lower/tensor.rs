@@ -123,17 +123,25 @@ fn either(left: Expression, right: Expression) -> Expression {
     }
 }
 
-/// The shift and the row mask of a swizzle mode's exchange of 16-byte chunks: `e ^ (((e >> shift) & mask) << 3)`
-/// over the index of a 16-bit element. `B128`, `B64` and `B32` exchange among 8, 4 and 2 chunks, all at a shift of 6: a
-/// row of the exchange is 128 bytes in each. `<mode>@<shift>`
-/// states the shift of a slab whose row is not one swizzle row. `None` for a mode that is none of them.
-pub(super) fn swizzle_exchange(mode: &str) -> Option<Option<(i64, i64)>> {
+/// A swizzle mode's exchange of 16-byte chunks over the index of an element: `e ^ (((e >> shift) & mask) << chunk)`.
+#[derive(Clone, Copy)]
+pub(super) struct Exchange {
+    shift: i64,
+    mask: i64,
+    /// The bits of an element's place in its chunk.
+    chunk: i64,
+}
+
+/// The exchange of a slab of elements of `bytes` bytes laid out as `mode`: `B128`, `B64` and `B32` exchange among 8,
+/// 4 and 2 chunks by the 128-byte row; `<mode>@<shift>` states the shift of a slab whose row is not one swizzle row.
+/// `None` for a mode that is none of them.
+pub(super) fn swizzle_exchange(mode: &str, bytes: i64) -> Option<Option<Exchange>> {
     if mode == "NONE" {
         return Some(None);
     }
     let (base, shift) = match mode.split_once('@') {
         Some((base, shift)) => (base, shift.parse().ok()?),
-        None => (mode, 6),
+        None => (mode, i64::from((128 / bytes).ilog2())),
     };
     let mask = match base {
         "B128" => 7,
@@ -141,15 +149,17 @@ pub(super) fn swizzle_exchange(mode: &str) -> Option<Option<(i64, i64)>> {
         "B32" => 1,
         _ => return None,
     };
-    Some(Some((shift, mask)))
+    let chunk = i64::from((16 / bytes).ilog2());
+    Some(Some(Exchange { shift, mask, chunk }))
 }
 
-pub(super) fn swizzled(element: Expression, (shift, mask): (i64, i64)) -> Expression {
+pub(super) fn swizzled(element: Expression, exchange: Exchange) -> Expression {
+    let Exchange { shift, mask, chunk } = exchange;
     let row = masked(apply(Operation::RightShift, element.clone(), shift), mask);
     Expression::binary(
         Operation::BitwiseXor,
         element,
-        apply(Operation::LeftShift, row, 3),
+        apply(Operation::LeftShift, row, chunk),
     )
 }
 
@@ -313,14 +323,15 @@ impl Lowerer {
         ctx: &SimplifyCtx,
     ) -> Result<Expression> {
         let buffer = node.src_buffer;
-        let Some(exchange) = swizzle_exchange(&node.swizzle) else {
+        let bytes = self.buffer(buffer)?.elem.bytes();
+        let Some(exchange) = swizzle_exchange(&node.swizzle, bytes) else {
             let mode = node.swizzle;
             return Err(self.no_rule(format_args!("a slab laid out as {mode}")));
         };
         let Some(exchange) = exchange else {
             return Ok(sum(self.flat_index(buffer, &node.src_index)?, offset));
         };
-        let (shift, mask) = exchange;
+        let Exchange { shift, mask, chunk } = exchange;
         let inner = self.extents.get(&buffer).and_then(|e| e.last());
         let by_rows = inner.and_then(Expression::int_literal) == Some(ldm);
         if let [row, column] = &node.src_index[..]
@@ -339,7 +350,7 @@ impl Lowerer {
             {
                 let lane_part = swizzled(offset, exchange);
                 let within = match column.int_literal() {
-                    Some(column) => match column ^ (((column >> shift) & mask) << 3) {
+                    Some(column) => match column ^ (((column >> shift) & mask) << chunk) {
                         0 => lane_part,
                         moved => apply(Operation::BitwiseXor, lane_part, moved),
                     },

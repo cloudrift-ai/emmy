@@ -71,9 +71,18 @@ def test_a_symbolic_size_counts_at_its_cap() -> None:
     """A run may pass the size a symbolic axis was traced at, and never its cap: 4 x 4096 x 2048 x 1024 elements pass the
     32-bit range, 4096 x 1024 do not."""
     wide = flat_index(tuple(Var(f"a{n}") for n in range(4)), (Dim(4), Dim("seq_len"), Dim(2048), Dim(1024)))
-    assert str(wide).count("(long long)") == 4
+    assert all(f"(long long)a{n}" in str(wide) for n in range(4))
     assert Dim("seq_len").hint < DYNAMIC_DIM_MAX
     assert "long long" not in str(flat_index((Var("a"), Var("b")), (Dim("seq_len"), Dim(1024))))
+
+
+def test_a_symbolic_stride_past_the_32_bit_range_is_taken_in_64_bits() -> None:
+    """``seq_len * 2048 * 1024`` passes the range from 1,024 on, and its 32-bit product wraps whatever it is multiplied
+    with. A stride that stays inside at the size's cap is a 32-bit product still."""
+    index = tuple(Var(f"a{n}") for n in range(4))
+    wide, narrow = (flat_index(index, (Dim(64), Dim("seq_len"), Dim(rows), Dim(1024))) for rows in (2048, 16))
+    assert str(narrow).startswith("(long long)a0 * (seq_len * 16 * 1024) + ")
+    assert str(wide).startswith("(long long)a0 * ((long long)seq_len * 2048 * 1024) + ")
 
 
 def test_a_load_and_a_write_take_one_index() -> None:

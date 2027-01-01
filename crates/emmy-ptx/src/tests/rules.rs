@@ -294,6 +294,38 @@ Grid(axes=(b in 0..64, s in 0..512, c in 0..16), decode=(block_idx.x, block_idx.
     );
 }
 
+/// A stride past the 32-bit range is a 64-bit product where its symbolic size is widened: `n * 2048 * 1024` wraps in 32
+/// bits from n = 1024 on.
+#[test]
+fn a_stride_of_a_widened_size_is_a_64_bit_product() {
+    let got = code(
+        "
+Grid(axes=(i in 0..4), decode=(thread_idx.x), block_threads=4):
+    f32 x = load a[(long long)i * ((long long)n * 2048 * 1024)]
+    f32 o[i] = x
+",
+        &[
+            ("a", Input, Some(F32)),
+            ("o", Output, Some(F32)),
+            ("n", Int, None),
+        ],
+        EXACT,
+    );
+    assert_eq!(
+        got[1..9],
+        [
+            "cvt.s64.s32 %rd2, %r1",
+            "cvt.s64.s32 %rd3, %r0",
+            "shl.b64 %rd4, %rd3, 11",
+            "shl.b64 %rd5, %rd4, 10",
+            "mul.lo.s64 %rd6, %rd2, %rd5",
+            "shl.b64 %rd7, %rd6, 2",
+            "add.s64 %rd8, %rd0, %rd7",
+            "ld.global.nc.f32 %f0, [%rd8]",
+        ]
+    );
+}
+
 // --- integers --------------------------------------------------------------------------------------------
 
 /// A division by a constant that is no power of two, over a dividend the ranges prove non-negative, is a
