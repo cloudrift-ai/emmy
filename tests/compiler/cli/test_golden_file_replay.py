@@ -498,6 +498,19 @@ def test_a_row_replays_its_kernel_whole_everywhere(tmp_path):
     assert held_whole(document, row, derived) == {"PLACE": "fuse"}, "a kernel stored as its derived body"
 
 
+def test_a_target_with_neither_schedule_nor_time_runs_as_the_evidence_cuts_it():
+    """A target nobody timed has a row with an empty schedule, as one whose whole time a restamp cleared is left. It names
+    the target: held whole, it would be benched as one kernel where the file's evidence cuts it."""
+    from emmy.commands.compile import golden_row
+
+    document = _branching_route_document()
+    [target] = document.targets()
+    assert any(route.parent == target.ref for route in document.routing)
+    empty = Row(name="target", kernel=target.ref, knobs={})
+    assert golden_row(document, empty).route == {}
+    assert golden_row(document, replace(empty, measurements=Measurements(emmy_us=1.0))).route["PLACE"] == "fuse"
+
+
 def test_a_kernel_replayed_alone_reads_a_weight_as_it_is_stored():
     """A weight the program transposes can be read folded, as the stored kernel reads it, or from its source layout by
     another kernel. No row names a layout, so a replay of the kernel alone has to: nothing measured is asked for one."""

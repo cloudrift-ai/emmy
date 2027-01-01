@@ -44,6 +44,22 @@ def _check(path) -> int:
     return 0
 
 
+def test_check_names_the_kernels_no_program_leads_to(golden, caplog) -> None:
+    """A kernel that is no program's and no piece of one is never lowered again, so a check finds nothing to change in
+    it. It says how many there are, with the decisions and the measured rows on them."""
+    document = GoldenFile.load(golden)
+    assert _check(golden) == 0 and "no program of the file leads to" not in caplog.text
+    last = len(document.programs) - 1
+    (alone,) = [kernel for kernel in document.kernels if kernel.traced == last]
+    rows = sum(row.measured for row in document.rows if row.kernel == alone.ref)
+    kernels = [replace(kernel, traced=None, origins=()) if kernel is alone else kernel for kernel in document.kernels]
+    replace(document, programs=document.programs[:last], kernels=kernels).dump(golden, overwrite=True)
+    with caplog.at_level("INFO"):
+        assert _check(golden) == 0
+    assert f"no program of the file leads to 1 kernels, with 0 decisions and {rows} measured rows" in caplog.text
+    assert rows and "current" in caplog.text
+
+
 def _rename_output(document: GoldenFile, index: int) -> GoldenFile:
     """Program ``index``'s traced output under another name, at three times its sizes: its fresh kernel writes an
     output set no stored kernel names, and is no stored kernel under another name."""
