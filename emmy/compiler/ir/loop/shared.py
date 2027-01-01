@@ -33,6 +33,7 @@ The writer works on the text of the statements, each value written from one stat
 
 from __future__ import annotations
 
+import contextlib
 import re
 from collections import Counter
 
@@ -86,6 +87,7 @@ class Graph:
         self.bound_class: dict[int, list[str]] = {}
         self.loaded: set[str] = set()
         self.own: dict[int, frozenset[str]] = {}
+        self.carried = False  # whether a value is computed from what the kernel stores
         self.subroutines = ""  # the text of those the kernel still calls
         self.fresh = 0
         self.places: dict[int, set] = {}  # the places a load is read at, by its function
@@ -427,6 +429,7 @@ def read(body, told: dict | None = None) -> Graph:
                         g.union(mine, other)
     if not g.roots:
         raise Skip("no store")
+    g.carried = any(g.own_loads(root.value[0]) for root in g.roots)
     return g
 
 
@@ -555,9 +558,9 @@ class Writer:
 
             def scan(inst, top: bool) -> None:
                 func = g.funcs[inst[0]]
-                number = func[0] == "op" and not func[3] and re.fullmatch(r"-?\d[\w.+-]*", func[2])
+                number = func[0] == "op" and not func[3] and re.fullmatch(r"-?\d[\w.+-]*|__p\d+__", func[2])
                 if inst in seen or (number and top and not here_now):
-                    return  # A number is written beside each value that reads it: ahead of every loop, no kernel is one nest.
+                    return  # A number or a coordinate is written beside each value that reads it: alone ahead of a loop, it ends the nest.
                 seen.add(inst)
                 if inst in here:
                     here[inst]["at"] = min(here[inst]["at"], d.at)
@@ -651,7 +654,7 @@ class Writer:
             first: Counter = Counter()
             for d in left:
                 mine = offers(d)
-                first[mine[0][2]] += 1
+                first[mine[0][2]] += not g.carried  # A loop over the steps of a state stands first, and says nothing.
                 for var, cls, rng in mine:
                     asked.setdefault(rng, {}).setdefault(id(d), (d, []))[1].append((var, cls))
             order = list(asked)
@@ -933,10 +936,9 @@ def write(g: Graph) -> str:
     def loops(root: Root) -> list[tuple[str, str]]:
         """The loops of a store in the order its place names them, whatever order they were given in. In a kernel that
         loads what it stores they stay: the loop over the steps of a state stands where it is."""
-        named = [] if carried else list(dict.fromkeys(IDENT.findall(" ".join(root.index))))
+        named = [] if g.carried else list(dict.fromkeys(IDENT.findall(" ".join(root.index))))
         return sorted(root.loops, key=lambda loop: named.index(loop[0]) if loop[0] in named else len(named))
 
-    carried = any(g.own_loads(root.value[0]) for root in g.roots)
     stores = [Demand("store", r.value, loops(r), {}, False, at=at, buffer=r.buffer, index=r.index) for at, r in enumerate(g.roots)]
     w.place(stores, [], {}, 0)
     return g.subroutines + "\n".join(w.lines) + "\n"
@@ -977,12 +979,47 @@ def each_trip_apart(text: str, buffers: set[str]) -> str:
     return "\n".join(out)
 
 
+def in_blocks(text: str) -> str:
+    """The text of a body with each loop of a nest that is read by its quotient, in the place of a buffer another nest
+    loads too, as the two loops of its digits where that nest has a loop as long as the quotient: the blocks of the one
+    are the trips of the other, and the two then share them. A loop that is folded stays whole."""
+    nests = [nest for nest in re.split(r"(?m)^(?! )", text) if nest]
+    loads = [set(re.findall(r" = load (\w+)\[", nest)) for nest in nests]
+    for at, nest in enumerate(nests):
+        for var, size in re.findall(r"(?m)^ *for (\w+) in 0\.\.(\d+):$", nest):
+            blocks = {(name, int(n)) for name, n in re.findall(rf" = load (\w+)\[.*(?<!\w){var} / (\d+)", nest)}
+            sizes = {
+                n
+                for name, n in blocks
+                if int(size) % n == 0
+                and any(name in loads[k] and f" in 0..{int(size) // n}:\n" in nests[k] for k in range(len(nests)) if k != at)
+            }
+            if not sizes or re.search(rf"(?m) over .*(?<!\w){var}(?!\w)", nest):
+                continue
+            n, out, inside = min(sizes), [], None
+            for line in nest.split("\n"):
+                depth = len(line) - len(line.lstrip())
+                if inside is not None and line and depth <= inside:
+                    inside = None
+                if line.strip() == f"for {var} in 0..{size}:":
+                    inside, pad = depth, " " * depth
+                    out += [f"{pad}for {var}__block in 0..{int(size) // n}:", f"{pad}  for {var}__in in 0..{n}:"]
+                else:
+                    read = sub(line, {var: f"({n} * {var}__block + {var}__in)"}) if inside is not None else line
+                    out.append(f"  {read}" if inside is not None else line)
+            nest = nests[at] = "\n".join(out)
+    return "".join(nests)
+
+
 def loops_shared(body: Body) -> Body:
     """``body`` with its loops written from what it computes (the module's note), or ``body`` itself where it has no
     key, holds what the writer does not read, or the key does not take what was written for the same kernel. Nothing
     that names a kernel reads it."""
     # A name that is a word of the text stands in quotes there.
     subroutines, text = spelled(re.sub(r"`(\w+)`", rf"\1{QUOTED}", str(body)))
+    if (blocks := in_blocks(text)) != text:
+        with contextlib.suppress(ValueError):  # Nests of states that are in no order yet.
+            subroutines, text = spelled(str(written_out(parse_body(subroutines + blocks))))
     # What a kernel loads of a buffer it stores is read as a buffer of its own, which the key tells. That a load still
     # stands behind the store of its cell is then asked of what was written.
     stores = Counter(write.output for write in body.iter_of_type(Write))
