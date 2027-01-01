@@ -634,7 +634,7 @@ def _near(options, row: dict, names: Sequence[str], searched: set[tuple]) -> Ite
     tile move together, and so do two tiles that share a seam, so one knob at a time stops short of the best.
     ``searched`` holds what stood fixed in the searches so far: the rows near two of the best are mostly the same."""
     for open_knobs in combinations(names, 2) if len(names) > 1 else [names]:
-        fixed = tuple((name, str(row[name])) for name in names if name not in open_knobs)
+        fixed = tuple((name, str(row.get(name))) for name in names if name not in open_knobs)
         if (open_knobs, fixed) in searched:
             continue
         searched.add((open_knobs, fixed))
@@ -719,7 +719,8 @@ def _stream_tiers(fp: ForkPoint, the_prior, node_blocked, db) -> tuple[object, d
         drawn = _descent_sample(opts, pid, node_blocked)
         if not drawn:
             return NO_OPTION, None, None, None
-        names = [name for name, value in drawn[0].items() if any(row.get(name) != value for row in drawn)]
+        # A row spells only the sites its own choices leave open, so two rows may name different knobs.
+        names = [name for name in dict.fromkeys(name for row in drawn for name in row) if len({str(row.get(name)) for row in drawn}) > 1]
     n_leaves = n_live = 0
     first: tuple | None = None
     chunk: list = []
