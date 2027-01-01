@@ -86,8 +86,10 @@ see "The decision procedure".
 | Where does such a recipe match? | Where the pass gives the summand and the pattern one result: `find_right`. It finds every match: `find_all`, `find_text`. The weight may be found by its key: `find_key` | The score does not read the maximum, and a constant factor is taken out of the sum first |
 | Can a recipe be derived? | Yes, where the summand has a shift law: `Law.recipe`, `Law.one_pass`. The softmax recipe is made so, and the derived variance has the values of the written one: `variance_derived` | Exact numbers. For the variance no part is empty |
 | Which summands have such a law? | Exactly the finite sums of products of an item's factor and one of the first result: `law_iff_products`. A distance has none: `no_law`. Every state of a mean absolute deviation tells all the items: `no_state` | For the last, the state is brought from item to item |
-| **Loops, with no trip listed:** `Core/Steps`, `Core/Listed`, `Core/Solve`, `Core/Writing`, `Core/Siblings` | | |
+| **Loops, with no trip listed:** `Core/Steps`, `Core/FoldDigits`, `Core/FoldDigitsRun`, `Core/Listed`, `Core/Solve`, `Core/Writing`, `Core/Siblings` | | |
 | May this loop be rewritten so? | `step_keeps`, with `moved`, `swapped`, `in_digits`, `solved_keeps`; an operand that does not read the loop: `out_of_loop` | Old trips and new ones match one to one, and each does the same |
+| May a fold over a loop run on across the nest of its digits? | Yes, with the same operations in the same order, for any fold and any number of them: `digits_run_on`, `radices_run_on`, and with a short last block `short_run_on`. A kernel stores the same terms: `digits_run`. Any such nest is one loop: `nest_as_loop` | No fold is read between the two loops, and each block starts where the one ahead of it ended: `blocks_run_on` |
+| And a fold of folds, started again in each block? | It is the fold over the loop by the laws: `fold_of_folds` | The operation has no order. In a type that rounds it is another number |
 | Is this the nest of the kernel? | `settled_read`; computed from an index: `solved_back` | One nest for each computation, each settled |
 | Has a range one writing? | `ends_one`; the least of sums: `min_one`; a size alone: `size_one` | No range is empty, and a loop that is read takes two trips |
 | Are these sibling loops one loop? | `judged`, `two_of_three` | A guess, decided |
@@ -781,6 +783,27 @@ sums of one length, where `c` reads `b` and `d` reads `a`, joining `a` with `c` 
 How many different trips a kernel asks of a sum is read off the key's text, so it is one number for every nest, and there is
 nothing to prove. *Not proved:* that a writer's list of ways to open a scope is all of them. `free_key` has no loop with
 a carried state, no window and no store at a loaded place, so nor has `one_key`.
+
+### A fold across the digits of a loop
+
+A loop over 64 trips that folds `x[k]`, and the loops `b` and `r` over 4 by 16 that fold `x[16 * b + r]` into one
+state that is never started again, do the same operations in the same order. **So this step asks nothing of the
+operation:** no law, no type, and the folds may read each other (`digits_run_on` in `Core/FoldDigits`). `in_digits` is
+for the operands of a sum, which have no order.
+
+- *The opset has such a fold.* A reduction names the loops that it folds, and its state runs on through them.
+  `digits_run` says it of a kernel as it runs: with the loop `k` over `m * n` in its digits, each cell is stored with
+  the same *term*, ahead of any law. The loop may stand anywhere, with stores and other reductions in it, and `m` and
+  `n` are any numbers.
+- *What it asks.* Nothing between the two loops reads a fold: a value of the state at the start of a block is another
+  one than at the trip. Each block starts where the one ahead of it ended, so a stride has to be the count of the
+  inner loop. Both have an example.
+- *From the nest to the loop* (`nest_as_loop`). Read `k / n` for the outer trip and `k % n` for the inner. Every such
+  nest is one loop then, also one that reads a trip alone, and `n * (k / n) + k % n` is `k`. So a program brings all
+  nests of one loop together, and cuts digits behind that where a quotient is left. The other way would have to guess
+  the blocks.
+- *The other spelling,* a fold of folds that starts again in each block, is the same by the laws of a sum, a product
+  or a maximum (`fold_of_folds`). It is another grouping, so it costs what `groupings_cost` says.
 
 ### The loops of a sum in one form
 
@@ -2450,6 +2473,10 @@ one-loop form there. The reader lists every trip, so it is for small kernels.
 
 **With a named size.** That a reader for every size gives one form is proved, and when it finds one. Not proved: that
 the readers of a box and of a nest find one for a given kernel, and the check at every size.
+
+**In a fold across digits.** `digits_run` is for whole blocks and a loop from 0, and has no reduction that is read
+while it runs, as the opset has none. `Core/FoldDigits` has these, for the steps of a loop and not for a kernel. That
+a program sees that nothing between the loops reads a fold is not proved.
 
 **In the steps on loops.** That the loops a normalizer finds are settled, outside the class that `Core/Solve` computes.
 That a clamp with both a least and a greatest has one writing.
