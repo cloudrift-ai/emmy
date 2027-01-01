@@ -43,6 +43,7 @@ measurement kept; of the rows on one measurement key stands the one a DB import 
 
 from __future__ import annotations
 
+import logging
 import pickle
 import re
 from collections import ChainMap, Counter
@@ -83,6 +84,7 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
 )
 from emmy.compiler.pipeline.pipeline import Run, _structural_domain
 from emmy.compiler.pipeline.search.bench_record import kernel_row
+from emmy.compiler.pipeline.search.dataset.kernel import KernelKey
 from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json, perf_key
 from emmy.compiler.pipeline.search.inventory import KernelInventory
 from emmy.compiler.pipeline.search.pins import decided, spelled_arm, unpinned_decisions
@@ -91,6 +93,8 @@ from emmy.compiler.specialize import specialize_program
 from emmy.compiler.wire import declared_outputs, name_of, wire_class, wire_writes
 
 from .format import GoldenFile, Kernel, Row
+
+logger = logging.getLogger(__name__)
 
 #: A stored kernel body to the kernel-set forks offered on it.
 CUT_PASSES = ["tile/lift", "tile/cut"]
@@ -152,6 +156,45 @@ def isolated_program(document: GoldenFile, kernel: Kernel, bindings: Mapping[str
 
     if kernel.formed:
         return document.executable(kernel, bindings)
+    graph, node, minted = _replayed(document, kernel, bindings)
+    # Replay keeps unspecified pieces whole. Isolation starts at the piece's birth, before those
+    # temporary fuse/layout/split decisions, while retaining receipts inherited from its parent.
+    graph.nodes[node].op = minted
+    return single_node_graph(graph, node)
+
+
+def producing_program(document: GoldenFile, kernel: Kernel, bindings: Mapping[str, int]) -> Graph | None:
+    """The pieces ahead of a piece in the program its recorded decisions made, which compute what it reads
+    (``slice.producers_graph``), under the names the piece reads it by; ``None`` for a target, a piece that reads its
+    program's inputs alone, and one whose recorded decisions no longer make it."""
+    from emmy.compiler.pipeline.search.slice import producers_graph  # noqa: PLC0415
+
+    if not document.path_to(kernel.ref):
+        if kernel.traced is None:
+            logger.warning("%s: its inputs are drawn at random (no recorded decision makes it)", _label(kernel))
+        return None
+    try:
+        graph, node, tile = _replayed(document, kernel, bindings)
+        ahead = producers_graph(graph, node)
+        if ahead is not None and kernel.formed:
+            # The stored body names the buffers as the parent it was first cut from did; one label is one buffer.
+            stored = kernel.op()
+            read, reads = tile.canonical_buffers(), stored.canonical_buffers()
+            if tile.identity_key(with_io=True) != kernel.exact_identity:
+                labels = dict(zip(kernel.key.labels, reads, strict=True))
+                reads = [labels[label] for label in KernelKey.of(tile).labels]
+            for made, name in zip(read, reads, strict=True):
+                if made != name and ahead.buffer(made) is not None:
+                    ahead.rename_buffer(made, name)
+    except ValueError as exc:
+        logger.warning("%s: its inputs are drawn at random (%s)", _label(kernel), exc)
+        return None
+    return ahead
+
+
+def _replayed(document: GoldenFile, kernel: Kernel, bindings: Mapping[str, int]) -> tuple[Graph, str, TileOp]:
+    """The program of the recorded decisions that made the piece ``kernel``, its node there and its tile as it was
+    minted. The fresh piece may be another spelling of the stored one: one key is one kernel."""
     path = document.path_to(kernel.ref)
     if not path:
         raise ValueError(f"kernel {_label(kernel)} has no recorded route to its derived body")
@@ -159,27 +202,22 @@ def isolated_program(document: GoldenFile, kernel: Kernel, bindings: Mapping[str
     ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name)
     minted: dict[str, TileOp] = {}
     graph, taken = _replay(root, path, ctx, document=document, bindings=bindings, minted=minted)
-    if (
-        graph is None
-        or len(taken) != len(path)
-        or any(
-            not same
-            or any(document.kernel(ref).exact_identity != child.exact_identity for ref, child in zip(route.children, children, strict=True))
-            for route, same, children in taken
-        )
+    fresh = None
+    if graph is not None and len(taken) == len(path) and all(same for _, same, _ in taken):
+        route, _, children = taken[-1]
+        fresh = children[route.children.index(kernel.ref)]
+    if fresh is None or not (
+        fresh.exact_identity == kernel.exact_identity or (kernel.key.key is not None and fresh.key.text == kernel.key.text)
     ):
         raise ValueError(f"kernel {_label(kernel)} has a stale recorded route")
     matches = [
         node.id
         for node in graph.nodes.values()
-        if isinstance(node.op, TileOp) and node.op.with_io(graph, node).identity_key(with_io=True) == kernel.exact_identity
+        if isinstance(node.op, TileOp) and node.op.with_io(graph, node).identity_key(with_io=True) == fresh.exact_identity
     ]
-    if len(matches) != 1:
-        raise ValueError(f"kernel {_label(kernel)} has {len(matches)} exact matches after its recorded route")
-    # Replay keeps unspecified pieces whole. Isolation starts at the piece's birth, before those
-    # temporary fuse/layout/split decisions, while retaining receipts inherited from its parent.
-    graph.nodes[matches[0]].op = minted[kernel.exact_identity]
-    return single_node_graph(graph, matches[0])
+    if not matches:
+        raise ValueError(f"kernel {_label(kernel)} is not in the program of its recorded route")
+    return graph, matches[0], minted[fresh.exact_identity]  # two pieces of one identity are one kernel on other inputs
 
 
 def _replay(

@@ -68,13 +68,15 @@ class PinnedRow:
 class GoldenSelection:
     """What ``--golden PATH`` with ``--realization`` / ``--kernel`` / ``--program`` selects (:func:`resolve_golden_arg`):
     the file (``document``), the program a compile starts from (``graph``: the target kernel's at the row's sizes, a
-    kernel's own, or a traced program), its Torch twin (``reference``), the files that are the compile's golden
+    kernel's own, or a traced program), the program that computes what a piece named alone reads (``ahead``), its Torch
+    twin (``reference``), the files that are the compile's golden
     evidence (``scope``), the named rows (``rows``; none for a traced program or a kernel named without a row), the
     kernel or traced program selected (``kernel``, ``program``), and the rows ``run`` benches as pinned rows
     (``pinned``)."""
 
     document: object = None
     graph: Graph | None = None
+    ahead: Graph | None = None
     reference: Graph | None = None
     scope: list | None = None
     rows: list | None = None
@@ -286,7 +288,7 @@ def resolve_golden_arg(args, *, pins: dict | None = None, explicit: bool = True,
         # so its own cut, layout and split forks stay open beside its schedule.
         if not golden_file or args.code or args.input:
             raise CommandError("--kernel NAME selects a kernel inside --golden PATH and excludes --code / positional input")
-        from emmy.compiler.pipeline.search.golden.restamp import isolated_program  # noqa: PLC0415
+        from emmy.compiler.pipeline.search.golden.restamp import isolated_program, producing_program  # noqa: PLC0415
 
         document = GoldenFile.load(golden_file)
         document.identities()  # a kernel's name is computed from its identity: every one at once, on EMMY_WORKERS processes
@@ -321,7 +323,8 @@ def resolve_golden_arg(args, *, pins: dict | None = None, explicit: bool = True,
             graph = isolated_program(document, found[0], bindings)
         except ValueError as exc:
             raise CommandError(f"--kernel {kernel_name!r}: {exc}") from exc
-        return GoldenSelection(document=document, graph=graph, scope=[document], rows=rows, kernel=found[0].ref)
+        ahead = producing_program(document, found[0], bindings)
+        return GoldenSelection(document=document, graph=graph, ahead=ahead, scope=[document], rows=rows, kernel=found[0].ref)
     if golden_file and not name:
         raise CommandError("--golden PATH requires --realization NAME here (run --golden PATH alone walks every realization)")
     if not name:

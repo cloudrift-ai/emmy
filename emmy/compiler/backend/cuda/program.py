@@ -1020,12 +1020,18 @@ class BenchWorkerJobError(RuntimeError):
     a freshly-respawned child no longer holds. ``compile_budget`` marks a
     :class:`CompileBudgetExceeded` raised in the child — the exception CLASS cannot cross the
     process boundary (the protocol carries ``error`` as a string), so the child flags the kind
-    and the parent rebuilds the distinction here."""
+    and the parent rebuilds the distinction here. ``ahead`` marks a :class:`KernelAheadError` the same way."""
 
-    def __init__(self, message: str, *, cache_miss: bool = False, compile_budget: bool = False) -> None:
+    def __init__(self, message: str, *, cache_miss: bool = False, compile_budget: bool = False, ahead: bool = False) -> None:
         super().__init__(message)
         self.cache_miss = cache_miss
         self.compile_budget = compile_budget
+        self.ahead = ahead
+
+
+class KernelAheadError(RuntimeError):
+    """A kernel that computes what the benched kernel reads failed or hung, so the benched one has no inputs its program
+    gives and does not run. Says nothing about the benched kernel."""
 
 
 class _AsyncBenchWorker:
@@ -1273,6 +1279,7 @@ class _AsyncBenchWorker:
                     f"bench worker error: {resp.get('error', '?')}",
                     cache_miss=bool(resp.get("cache_miss")),
                     compile_budget=bool(resp.get("compile_budget")),
+                    ahead=bool(resp.get("ahead")),
                 )
             return resp
         raise RuntimeError("bench worker unreachable")  # both attempts exhausted (defensive)
@@ -1346,12 +1353,14 @@ async def benchmark_compare_worker_async(
     accuracy: bool = False,
     want_ref: bool = False,
     strict_accuracy: bool = False,
+    ahead: tuple[Graph, ...] = (),
 ) -> dict:
     """``run --bench``'s greedy-row transport: the eager / torch.compile / emmy comparison as one job on
     ``worker``, the persistent worker the pinned-row jobs share (one per run session). ``torch_spec`` rebuilds the
     torch side in the child (``_bench_worker._run_job``), so no live module crosses the pipe and a hung kernel hangs
     the child, which the parent SIGKILLs on ``wall_timeout_s``. ``accuracy`` asks for the in-child real-input
-    emmy-vs-eager verdict, ``want_ref`` for that run's ``(inputs, outputs)``, the pinned rows' wrong-answer reference.
+    emmy-vs-eager verdict, ``want_ref`` for that run's ``(inputs, outputs)``, the pinned rows' wrong-answer reference;
+    ``ahead`` are the programs that compute what ``lowered`` reads.
     Returns the normalized response dict — keys ``results`` / ``result`` /
     ``torch_available`` / ``captured`` / ``accuracy_error`` / ``run_io`` plus the optional
     ``greedy_error`` / ``reference_run_us`` when an embedded Loop reference completed before
@@ -1367,6 +1376,7 @@ async def benchmark_compare_worker_async(
             "accuracy": accuracy,
             "want_ref": want_ref,
             "strict_accuracy": strict_accuracy,
+            "ahead": ahead,
         },
         wall_timeout_s=wall_timeout_s,
     )

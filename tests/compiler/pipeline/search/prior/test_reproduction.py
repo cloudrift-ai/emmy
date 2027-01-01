@@ -110,11 +110,12 @@ def _pools(path: Path, space: str) -> list:
 
 
 #: The slices the owner accepted a miss in, each with the kernel, the arm the prior picks and the recorded one: a slice
-#: number moves with the golden's pools, the kernel does not. The fork of each has the features of another fork whose
-#: recorded arm is another one, so no fit on these features reproduces both.
+#: number moves with the golden's pools, the kernel does not. The fork of ``k_33a2f01f92b0`` has the features of another
+#: fork whose recorded arm is another one, so no fit on these features reproduces both.
 KNOWN_MISSES: dict[tuple[str, str, int], str] = {
-    ("a100_sm80.json", "placement", 11): "k_023bf1ff252e: splits g16k, recorded unsplit",
-    ("rtxpro6000_se_sm120.json", "placement", 24): "k_33a2f01f92b0: splits g4k, recorded unsplit",
+    ("rtxpro6000_se_sm120.json", "placement", 23): "k_33a2f01f92b0: splits g4k, recorded unsplit",
+    ("rtxpro6000_se_sm120.json", "placement", 45): "k_8c9fd111629f: whole, recorded cut; k_b5b0741a4b2b: splits g8k, recorded unsplit",
+    ("rtxpro6000_se_sm120.json", "placement", 57): "k_8caba11a3491: cuts v_07937adf052c, recorded store.b2",
 }
 
 

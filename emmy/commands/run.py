@@ -704,6 +704,7 @@ async def _bench_session(
     quantize=None,
     computed_from=None,
     sym_env=None,
+    ahead=(),
     keep_worker=False,
 ) -> _Session:
     """One ``--bench`` session, every GPU touch a job on the backend's one persistent SIGKILL-able worker: the parent
@@ -725,20 +726,25 @@ async def _bench_session(
     not benched again, and a golden row with no knobs, which would compile to the same pick, is skipped. A wrong
     answer stops the pinned rows where it is fatal (``accuracy_fatal``: a traced module on its own inputs) or strict.
     ``same_input_greedy`` makes the greedy outputs the strict reference of a target with no Torch twin, and
-    ``measure_greedy`` benches the isolated row with no pinned row to compare, for a record. ``keep_worker`` leaves the
+    ``measure_greedy`` benches the isolated row with no pinned row to compare, for a record. ``ahead`` are the programs
+    that compute what ``graph`` reads, where it is one kernel of a program: every row of the session runs on their
+    outputs, and none runs where one of them does not compile, fails or hangs. ``keep_worker`` leaves the
     worker to the session this one runs inside (a kernel's tune inside its program's)."""
     strict = bool(getattr(args, "strict_correctness", False))
     rows = list(rows) if source is not None else []
     tune = getattr(args, "tune", None) if source is not None else None
     results = bench = accuracy_error = correctness = ab_ref = greedy_fail = reference_us = reference_error = isolated = benched = None
     torch_available = captured = same_input_reference = False
+    ahead = _compiled_ahead(backend, ahead)
     try:
         try:
             resp = await backend.benchmark_compare_async(
                 graph,
                 torch_spec=torch_spec,
                 bench_backends=args.bench_backends,
-                wall_timeout_s=_compare_wall_s(graph, backend, base_s=base_s, twin=twin),
+                wall_timeout_s=sum(_compare_wall_s(program, backend, base_s=0.0) for program in ahead)
+                + _compare_wall_s(graph, backend, base_s=base_s, twin=twin),
+                ahead=ahead,
                 warmup=args.warmup,
                 iters=args.iters,
                 seed=args.seed,
@@ -749,7 +755,8 @@ async def _bench_session(
         except RuntimeError as exc:
             # Worker SIGKILL (hung kernel), in-child bench budget, EOF.
             greedy_fail = f"greedy run/bench failed: {exc}"
-            _record_greedy_failure(args, backend, graph, exc)
+            if not getattr(exc, "ahead", False):  # what stopped a kernel ahead says nothing about this one
+                _record_greedy_failure(args, backend, graph, exc)
         else:
             results, bench, captured = resp["results"], resp["result"], resp["captured"]
             torch_available, accuracy_error, ab_ref = resp["torch_available"], resp["accuracy_error"], resp["run_io"]
@@ -825,6 +832,16 @@ async def _bench_session(
         isolated=isolated,
         rows=benched,
     )
+
+
+def _compiled_ahead(backend, programs) -> tuple:
+    """The programs that compute what a benched kernel reads, compiled. They run once and nobody times them, so a small
+    draw picks the schedule of a kernel with no measurement, which strict evidence does not refuse here."""
+    try:
+        with config.pool_draw_override(256), config.strict_evidence_override(False):
+            return tuple(backend.compile(program.copy()) for program in programs)
+    except Exception as exc:
+        raise CommandError(f"not benched: a kernel that computes what this one reads does not compile ({exc})", 1) from exc
 
 
 def _report(
@@ -1740,7 +1757,7 @@ async def _tune_kernel_sets(backend, args, program, ctx, db, found) -> None:
             if len(db.measured(ctx, kernel, bindings=bindings)) >= rows:
                 continue  # an earlier tune's rows
             try:
-                compiled = backend.compile(alone.copy())
+                compiled = backend.compile(alone.program.copy())
                 session = await _bench_session(
                     tune,
                     backend,
@@ -1748,7 +1765,8 @@ async def _tune_kernel_sets(backend, args, program, ctx, db, found) -> None:
                     torch_spec=("frontend_graph", None),
                     base_s=_IR_COMPARE_BASE_S,
                     twin=None,
-                    source=alone,
+                    source=alone.program,
+                    ahead=alone.ahead,
                     rows=[],
                     keep_worker=True,
                 )
@@ -1773,7 +1791,7 @@ async def _tune_kernel_sets(backend, args, program, ctx, db, found) -> None:
                     continue
                 explored.add((kernel, knobs_json(arm)))
                 try:
-                    other = kernel_set(alone.copy(), ctx, db, take=arm)
+                    other = kernel_set(alone.program.copy(), ctx, db, take=arm, ahead=alone.ahead)
                 except Exception as exc:  # noqa: BLE001 — an arm that does not lower has no price
                     logger.warning("[tune] arm %s: not measured (%s)", arm, exc)
                     continue
@@ -2556,6 +2574,7 @@ def _handle_run_ir(args, CudaBackend, CompilerDump, selection: GoldenSelection |
     if on_compiled is not None:
         on_compiled(graph)  # the golden target walk records the weight layouts this compile bound
 
+    ahead = (selection.ahead,) if selection is not None and selection.ahead is not None else ()
     if not args.bench:
         # No bench: one in-process run + non-fatal accuracy vs the torch reference
         # (random boundary inputs — informational, logged by ``bench_lowered_vs_torch``).
@@ -2570,6 +2589,7 @@ def _handle_run_ir(args, CudaBackend, CompilerDump, selection: GoldenSelection |
                     warmup=args.warmup,
                     iters=args.iters,
                     bench_backends=args.bench_backends,
+                    ahead=_compiled_ahead(backend, ahead),
                 )
             )
         except RuntimeError as exc:
@@ -2609,6 +2629,7 @@ def _handle_run_ir(args, CudaBackend, CompilerDump, selection: GoldenSelection |
                 measure_greedy=measure_greedy,
                 computed_from=computed_from_formats(frontend) if frontend is not None else None,
                 sym_env=collect_sym_env(([frontend] if frontend is not None else []) + [graph]),
+                ahead=ahead,
             )
         )
     if embedded is not None and tail and not rows and session.greedy_fail is None and not measure_greedy:

@@ -220,6 +220,7 @@ class CudaBackend(Backend):
         accuracy: bool = False,
         want_ref: bool = False,
         strict_accuracy: bool = False,
+        ahead: tuple[Graph, ...] = (),
     ) -> dict:
         """``run --bench``'s greedy-row comparison (eager / torch.compile / emmy, plus the
         optional in-child accuracy verdict and wrong-answer reference) through this
@@ -239,4 +240,5 @@ class CudaBackend(Backend):
             accuracy=accuracy,
             want_ref=want_ref,
             strict_accuracy=strict_accuracy,
+            ahead=ahead,
         )

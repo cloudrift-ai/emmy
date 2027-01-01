@@ -369,6 +369,30 @@ def test_a_cut_piece_reads_its_programs_constants():
         assert row.knobs["STAGE"] == "d2/smem-async" and realized(document, row) is None
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["fused/gdn-conv-join-in-place-name", "attention/rmsnorm-qk-sdpa-composed-cut", "matmul/f16-cut-splitk-unit-row"],
+)
+def test_the_pieces_ahead_compute_every_buffer_a_piece_reads_from_them(case):
+    """A bench of one piece runs the pieces ahead of it once and hands over what they store, a chain of cuts and a split's
+    partial results among it. What is left to draw is an input of the program itself. The stored piece may name a
+    buffer as another parent did, so the names are the ones it reads."""
+    from emmy.compiler.pipeline.search.golden.restamp import producing_program
+
+    document = GoldenFile.load(Path(__file__).parents[1] / f"realization/cases/{case}.json", repository=False)
+    reading = 0
+    for kernel in document.kernels:
+        if not (path := document.path_to(kernel.ref)):
+            assert producing_program(document, kernel, {}) is None
+            continue
+        reads, own = set(kernel.program({}).inputs), set(document.kernel(path[0].parent).program({}).inputs)
+        ahead = producing_program(document, kernel, {})
+        assert reads - own <= (set(ahead.outputs) if ahead is not None else set())
+        assert ahead is None or set(ahead.inputs) <= own
+        reading += ahead is not None
+    assert reading
+
+
 def test_isolated_derived_piece_can_take_its_own_cut(tmp_path):
     """Replay's default fuse decision must not close the piece's tuning space."""
     from emmy.commands.compile import resolve_golden_arg
@@ -1742,6 +1766,9 @@ class _TimedBackend:
 
     def __init__(self, **_kwargs):
         pass
+
+    def compile(self, graph):
+        return graph
 
     async def benchmark_compare_async(self, graph, **_kwargs):
         return {

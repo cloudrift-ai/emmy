@@ -7,13 +7,14 @@ lets a re-recorded file's rows go."""
 
 from __future__ import annotations
 
+import json
 import multiprocessing
 from dataclasses import replace
 
 import pytest
 
 from emmy.compiler.context import Context
-from emmy.compiler.pipeline.search.db import SearchDB
+from emmy.compiler.pipeline.search.db import VERSION, SearchDB
 from emmy.compiler.pipeline.search.golden import evidence_scope, import_rows, regime_live
 from emmy.compiler.pipeline.search.golden.evidence import evidence_db
 from emmy.compiler.pipeline.search.pins import pinned_knobs
@@ -44,6 +45,38 @@ def test_a_plain_row_is_its_kernels_row() -> None:
     assert db.perf_sources() == {"golden:test": 1}
     [kernel] = db.iter_kernels()
     assert kernel.exact_identity == identity and kernel.loop_ir == case.target.loop_ir
+
+
+def test_an_import_lifts_only_the_kernels_the_db_has_not_seen(tmp_path) -> None:
+    """A kernel stored word for word keeps the identity and the key it is stored with, which are the ones a lift gives.
+    A kernel whose text changed in one character, and every kernel for a file of another version, is lifted again."""
+    db, ctx = SearchDB(tmp_path / "autotune.db"), _case("fused/linear-add-place-cut-sm70.json")[0].context()
+
+    def loaded():
+        document = _case("fused/linear-add-place-cut-sm70.json")[1]
+        return replace(document, kernels=[replace(kernel) for kernel in document.kernels])  # as read: nothing computed
+
+    def unseen(document) -> list[int]:
+        db.recall(document.kernels)
+        return [kernel.ref for kernel in document.kernels if "exact_identity" not in kernel.__dict__]
+
+    first = loaded()
+    assert unseen(first) == [kernel.ref for kernel in first.kernels]
+    import_rows(db, ctx, first, first.rows, source="golden:test")
+    again = loaded()
+    assert unseen(again) == []
+    assert [(k.exact_identity, k.key) for k in again.kernels] == [(k.exact_identity, k.key) for k in loaded().kernels]
+
+    changed = loaded()
+    wire = json.loads(json.dumps(changed.kernels[0].loop_ir).replace("0..", "0.. ", 1))
+    changed.kernels[0] = replace(changed.kernels[0], loop_ir=wire)
+    assert unseen(changed) == [changed.kernels[0].ref]
+
+    db._conn.execute(f"PRAGMA user_version = {VERSION - 1}")
+    db.close()
+    db = SearchDB(tmp_path / "autotune.db")
+    other = loaded()
+    assert unseen(other) == [kernel.ref for kernel in other.kernels]
 
 
 def test_a_cut_is_a_routing_row_priced_by_its_pieces_rows() -> None:

@@ -415,16 +415,18 @@ def _atom_refusal(
     a_dtype,
     a_step,
     a_is_load: bool,
+    stored: tuple,
     tail: list,
     free: tuple,
     shapes: dict,
 ) -> str | None:
-    """Return why one otherwise available atom cannot bind this node."""
+    """Return why one otherwise available atom cannot bind this node. ``stored`` holds the role and the dtype of every
+    operand the node reads from a buffer."""
     converting = a_is_load and a_dtype is not None and a_dtype.logical_elems == 1 and a_dtype != atom.operand_dtype("a")
-    if converting and a_dtype.nbytes == 1 and atom.is_wgmma:
-        # The fill stages a 1-byte A verbatim and only the mma.sync fragment loads convert it: a wgmma
+    if atom.is_wgmma and any(atom.slab_dtype(role, dtype) != atom.operand_dtype(role) for role, dtype in stored):
+        # A 1-byte operand is staged verbatim and only the mma.sync fragment loads convert it: a wgmma
         # descriptor would read the bytes as 16-bit values.
-        return f"warp TILE: a 1-byte A stays a byte slab until its fragment loads convert it, which {atom.name} does not load"
+        return f"warp TILE: a 1-byte operand stays a byte slab until its fragment loads convert it, which {atom.name} does not load"
     if a_is_load and not converting and (a_step is None or a_step[0] != 1 or (a_step[1] and a_step[1] % atom.atom_k)):
         motion = "unknown" if a_step is None else f"{a_step[0]} elements per column"
         return (
@@ -442,12 +444,15 @@ def _atom_families(tile: TileOp, target, node, tail: list, packed: tuple = (None
     dtype = edge_dtypes(a_edge, tile.loaded)[0]
     a_is_load = a_edge.as_slab() is not None
     a_step = gmem_axis_step(a_edge.as_slab().load, node.axis, tile.loaded) if a_is_load else None
+    edges = (("a", a_edge), *(("b", edge) for _, edge in node.bilinear_channels()))
+    stored = tuple((role, edge_dtypes(edge, tile.loaded)[0]) for role, edge in edges if edge.as_slab() is not None)
     shapes = {**tile.inputs, **tile.outputs}
     # The axes the fragment's (m, n) land on, trailing last: the grid's, or the sweep's (:meth:`Sched.swept_pair`).
     landing = tile.grid_sched.swept_pair(node) if tile.grid_sched.swept(node) else tile.place.free
 
     def bindable(names: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(name for name in names if _atom_refusal(ATOM_REGISTRY[name], dtype, a_step, a_is_load, tail, landing, shapes) is None)
+        facts = (dtype, a_step, a_is_load, stored, tail, landing, shapes)
+        return tuple(name for name in names if _atom_refusal(ATOM_REGISTRY[name], *facts) is None)
 
     # The CHUNK tier hands its weight to the expectation's mma as a register repack of the score's
     # own C fragments, so only an atom whose two lane maps line up can carry it. Both accumulators
