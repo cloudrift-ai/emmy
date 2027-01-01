@@ -53,12 +53,13 @@ def _turned_seed(text: str):
     return recurrence(body, "acc0", Subroutine("seed", cell, Body((Load(("seed",), "s", (head, value, key)),)), "seed"))
 
 
-def _graph(n: int = 32, *, row_first: bool = False, seed_turned: bool = False, weight: str | None = None) -> Graph:
+def _graph(n: int = 32, *, row_first: bool = False, seed_turned: bool = False, weight: str | None = None, batched: bool = False) -> Graph:
     """A delta rule over ``_STEPS`` tokens: ``S = clamp(g) * S + k (v - k S) / 16``, every step's state stored.
     ``row_first`` keeps the state with its cells the other way round, the value ahead of the key: the same step.
     ``seed_turned`` keeps the state as it is and reads its seed from a tensor laid out the other way round.
     ``weight`` is the index of ``w`` in a step that is a product of a weight and the state instead,
-    ``S = clamp(g) * S + w S / 16``, with ``a2`` the state's key and ``a4`` the product's."""
+    ``S = clamp(g) * S + w S / 16``, with ``a2`` the state's key and ``a4`` the product's.
+    ``batched`` keeps the state, its seed and the output under a batch of one sequence, as a model does."""
     text = f"""
 for a0 in 0..{_STEPS}:
   for a1 in 0..{_HEADS}:
@@ -108,14 +109,20 @@ for a0 in 0..{_STEPS}:
     if row_first:
         text = text.replace("a1, a4, a3]", "a1, a3, a4]").replace("acc0[a0 - 1, a1, a2, a3]", "acc0[a0 - 1, a1, a3, a2]")
         text = text.replace("acc0[a0, a1, a2, a3]", "acc0[a0, a1, a3, a2]")
+    if batched:
+        text = text.replace("acc0[a0 - 1, ", "acc0[a0 - 1, b, ").replace("acc0[a0, ", "acc0[a0, b, ").replace("out[a0, ", "out[a0, b, ")
+        steps, *lines = text.strip().splitlines()
+        text = "\n".join((steps, "  for b in 0..1:", *(f"  {line}" for line in lines)))
     body = _turned_seed(text) if seed_turned else recurrent(text, {"acc0": "s"})
     graph = Graph()
     shapes = {"g": (_HEADS, _STEPS), "k": (_HEADS, _STEPS, n), "s": (_HEADS, n, n), "v": (_HEADS, _STEPS, n)}
     if weight is not None:
         shapes = {"g": shapes["g"], "w": (_HEADS, n, n), "s": shapes["s"]}
+    one = (1,) if batched else ()
+    shapes["s"] = (*one, *shapes["s"])
     for name, shape in shapes.items():
         graph.add_node(InputOp(), [], Tensor(name, shape, F32), node_id=name)
-    graph.add_node(LoopOp(body=body), list(shapes), Tensor("out", (_STEPS, _HEADS, n, n), F32), node_id="out")
+    graph.add_node(LoopOp(body=body), list(shapes), Tensor("out", (_STEPS, *one, _HEADS, n, n), F32), node_id="out")
     graph.inputs, graph.outputs = list(shapes), ["out"]
     return graph
 
@@ -191,6 +198,17 @@ def test_the_row_and_the_column_are_what_the_step_does_with_a_cell_not_where_it_
         assert (state.carry.index[column].name, state.carry.index[row].name) == (key, value) and state.batch == (head,)
 
 
+def test_a_batch_of_one_is_no_cell_of_the_state():
+    """A model keeps its state under a batch of one sequence, which every store reads at zero. Registers hold the same
+    matrix, and the row lowers to one loop over the steps."""
+    state = _one_step(32, batched=True).resident_state
+    assert (len(state.carry.index), state.matrix(state.carry.index)) == (5, (3, 4))
+    with pinned_knobs(_row(32, batched=True)):
+        _, kernels = compile_with_kernels(_graph(32, batched=True), ctx=Context.from_target((12, 0)))
+    (kernel,) = kernels.values()
+    assert not statements(kernel, Write) and {store.dst_buffer for store in statements(kernel, RegStore)} == {"out"}
+
+
 def test_a_value_that_does_not_read_the_column_is_computed_once():
     """``k S`` reads the state's row and no column, so it is one product for every column block of the state:
     its atom steps number the product's axis over ``atom_k``, not that times the column blocks."""
@@ -259,6 +277,17 @@ def test_a_state_in_registers_matches_the_recurrence(atom, n):
         feed = _feed(n, seed)
         got = np.asarray(backend.run(compiled, input_data=dict(feed))[0].outputs["out"], dtype=np.float64)
         np.testing.assert_allclose(got, _reference(feed), atol=_ATOMS[atom])
+
+
+@requires_cuda
+def test_a_state_under_a_batch_of_one_matches_the_recurrence():
+    atom = "mma_m16n8k16_f16_f32"
+    with pinned_knobs(_row(32, atom, batched=True)):
+        compiled = Pipeline.build(CUDA_PASSES).run(_graph(32, batched=True), ctx=Context.probe())
+    feed = _feed(32)
+    got = CudaBackend().run(compiled, input_data={**feed, "s": feed["s"][None]})[0].outputs["out"]
+    want = _reference(feed)
+    np.testing.assert_allclose(np.asarray(got, dtype=np.float64).reshape(want.shape), want, atol=_ATOMS[atom])
 
 
 @requires_cuda

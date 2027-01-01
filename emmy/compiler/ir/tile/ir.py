@@ -576,7 +576,10 @@ class TileOp(Op):
         if len(cells) < 2 or any(axis.extent.as_static() != 1 for axis in carrying.place.free if axis.name not in cells):
             return None
         roles = carrying.state_roles
-        if len(cells) != len(carry.index) - 1 or len(roles.mixed) != 1 or len(roles.rows) != 1:
+        # A dimension of size one is stored at zero and is no cell.
+        if any(not isinstance(cell, Var) and cell != Literal(0, "int") for cell in carry.index[1:]):
+            return None
+        if len(roles.mixed) != 1 or len(roles.rows) != 1:
             return None
         (col,), (row,), batch = roles.mixed, roles.rows, roles.batch
         extent = {axis.name: axis.extent.as_static() for axis in (*carrying.axes, *carrying.place.free)}
