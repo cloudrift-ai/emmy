@@ -421,38 +421,41 @@ def _fold_frag(base: str, fold: int) -> str:
     return base if fold == 0 else f"{base}_x{fold}"
 
 
-# The f16-accumulate (``_f16acc`` atom) chunked-promote scheme: the mma chain accumulates into
-# packed f16 fragments at the full HMMA rate, and a periodic ``FragmentPromote`` folds them into
+# The chunked-promote scheme of an atom whose own sum is short (:attr:`AtomKind.sums_in_parts`): the mma chain
+# accumulates one chunk of K into partial fragments, packed f16 at the full HMMA rate or the f32 registers of an FP8
+# ``wgmma``, whose unit keeps about 14 bits of a sum, and a periodic promote (:func:`_promotes`) folds them into
 # f32 shadow fragments (which keep the ``_c{i}_{j}`` names the store / epilogue reads, so the sink
 # is untouched). Staged rows promote once per bk chunk (the chunk IS the cadence); the gmem-direct
 # K-loop promotes every ``_F16ACC_STEPS`` atom-K steps plus a final fold after the loop.
 _F16ACC_STEPS = 4  # gmem-direct promote cadence: atom-K steps per f16 chunk (64 K-elems at k16)
 
 
-def _f16acc(atom) -> bool:
-    """Whether ``atom`` is an f16-accumulate mma cell (a 16-bit C operand) — selects the chunked
-    f16→f32 promote scheme above."""
-    return isinstance(atom, AtomKind) and atom.operand_dtype("c").nbytes == 2
+def _in_parts(atom) -> bool:
+    """Whether ``atom`` sums one chunk at a time — selects the chunked promote scheme above."""
+    return isinstance(atom, AtomKind) and atom.sums_in_parts
 
 
 def _mma_c_base(atom, i: int, j: int) -> str:
-    """The mma-target C fragment base name for cell ``(i, j)`` — the packed f16 ``_ch{i}_{j}`` on
-    an f16-accumulate atom (its f32 shadow keeps the ``_c{i}_{j}`` name the store reads), else the
+    """The mma-target C fragment base name for cell ``(i, j)`` — the partial ``_ch{i}_{j}`` on
+    an atom that sums in parts (its f32 shadow keeps the ``_c{i}_{j}`` name the store reads), else the
     plain ``_c{i}_{j}``."""
-    return f"_ch{i}_{j}" if _f16acc(atom) else f"_c{i}_{j}"
+    return f"_ch{i}_{j}" if _in_parts(atom) else f"_c{i}_{j}"
 
 
-def _f16acc_promotes(atom, m_reg: int, n_reg: int, n_folds: int, frag_ns: str = "") -> list[Statement]:
-    """One :class:`FragmentPromote` per C cell × fold channel — the f16 chunk fold into the f32
-    shadows (also the FINAL fold: the shadows carry the full sum only after it runs)."""
-    return [
-        FragmentPromote(
-            dst=_fold_frag(f"{frag_ns}_c{i}_{j}", f), src=_fold_frag(f"{frag_ns}_ch{i}_{j}", f), fragment_layout=atom.fragment_layout
-        )
+def _promotes(atom, m_reg: int, n_reg: int, n_folds: int, frag_ns: str = "") -> list[Statement]:
+    """One promote per C cell × fold channel — the chunk's fold into the f32 shadows (also the FINAL fold: the
+    shadows carry the full sum only after it runs). Packed halves convert and are zeroed
+    (:class:`FragmentPromote`); partials of floats are added as they are, and the next chunk's first product
+    overwrites them (:func:`_wgmma_drain`)."""
+    cells = [
+        (_fold_frag(f"{frag_ns}_c{i}_{j}", f), _fold_frag(f"{frag_ns}_ch{i}_{j}", f))
         for f in range(n_folds)
         for i in range(m_reg)
         for j in range(n_reg)
     ]
+    if atom.operand_dtype("c") == F32:
+        return [FragmentApply(out=total, op=_ADD, args=fragment_args((total, part), (FRAG, FRAG)), in_place=True) for total, part in cells]
+    return [FragmentPromote(dst=total, src=part, fragment_layout=atom.fragment_layout) for total, part in cells]
 
 
 def _staged_inner_atom_loop(
@@ -742,13 +745,13 @@ def _wgmma_drain(*, operands, slot, mn, atom, bk_elems: int, frag_ns: str, n_fol
                         b_desc=b_desc,
                         shape=atom.ptx_shape,
                         ab_dtype=atom.ab_dtype,
-                        scale_d=1,
+                        scale_d=0 if step == 0 and _in_parts(atom) else 1,
                         trans_a=0,
                         trans_b=0 if trans else 1,
                     )
                 )
     stmts += [WgmmaCommit(), WgmmaWait(0)] if wait else [WgmmaCommit()]
-    return stmts
+    return [*stmts, *_promotes(atom, 1, n.reg, n_folds, frag_ns)] if _in_parts(atom) else stmts
 
 
 def _min(a: Expression, b: Expression) -> Expression:
@@ -2175,7 +2178,7 @@ class _MmaOps(_AtomOps):
         """The drain as ``slot -> (steps, loads(step, suffix), mmas(suffix))`` for a K loop that
         double-buffers the fragments across chunk boundaries (``STAGE`` ``/p2`` on a cp.async ring,
         :func:`pipelined_kloop`), or ``None`` where the drain has more to it than loads and mmas."""
-        if self.tile.atom.is_wgmma or _f16acc(self.tile.atom) or self.stage.reg_depth != 2:
+        if self.tile.atom.is_wgmma or _in_parts(self.tile.atom) or self.stage.reg_depth != 2:
             return None
         if any(getattr(op, "scale", None) is not None for op in operands):
             return None
@@ -2200,7 +2203,7 @@ class _MmaOps(_AtomOps):
         A ``wgmma`` drain loads no fragments, so its ``STAGE`` ``/p2`` is this register-side
         pipeline instead: one group in the tensor cores while the next is issued. ``/p1`` waits
         each chunk out, which keeps one more chunk of the ring in flight."""
-        if not self.tile.atom.is_wgmma or self.stage.reg_depth < 2:
+        if not self.tile.atom.is_wgmma or self.stage.reg_depth < 2 or _in_parts(self.tile.atom):
             return None
         common = dict(
             operands=operands, mn=mn, atom=self.tile.atom, bk_elems=self.stage.bk_elems, frag_ns=self.frag_ns, n_folds=len(self.channels)
@@ -2242,8 +2245,8 @@ class _MmaOps(_AtomOps):
             frag_ns=self.frag_ns,
             scales=tuple(self._drain_scale(op) for op in operands),
         )
-        if _f16acc(self.tile.atom):
-            stmts = [*stmts, *_f16acc_promotes(self.tile.atom, mn[0].reg, mn[1].reg, len(self.channels), self.frag_ns)]
+        if _in_parts(self.tile.atom):
+            stmts = [*stmts, *_promotes(self.tile.atom, mn[0].reg, mn[1].reg, len(self.channels), self.frag_ns)]
         return stmts
 
     def _drain_scale(self, op):
@@ -2365,9 +2368,9 @@ class _MmaOps(_AtomOps):
             for i in range(m.reg)
             for j in range(n.reg)
         ]
-        if _f16acc(atom):
+        if _in_parts(atom):
             # The f32 shadow accumulators — they keep the ``_c{i}_{j}`` names the store reads;
-            # the packed f16 mma targets above are the ``_ch{i}_{j}`` family FragmentPromote folds.
+            # the partial sums above are the ``_ch{i}_{j}`` family a promote folds.
             decls += [
                 RegFragment(name=_fold_frag(self.frag(f"_c{i}_{j}"), f), role="c", dtype=F32, fragment_layout=atom.fragment_layout)
                 for f in range(n_folds)
@@ -2491,11 +2494,11 @@ class _MmaOps(_AtomOps):
         def wrap(pre, body):
             step = Literal(atom.atom_k, "int")
             stmts, tail = list(body), []
-            if _f16acc(atom):
+            if _in_parts(atom):
                 # Promote every _F16ACC_STEPS atom-K steps (a compile-time-foldable modulo when
                 # the loop unrolls), plus the unconditional final fold after the loop — it also
                 # covers a symbolic / non-multiple K's partial last chunk.
-                promotes = _f16acc_promotes(self.tile.atom, m.reg, n.reg, 1, self.frag_ns)
+                promotes = _promotes(self.tile.atom, m.reg, n.reg, 1, self.frag_ns)
                 period = atom.atom_k * _F16ACC_STEPS
                 fire = BinaryExpression(
                     "==", BinaryExpression("%", Var(k_axis.name), Literal(period, "int")), Literal(period - atom.atom_k, "int")
@@ -3563,10 +3566,10 @@ class _FlashOps(_MmaOps):
         # The mma's own target. On a REDUCED-accumulate cell that is the packed ``_ph`` fragment,
         # promoted into the f32 carrier once this chunk's mmas are done — the chunk IS the promote
         # cadence, so the reduced chain never accumulates past one chunk of keys.
-        cell = "_ph" if _f16acc(atom) else "_c"
+        cell = "_ph" if _in_parts(atom) else "_c"
         out: list[Statement] = [self._frag(f"_a{i}_{t}", "a") for i in range(m.reg) for t in range(steps)]
         out += [self._frag(f"_b{j}_{t}", "b") for j in range(n.reg) for t in range(steps)]
-        if _f16acc(atom):
+        if _in_parts(atom):
             out += [self._frag(f"{cell}{i}_{j}", "c") for i in range(m.reg) for j in range(n.reg)]
 
         def repack(t: int) -> list[Statement]:
@@ -3605,14 +3608,14 @@ class _FlashOps(_MmaOps):
         # step drains the whole row; past that (head width 256: 64 registers over the envelope) the chunk drains
         # ``width`` columns through all its steps and folds them at once — the offer's own rule.
         producer = None if self.inner is None else self.inner[0]
-        width = chunk_partial_columns(self.c, producer, self.tile, self.stage) if _f16acc(atom) else n.reg
+        width = chunk_partial_columns(self.c, producer, self.tile, self.stage) if _in_parts(atom) else n.reg
         if width < n.reg:
             out += [stmt for t in range(steps) for stmt in repack(t)]
         for j0 in range(0, n.reg, width):
             cols = range(j0, min(j0 + width, n.reg))
             for t in range(steps):
                 out += (repack(t) if width == n.reg else []) + drain(t, cols)
-            if _f16acc(atom):
+            if _in_parts(atom):
                 out += [
                     FragmentPromote(dst=self.frag(f"_c{i}_{j}"), src=self.frag(f"{cell}{i}_{j}"), fragment_layout=atom.fragment_layout)
                     for i in range(m.reg)

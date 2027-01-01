@@ -692,7 +692,9 @@ def resolve_warp_stage(
     depth = _clamp_depth(stage.depth, slot_bytes, budget)
     if sync_ok:
         depth = min(depth, SPLIT_COPY_DEPTH)
-    choice = replace(stage, depth=depth, reg_depth=min(stage.reg_depth, tile.bk))
+    # A ``wgmma`` whose sum ends with its chunk waits for the chunk's group before it adds it: none stays in flight.
+    reg_depth = 1 if atom.is_wgmma and atom.sums_in_parts else min(stage.reg_depth, tile.bk)
+    choice = replace(stage, depth=depth, reg_depth=reg_depth)
     return ResolvedStage(choice, bk_elems=bk_elems)
 
 

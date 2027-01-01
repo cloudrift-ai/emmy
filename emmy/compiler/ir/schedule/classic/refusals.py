@@ -828,7 +828,8 @@ def _wgmma_register_refusal(node: Fold, plan: Tile) -> str | None:
     if not (plan.is_warp and plan.atom.is_wgmma):
         return None
     channels = max(1, len(node.bilinear_channels()))
-    required = channels * plan.reg_m * plan.reg_n * plan.atom.accumulator_registers_per_lane + _WGMMA_LIVE_REGISTERS
+    sums = channels * (2 if plan.atom.sums_in_parts else 1)  # a partial sum beside each total
+    required = sums * plan.reg_m * plan.reg_n * plan.atom.accumulator_registers_per_lane + _WGMMA_LIVE_REGISTERS
     available = _register_envelope(plan.block_threads)
     if required <= available:
         return None

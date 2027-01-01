@@ -24,7 +24,7 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.frontend.ir import MatmulOp
-from emmy.compiler.ir.kernel.ir import Smem, TmaDescriptor, WgmmaDescriptor
+from emmy.compiler.ir.kernel.ir import Smem, TmaDescriptor, WgmmaDescriptor, WgmmaMma, WgmmaWait
 from emmy.compiler.ir.schedule import Stage, Tile, Work
 from emmy.compiler.ir.schedule.classic import ClassicProblem, ClassicScheduleContext, ReductionSchedule
 from emmy.compiler.ir.schedule.classic import refusals as classic
@@ -305,6 +305,31 @@ def test_an_n_contiguous_b_stages_atom_major() -> None:
     descs = [s for s in drain if isinstance(s, WgmmaDescriptor) and s.smem == b_op.slab]
     assert len(descs) == 4 and {(d.lbo_bytes, d.sbo_bytes, d.swizzle) for d in descs} == {(64 * 128, 1024, "B128")}
     assert [_at(d.smem_index, **{mn[1].unit: 0, "_s": 1}) for d in descs] == [(128 + 16 * step) * 64 for step in range(4)]
+
+
+def test_the_sum_of_an_fp8_cell_ends_with_its_chunk() -> None:
+    """The unit keeps about 14 bits of the running sum of FP8 products, so each chunk of 128 starts a sum of its own, which
+    is added in f32 once its group is over. A 16-bit cell carries one sum through the whole contraction."""
+    for name, parts in (("wgmma_m64n64k32_e4m3_f32", True), ("wgmma_m64n64k16_f16_f32", False)):
+        atom = ATOM_REGISTRY[name]
+        mn = Tile.parse(f"{name}/f1x8/k4", Work.parse("w4x1")).at(Axis("m", Dim(M)), Axis("n", Dim(N))).mn
+        ops = _slab_operands(
+            index_srcs=((Var("m"), Var("k")), (Var("n"), Var("k"))),
+            bufs=("a", "b"),
+            mn=mn,
+            k_axis=Axis("k", Dim(K)),
+            bk_elems=4 * atom.atom_k,
+            base=_tile_base(mn),
+            swizzles=("B128", "B128"),
+            b_trans=True,
+        )
+        drain = _wgmma_drain(operands=ops, slot=None, mn=mn, atom=atom, bk_elems=4 * atom.atom_k, frag_ns="", n_folds=1)
+        cells = [stmt for stmt in drain if isinstance(stmt, WgmmaMma)]
+        assert [cell.scale_d for cell in cells] == [0 if parts else 1, 1, 1, 1]
+        added = drain[next(at for at, stmt in enumerate(drain) if isinstance(stmt, WgmmaWait)) + 1 :]
+        assert [(stmt.out, stmt.op.name) for stmt in added] == ([(f"_c0_{j}", "add") for j in range(8)] if parts else [])
+        assert set(cells[0].c_frags) == {f"_ch0_{j}" if parts else f"_c0_{j}" for j in range(8)}
+        assert atom.sums_in_parts == parts
 
 
 def test_a_computed_n_contiguous_b_fills_atom_major() -> None:
