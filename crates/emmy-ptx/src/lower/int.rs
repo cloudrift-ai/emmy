@@ -985,12 +985,13 @@ impl Lowerer {
         self.int_value(Opcode::Add, Ty::S32, VTy::I32, operands, gcd(step, start))
     }
 
-    /// How many bodies deep the innermost name `expression` reads was bound: where its value is first known.
-    fn depth(&self, expression: &Expression) -> usize {
+    /// The place of the last bound name `expression` reads in the order the names were bound: where its value is
+    /// first known.
+    fn place(&self, expression: &Expression) -> usize {
         expression
             .free_vars()
             .iter()
-            .filter_map(|name| self.find(*name).map(|(depth, _)| depth))
+            .filter_map(|name| self.find(*name).map(|(place, _)| place))
             .max()
             .unwrap_or(0)
     }
@@ -1020,9 +1021,10 @@ impl Lowerer {
     }
 
     /// The address of one element of `buffer`: the base plus each term of the flat index, scaled to bytes and
-    /// widened by itself, the terms bound in outer bodies first, and the constant in the address. A term added in
-    /// 64 bits is one ptxas folds across the trips of a loop it unrolls, which a 32-bit sum is not. A shared
-    /// buffer's address is 32 bits, and so are its terms.
+    /// widened by itself, and the constant in the address. The terms are added in the order the kernel binds them, so
+    /// what a loop does not move comes ahead of it and no name decides the code. A term added in 64 bits is one ptxas
+    /// folds across the trips of a loop it unrolls, which a 32-bit sum is not. A shared buffer's address is 32 bits,
+    /// and so are its terms.
     pub(super) fn address(
         &mut self,
         name: emmy_ir::Name,
@@ -1060,7 +1062,7 @@ impl Lowerer {
             (terms, constant) = (vec![(1, flat.clone())], 0);
         }
         terms.retain(|(coefficient, _)| *coefficient != 0);
-        terms.sort_by_key(|(_, term)| self.depth(term));
+        terms.sort_by_key(|(_, term)| self.place(term));
         let overflow = self.refuse("an address past 64 bits");
         let mut offset = constant
             .checked_mul(bytes)
