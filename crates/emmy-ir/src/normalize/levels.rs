@@ -505,12 +505,6 @@ impl Unit {
             })
     }
 
-    /// Whether the loop at `depth` of the nest, brought outside those around it, computes a fold of theirs again.
-    fn repeats_a_fold(&self, depth: usize) -> bool {
-        let mut ahead = self.chain[..depth].iter().flat_map(|link| &link.ahead);
-        ahead.any(|stmt| !stmt.nested().is_empty())
-    }
-
     /// The loop at `depth` of the nest, brought outside those around it, which keep the values that stand in them.
     fn led_by(&self, depth: usize) -> Loop {
         let moved = &self.chain[depth].l;
@@ -872,7 +866,7 @@ impl Scope {
     fn to_share(&self, axes: &Classes<Tied>) -> Option<Vec<Vec<(usize, usize)>>> {
         // The kinds of loop of the scope: those an index ties ahead of those that only walk alike, of each those that
         // stand outside no fold of their nests first, and of these the one that most units have.
-        for (by_ties, repeats) in [(true, false), (true, true), (false, false), (false, true)] {
+        for by_ties in [true, false] {
             let tied = |link: &Link| axes.of(&Tied::Loop(link.l.axis.name));
             let kind = |link: &Link| (link.walk.clone(), by_ties.then(|| tied(link)));
             let mut kinds: HashMap<_, (usize, usize)> = HashMap::new();
@@ -894,9 +888,8 @@ impl Scope {
                 let groups = self.groups(&|at| {
                     let unit = &self.units[at];
                     let mut depths = 0..unit.chain.len();
-                    let depth = depths
-                        .find(|depth| kind(&unit.chain[*depth]) == wanted && unit.may_lead(*depth));
-                    depth.filter(|depth| repeats || !unit.repeats_a_fold(*depth))
+                    depths
+                        .find(|depth| kind(&unit.chain[*depth]) == wanted && unit.may_lead(*depth))
                 });
                 if !groups.is_empty() {
                     return Some(groups);
