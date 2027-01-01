@@ -188,6 +188,7 @@ def test_a_piece_keeps_the_size_its_kernel_is_compiled_for(sizes: tuple[int, int
 
     from emmy.commands.trace import graph_from_code
     from emmy.compiler.pipeline.search.bench_record import kernel_row
+    from emmy.compiler.pipeline.search.dataset.kernel import KernelKey
     from emmy.compiler.pipeline.search.features import stamps
     from emmy.compiler.pipeline.search.policy.greedy import _kernel_rows
     from emmy.compiler.specialize import rehint_program
@@ -212,7 +213,8 @@ def test_a_piece_keeps_the_size_its_kernel_is_compiled_for(sizes: tuple[int, int
         assert extents == {size}
         assert all(size in (stamps(piece)["S_ext_free_max"], stamps(piece)["S_ext_reduce_max"]) for piece in sized)
         for piece in sized:
-            db.record_kernel(kernel_row(piece))
+            # A piece stored outside its program: its wire does not read back, so the row takes the live kernel's key.
+            db.record_kernel(kernel_row(piece).keyed(piece.identity_key(with_io=True), KernelKey.of(piece)))
             for rows in sizes:
                 db.record_perf(_CTX, piece.identity_key(with_io=True), bindings={"seq_len": rows}, knobs={}, status="ok", us=float(rows))
             assert _kernel_rows(db, _CTX, piece) == [({}, float(size))]
