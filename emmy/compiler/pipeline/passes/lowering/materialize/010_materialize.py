@@ -122,7 +122,7 @@ def _loading_once(body: Body) -> Body:
     def loads(body: Body) -> int:
         return len(list(optimize_body(body).iter_of_type(Load)))
 
-    joined = loops_shared(body)
+    joined = loops_shared(optimize_body(body))
     return joined if joined != body and loads(joined) < loads(body) else body
 
 
