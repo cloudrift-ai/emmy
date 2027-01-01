@@ -897,8 +897,8 @@ evidence, not a schedule view or shape matcher, and it widens the catalog rather
 choices stay beside the fragment ones the bound row makes reachable. Decode attention is the standing case — one query
 row per head, whose score would otherwise be re-contracted once per output channel.
 
-Which loops the regions of a kernel share is answered by `loops_shared`, by legality alone
-(`crates/emmy-ir/ARCHITECTURE.md`), and a value stands outside every loop it does not read. So the grid and the sweeps
+Which loops the regions of a kernel share is answered by `loops_shared`, written from what the kernel computes
+(`emmy/compiler/ir/loop/shared.py`), and a value stands outside every loop it does not read. So the grid and the sweeps
 of the lift follow from what the regions read and store. Every lifted kernel is then checked for scope: a statement that
 reads a name nothing ahead of it binds is an error that names it, and never a refusal a cut or a restamp may pass over.
 In the GDN decode recurrence on an `[H, K, V]` state, the output `o[h, v]` and the new state both read `S[h, ·, v]`, so

@@ -1241,13 +1241,18 @@ pub fn labelled_key(
 pub fn key_functions<'py>(
     body: &Bound<'py, PyAny>,
     limit: u64,
-) -> PyResult<(Bound<'py, PyBody>, Vec<(String, String, String, Vec<(String, String)>)>)> {
+) -> PyResult<(
+    Bound<'py, PyBody>,
+    Vec<(String, String, String, Vec<(String, String)>)>,
+)> {
     let (read, found) =
         emmy_ir::fingerprint::memo::functions(&PyBody::from_iterable(body)?, limit).py()?;
     let found = found
         .into_iter()
         .map(|(path, name, function, loops)| {
-            let loops = (loops.into_iter()).map(|(axis, at)| (axis.to_string(), at)).collect();
+            let loops = (loops.into_iter())
+                .map(|(axis, at)| (axis.to_string(), at))
+                .collect();
             (path, name.to_string(), function, loops)
         })
         .collect();

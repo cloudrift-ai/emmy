@@ -1354,7 +1354,13 @@ impl<'a> Run<'a> {
                                 })
                                 .collect()
                         });
-                        super::memo::seen(stmt as *const Statement as usize, name, &typed.value, ty, open);
+                        super::memo::seen(
+                            stmt as *const Statement as usize,
+                            name,
+                            &typed.value,
+                            ty,
+                            open,
+                        );
                     }
                 }
             }

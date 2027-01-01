@@ -129,7 +129,9 @@ impl Walk {
                 (operands.iter().chain(&literal)).for_each(|sum| free.extend(self.sum(*sum)));
             }
             Node::Sum(sum) => free.extend(self.sum(sum)),
-            Node::Whole(factors) => factors.iter().for_each(|(term, _)| free.extend(self.term(*term))),
+            Node::Whole(factors) => factors
+                .iter()
+                .for_each(|(term, _)| free.extend(self.term(*term))),
         }
         self.nodes.insert(node, free.clone());
         free
@@ -173,9 +175,18 @@ fn orders(of: &[u64]) -> Vec<Vec<u64>> {
 
 /// The loops around each statement of `body`, its own kernel's statements alone, and where the statement stands: by the
 /// statement's place in memory.
-fn around(body: &Body, stack: &mut Vec<Name>, path: &str, out: &mut HashMap<usize, (Vec<Name>, String)>) {
+fn around(
+    body: &Body,
+    stack: &mut Vec<Name>,
+    path: &str,
+    out: &mut HashMap<usize, (Vec<Name>, String)>,
+) {
     for (at, stmt) in body.stmts().iter().enumerate() {
-        let here = if path.is_empty() { at.to_string() } else { format!("{path}.{at}") };
+        let here = if path.is_empty() {
+            at.to_string()
+        } else {
+            format!("{path}.{at}")
+        };
         if let Statement::Loop(l) = &**stmt {
             stack.push(l.axis.name);
             around(&l.body, stack, &here, out);
@@ -204,7 +215,10 @@ pub fn functions(body: &Body, limit: u64) -> Result<(Body, Vec<Computed>)> {
     let kernel = kernel.with(&known);
     let mut loops = HashMap::new();
     around(kernel.body, &mut Vec::new(), "", &mut loops);
-    let mut names: Vec<Name> = loops.values().flat_map(|(open, _)| open.iter().copied()).collect();
+    let mut names: Vec<Name> = loops
+        .values()
+        .flat_map(|(open, _)| open.iter().copied())
+        .collect();
     names.sort();
     names.dedup();
     symbol::with(&symbol::Colours::default(), || {
@@ -222,7 +236,10 @@ pub fn functions(body: &Body, limit: u64) -> Result<(Body, Vec<Computed>)> {
                 continue;
             };
             let (function, order) = if symbol::is_literal(&value) {
-                (format!("n{:x}_{:x}_{ty}", value.word[0], value.word[1]), Vec::new())
+                (
+                    format!("n{:x}_{:x}_{ty}", value.word[0], value.word[1]),
+                    Vec::new(),
+                )
             } else {
                 let entry = symbol::at(&value);
                 let told = closed_of.entry((entry, ty)).or_insert_with(|| {

@@ -1060,7 +1060,11 @@ impl<'a> Renamed<'a> {
             let value = self.term(*term);
             let of = table(|t| t.of(&value).clone());
             literal = &literal + &(&of.literal * by);
-            parts.extend(of.terms.into_iter().map(|(term, times)| (term, &times * by)));
+            parts.extend(
+                of.terms
+                    .into_iter()
+                    .map(|(term, times)| (term, &times * by)),
+            );
         }
         let out = table(|t| t.collected(literal, parts));
         self.sums.insert(sum, out);
@@ -1158,7 +1162,6 @@ impl<'a> Renamed<'a> {
         out
     }
 }
-
 
 #[cfg(test)]
 mod tests {

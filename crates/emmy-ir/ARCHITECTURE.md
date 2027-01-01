@@ -252,30 +252,17 @@ value are the choices between it and a store, each with the tests it stands unde
 trip, since the load still runs where nothing uses it. A test on a loop a fold runs over says nothing of what the fold
 read at an earlier trip. A choice loses the sides no use of it takes in the same way.
 
-**The loops of a kernel, shared** (`normalize/levels.rs`, entry point `loops_shared`). Fusion stands the nests of a
-kernel side by side, and a schedule reads what the loops hold: the grid is the loops around every output, and two folds
-over one range are one fold with two states. This reading makes every loop one with another that may be one with it.
-Legality is the only test: the second loop reads no total of the first, no cell changes hands between a later trip of
-the first and an earlier trip of the second where one of them stores it, and what stands between the two goes ahead of
-both or behind both. The decision of whole-number tests answers for the cells, and what it does not tell is not joined.
-Loops that move along one coordinate of one buffer are taken together first, those of a fold by the cells it loads, and
-then loops that are only as long. A loop inside a nest is brought outside it only to be shared, with the values ahead of
-it computed again inside it; a later cut removes work that adds. So of either kind a loop that stands outside no fold
-ahead of it in its nest is taken first, then the one that most nests have, then the one met first. Of several loops it
-may equally stand with, a loop takes one of its own kind, a store with stores and a fold with folds. A value, a fold
-included, stands outside every loop it does not read (`once::work_moved_out`), so a norm sums each row once. One of
-coordinates and constants alone costs nothing where it is read and stays there: the lift finds a mask's test, and what a
-prefix is stored through, with what they are made of. It leaves a loop only as a copy, with a value that reads it. A
-load stays in a loop that may take no trip, and a named size is not known to be one or more: nothing refuses an empty
-input. The two steps are taken in turn until neither changes the body. Then a loop may be the blocks of a longer one
-(`normalize/blocks.rs`): where one store takes a row by 32 blocks and another by the 256 values in them, and the second
-reads its block at `x / 8`, the longer loop is a loop over the blocks around one over the places in a block, and the
-outer is the loop of the first store. What is computed once a block then leaves the loop of the places. It is done only
-to share a loop, only by a number the loop divides its trip by, and only between stores: the loops of a fold are one
-axis to a schedule. The two nests walk one buffer at one coordinate: at the whole of it in the one and at its block and its place in the other, or both at the block. The parts of a loop are made one loop first (`normalize/parts.rs`): where the polyhedron that covers
-them (`normalize/cover.rs`) has as many points as they have together and no two overlap, all of them or none. It is no
-step of normalization, and the key of the body it returns is meant to be the key of the one it took. The Tile lift calls
-it. The body it returns stores the same cells with the same values and reads each name where it is bound, or it answers
+**The loops of a kernel, shared,** are not written in the crate. Fusion stands the nests of a kernel side by side, and
+a schedule reads what the loops hold: the grid is the loops around every output, and two folds over one range are one
+fold with two states. That reading is written from what the kernel computes (`emmy/compiler/ir/loop/shared.py`, entry
+point `loops_shared`), and the crate gives it the one thing it cannot see in the text: which statements compute one
+value. The key's run with every trip free logs the value each statement leaves, and what the variable of each loop open
+around it is in the same symbols. Each value is closed over the symbols it reads, which gives a function, and two
+statements compute one value where they have one function and their loop variables are the same functions of its
+parameters (`fingerprint/memo.rs`). The kernel is read as it was given there, its loops neither joined nor cut in
+digits: in a nest that stores, the run names the coordinate of the stored cell and no loop, so the loop variables are
+what ties a value to its loops. None of it is part of a key. The written kernel is held to the key of the one it was
+read from, so the reading is right wherever the key is, and a kernel with no key keeps its loops.
 an error; its tests hold drawn kernels to a run in the order written.
 
 **A key is the text of what a kernel stores** (`fingerprint/symbol.rs`). The kernel is run once with a symbol in place
