@@ -302,8 +302,12 @@ exactly what that cut takes apart. Neither reader changes the binder's own rule.
 (`ElementwiseImpl.decodes` — the trait, never an op-name list) times factors constant along the fold
 axis is not left as a computed cone. Formation splits it: the decode is absorbed by the raw slab's storage
 dtype, since every consumer converts a bits-carrier element by dtype, and the invariant factors commute out
-onto the accumulator: `Sum_k a*(s*w) = s*Sum_k a*w`, the same reassociation category as split-K. The rule is
-side-generic, so a W8A8 cell binds BOTH operands raw and composes the two scales into one epilogue
+onto the accumulator: `Sum_k a*(s*w) = s*Sum_k a*w`, the same reassociation category as split-K. A packed 4-bit code
+times its block's scale is a decode too. The block's scale varies along the fold axis and stays, the tensor's goes out,
+and the fold reads the product in units of `packing.PACKED_UNIT`: f16 holds every such value exactly, so two packed
+operands are f16 whatever the model computes in, and one packed operand keeps the type of the product it is in. The
+format rounds the product of its two scales to f16 once; that rounding goes away with the scale, so the tile is exact
+for the stored numbers and not for the kernel as written. The rule is side-generic, so a W8A8 cell binds BOTH operands raw and composes the two scales into one epilogue
 chain; with several channels a shared operand's factor is applied to each accumulator. The epilogue is a
 zero-axis term over the fold and the factors' slabs, exposing the accumulator's original name; a bare
 decode absorbs with no epilogue at all.

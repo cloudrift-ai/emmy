@@ -445,7 +445,7 @@ def match_packed_pair_node(node, inputs) -> BlockScaledPair | None:
 
     The instruction's own node shape: every operand edge a scalar cone, each a
     :func:`match_packed_kblock_b` decode chain that splits into (packed codes, raw block-scale
-    load, k-invariant residue), and all over the SAME block extent — the cell applies one scale
+    load, constant), and all over the SAME block extent — the cell applies one scale
     per block per side and has one block size. A packed weight beside a 16-bit activation answers
     ``None`` here and keeps the single-sided reading (:func:`match_packed_b_node`), whose drain
     decodes into 16-bit fragments.

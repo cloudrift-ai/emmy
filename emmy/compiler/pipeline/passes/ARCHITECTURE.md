@@ -748,8 +748,8 @@ writing the packed buffer itself never leaves, since that buffer is the boundary
 
 That is a boundary-placement rule, not a lowering-driven exception. It asks only which side a value's readers are on,
 and it is what lets a contraction see a packed operand's two scale levels — the raw per-block byte and the k-invariant
-per-tensor factor — as separate loads, the shape `ir/schedule/packing.py` reads and the block-scaled tensor-core cell
-requires. Materializing the fused product instead does not merely cost bytes; it erases the block structure from the
+per-tensor factor — as separate loads, so that the lift takes the second behind the sum and the block-scaled tensor-core
+cell reads the first as it is stored. Materializing the fused product instead does not merely cost bytes; it erases the block structure from the
 consumer's index, and a reading that cannot prove k-block invariance declines.
 
 There is one fusion pass and one fixpoint, and the graph decides every region before any is merged

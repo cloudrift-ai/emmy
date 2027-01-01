@@ -16,6 +16,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from emmy.compiler.dtype import decode_bf16, decode_f4, decode_f8, encode_bf16
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.frontend.ir import LinearOp
@@ -29,6 +30,7 @@ from emmy.compiler.ir.kernel.ir import (
     TmaDescriptor,
     TmaLoad,
 )
+from emmy.compiler.ir.schedule.packing import PACKED_UNIT
 from emmy.compiler.ir.stmt import Loop
 from emmy.compiler.loader.quant import spell_quantized_constants, spell_static_fp4_activations
 from emmy.compiler.tensor import Tensor
@@ -48,8 +50,9 @@ def _native(kernels) -> list:
 pytest.importorskip("torch")
 
 
-def _w4a4_linear(tmp_path, *, m, n, k, dtype="f16", input_scale=0.02):
-    """One spelled W4A4 linear over a synthetic marked checkpoint: weight trio + ``input_scale``."""
+def _w4a4_linear(tmp_path, *, m, n, k, dtype="f16", input_scale=0.02, activations=True):
+    """One spelled W4A4 linear over a synthetic marked checkpoint: weight trio + ``input_scale``. Without ``activations``
+    the weight alone is spelled."""
     _w4a4_checkpoint(tmp_path, {"layer": (n, input_scale)}, k=k)
     g = Graph()
     g.add_node(op=InputOp(), inputs=[], output=Tensor("x", (m, k), dtype), node_id="x")
@@ -62,7 +65,8 @@ def _w4a4_linear(tmp_path, *, m, n, k, dtype="f16", input_scale=0.02):
     g.add_node(op=LinearOp(), inputs=["x", w], output=Tensor("y", (m, n), dtype), node_id="y")
     g.inputs, g.outputs = ["x"], ["y"]
     assert spell_quantized_constants(g, str(tmp_path)) == 1
-    assert spell_static_fp4_activations(g, str(tmp_path)) == 1
+    if activations:
+        assert spell_static_fp4_activations(g, str(tmp_path)) == 1
     return g
 
 
@@ -636,6 +640,37 @@ def test_every_block_scaled_contraction_is_a_placement_seam(tmp_path):
             root = con is tile.op or any(con is operand for operand in tile.op.operands)
             assert root or _buffers_read(con) in offered, "a block-scaled contraction lost its cuttable seam"
     assert seen, "the fixture offered no block-scaled contraction to ask about"
+
+
+def test_every_packed_value_is_exact_in_its_unit():
+    """Every 4-bit code times every block scale, counted in ``PACKED_UNIT``, is a number of both 16-bit types."""
+    codes = decode_f4(np.arange(16, dtype=np.uint8)).astype(np.float64)
+    scales = decode_f8(np.arange(256, dtype=np.uint8), "f8e4m3").astype(np.float64)
+    values = np.multiply.outer(codes, scales[np.isfinite(scales)]) * PACKED_UNIT
+    assert np.abs(values).max() == 1.3125
+    np.testing.assert_array_equal(values.astype(np.float16), values)
+    np.testing.assert_array_equal(decode_bf16(encode_bf16(values.astype(np.float32))), values)
+
+
+@pytest.mark.parametrize("dtype", ["f16", "bf16"])
+@pytest.mark.parametrize("activations", [True, False])
+def test_a_packed_weights_tensor_scale_stands_behind_the_sum(tmp_path, dtype, activations):
+    """The sum reads no tensor scale. Two packed operands are f16 in every model, so a card that multiplies no bf16 has a
+    tile for them; one beside a value of the model keeps the model's type."""
+    from emmy.compiler.context import Context
+    from emmy.compiler.ir.schedule.classic import refusals
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+
+    volta = Context.from_target((7, 0))
+    looped = Pipeline.build(LOOP_PASSES).run(_w4a4_linear(tmp_path, m=16, n=128, k=256, dtype=dtype, activations=activations))
+    tiled = Pipeline.build(["tile/lift"], select={"lift"}).run(looped, ctx=volta)
+    tiles = [node.op for node in tiled.nodes.values() if isinstance(node.op, TileOp)]
+    ((tile, con),) = [(tile, t) for tile in tiles for t in _folds(tile.op) if t.as_contraction() is not None and len(t.operands) == 2]
+    assert not any(name.endswith("_scale_2") for name in _buffers_read(con))
+    assert any(name.endswith("_scale_2") for name in _buffers_read(tile.op))
+    tail, _ = refusals._fragment_projection(tile, con)
+    assert bool(refusals._atom_families(tile, volta, con, tail, tile.packed_reading(con))) == (activations or dtype == "f16")
 
 
 def _pair_terms(tmp_path):

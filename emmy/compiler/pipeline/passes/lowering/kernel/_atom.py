@@ -1373,15 +1373,7 @@ def _packed_operands(
 
         def scale_value(k0, row, col):
             k = BinaryExpression("+", k0, BinaryExpression("*", col, Literal(block, "int")))
-            # The slab is CTA-shared across the m rows, so the factor cone's VALUE is m-invariant —
-            # but m can still appear SYNTACTICALLY, by the second route :func:`_sibling_sigma`
-            # describes: a placement cut materializes the weight's per-tensor scale into a
-            # workspace indexed by the kernel's outer free axes, and the cone reads it back as
-            # ``ws[m]``. Leaving m free emits an undefined identifier (nvfp4 Qwen3-8B's M=1
-            # v_proj: ``identifier "_um" is undefined``, the elided unit row being the tiled m
-            # side). The substitution is hygienic like the compute fill's own above: nothing in a
-            # block-scale factor cone re-binds these names today, but the safe spelling costs
-            # nothing and the cone is whatever the speller wrote.
+            # The slab is CTA-shared across the m rows: m can stand in the cone only as a residue (:func:`_sibling_sigma`).
             sigma = Sigma({n.axis.name: n_coord(row), k_axis.name: k, **_sibling_sigma(m)})
             return [s.substitute(sigma) for s in factor_cone], factor_name
 
@@ -1870,8 +1862,8 @@ def _staged(ops: _AtomOps, cells, offset, mn: tuple[Side, Side]):
         carried=ops.carried_drain(operands, mn) if isinstance(transport, CpAsyncTransport) else None,
         in_flight=ops.in_flight_drain(operands, mn),
     )
-    # The block-scaled cell's per-tensor scale levels land on the output fragments here — after
-    # the K-loop, before the sink.
+    # The constant the block-scaled cell's operands are counted in lands on the output fragments here — after the K-loop,
+    # before the sink.
     return pre, [*region, *finalize]
 
 
