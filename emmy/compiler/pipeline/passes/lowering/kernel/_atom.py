@@ -1301,8 +1301,8 @@ def _packed_operands(
     and combine at the fragment: the BITS copy verbatim (one byte per
     ``per_byte`` K elements, so the slab is a half or a quarter of a 16-bit one's width and the
     copy moves that much less traffic), and the block SCALES are decoded once per k block into
-    their own small slab — at the fragment dtype for a packed pair, whose fused scale the declared
-    program rounds to it, and at f32 for an fp8 byte, whose scale multiplies the decoded value
+    their own small slab — at the fragment dtype for a packed pair, which holds its decoded scale
+    exactly, and at f32 for an fp8 byte, whose scale multiplies the decoded value
     before the round. The drain reads both and does the decode-and-scale per fragment element;
     nothing ever materializes a decoded weight tile.
 
@@ -1440,7 +1440,7 @@ def _block_scaled_operands(
     adds its own two, so a plain matmul stages four and a fused gate⊗up MLP edge stages six. Where
     the packed byte-slab stage next door has two-and-a-fill, these are verbatim
     copies: both operands' codes and both operands' raw e4m3 block scales are stored bytes. The
-    instruction applies the scales itself, so the fill that stage needs to evaluate a fused scale
+    instruction applies the scales itself, so the fill that stage needs to decode a scale
     has nothing left to compute, and the drain never materializes a decoded value on either side.
 
     Every slab addresses through its own ``Load``'s index, σ-evaluated — never a fresh spelling
