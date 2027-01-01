@@ -119,6 +119,8 @@ def kernel_set(graph, ctx, db=None, take: dict | None = None, ahead: tuple = ())
         ranked = kernel_set_ranking(fp, placement, failed)
         arms = tuple(leaf_knobs(leaf) for leaf in ranked)
         want, forced[0] = forced[0], None
+        if want is not None and want not in arms:
+            raise ValueError("a kernel it leaves failed to bench")
         chosen = greedy(fp) if want is None else ranked[arms.index(want)]
         forks.append((kernel, program, arms, leaf_knobs(chosen)))
         return chosen
