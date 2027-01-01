@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::loops_shared;
+use super::{as_written, loops_shared};
 use crate::Name;
 use crate::body::Body;
 use crate::elementwise::Operation;
@@ -48,13 +48,14 @@ fn tree(body: &Body) -> String {
 }
 
 /// A run of the statements in the order written, on whole numbers: what each buffer holds behind it, how
-/// often it was stored to, and which cells were loaded. A load reads what
+/// often it was stored to, which cells were loaded, and how many terms its folds took. A load reads what
 /// was stored last at its cell, and a number of the cell where nothing was.
 struct Written {
     held: HashMap<Name, i64>,
     cells: BTreeMap<(Name, Vec<i64>), i64>,
     loads: BTreeSet<(Name, Vec<i64>)>,
     stores: BTreeMap<Name, usize>,
+    summed: usize,
 }
 
 impl Written {
@@ -136,6 +137,7 @@ impl Written {
                     self.held.insert(assign.name, value);
                 }
                 Statement::Accum(accum) => {
+                    self.summed += 1;
                     let (term, held) = (self.eval(&accum.value), self.held[&accum.name]);
                     let value = match accum.op.known() {
                         Some(Operation::Add) => held.wrapping_add(term),
@@ -180,6 +182,7 @@ impl Written {
             cells: BTreeMap::new(),
             loads: BTreeSet::new(),
             stores: BTreeMap::new(),
+            summed: 0,
         };
         run.body(body);
         run
@@ -188,7 +191,9 @@ impl Written {
 
 /// The reading of `given`, held to what every reading owes: each name is bound where it is read (the reading answers
 /// an error where one is not), the cells stored are as many for each buffer, every cell holds the value it held, by
-/// the run over every cell and by runs in the order written at each size, no cell is loaded that `given` does not load, no name is two loops of two extents, and a second reading finds nothing more to share.
+/// the run over every cell and by runs in the order written at each size, no cell is loaded that `given` does not
+/// load, no more terms are summed than in the kernel shared as it is written, no name is two loops of two extents, and
+/// a second reading finds nothing more to share.
 fn guarded(given: &Body) -> Body {
     let out = loops_shared(given).unwrap_or_else(|why| panic!("{why}\n{}", text(given)));
     let shown = || format!("{}\n--- read as\n{}", text(given), text(&out));
@@ -209,6 +214,13 @@ fn guarded(given: &Body) -> Body {
         let more: Vec<_> = after.loads.difference(&before.loads).collect();
         assert!(more.is_empty(), "{size}: loads {more:?}: {}", shown());
     }
+    let summed = |body: &Body| Written::run(body, 4).summed;
+    let (read, written) = (summed(&out), summed(&as_written(given).unwrap()));
+    assert!(
+        read <= written,
+        "{read} terms summed, {written} as written: {}",
+        shown()
+    );
     let mut extents: HashMap<Name, String> = HashMap::new();
     for stmt in out.iter_stmts() {
         if let Statement::Loop(l) = &*stmt {
@@ -415,6 +427,30 @@ const SHARED: &[Held] = &[
         what: "two nests that compute one value share the loop it is computed in: its store and the sum that reads it",
         given: "for h in 0..4:\n  for k in 0..12:\n    for v in 0..16:\n      f32 s1 = load S[h, k, v]\n      f32 g1 = load G[h, 0]\n      gs = s1 * g1\n      f32 k1 = load K[h, k]\n      f32 b1 = load B[h, 0]\n      f32 v1 = load V[h, v]\n      for j in 0..12:\n        f32 s2 = load S[h, j, v]\n        f32 g2 = load G[h, 0]\n        gs2 = s2 * g2\n        f32 k2 = load K[h, j]\n        p = gs2 * k2\n        r <- add(r, p) over j\n      d = v1 - r\n      bd = b1 * d\n      kbd = k1 * bd\n      new = gs + kbd\n      N[h, k, v] = new\nfor a in 0..4:\n  for c in 0..16:\n    for b in 0..12:\n      f32 t1 = load S[a, b, c]\n      f32 h1 = load G[a, 0]\n      ht = t1 * h1\n      f32 l1 = load K[a, b]\n      f32 c1 = load B[a, 0]\n      f32 w1 = load V[a, c]\n      for i in 0..12:\n        f32 t2 = load S[a, i, c]\n        f32 h2 = load G[a, 0]\n        ht2 = t2 * h2\n        f32 l2 = load K[a, i]\n        q2 = ht2 * l2\n        r2 <- add(r2, q2) over i\n      e = w1 - r2\n      ce = c1 * e\n      lce = l1 * ce\n      new2 = ht + lce\n      f32 q1 = load Q[a, b]\n      nq = new2 * q1\n      o <- add(o, nq) over b\n    O[a, c] = o",
         read: "for 0..4:\n  for 0..16:\n    O\n    for 0..12:\n      N\n      o <-\n    for 0..12:\n      v2__c9 <-",
+        another_key: false,
+    },
+    Held {
+        what: "the norm of a head stands outside the loop of its values, beside the projections that share both loops",
+        given: "for a1 in 0..4:\n  for b1 in 0..5:\n    n1 = load M[b1]\n    for k1 in 0..6:\n      x1 = load X[a1, k1]\n      w1 = load W[k1, b1]\n      p1 = x1 * w1\n      s1 <- add(s1, p1) over k1\n    for c1 in 0..5:\n      for l1 in 0..6:\n        y1 = load X[a1, l1]\n        u1 = load W[l1, c1]\n        q1 = y1 * u1\n        t1 <- add(t1, q1) over l1\n      r1 = t1 * t1\n      m1 <- add(m1, r1) over c1\n    d1 = s1 * m1\n    e1 = n1 * d1\n    Q[a1, b1] = e1\nfor a2 in 0..4:\n  for b2 in 0..5:\n    n2 = load N[b2]\n    for k2 in 0..6:\n      x2 = load X[a2, k2]\n      w2 = load U[k2, b2]\n      p2 = x2 * w2\n      s2 <- add(s2, p2) over k2\n    for c2 in 0..5:\n      for l2 in 0..6:\n        y2 = load X[a2, l2]\n        u2 = load U[l2, c2]\n        q2 = y2 * u2\n        t2 <- add(t2, q2) over l2\n      r2 = t2 * t2\n      m2 <- add(m2, r2) over c2\n    d2 = s2 * m2\n    e2 = n2 * d2\n    K[a2, b2] = e2\nfor a3 in 0..4:\n  for b3 in 0..5:\n    for k3 in 0..6:\n      x3 = load X[a3, k3]\n      w3 = load V[k3, b3]\n      p3 = x3 * w3\n      s3 <- add(s3, p3) over k3\n    O[a3, b3] = s3",
+        read: "for 0..4:\n  for 0..5:\n    K\n    O\n    Q\n    for 0..6:\n      s1 <-\n      s2 <-\n      s3 <-\n  for 0..5:\n    for 0..6:\n      t1 <-\n      t2 <-\n    m1 <-\n    m2 <-",
+        another_key: false,
+    },
+    Held {
+        what: "a sum over a row that reads what each value of the row loads stands once a row",
+        given: "for h in 0..3:\n  for c in 0..n:\n    x = load X[h, c]\n    p = load P[0]\n    q = x * p\n    e = exp(q)\n    for d in 0..n:\n      y = load X[h, d]\n      r = y * p\n      f = exp(r)\n      s <- add(s, f) over d\n    v = e / s\n    O[h, c] = v",
+        read: "for 0..3:\n  for 0..n:\n    O\n  for 0..n:\n    s <-",
+        another_key: false,
+    },
+    Held {
+        what: "the norm of a stream that two sums over the streams read is summed once for both",
+        given: "for a in 0..3:\n  for v in 0..5:\n    for s1 in 0..4:\n      for k1 in 0..6:\n        x1 = load X[a, s1, k1]\n        q1 = x1 * x1\n        n1 <- add(n1, q1) over k1\n      y1 = load X[a, s1, v]\n      z1 = y1 * n1\n      w1 = load W[s1]\n      p1 = z1 * w1\n      t1 <- add(t1, p1) over s1\n    WO[a, v] = t1\n    for s2 in 0..4:\n      for k2 in 0..6:\n        x2 = load X[a, s2, k2]\n        q2 = x2 * x2\n        n2 <- add(n2, q2) over k2\n      y2 = load X[a, s2, v]\n      z2 = y2 * n2\n      w2 = load U[s2]\n      p2 = z2 * w2\n      t2 <- add(t2, p2) over s2\n    UO[a, v] = t2",
+        read: "for 0..3:\n  for 0..5:\n    UO\n    WO\n    for 0..4:\n      for 0..6:\n        v0__c1 <-\n      t1 <-\n      t2 <-",
+        another_key: false,
+    },
+    Held {
+        what: "a value computed twice, where both readings share as much",
+        given: "for h in 0..3:\n  for c in 0..7:\n    x = load X[h, c]\n    y = x * x\n    O[h, c] = y\nfor g in 0..3:\n  for d in 0..7:\n    z = load X[g, d]\n    w = z * z\n    P[g, d] = w",
+        read: "for 0..3:\n  for 0..7:\n    O\n    P",
         another_key: false,
     },
 ];
@@ -883,6 +919,13 @@ impl Drawn {
                 let value = values[d.below(values.len())].clone();
                 d.store(trips.len(), &trips, &value);
             }
+            // A fold nothing reads is in no kernel, and a reading may leave it out.
+            for total in values.iter().filter(|value| value.starts_with('s')) {
+                d.store(trips.len(), &trips, total);
+            }
+        }
+        for total in std::mem::take(&mut d.totals) {
+            d.store(0, &[], &total);
         }
         d.out
     }
@@ -896,7 +939,9 @@ fn a_kernel_drawn_at_random_stores_what_it_stored() {
     let count = asked.map_or(1_000, |said| said.parse().unwrap());
     let mut shared = 0;
     for seed in 0..count {
+        // As every kernel is made; one that is refused there is read as it was drawn.
         let drawn = body(&Drawn::drawn(seed));
+        let drawn = crate::normalize::written_out(&drawn).unwrap_or(drawn);
         let out = guarded(&drawn);
         shared += usize::from(tree(&out) != tree(&drawn));
     }

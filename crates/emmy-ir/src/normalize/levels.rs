@@ -1072,7 +1072,7 @@ pub(super) fn loops_shared(body: &Body) -> Result<Body> {
     }
     let written = as_written(body)?;
     // Along the values it computes more than once a kernel may share more ([`along`]).
-    Ok(along::along_calls(body, &written).unwrap_or(written))
+    Ok(along::along_calls(body, &written)?.unwrap_or(written))
 }
 
 /// [`loops_shared`] of a kernel as it is written.

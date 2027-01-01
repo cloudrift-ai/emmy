@@ -11,10 +11,12 @@
 //! those of its index ([`Reading::tie`](super::Reading::tie)). The calls are written out again behind that, each
 //! value once in the scope that now reads it twice ([`expand_calls_but`]): a schedule is made on a kernel with none.
 //!
-//! Of the two readings the one that shares more stands: this one where it has fewer loops than the kernel shared as
-//! it is written. It has to have the key of that kernel too. The reading of a cut computes a value where it is read,
-//! which is another kernel where a store of what the value loads stands between, and the key says so. A kernel with
-//! no key, and one that holds a call already, is read as it is written.
+//! Of the two readings that one stands in which fewer folds are in a loop they do not read, where each trip computes
+//! them again ([`folds_again`]), and of two alike in that the one with fewer loops. Where they are alike in both, the
+//! kernel is read as it is written.
+//!
+//! A kernel that loads a buffer it stores is read as it is written: a value computed where it is read is another one
+//! behind a store of what it loads. So is a kernel that holds a call already.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -22,23 +24,19 @@ use std::sync::Arc;
 use super::super::outline::reductions_outlined;
 use super::super::plain::expand_calls_but;
 use super::{as_written, folds_again};
+use crate::Result;
 use crate::body::Body;
 use crate::statement::*;
 
-/// `body` with its loops shared along its repeated values, where that shares more than `written`, the kernel with its
-/// loops shared as it is written, and is the same kernel by its key.
-pub(super) fn along_calls(body: &Body, written: &Body) -> Option<Body> {
-    // The calls are written out at the end, and one the kernel holds already would be too.
-    let is_call = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Call(_));
-    if body.iter_stmts().iter().any(is_call) {
-        return None;
-    }
-    // A value computed where it is read is another one behind a store of what it loads.
+/// `body` with its loops shared along its repeated values, where that is the better reading than `written`, the kernel
+/// with its loops shared as it is written.
+pub(super) fn along_calls(body: &Body, written: &Body) -> Result<Option<Body>> {
     let (loads, stores) = body.buffers();
-    if loads.iter().any(|buffer| stores.contains(buffer)) {
-        return None;
+    let calls = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Call(_));
+    if loads.iter().any(|buffer| stores.contains(buffer)) || body.iter_stmts().iter().any(calls) {
+        return Ok(None);
     }
-    let named = reductions_outlined(body).ok()?;
+    let named = reductions_outlined(body)?;
     // A subroutine with one call names nothing that is computed twice.
     let mut calls: HashMap<usize, usize> = HashMap::new();
     let mut within = vec![named.clone()];
@@ -56,13 +54,10 @@ pub(super) fn along_calls(body: &Body, written: &Body) -> Option<Body> {
     }
     calls.retain(|_, count| *count > 1);
     if calls.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let tied = as_written(&expand_calls_but(&named, calls.into_keys().collect()).ok()?).ok()?;
-    let read = as_written(&expand_calls_but(&tied, HashSet::new()).ok()?).ok()?;
+    let tied = as_written(&expand_calls_but(&named, calls.into_keys().collect())?)?;
+    let read = as_written(&expand_calls_but(&tied, HashSet::new())?)?;
     let order = |body: &Body| (folds_again(body), body.loops().len());
-    if order(&read) >= order(written) {
-        return None;
-    }
-    Some(read)
+    Ok((order(&read) < order(written)).then_some(read))
 }
