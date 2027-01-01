@@ -39,10 +39,19 @@ fn scope(body: &Body, around: &[Arc<Axis>], result: Option<Name>) -> Result<Body
         let made = match &**stmt {
             Statement::Select(select) => {
                 let ahead = &body.stmts()[..=at];
-                one_value(select, ahead, around).inspect(|_| {
+                let made = one_value(select, ahead, around)
+                    .map(|made| vec![made])
+                    .or_else(|| of_a_digit(select, ahead, around));
+                if let Some(mut made) = made {
                     let own = cone(ahead, select.name).expect("the one value was read off it");
                     fed.extend(own.stmts().iter().flat_map(|stmt| gives(stmt)));
-                })
+                    any = true;
+                    let last = made.pop();
+                    out.extend(made);
+                    last
+                } else {
+                    None
+                }
             }
             Statement::Loop(l) if l.range.is_none() && l.step.is_none() => {
                 let around = [around, std::slice::from_ref(&l.axis)].concat();
@@ -117,6 +126,148 @@ fn asked(select: &Select, around: &[Arc<Axis>]) -> Option<(Arc<Axis>, i64)> {
     let axis = around.iter().rev().find(|axis| axis.name == name)?;
     let count = axis.extent.as_static()?;
     (read.all(|other| other == name) && count > 1).then(|| (axis.clone(), count))
+}
+
+/// PROTOTYPE. [`one_value`] where the tests ask for the high digit of a coordinate, `p / w == k`; and where the first copy alone is
+/// another value, a choice between it and the one value of the others.
+fn of_a_digit(
+    select: &Select,
+    stmts: &[Arc<Statement>],
+    around: &[Arc<Axis>],
+) -> Option<Vec<Arc<Statement>>> {
+    let asked = select.branches.iter().find_map(|branch| {
+        let (Operation::Equal, at, _) = branch.select.as_binary()? else {
+            return None;
+        };
+        let (op, of, by) = at.as_binary()?;
+        Some((
+            op.is_division().then(|| of.as_var().copied())??,
+            by.int_literal()?,
+        ))
+    });
+    let (name, width) = asked?;
+    let axis = around.iter().rev().find(|axis| axis.name == name)?;
+    let extent = axis.extent.as_static()?;
+    if width <= 1 || extent % width != 0 {
+        return None;
+    }
+    let digit = |tail: &str, extent: i64| {
+        let name = format!("{}{tail}", axis.name.as_str());
+        Axis::new(&name, Dim::static_(extent), None)
+    };
+    let (high, low) = (digit("__high", extent / width), digit("__low", width));
+    let var = |axis: &Arc<Axis>| Expression::var(axis.name.as_str());
+    let whole = Expression::binary(
+        Operation::Add,
+        Expression::binary(Operation::Multiply, Expression::int(width), var(&high)),
+        var(&low),
+    );
+    let own = cone(stmts, select.name)?.substitute(&HashMap::from([(name, whole)]));
+    // Under the ranges of the digits the tests are on the high one alone.
+    let nest = [&low, &high].iter().fold(own, |body, axis| {
+        Body::new(vec![Loop::over((*axis).clone(), body)])
+    });
+    let mut own = super::simplify::simplify_body(&nest).ok()?;
+    for _ in 0..2 {
+        let Statement::Loop(l) = &*own.stmts().first()?.clone() else {
+            return None;
+        };
+        own = l.body.clone();
+    }
+    let around: Vec<Arc<Axis>> = (around.iter())
+        .filter(|held| held.name != name)
+        .cloned()
+        .chain([high.clone(), low.clone()])
+        .collect();
+    let select = own.stmts().iter().find_map(|stmt| match &**stmt {
+        Statement::Select(held) if held.name == select.name => Some(held.clone()),
+        _ => None,
+    })?;
+    let made = match one_value(&select, own.stmts(), &around) {
+        Some(made) => vec![made],
+        None => first_and_rest(&select, own.stmts(), &around, &high)?,
+    };
+    let at = Expression::var(name.as_str());
+    let digits = HashMap::from([
+        (
+            high.name,
+            Expression::binary(Operation::Divide, at.clone(), Expression::int(width)),
+        ),
+        (
+            low.name,
+            Expression::binary(Operation::Remainder, at, Expression::int(width)),
+        ),
+    ]);
+    Some(
+        made.iter()
+            .map(|stmt| Statement::substitute(stmt, &digits))
+            .collect(),
+    )
+}
+
+/// The choice between the first copy and the one value the others are.
+fn first_and_rest(
+    select: &Select,
+    stmts: &[Arc<Statement>],
+    around: &[Arc<Axis>],
+    axis: &Arc<Axis>,
+) -> Option<Vec<Arc<Statement>>> {
+    let (held, count) = asked(select, around)?;
+    if held.name != axis.name || count < 4 {
+        return None;
+    }
+    let own = cone(stmts, select.name)?;
+    let read = own.free();
+    let cell: Vec<Arc<Axis>> = (around.iter())
+        .filter(|held| held.name != axis.name && read.contains(&held.name))
+        .cloned()
+        .collect();
+    let one = |out: bool| {
+        let written = match out {
+            true => super::plain::expand_calls(&own),
+            false => super::plain::expand_calls_but(&own, HashSet::new()),
+        };
+        let copies = copies(&written.ok()?, select.name, axis, count, &cell)?;
+        let rest = &copies[1..];
+        let read: Vec<(Body, Shape)> = (rest.iter())
+            .map(|copy| Some((copy.body.clone(), shape(copy, &copy.body, true, &|_| None)?)))
+            .collect::<Option<_>>()?;
+        Some((copies[0].clone(), one_body(rest, &read)?))
+    };
+    let (first, rest) = one(false).or_else(|| one(true))?;
+    let args: Vec<Expression> = cell
+        .iter()
+        .map(|axis| Expression::var(axis.name.as_str()))
+        .collect();
+    let high = Expression::var(axis.name.as_str());
+    let back = Expression::apply(
+        Operation::Maximum,
+        vec![
+            Expression::binary(Operation::Subtract, high.clone(), Expression::int(1)),
+            Expression::int(0),
+        ],
+    );
+    let named = |tail: &str| Name::new(&format!("{}__{tail}", select.name.as_str()));
+    let (one, others) = (named("first"), named("rest"));
+    let behind = [vec![back], args.clone()].concat();
+    Some(vec![
+        Call::of(one, &first, args.into()),
+        Call::of(others, &rest, behind.into()),
+        Arc::new(Statement::Select(Select {
+            branches: vec![
+                SelectBranch {
+                    value: one,
+                    select: Expression::binary(Operation::Equal, high, Expression::int(0)),
+                },
+                SelectBranch {
+                    value: others,
+                    select: Expression::int(1),
+                },
+            ]
+            .into(),
+            ..select.clone()
+        })),
+    ])
 }
 
 /// A call of the one value `select` chooses copies of, at the trip it asks for; `None` where they are no one value. `stmts` are
