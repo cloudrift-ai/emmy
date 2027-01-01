@@ -114,7 +114,7 @@ def _pools(path: Path, space: str) -> list:
 #: recorded arm is another one, so no fit on these features reproduces both.
 KNOWN_MISSES: dict[tuple[str, str, int], str] = {
     ("a100_sm80.json", "placement", 11): "k_023bf1ff252e: splits g16k, recorded unsplit",
-    ("rtxpro6000_se_sm120.json", "placement", 27): "k_33a2f01f92b0: splits g4k, recorded unsplit",
+    ("rtxpro6000_se_sm120.json", "placement", 24): "k_33a2f01f92b0: splits g4k, recorded unsplit",
 }
 
 
