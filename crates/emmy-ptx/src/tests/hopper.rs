@@ -134,6 +134,33 @@ fn wgmma_takes_a_from_registers_and_any_width_of_tile() {
     }
 }
 
+/// Operands of FP8 bytes: 32 of them along K a product, and no transpose bit. Their slab is swizzled by the same bytes
+/// as one of halves, so an element's place moves by the eighth row of 128 elements, 16 elements a chunk.
+#[test]
+fn wgmma_multiplies_bytes_and_their_slab_is_swizzled_by_the_byte() {
+    let body = "
+        Smem(name=sa, extents=(64, 128), dtype=f8e4m3, align=1024)
+        Smem(name=sb, extents=(16, 128), dtype=f8e4m3, align=1024)
+        RegFragment(name=c0, role=c, dtype=f32)
+        RegFragment(name=c1, role=c, dtype=f32)
+        CpAsyncCopy(smem=sa, smem_index=(t * 16), src=a, src_index=(r * 1024 + t * 8), nbytes=16, swizzle=B128)
+        WgmmaDescriptor(name=da, smem=sa, smem_index=none, swizzle=B128, lbo_bytes=16, sbo_bytes=1024)
+        WgmmaDescriptor(name=db, smem=sb, smem_index=none, swizzle=B128, lbo_bytes=16, sbo_bytes=1024)
+        WgmmaMma(c_frags=(c0, c1), b_desc=db, shape=(64, 16, 32), ab_dtype=e4m3, a_desc=da)
+    ";
+    let module = group(body, 90).unwrap();
+    assert_eq!(
+        only(&module, &["shr.s32", "shl.b32 %r7", "xor", "wgmma"]),
+        [
+            "shr.s32 %r5, %r4, 7",
+            "shl.b32 %r7, %r6, 4",
+            "xor.b32 %r8, %r4, %r7",
+            "wgmma.mma_async.sync.aligned.m64n16k32.f32.e4m3.e4m3 {%f0, %f1, %f2, %f3, %f4, %f5, %f6, %f7}, %rd8, \
+             %rd10, %p0, 1, 1",
+        ]
+    );
+}
+
 /// `wgmma` is assembled for `sm_90a` alone: a later card, a type the rule has no form for, a slab laid out as no swizzle mode and a
 /// descriptor of a slab with no 16-byte alignment proven are each refused. The statement checks its tile itself.
 #[test]
@@ -153,8 +180,8 @@ fn wgmma_is_refused_off_sm_90a_and_out_of_its_forms() {
         )
     };
     assert!(
-        with("WgmmaMma(c_frags=(c0, c1), b_desc=da, shape=(64, 16, 16), a_desc=da, ab_dtype=e4m3)")
-            .contains("no PTX rule for a `wgmma` at e4m3")
+        with("WgmmaMma(c_frags=(c0, c1), b_desc=da, shape=(64, 16, 16), a_desc=da, ab_dtype=tf32)")
+            .contains("no PTX rule for a `wgmma` at tf32")
     );
     assert!(
         with("WgmmaDescriptor(name=dx, smem=sa, smem_index=t, swizzle=B128, lbo_bytes=16, sbo_bytes=1024)")
