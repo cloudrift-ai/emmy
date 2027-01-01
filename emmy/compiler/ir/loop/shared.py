@@ -732,9 +732,10 @@ class Writer:
                         break
 
         # The order of the scope: a value behind what it reads, a loop behind every value and total it reads.
-        items: list[tuple] = [("value", inst) for inst, info in here.items() if info["fold"] is None]
-        items += [("loop", i) for i in range(len(loops))]
-        items += [("ready", d) for d in ready]
+        # What is left free keeps the order the stores were given in: the first store that each loop is for says where.
+        stands = [(min(d.at for d, _ in loop["members"]), ("loop", i)) for i, loop in enumerate(loops)]
+        stands += [(d.at, ("ready", d)) for d in ready]
+        items = [item for _, item in sorted(stands, key=lambda each: each[0])]
         maker = {inst: i for i, loop in enumerate(loops) for inst in makes(loop)}
 
         def before(item) -> list[tuple]:

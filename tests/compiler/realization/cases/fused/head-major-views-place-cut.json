@@ -147,5 +147,5 @@
   {"name":"k_reshape_slice_unsqueeze_reduce_7146d5.81d0ef37d22d",
    "kernel":2,
    "pins":{"FAST_MATH":true},
-   "knobs":{"WORK":""}}
+   "knobs":{"WORK":"","REDUCE@map.2/reduce":""}}
  ]}
