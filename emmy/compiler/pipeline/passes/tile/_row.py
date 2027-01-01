@@ -29,7 +29,8 @@ from emmy.compiler.ir.schedule.choices import Stage, Tile, Work
 from emmy.compiler.ir.schedule.classic import ClassicProblem
 from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys
 from emmy.compiler.ir.schedule.classic.sites import site_offers
-from emmy.compiler.ir.stmt import Body, Load, Loop, Statement, Write, loops_shared
+from emmy.compiler.ir.loop.shared import loops_shared
+from emmy.compiler.ir.stmt import Body, Load, Loop, Statement, Write
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.path import sites
 from emmy.compiler.pipeline.passes.tile._free_axes import canonical_free_axes

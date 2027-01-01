@@ -1330,6 +1330,34 @@ impl<'a> Run<'a> {
             self.left -= 1;
             let at = order.as_ref().map_or(at, |order| order[at]);
             self.statement(&body.stmts()[at], env, types, walk)?;
+            if self.free.is_some() && super::memo::on() {
+                // A fold is logged where its loop ends: within the loop its name holds the term of one trip.
+                let stmt: &Statement = &body.stmts()[at];
+                let names = match stmt {
+                    Statement::Accum(_) => Vec::new(),
+                    Statement::Loop(l) => folds_over(l).iter().map(|accum| accum.name).collect(),
+                    _ => stmt.defines(),
+                };
+                for name in names {
+                    if let Some(Slot::Value(typed)) = env.get(&name) {
+                        let ty = match typed.ty {
+                            Ty::Whole => 0,
+                            Ty::Float => 1,
+                            Ty::Of(dtype) => 2 + dtype as u64,
+                        };
+                        // What each open loop's variable is, in the symbols the value is told in.
+                        let open = super::memo::axes(|axes| {
+                            (axes.iter())
+                                .filter_map(|axis| match env.get(axis) {
+                                    Some(Slot::Value(held)) => Some((*axis, held.value)),
+                                    _ => None,
+                                })
+                                .collect()
+                        });
+                        super::memo::seen(stmt as *const Statement as usize, name, &typed.value, ty, open);
+                    }
+                }
+            }
         }
         Ok(())
     }

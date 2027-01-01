@@ -1,0 +1,819 @@
+"""A kernel's loops, written from what the kernel computes: the reading a schedule is made on.
+
+Fusion stands the nests of a kernel side by side, with the text of a shared value in each nest that reads it. Here the
+kernel is read into a graph of values and its loops are written again from the graph, so that a value is computed once
+wherever one trip can hold it. What a statement computes is taken from the key's run (``emmy_ir.key_functions``): two
+statements compute one value where the key gives them one function at arguments that are the same functions of its
+parameters.
+
+* **A value stands in the scope where the last loop it reads opens**, once. A load stays under the ranges that may take
+  no trip which it was read under, and is written again in each such loop that needs it. A fold that is read while its
+  loop runs is a value of each trip, and that loop opens behind all else the fold reads.
+* **Loops are one axis** where two stores load one buffer at a loop's variable and at an expression of other loops that
+  takes each number of that range once: a loop and its digits, a loop and the same loop run the other way.
+* **In a scope** every store with loops still to open and every fold computed there asks for one loop. The range the
+  most of them have a loop of is opened, and every one that has such a loop takes it: a loop inside a nest is brought
+  out to be shared, and the work that repeats is for a cut to take out. Loops over one range are one loop where neither
+  reads a total of the other: folds with folds and stores with stores first, then a fold with a store.
+
+The written kernel has the key of the one it was read from, or the kernel is returned as it was given: the key decides.
+A kernel with no key, and one that holds what the writer does not read, keeps its loops.
+
+The writer works on the text of the statements, each value written from one statement the kernel already had.
+"""
+
+# A function defined in a loop here is called within the trip that defines it.
+# ruff: noqa: B023
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+
+from emmy import emmy_ir as ir
+from emmy.compiler.ir.stmt import Body, parse_body, pretty_body
+
+LIMIT = 2_000_000  # the statements a run of the key may take
+IDENT = re.compile(r"(?<!\w)[A-Za-z_]\w*")
+
+
+class Skip(Exception):
+    """A kernel the writer does not read, by what it met: its loops stay as they were given."""
+
+
+def sub(text: str, mapping: dict[str, str]) -> str:
+    return IDENT.sub(lambda m: mapping.get(m.group(0), m.group(0)), text) if mapping else text
+
+
+def paren(text: str) -> str:
+    return text if re.fullmatch(r"-?\w+", text) else f"({text})"
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# The graph
+
+
+class Graph:
+    def __init__(self) -> None:
+        self.funcs: list[tuple] = []
+        self.ids: dict[tuple, int] = {}
+        self.first: dict[int, tuple[str, ...]] = {}  # the arguments a function was first read at
+        self.parent: dict[str, str] = {}  # classes of loops: which are one axis of the kernel
+        self.vars: set[str] = set()
+        self.roots: list[Root] = []
+        self.bound_class: dict[int, list[str]] = {}
+        self.loaded: set[str] = set()
+        self.fresh = 0
+        self.taken: set[str] = set()  # the names the kernel holds as it is read
+        # A load, by its function: the sets of ranges that may take no trip which a read of it stood under.
+        self.under: dict[int, set[frozenset[str]]] = {}
+        # Of the key: the first function met of each key function at each list of argument functions, and the
+        # functions the text tells apart that the key says are that one, with the order of their arguments.
+        # The names of the folds that are read while their loop runs: such a fold has no total to read behind the loop.
+        self.so_far: set[str] = set()
+        self.canon: dict[tuple, tuple[int, list[str]]] = {}
+        self.alias: dict[int, tuple[int, list[int]]] = {}
+
+    def resolve(self, ref):
+        while ref[0] in self.alias:
+            to, perm = self.alias[ref[0]]
+            ref = (to, tuple(ref[1][at] for at in perm))
+        return ref
+
+    def certify(self, ref, entry, rename: dict) -> None:
+        """`ref` is the value of a statement the key's run told: its function by the key, and what the variable of each
+        loop around it is as a function of that function's parameters. Two functions of the text with one function by
+        the key, read at arguments that are the same functions of its parameters, are one."""
+        function, at = entry
+        by_loop = {rename[axis]: h for axis, h in at.items() if axis in rename}
+        if not self.vars_of(ref[1]) <= set(by_loop):
+            return
+        sigs = [sub(arg, by_loop) for arg in ref[1]]
+        if len(set(sigs)) != len(sigs):
+            return
+        key = (function, frozenset(sigs))
+        if key not in self.canon:
+            self.canon[key] = (ref[0], sigs)
+            return
+        first, held = self.resolve((self.canon[key][0], tuple(self.canon[key][1])))
+        mine = self.resolve((ref[0], tuple(sigs)))
+        if first == mine[0] or self.funcs[first][0] != self.funcs[mine[0]][0]:
+            return
+        if self.funcs[first][0] == "fold" and self.funcs[first][4] != self.funcs[mine[0]][4]:
+            return
+        self.alias[mine[0]] = (first, [mine[1].index(sig) for sig in held])
+        if mine[0] in self.under:
+            self.under.setdefault(first, set()).update(self.under[mine[0]])
+
+    def may_be_empty(self, rng: str) -> bool:
+        """A range between two plain bounds, one of them a named size: nothing says it takes a trip."""
+        match = re.fullmatch(r"(-?\w+)\.\.(-?\w+)", re.sub(r"~\d+", "", rng))  # a hint says nothing of a trip
+        return bool(match) and any(not re.fullmatch(r"-?\d+", b) and b not in self.vars for b in match.groups())
+
+    def guard(self, frames) -> frozenset[str]:
+        return frozenset(rng for _, rng in frames if self.may_be_empty(rng))
+
+    def find(self, v: str) -> str:
+        while self.parent.get(v, v) != v:
+            v = self.parent[v]
+        return v
+
+    def union(self, a: str, b: str) -> None:
+        a, b = self.find(a), self.find(b)
+        if a != b:
+            self.parent[max(a, b)] = min(a, b)
+
+    def new(self, prefix: str) -> str:
+        """A name the kernel does not hold: it may have been written by this writer before."""
+        while True:
+            self.fresh += 1
+            name = f"{prefix}{self.fresh}"
+            if name not in self.taken:
+                return name
+
+    def var(self, prefix: str) -> str:
+        name = self.new(prefix)
+        self.vars.add(name)
+        return name
+
+    def ref(self, func: tuple, args: tuple[str, ...]) -> tuple[int, tuple[str, ...]]:
+        fid = self.ids.get(func)
+        if fid is None:
+            fid = len(self.funcs)
+            self.ids[func] = fid
+            self.funcs.append(func)
+            self.first[fid] = args
+        else:
+            for mine, other in zip(args, self.first[fid], strict=False):
+                if mine in self.vars and other in self.vars:
+                    self.union(mine, other)
+        return fid, args
+
+    def vars_of(self, texts) -> set[str]:
+        return {name for text in texts for name in IDENT.findall(text) if name in self.vars}
+
+
+class Root:
+    def __init__(self, buffer, index, value, loops):
+        self.buffer, self.index, self.value, self.loops = buffer, index, value, loops
+
+
+def read(body, told: dict | None = None) -> Graph:
+    """The graph of `body`. With `told`, what the key's run says of each statement by its place and name
+    (`key_functions`), the functions the key says are one are one."""
+    g = Graph()
+    g.taken = set(IDENT.findall("\n".join(pretty_body(body))))
+    stored: set[str] = set()
+    told = told or {}
+
+    types: dict[str, str] = {}
+
+    def typed(st, prefix: str, env: dict) -> str:
+        """The type an untyped assignment computes at, stated, where two of its names are one value: the type of a
+        product follows whether its operands are one name."""
+        if prefix or type(st).__name__ != "Assign":
+            return prefix
+        names = [n for n in dict.fromkeys(IDENT.findall(str(st.value))) if n in env]
+        if len({env[n] for n in names}) == len(names):
+            return prefix
+        try:
+            return f"{ir.assigned_dtype(st.value, lambda n: types[n])} "
+        except Exception:  # noqa: BLE001
+            raise Skip("two names of one value in a statement whose type is not known") from None
+
+    def op_node(text: str, prefix: str, env: dict, rename: dict, running: set) -> tuple:
+        text = sub(text, rename)
+        operands: list[tuple] = []  # distinct refs
+        params: list[str] = []
+        mapping: dict[str, str] = {}
+        for name in dict.fromkeys(IDENT.findall(text)):
+            if name in running:
+                raise Skip("a fold read ahead of its update in a trip")
+            if name in g.so_far and name not in env:
+                raise Skip("a fold read both while its loop runs and behind it")
+            if name in env:
+                fid, args = env[name]
+                at = []
+                for arg in args:
+                    if arg not in params:
+                        params.append(arg)
+                    at.append(params.index(arg))
+                operand = (fid, tuple(at))
+                if operand not in operands:
+                    operands.append(operand)
+                mapping[name] = f"__o{operands.index(operand)}__"
+            elif name in g.vars:
+                if name not in params:
+                    params.append(name)
+                mapping[name] = f"__p{params.index(name)}__"
+        return g.ref(("op", prefix, sub(text, mapping), tuple(operands), len(params)), tuple(params))
+
+    def walk(stmts, frames, env: dict, rename: dict, running: set, path: str = "", ids: dict | None = None) -> None:
+        ids = ids or {}
+        for at, st in stmts:
+            here = f"{path}.{at}" if path else str(at)
+            kind = type(st).__name__
+            line = str(st)
+            if kind == "Loop":
+                header = line.split("\n", 1)[0]
+                axis = st.axis.name
+                if not header.startswith(f"for {axis} in ") or not header.endswith(":"):
+                    raise Skip(f"a loop written as `{header}`")
+                if st.step is not None:
+                    raise Skip("a loop with a step")
+                mine = g.var("V")
+                rng = sub(header[len(f"for {axis} in ") : -1], {**rename, axis: "__self__"})
+                accums = [s for s in st.body if type(s).__name__ == "Accum"]
+                inner_env, inner_rename = dict(env), {**rename, axis: mine}
+                folds: list = []
+                inner_ids = {**ids, axis: mine}
+                walk_loop(st, frames + [(mine, rng)], inner_env, inner_rename, running, folds, here, ids, inner_ids)
+                for name, ref in folds:
+                    env[name] = ref
+                del accums
+            elif kind == "Load":
+                index = tuple(sub(str(e), rename) for e in st.index)
+                shown = ", ".join(str(e) for e in st.index)
+                dtype = st.dtype.name if st.dtype is not None else ""
+                stated = f"{dtype} " if dtype else ""
+                if line != f"{stated}{st.name} = load {st.input}[{shown}]":
+                    raise Skip("a load with more than a place")
+                g.loaded.add(st.input)
+                if dtype:
+                    types[st.name] = dtype
+                if any(name in env for name in IDENT.findall(shown)):
+                    # A place that a value picks: the load is an operation on that value.
+                    env[st.name] = op_node(f"load {st.input}[{shown}]", stated, env, rename, running)
+                    if (here, st.name) in told:
+                        g.certify(env[st.name], told[(here, st.name)], ids)
+                else:
+                    env[st.name] = g.ref(("load", st.input, dtype, len(index)), index)
+                g.under.setdefault(env[st.name][0], set()).add(g.guard(frames))
+            elif kind in ("Assign", "Let", "Select"):
+                match = re.match(rf"((?:\w+ )*){re.escape(st.name)} = ", line)
+                if not match:
+                    raise Skip(f"a value written as `{line}`")
+                prefix = typed(st, match.group(1), env)
+                env[st.name] = op_node(line[match.end() :], prefix, env, rename, running)
+                if (here, st.name) in told:
+                    g.certify(env[st.name], told[(here, st.name)], ids)
+                try:
+                    if getattr(st, "dtype", None) is not None:
+                        types[st.name] = st.dtype.name
+                    elif kind == "Assign":
+                        types[st.name] = str(ir.assigned_dtype(st.value, lambda n: types[n]))
+                except Exception:  # noqa: BLE001
+                    pass
+            elif kind == "Write":
+                shown = ", ".join(str(e) for e in st.index)
+                if line != f"{st.output}[{shown}] = {st.value}":
+                    raise Skip(f"a store written as `{line}`")
+                if st.value not in env:
+                    value = op_node(str(st.value), "", env, rename, running)
+                else:
+                    value = env[st.value]
+                stored.add(st.output)
+                g.roots.append(Root(st.output, tuple(sub(str(e), rename) for e in st.index), value, list(frames)))
+            elif kind == "Accum":
+                raise Skip("a fold outside the loop it folds")
+            else:
+                raise Skip(f"a statement of kind {kind}")
+
+    def fold_so_far(acc, frames, env, rename, running) -> tuple:
+        """The fold ``acc`` behind its update in a trip of its loop: a function of what its term reads and of the trip."""
+        line, value, trip = str(acc), str(acc.value), frames[-1][0]
+        match = re.fullmatch(rf"{re.escape(acc.name)} <- (\w+)\({re.escape(acc.name)}, (.*)\) over (\w+)", line)
+        if not match or match.group(2) != value or rename.get(match.group(3)) != trip:
+            raise Skip("a fold read while its loop runs, over more than that loop")
+        term = env[value] if value in env else op_node(value, "", env, rename, running)
+        params: list[str] = []
+        at = []
+        for arg in term[1]:
+            if arg not in params:
+                params.append(arg)
+            at.append(params.index(arg))
+        dtype = acc.dtype.name if acc.dtype is not None else ""
+        func = ("so far", match.group(1), repr(acc.init), dtype, (term[0], tuple(at)), len(params))
+        return g.ref(func, (*params, trip))
+
+    def walk_loop(loop, frames, env, rename, running, folds_out, here, outer, ids) -> None:
+        """The body of a loop: its folds are values of the scope around the outermost loop they fold."""
+        items = list(enumerate(loop.body))
+        folds = [s for _, s in items if type(s).__name__ == "Accum"]
+        beside = "\n".join(str(s) for _, s in items if type(s).__name__ != "Accum")
+        # A fold that a statement of its own loop reads is the fold so far: a value of each trip.
+        so_far = {s.name for s in folds if s.name in IDENT.findall(beside)}
+        own = [s for s in folds if s.name not in so_far]
+        names = {s.name for s in own}
+        # What the folds of an inner loop leave is read here; the folds of this loop are closed by the caller.
+        ahead: list = []
+        for at, st in items:
+            if type(st).__name__ != "Accum":
+                ahead.append((at, st))
+            elif st.name in so_far:
+                walk(ahead, frames, env, rename, running | names | so_far, here, ids)
+                ahead = []
+                so_far.discard(st.name)
+                env[st.name] = fold_so_far(st, frames, env, rename, running | names | so_far)
+                g.so_far.add(st.name)
+        walk(ahead, frames, env, rename, running | names, here, ids)
+        by_name = {v: k for k, v in ids.items()}
+        for acc in own:
+            axes = tuple(ids[a] for a in acc.axes)
+            if axes != tuple(v for v, _ in frames[-len(axes) :]):
+                raise Skip("a fold over loops that are not the innermost ones")
+            line = str(acc)
+            value = str(acc.value)
+            match = re.fullmatch(rf"{re.escape(acc.name)} <- (\w+)\({re.escape(acc.name)}, (.*)\) over (.*)", line)
+            if not match or match.group(2) != value:
+                raise Skip(f"a fold written as `{line}`")
+            if value in names:
+                raise Skip("a fold of a fold of the same loop")
+            term = env[value] if value in env else op_node(value, "", env, rename, running | names)
+            bound = {axis: f"__b{i}__" for i, axis in enumerate(axes)}
+            params: list[str] = []
+
+            def templ(text: str) -> tuple:
+                if not (set(IDENT.findall(text)) & set(axes)):
+                    if text not in params:
+                        params.append(text)
+                    return ("p", params.index(text))
+                mapping = dict(bound)
+                for name in IDENT.findall(text):
+                    if name in g.vars and name not in bound:
+                        if name not in params:
+                            params.append(name)
+                        mapping[name] = f"__p{params.index(name)}__"
+                return ("e", sub(text, mapping))
+
+            args = tuple(templ(arg) for arg in term[1])
+            ranges = []
+            for _, rng in frames[-len(axes) :]:
+                mapping = dict(bound)
+                for name in IDENT.findall(rng):
+                    if name in g.vars and name not in bound:
+                        if name not in params:
+                            params.append(name)
+                        mapping[name] = f"__p{params.index(name)}__"
+                ranges.append(sub(rng, mapping))
+            dtype = acc.dtype.name if acc.dtype is not None else ""
+            func = ("fold", match.group(1), repr(acc.init), dtype, len(axes), tuple(ranges), term[0], args, len(params))
+            ref = g.ref(func, tuple(params))
+            g.bound_class.setdefault(ref[0], [g.find(a) for a in axes])
+            if (here, acc.name) in told:
+                g.certify(ref, told[(here, acc.name)], outer)
+            if len(axes) == 1 or loop.axis.name == by_name[axes[0]]:
+                folds_out.append((acc.name, ref))
+            else:
+                raise Skip("a fold over several loops")
+
+    walk(list(enumerate(body)), [], {}, {}, set())
+    if stored & g.loaded:
+        raise Skip("a buffer that is loaded and stored")
+    if not g.roots:
+        raise Skip("no store")
+    return g
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# The loops, written from the graph
+
+
+class Demand:
+    """What asks a scope for a loop: a store with loops still to open, or a fold computed in the scope."""
+
+    def __init__(self, kind, value, rem, sigma, ordered, **extra):
+        self.kind, self.value, self.rem, self.sigma, self.ordered = kind, value, rem, sigma, ordered
+        self.opened: list[str] = []
+        self.__dict__.update(extra)
+
+
+class Writer:
+    def __init__(self, g: Graph) -> None:
+        self.g = g
+        self.lines: list[str] = []
+
+    def name(self, prefix: str) -> str:
+        return self.g.new(prefix)
+
+    def inst(self, ref, sigma):
+        return self.g.resolve((ref[0], tuple(strip(sub(arg, sigma)) for arg in ref[1])))
+
+    def term_of(self, inst, bound: list[str]):
+        _, _, _, _, nb, _, fterm, templs, _ = self.g.funcs[inst[0]]
+        mapping = {f"__b{i}__": b for i, b in enumerate(bound)}
+        for j, arg in enumerate(inst[1]):
+            mapping[f"__p{j}__"] = paren(arg)
+        args = tuple(inst[1][t[1]] if t[0] == "p" else strip(sub(t[1], mapping)) for t in templs)
+        return self.g.resolve((fterm, args))
+
+    def ranges_of(self, inst, bound: list[str]) -> list[str]:
+        ranges = self.g.funcs[inst[0]][5]
+        mapping = {f"__b{i}__": b for i, b in enumerate(bound)}
+        for j, arg in enumerate(inst[1]):
+            mapping[f"__p{j}__"] = paren(arg)
+        return [sub(r, mapping) for r in ranges]
+
+    def operands(self, inst):
+        func = self.g.funcs[inst[0]]
+        if func[0] == "op":
+            return [self.g.resolve((fid, tuple(inst[1][j] for j in at))) for fid, at in func[3]]
+        if func[0] == "so far":
+            fid, at = func[4]
+            return [self.g.resolve((fid, tuple(inst[1][j] for j in at)))]
+        return []
+
+    def loads_allowed(self, inst, ranges: frozenset, memo: dict) -> bool:
+        """Whether every load `inst` is computed from may stand under `ranges`: under the ranges that may take no trip
+        of one of the places it was read at. A fold's loads stand in the fold's own loops."""
+        key = (inst, ranges)
+        if key not in memo:
+            g, func = self.g, self.g.funcs[inst[0]]
+            if inst[0] in g.under:
+                mine = any(alt <= ranges for alt in g.under[inst[0]])
+            else:
+                mine = True
+            if func[0] == "fold":
+                ph = [g.var("B") for _ in range(func[4])]
+                own = frozenset(r for r in self.ranges_of(inst, ph) if g.may_be_empty(r))
+                memo[key] = mine and self.loads_allowed(self.term_of(inst, ph), ranges | own, memo)
+            else:
+                memo[key] = mine and all(self.loads_allowed(dep, ranges, memo) for dep in self.operands(inst))
+        return memo[key]
+
+    def place(self, demands: list[Demand], bound: list[str], avail: dict, depth: int, ranges=frozenset()) -> None:
+        g = self.g
+        bound_set = set(bound)
+        allowed: dict = {}
+        here: dict = {}  # a value of this scope: its name, what it reads here, its fold
+        frontier: dict[int, list] = {}
+        waits: dict[int, set] = {}  # of each demand: its loops that a fold so far keeps closed for now
+        work = list(demands)
+        at = 0
+        while at < len(work):
+            d = work[at]
+            at += 1
+            seen: set = set()
+            front: list = []
+            here_now = not d.rem  # what a store or a fold with every loop open reads stands here at the latest
+            left = {v for v, _ in d.rem}
+            late = waits[id(d)] = set()
+
+            def scan(inst, top: bool) -> None:
+                if inst in seen:
+                    return
+                seen.add(inst)
+                func = g.funcs[inst[0]]
+                if func[0] == "so far" and (g.vars_of(inst[1][:-1]) & left) - {inst[1][-1]}:
+                    # A fold so far starts again with its loop, so that loop opens behind all else the fold reads.
+                    late.add(inst[1][-1])
+                if g.vars_of(inst[1]) <= bound_set and (here_now or self.loads_allowed(inst, ranges, allowed)):
+                    if top:
+                        front.append(inst)
+                    if inst in avail or inst in here:
+                        return
+                    if func[0] == "fold":
+                        nb = func[4]
+                        ph = [g.var("B") for _ in range(nb)]
+                        for p, cls in zip(ph, g.bound_class[inst[0]], strict=False):
+                            g.parent[p] = cls
+                        fold = Demand(
+                            "fold",
+                            self.term_of(inst, ph),
+                            list(zip(ph, self.ranges_of(inst, ph), strict=False)),
+                            {},
+                            True,
+                            acc=self.name("acc"),
+                            func=func,
+                            inst=inst,
+                        )
+                        here[inst] = {"name": fold.acc, "deps": [], "fold": fold}
+                        work.append(fold)
+                    else:
+                        deps = self.operands(inst)
+                        here[inst] = {"name": self.name("v"), "deps": deps, "fold": None}
+                        for dep in deps:
+                            scan(dep, False)
+                    return
+                if func[0] == "fold":
+                    scan(self.term_of(inst, [g.var("B") for _ in range(func[4])]), top)
+                else:
+                    for dep in self.operands(inst):
+                        scan(dep, top)
+
+            scan(self.inst(d.value, d.sigma), True)
+            frontier[id(d)] = front
+
+        def totals(insts) -> set:
+            out: set = set()
+            todo = list(insts)
+            while todo:
+                inst = todo.pop()
+                info = here.get(inst)
+                if info is None or inst in out:
+                    continue
+                if info["fold"] is not None:
+                    out.add(inst)
+                else:
+                    out.add(inst)
+                    todo.extend(info["deps"])
+            return out
+
+        needs = {id(d): totals(frontier[id(d)]) for d in work}
+        asking = [d for d in work if d.rem]
+        ready = [d for d in work if not d.rem]
+
+        # Which loop each asks for.
+        def offers(d: Demand):
+            rem = d.rem[:1] if d.ordered else d.rem
+            out = []
+            for var, rng in rem:
+                rng = sub(rng, d.sigma)
+                if g.vars_of([rng]) <= bound_set and var not in waits[id(d)]:
+                    out.append((var, g.find(var), rng))
+            return out
+
+        # The loop opened first is the one the most demands have, then the one the most have first as they were
+        # written, then the one written first. Every demand that has a loop of that range takes it, so a loop inside
+        # a nest is brought out to be shared, and what that repeats is for a cut to take out.
+        loops: list[dict] = []
+        left = list(asking)
+        for d in asking:
+            if not offers(d):
+                raise Skip("a loop whose range reads a loop that is not open")
+
+        while left:
+            # The loops of one range that the demands left offer, whatever axis each is of: a loop that is only as
+            # long as another is shared with it too.
+            asked: dict[str, dict[int, tuple]] = {}
+            first: Counter = Counter()
+            for d in left:
+                mine = offers(d)
+                first[mine[0][2]] += 1
+                for var, cls, rng in mine:
+                    asked.setdefault(rng, {}).setdefault(id(d), (d, []))[1].append((var, cls))
+            order = list(asked)
+            pick = min(order, key=lambda rng: (-len(asked[rng]), -first[rng], order.index(rng)))
+            # A demand with several loops of that range gives the one whose axis the most of them are of.
+            axes = Counter(cls for _, mine in asked[pick].values() for _, cls in mine)
+            for d, mine in asked[pick].values():
+                var, cls = max(mine, key=lambda at: axes[at[1]])
+                loops.append({"members": [(d, var)], "cls": {cls}, "rng": pick})
+                left.remove(d)
+
+        def makes(loop) -> set:
+            return {d.inst for d, _ in loop["members"] if d.kind == "fold"}
+
+        def reads(loop) -> set:
+            return set().union(*(needs[id(d)] for d, _ in loop["members"]))
+
+        def reachable(src, dst) -> bool:
+            todo, seen = [src], set()
+            while todo:
+                cur = todo.pop()
+                if id(cur) in seen:
+                    continue
+                seen.add(id(cur))
+                made = makes(cur)
+                for other in loops:
+                    if other is not cur and reads(other) & made:
+                        if other is dst:
+                            return True
+                        todo.append(other)
+            return False
+
+        def kinds(loop) -> frozenset:
+            return frozenset(d.kind for d, _ in loop["members"])
+
+        for same_class, same_kind in ((True, True), (True, False), (False, True), (False, False)):
+            changed = True
+            while changed:
+                changed = False
+                for i in range(len(loops)):
+                    for j in range(i + 1, len(loops)):
+                        a, b = loops[i], loops[j]
+                        if a["rng"] != b["rng"] or (same_class and not (a["cls"] & b["cls"])):
+                            continue
+                        if same_kind and kinds(a) != kinds(b):
+                            continue
+                        if reachable(a, b) or reachable(b, a):
+                            continue
+                        a["members"] += b["members"]
+                        a["cls"] |= b["cls"]
+                        del loops[j]
+                        changed = True
+                        break
+                    if changed:
+                        break
+
+        # The order of the scope: a value behind what it reads, a loop behind every value and total it reads.
+        items: list[tuple] = [("value", inst) for inst, info in here.items() if info["fold"] is None]
+        items += [("loop", i) for i in range(len(loops))]
+        items += [("ready", d) for d in ready]
+        maker = {inst: i for i, loop in enumerate(loops) for inst in makes(loop)}
+
+        def before(item) -> list[tuple]:
+            kind, what = item
+            if kind == "value":
+                wanted = here[what]["deps"]
+            elif kind == "loop":
+                wanted = [inst for d, _ in loops[what]["members"] for inst in frontier[id(d)]]
+            else:
+                wanted = frontier[id(what)]
+            out = []
+            for inst in wanted:
+                info = here.get(inst)
+                if info is None:
+                    continue
+                out.append(("loop", maker[inst]) if info["fold"] is not None else ("value", inst))
+            return out
+
+        done: set = set()
+        pad = "  " * depth
+
+        def key(item):
+            return (item[0], item[1] if item[0] != "ready" else id(item[1]))
+
+        def emit(item, stack=()) -> None:
+            if key(item) in done:
+                return
+            if key(item) in stack:
+                raise Skip("a loop that would read its own total")
+            for dep in before(item):
+                if key(dep) != key(item):
+                    emit(dep, stack + (key(item),))
+            done.add(key(item))
+            kind, what = item
+            names = {**avail, **{inst: info["name"] for inst, info in here.items()}}
+            if kind == "value":
+                func, name = g.funcs[what[0]], here[what]["name"]
+                if func[0] == "load":
+                    stated = f"{func[2]} " if func[2] else ""
+                    self.lines.append(f"{pad}{stated}{name} = load {func[1]}[{', '.join(what[1])}]")
+                elif func[0] == "so far":
+                    (term,) = self.operands(what)
+                    self.lines.append(f"{pad}{name} <- {func[1]}({name}, {names[term]}) over {what[1][-1]}")
+                else:
+                    mapping = {f"__p{j}__": paren(arg) for j, arg in enumerate(what[1])}
+                    for i, dep in enumerate(self.operands(what)):
+                        mapping[f"__o{i}__"] = names[dep]
+                    text = sub(func[2], mapping).replace("\n", "\n" + pad)
+                    self.lines.append(f"{pad}{func[1]}{name} = {text}")
+            elif kind == "loop":
+                loop = loops[what]
+                var = g.var("L")
+                g.parent[var] = min(loop["cls"])
+                self.lines.append(f"{pad}for {var} in {sub(loop['rng'], {'__self__': var})}:")
+                for d, own in loop["members"]:
+                    d.sigma = {**d.sigma, own: var}
+                    d.rem = [(v, r) for v, r in d.rem if v != own]
+                    d.opened.append(var)
+                inner = ranges | {loop["rng"]} if g.may_be_empty(loop["rng"]) else ranges
+                self.place([d for d, _ in loop["members"]], bound + [var], names, depth + 1, inner)
+            else:
+                d = what
+                value = names[self.inst(d.value, d.sigma)]
+                if d.kind == "store":
+                    index = ", ".join(strip(sub(e, d.sigma)) for e in d.index)
+                    self.lines.append(f"{pad}{d.buffer}[{index}] = {value}")
+                else:
+                    over = ", ".join(d.opened)
+                    self.lines.append(f"{pad}{d.acc} <- {d.func[1]}({d.acc}, {value}) over {over}")
+
+        for item in items:
+            emit(item)
+
+
+def strip(text: str) -> str:
+    text = text.strip()
+    while text.startswith("(") and text.endswith(")"):
+        depth = 0
+        for i, ch in enumerate(text):
+            depth += ch == "("
+            depth -= ch == ")"
+            if depth == 0 and i < len(text) - 1:
+                return text
+        text = text[1:-1].strip()
+    return text
+
+
+def whole_range(rng: str):
+    match = re.fullmatch(r"(-?\d+)\.\.(-?\d+)", rng)
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def one_to_one(expr: str, ranges: dict[str, tuple[int, int]]):
+    """The range `expr` takes each number of exactly once as its variables run over `ranges`, or nothing: an affine
+    map whose steps are those of digits, whichever way each digit runs."""
+    if re.search(r"[/%?<>=]", expr) or not set(IDENT.findall(expr)) <= set(ranges):
+        return None
+    at = lambda point: eval(expr, {"__builtins__": {}}, point)  # noqa: E731, S307
+    try:
+        first = {v: lo for v, (lo, _) in ranges.items()}
+        base = at(first)
+        step = {v: at({**first, v: lo + 1}) - base for v, (lo, hi) in ranges.items() if hi - lo > 1}
+        last = {v: hi - 1 for v, (_, hi) in ranges.items()}
+        if at(last) != base + sum(step.get(v, 0) * (hi - lo - 1) for v, (lo, hi) in ranges.items()):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    size, least = 1, base
+    for v in sorted(step, key=lambda v: abs(step[v])):
+        lo, hi = ranges[v]
+        if abs(step[v]) != size:
+            return None
+        if step[v] < 0:
+            least += step[v] * (hi - lo - 1)
+        size *= hi - lo
+    return (least, least + size)
+
+
+def paired(w: Writer) -> int:
+    """Two stores that load one buffer, one at a loop's variable and the other at an expression of its own loops that
+    takes each number of that loop's range once: the first store is written over the loops of the second. So a loop and
+    the digits another store reads it in are one axis, and so is a loop and the same loop run the other way."""
+    g, count = w.g, 0
+    for _ in range(64):
+        loads: dict[int, list] = {}
+        kept: dict[int, set] = {}  # of each store: the loops a fold so far runs along, which stay as they are
+        for root in g.roots:
+            own = {v for v, _ in root.loops}
+            todo, seen = [g.resolve(root.value)], set()
+            while todo:
+                inst = todo.pop()
+                if inst in seen:
+                    continue
+                seen.add(inst)
+                func = g.funcs[inst[0]]
+                if func[0] == "so far":
+                    kept.setdefault(id(root), set()).add(inst[1][-1])
+                if func[0] == "load" and g.vars_of(inst[1]) <= own:
+                    loads.setdefault(inst[0], []).append((root, inst[1]))
+                if func[0] == "fold":
+                    todo.append(w.term_of(inst, [g.var("B") for _ in range(func[4])]))
+                else:
+                    todo.extend(w.operands(inst))
+        change = None
+        for entries in loads.values():
+            for one, at_one in entries:
+                ranges_one = {v: whole_range(r) for v, r in one.loops}
+                for other, at_other in entries:
+                    if one is other or change:
+                        continue
+                    ranges_other = {v: whole_range(r) for v, r in other.loops}
+                    for a, b in zip(at_one, at_other, strict=False):
+                        reads = g.vars_of([a])
+                        if b not in ranges_other or a in ranges_one or not reads or ranges_other[b] is None:
+                            continue
+                        if b in kept.get(id(other), ()):
+                            continue
+                        if any(ranges_one.get(v) is None for v in reads):
+                            continue
+                        if one_to_one(a, {v: ranges_one[v] for v in reads}) == ranges_other[b]:
+                            change = (other, b, one, a, [v for v, _ in one.loops if v in reads])
+                            break
+        if change is None:
+            break
+        other, b, one, a, reads = change
+        fresh = {v: g.var("V") for v in reads}
+        for v, new in fresh.items():
+            g.union(new, v)
+        by = {b: paren(sub(a, fresh))}
+        ranges_one = dict(one.loops)
+        loops = []
+        for v, rng in other.loops:
+            loops += [(fresh[r], ranges_one[r]) for r in reads] if v == b else [(v, sub(rng, by))]
+        other.loops = loops
+        other.index = tuple(strip(sub(e, by)) for e in other.index)
+        other.value = (other.value[0], tuple(strip(sub(arg, by)) for arg in other.value[1]))
+        count += 1
+    return count
+
+
+def write(g: Graph) -> str:
+    """The kernel written from the graph."""
+    paired(Writer(g))
+    w = Writer(g)
+    w.place([Demand("store", r.value, list(r.loops), {}, False, buffer=r.buffer, index=r.index) for r in g.roots], [], {}, 0)
+    return "\n".join(w.lines) + "\n"
+
+
+def loops_shared(body: Body) -> Body:
+    """``body`` with its loops written from what it computes (the module's note), or ``body`` itself where it has no
+    key, holds what the writer does not read, or the key does not take what was written for the same kernel. Nothing
+    that names a kernel reads it."""
+    try:
+        key = ir.fingerprint(body, LIMIT, True)
+        read_as, found = ir.key_functions(body, LIMIT)
+    except ir.NotTold:
+        return body
+    at: dict = {}
+    for path, name, function, loops in found:
+        at.setdefault((path, name), set()).add((function, tuple(loops)))
+    # A statement the run took more than once has no one function.
+    told = {place: (function, dict(loops)) for place, left in at.items() if len(left) == 1 for function, loops in left}
+    try:
+        written = parse_body(write(read(read_as, told)))
+    except Skip:
+        return body
+    return written if ir.fingerprint(written, LIMIT, True) == key else body

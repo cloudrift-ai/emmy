@@ -43,7 +43,6 @@ stored_subroutine = _ir.stored_subroutine
 written_out = _ir.written_out
 steps_written_out = _ir.steps_written_out
 loops_in_their_digits = _ir.loops_in_their_digits
-loops_shared = _ir.loops_shared
 in_store_order = _ir.in_store_order
 state_step = _ir.state_step
 read_where_used = _ir.read_where_used
@@ -97,7 +96,6 @@ __all__ = [
     "written_out",
     "steps_written_out",
     "loops_in_their_digits",
-    "loops_shared",
     "in_store_order",
     "state_step",
     "read_where_used",
