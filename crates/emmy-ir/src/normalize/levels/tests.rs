@@ -405,6 +405,12 @@ const SHARED: &[Held] = &[
         read: "for 0..12:\n  O\n  P",
         another_key: true,
     },
+    Held {
+        what: "the norm of a projected row stands outside the loop of its values, beside the projections that share both loops",
+        given: "for a1 in 0..4:\n  for b1 in 0..6:\n    n1 = load M[b1]\n    for k1 in 0..6:\n      x1 = load X[a1, k1]\n      w1 = load W[k1, b1]\n      p1 = x1 * w1\n      s1 <- add(s1, p1) over k1\n    for c1 in 0..6:\n      for l1 in 0..6:\n        y1 = load X[a1, l1]\n        u1 = load W[l1, c1]\n        q1 = y1 * u1\n        t1 <- add(t1, q1) over l1\n      r1 = t1 * t1\n      m1 <- add(m1, r1) over c1\n    d1 = s1 * m1\n    e1 = n1 * d1\n    Q[a1, b1] = e1\nfor a2 in 0..4:\n  for b2 in 0..6:\n    n2 = load N[b2]\n    for k2 in 0..6:\n      x2 = load X[a2, k2]\n      w2 = load U[k2, b2]\n      p2 = x2 * w2\n      s2 <- add(s2, p2) over k2\n    for c2 in 0..6:\n      for l2 in 0..6:\n        y2 = load X[a2, l2]\n        u2 = load U[l2, c2]\n        q2 = y2 * u2\n        t2 <- add(t2, q2) over l2\n      r2 = t2 * t2\n      m2 <- add(m2, r2) over c2\n    d2 = s2 * m2\n    e2 = n2 * d2\n    K[a2, b2] = e2\nfor a3 in 0..4:\n  for b3 in 0..6:\n    for k3 in 0..6:\n      x3 = load X[a3, k3]\n      w3 = load V[k3, b3]\n      p3 = x3 * w3\n      s3 <- add(s3, p3) over k3\n    O[a3, b3] = s3",
+        read: "for 0..4:\n  for 0..6:\n    K\n    O\n    Q\n    for 0..6:\n      s1 <-\n      s2 <-\n      s3 <-\n  for 0..6:\n    for 0..6:\n      t1 <-\n      t2 <-\n    m1 <-\n    m2 <-",
+        another_key: false,
+    },
 ];
 
 const APART: &[Held] = &[
