@@ -289,7 +289,7 @@ impl Item {
 
     /// What it says for a key: its values, and what else says which cells they are for.
     pub fn told(&self) -> Stored {
-        let mut values = vec![self.value];
+        let mut values = vec![fold::read_at_pins(&self.value)];
         let mut cells = String::new();
         for (at, place) in self.place.iter().enumerate() {
             let (start, runs) = self.runs(at);
@@ -771,6 +771,24 @@ impl Run<'_> {
             }
             false => *value,
         };
+        // At the last number it may be below nought is the test that it is that number.
+        let by = common.max(1);
+        let (low, high) = match common > 1 && !span.past() {
+            true => (parted(low, by), parted(high, by)),
+            false => (low, high),
+        };
+        let first = low == -1 && (high != 0 || symbol::leads_below(&value).0);
+        if first || high == 0 {
+            let at = match first {
+                true => value.plus(&Value::whole(1)),
+                false => value,
+            };
+            let equal = self.nought(&at);
+            return Ok(match first {
+                true => equal,
+                false => Value::whole(1).minus(&equal),
+            });
+        }
         let below = fold::below(&value);
         let flag = match symbol::is_atom(&below) {
             true => below,
@@ -778,6 +796,13 @@ impl Run<'_> {
         };
         self.flags.insert(flag.word);
         Ok(below)
+    }
+
+    /// Whether `value` is nought, as a flag.
+    fn nought(&mut self, value: &Value) -> Value {
+        let equal = fold::is_nought(value);
+        self.flags.insert(equal.word);
+        equal
     }
 
     /// Refuses a quotient or a remainder by a whole number of trips and sizes that may be nought by all that is known of
@@ -895,11 +920,7 @@ impl Run<'_> {
                 let equal = match (less.as_whole(), more.as_whole()) {
                     (Some(1), _) | (_, Some(1)) => Value::whole(0),
                     (Some(0), Some(0)) => one,
-                    _ => {
-                        let equal = fold::is_nought(&x);
-                        self.flags.insert(equal.word);
-                        equal
-                    }
+                    _ => self.nought(&x),
                 };
                 return flag(match op {
                     O::Equal => equal,
