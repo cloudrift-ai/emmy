@@ -474,10 +474,20 @@ written its own way, they are one kernel, at every size (`alike_key`).
 - **With another trip in the place of the number it is not enough to put it in.** Under `a == b`, `b` for `a` is the
   right value. But a loop inside that did not read `b` may have the number of `b`. Then the sum over `c` of `X[b]` has
   the key of the sum of `X[c]` (`Core/TestedTripsExamples`). A named size is safe, as no loop has its number.
+- **In a finished key the number goes in for the coordinate, and not for a loop inside that has the same number.** Such
+  a loop is right, if it does not read the coordinate, and there the number means its own trip (the same examples). A
+  key that calls coordinates and trips by two kinds of names has no such loop.
+- *For the trip of a fold it is right too, and need not help.* A key that cuts a loop where a test of its trip turns has
+  two forms for one sum then. So a key may keep to the coordinates of stored cells.
 - *It is a law of trips and not of loaded values.* Under `x == 0.0` a float `x` may be `-0.0`.
+- *Infinities.* `pinned` is on the choice, which takes one arm, so it holds whatever the other arm is. `pinned_times`
+  has 0 times a value as 0, and the values here have no infinity.
 
-**2. A test is the trips that it holds on** (`one_test`).
+**2. A test is the trips that it holds on** (`one_test`, and `other_test` with the arms swapped).
 
+- *At the end of a range* (`range_end`). Let `x` be a whole number of trips, coordinates and sizes. If it is never above
+  0, `x < 0` is the opposite of `x == 0`. If it is never below -1, `x < 0` is `x + 1 == 0`. If it is only ever -1 or 0,
+  both are right, and a key has to choose.
 - *One spelling:* over the trips from `a` up to `b`, a test that holds on the first trip alone, or on the last alone, is
   `i == a` or `i == b - 1`, and one that holds on all but one of these is its opposite. All others stay as they are
   (`TripTest.spell`). It says what the test said, whatever the ends are (`spell_holds`). From three trips on two tests
@@ -495,7 +505,7 @@ other tests of the same trip are then tests of a number.
 
 *What one key does not say here:* that the two kernels read the same cells. `X[3]`, loaded ahead of the test at every
 trip, has the key of `X[i]` under `i == 3`. At a size of 2 the first reads past the end of `X`, and the second never
-does.
+does. A load here is a symbol of its place, and knows no end of a buffer.
 
 ### Every named size is free
 
