@@ -91,8 +91,8 @@ def test_rules_read_the_tile_and_its_stage(work, tile, stage, message) -> None:
     assert (why is None) if message is None else (message in why), why
 
 
-def _matmul(b_trans: bool = False) -> TileOp:
-    """A bf16 matmul whose B is N-contiguous (``[K, N]``) or, with ``b_trans``, K-contiguous (``[N, K]``,
+def _matmul(b_trans: bool = False, b_dtype: str = "bf16") -> TileOp:
+    """A matmul of a bf16 A whose B, of ``b_dtype``, is N-contiguous (``[K, N]``) or, with ``b_trans``, K-contiguous (``[N, K]``,
     the serving ``F.linear`` weight layout)."""
     m, n, k = Axis("m", M), Axis("n", N), Axis("k", K)
     b_index, b_shape = ("n, k", (N, K)) if b_trans else ("k, n", (K, N))
@@ -102,7 +102,7 @@ def _matmul(b_trans: bool = False) -> TileOp:
         op=root,
         place=Placement(free=(m, n)),
         axes=(m, n, k),
-        inputs={"a": Tensor("a", (M, K), "bf16"), "b": Tensor("b", b_shape, "bf16")},
+        inputs={"a": Tensor("a", (M, K), "bf16"), "b": Tensor("b", b_shape, b_dtype)},
         outputs={"out": Tensor("out", (M, N), "bf16")},
     )
 
@@ -115,6 +115,16 @@ def _problem(monkeypatch, b_trans: bool = False):
     monkeypatch.setattr(classic, "stage_moves", lambda *, warp, ctx=None: [Stage(depth=2, transport="smem-tma")])
     tile, target = _matmul(b_trans), Context.from_target((9, 0))
     return tile, target, ClassicProblem(tile, target)
+
+
+@pytest.mark.parametrize("b_trans", [False, True])
+def test_a_weight_stored_as_bytes_is_no_16_bit_operand_of_a_descriptor(b_trans: bool) -> None:
+    """An FP8 weight beside a 16-bit activation is staged as its bytes, which the ``mma.sync`` fragment loads convert and a
+    descriptor reads as 16-bit values: every wgmma tile of such a product computed wrong values."""
+    target = Context.from_target((9, 0))
+    wide, stored = (_matmul(b_trans, dtype) for dtype in ("bf16", "f8e4m3"))
+    assert len(_family(classic._warp_atoms(wide, target, wide.op))) == 3
+    assert classic._warp_atoms(stored, target, stored.op) == ("mma_m16n8k16_bf16_f32",)
 
 
 FULL_WGMMA_ROWS = {

@@ -177,8 +177,8 @@ budgets hold.
 A 1-byte scalar A (either FP8 format, `u8`, `bool`) paired with a 16-bit B rides the shared-memory compute fill. The
 fill stages its bytes as they are stored, and the `mma.sync` fragment loads convert each one to the atom's 16-bit type,
 as they already do for a 1-byte B. A `wgmma` descriptor and Volta's paired layouts would read that slab as 16-bit
-values, so those atoms refuse such an A. Two 1-byte operands of one dtype keep their byte-atom choices. The new
-schedules sit beside the scalar ones, and evidence chooses among them.
+values, so those atoms refuse such an A, and a `wgmma` atom such a B. Two 1-byte operands of one dtype keep their
+byte-atom choices. The new schedules sit beside the scalar ones, and evidence chooses among them.
 
 Fragment epilogue legality checks lowered work outside roots the binder can compute together, including boundary stores.
 A grid's free axes are already bound during that check, including a unit row that only an output store reads.
