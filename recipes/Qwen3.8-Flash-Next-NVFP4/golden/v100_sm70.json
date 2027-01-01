@@ -10791,23 +10791,23 @@
     "    add_2__place_ce8c091393_0[p0, p1] = add_2__place_ce8c091393_0__value"
    ]},"inputs":["add_2__place_fdccf4b74a_0","linear_6_wt","linear_7_wt","linear_8_wt"],"outputs":[["add_2__place_702b7b95b4_0","f16",[8]],["add_2__place_d9709708d4_0","f16",[8,160]],["add_2__place_ce8c091393_0","f16",[8,160]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["add_2__place_d9709708d4_0","add_2__place_ce8c091393_0"],"outputs":["add_2__place_5e1abd41ed_0"],"nodes":[
-   {"id":"add_2__place_ce8c091393_0","op":"input","outputs":[["add_2__place_ce8c091393_0","f16",[8,160]]]},
-   {"id":"add_2__place_d9709708d4_0","op":"input","outputs":[["add_2__place_d9709708d4_0","f16",[8,160]]]},
-   {"id":"add_2__place_5e1abd41ed_0","op":"loop","attrs":{"body":[
+  {"loop_ir":{"inputs":["add_2__place_88db6713b5_0","add_2__place_faf1eed7b6_0"],"outputs":["add_2__place_ede3e0a868_0"],"nodes":[
+   {"id":"add_2__place_88db6713b5_0","op":"input","outputs":[["add_2__place_88db6713b5_0","f16",[8,160]]]},
+   {"id":"add_2__place_faf1eed7b6_0","op":"input","outputs":[["add_2__place_faf1eed7b6_0","f16",[8,160]]]},
+   {"id":"add_2__place_ede3e0a868_0","op":"loop","attrs":{"body":[
     "for p0 in 0..8:",
     "  for p1 in 0..160:",
-    "    f16 v0__c1 = load add_2__place_d9709708d4_0[p0, p1]",
+    "    f16 v0__c1 = load add_2__place_88db6713b5_0[p0, p1]",
     "    f32 v1__c2 = v0__c1",
     "    let f32 v2__c3 = 1.0",
     "    v3__c4 = -v1__c2",
     "    v4__c5 = exp(v3__c4)",
     "    v5__c6 = v2__c3 + v4__c5",
     "    f16 v6__c7 = v1__c2 / v5__c6",
-    "    f16 v7__c8 = load add_2__place_ce8c091393_0[p0, p1]",
-    "    add_2__place_5e1abd41ed_0__value = v6__c7 * v7__c8",
-    "    add_2__place_5e1abd41ed_0[p0, p1] = add_2__place_5e1abd41ed_0__value"
-   ]},"inputs":["add_2__place_d9709708d4_0","add_2__place_ce8c091393_0"],"outputs":[["add_2__place_5e1abd41ed_0","f16",[8,160]]]}
+    "    f16 v7__c8 = load add_2__place_faf1eed7b6_0[p0, p1]",
+    "    add_2__place_ede3e0a868_0__value = v6__c7 * v7__c8",
+    "    add_2__place_ede3e0a868_0[p0, p1] = add_2__place_ede3e0a868_0__value"
+   ]},"inputs":["add_2__place_88db6713b5_0","add_2__place_faf1eed7b6_0"],"outputs":[["add_2__place_ede3e0a868_0","f16",[8,160]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["add_2__place_5e1abd41ed_0","linear_9_wt"],"outputs":["add_2__place_2264ed8281_0"],"nodes":[
    {"id":"add_2__place_5e1abd41ed_0","op":"input","outputs":[["add_2__place_5e1abd41ed_0","f16",[8,160]]]},
@@ -10839,22 +10839,22 @@
     "  add_2__place_f3593eead7_0[p0] = add_2__place_f3593eead7_0__value"
    ]},"inputs":["add_2__place_702b7b95b4_0"],"outputs":[["add_2__place_f3593eead7_0","f16",[8]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["add_2__place_f3593eead7_0","add_2__place_8e20bede6f_0","add_2__place_5c9374bba0_0","add_2__place_2264ed8281_0","add_2__place_fdccf4b74a_0"],"outputs":["add_2","mul_8","mean_3","mul_10"],"nodes":[
-   {"id":"add_2__place_2264ed8281_0","op":"input","outputs":[["add_2__place_2264ed8281_0","f16",[8,2560]]]},
-   {"id":"add_2__place_5c9374bba0_0","op":"input","outputs":[["add_2__place_5c9374bba0_0","f16",[8,10240]]]},
-   {"id":"add_2__place_8e20bede6f_0","op":"input","outputs":[["add_2__place_8e20bede6f_0","f16",[8,4]]]},
-   {"id":"add_2__place_f3593eead7_0","op":"input","outputs":[["add_2__place_f3593eead7_0","f16",[8]]]},
-   {"id":"add_2__place_fdccf4b74a_0","op":"input","outputs":[["add_2__place_fdccf4b74a_0","f16",[8,2560]]]},
+  {"loop_ir":{"inputs":["add_2__place_2c0cfa4c74_0","add_2__place_ed0534d518_0","add_2__place_832f0fd510_0","add_2__place_99b73827d1_0","add_2__place_5a387d1f94_0"],"outputs":["add_2","mul_8","mean_3","mul_10"],"nodes":[
+   {"id":"add_2__place_2c0cfa4c74_0","op":"input","outputs":[["add_2__place_2c0cfa4c74_0","f16",[8]]]},
+   {"id":"add_2__place_5a387d1f94_0","op":"input","outputs":[["add_2__place_5a387d1f94_0","f16",[8,2560]]]},
+   {"id":"add_2__place_832f0fd510_0","op":"input","outputs":[["add_2__place_832f0fd510_0","f16",[8,10240]]]},
+   {"id":"add_2__place_99b73827d1_0","op":"input","outputs":[["add_2__place_99b73827d1_0","f16",[8,2560]]]},
+   {"id":"add_2__place_ed0534d518_0","op":"input","outputs":[["add_2__place_ed0534d518_0","f16",[8,4]]]},
    {"id":"add_2","op":"loop","attrs":{"body":[
     "for a0 in 0..8:",
     "  for a1 in 0..10240:",
-    "    f16 v__65 = load add_2__place_5c9374bba0_0[a0, a1]",
+    "    f16 v__65 = load add_2__place_832f0fd510_0[a0, a1]",
     "    add_2[a0, a1] = v__65",
     "for a0 in 0..8:",
     "  for a1 in 0..4:",
     "    let f32 in0__93__c38 = 1.0",
     "    let f32 in0__92__c40 = 1.0",
-    "    f16 in0__88__c45 = load add_2__place_8e20bede6f_0[a0, a1]",
+    "    f16 in0__88__c45 = load add_2__place_ed0534d518_0[a0, a1]",
     "    let f16 in1__88__c46 = 4.0",
     "    in0__89__c44 = in0__88__c45 / in1__88__c46",
     "    f32 in0__90__c43 = in0__89__c44",
@@ -10867,15 +10867,15 @@
     "    mul_8[a0, a1] = v__94",
     "for a0 in 0..8:",
     "  for a1 in 0..2560:",
-    "    f16 in0__114 = load add_2__place_fdccf4b74a_0[a0, a1]",
+    "    f16 in0__114 = load add_2__place_5a387d1f94_0[a0, a1]",
     "    mean_3[a0, a1] = in0__114",
     "for a0 in 0..8:",
     "  for a1 in 0..2560:",
-    "    f16 in0__143 = load add_2__place_f3593eead7_0[a0]",
-    "    f16 in1__143 = load add_2__place_2264ed8281_0[a0, a1]",
+    "    f16 in0__143 = load add_2__place_2c0cfa4c74_0[a0]",
+    "    f16 in1__143 = load add_2__place_99b73827d1_0[a0, a1]",
     "    v__143 = in0__143 * in1__143",
     "    mul_10[a0, a1] = v__143"
-   ]},"inputs":["add_2__place_f3593eead7_0","add_2__place_8e20bede6f_0","add_2__place_5c9374bba0_0","add_2__place_2264ed8281_0","add_2__place_fdccf4b74a_0"],"outputs":[["add_2","f16",[8,10240]],["mul_8","f16",[8,4]],["mean_3","f16",[8,2560]],["mul_10","f16",[8,2560]]]}
+   ]},"inputs":["add_2__place_2c0cfa4c74_0","add_2__place_ed0534d518_0","add_2__place_832f0fd510_0","add_2__place_99b73827d1_0","add_2__place_5a387d1f94_0"],"outputs":[["add_2","f16",[8,10240]],["mul_8","f16",[8,4]],["mean_3","f16",[8,2560]],["mul_10","f16",[8,2560]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["add_2__place_c1b029fa2e_0","linear_3_wt"],"outputs":["add_2__place_ab83fb6993_0"],"nodes":[
    {"id":"add_2__place_c1b029fa2e_0","op":"input","outputs":[["add_2__place_c1b029fa2e_0","f16",[8,10240]]]},
@@ -11297,22 +11297,22 @@
     "  add_2__place_d6cd022542_0[p0] = add_2__place_d6cd022542_0__value"
    ]},"inputs":["add_2__place_b456613d6d_0"],"outputs":[["add_2__place_d6cd022542_0","f16",[4096]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["add_2__place_88cba2f653_0","add_2__place_c8153f359e_0","add_2__place_0327bed396_0","add_2__place_c565709845_0","add_2__place_d6cd022542_0"],"outputs":["add_2","mul_8","mean_3","mul_10"],"nodes":[
-   {"id":"add_2__place_0327bed396_0","op":"input","outputs":[["add_2__place_0327bed396_0","f16",[4096,2560]]]},
-   {"id":"add_2__place_88cba2f653_0","op":"input","outputs":[["add_2__place_88cba2f653_0","f16",[4096,10240]]]},
-   {"id":"add_2__place_c565709845_0","op":"input","outputs":[["add_2__place_c565709845_0","f16",[4096,2560]]]},
-   {"id":"add_2__place_c8153f359e_0","op":"input","outputs":[["add_2__place_c8153f359e_0","f16",[4096,4]]]},
-   {"id":"add_2__place_d6cd022542_0","op":"input","outputs":[["add_2__place_d6cd022542_0","f16",[4096]]]},
+  {"loop_ir":{"inputs":["add_2__place_efa3abb0c8_0","add_2__place_45c96d777c_0","add_2__place_ad793f1d23_0","add_2__place_9a9bc414f7_0","add_2__place_02606698ae_0"],"outputs":["add_2","mul_8","mean_3","mul_10"],"nodes":[
+   {"id":"add_2__place_02606698ae_0","op":"input","outputs":[["add_2__place_02606698ae_0","f16",[4096]]]},
+   {"id":"add_2__place_45c96d777c_0","op":"input","outputs":[["add_2__place_45c96d777c_0","f16",[4096,4]]]},
+   {"id":"add_2__place_9a9bc414f7_0","op":"input","outputs":[["add_2__place_9a9bc414f7_0","f16",[4096,2560]]]},
+   {"id":"add_2__place_ad793f1d23_0","op":"input","outputs":[["add_2__place_ad793f1d23_0","f16",[4096,2560]]]},
+   {"id":"add_2__place_efa3abb0c8_0","op":"input","outputs":[["add_2__place_efa3abb0c8_0","f16",[4096,10240]]]},
    {"id":"add_2","op":"loop","attrs":{"body":[
     "for a0 in 0..4096:",
     "  for a1 in 0..10240:",
-    "    f16 v__65 = load add_2__place_88cba2f653_0[a0, a1]",
+    "    f16 v__65 = load add_2__place_efa3abb0c8_0[a0, a1]",
     "    add_2[a0, a1] = v__65",
     "for a0 in 0..4096:",
     "  for a1 in 0..4:",
     "    let f32 in0__93__c38 = 1.0",
     "    let f32 in0__92__c40 = 1.0",
-    "    f16 in0__88__c45 = load add_2__place_c8153f359e_0[a0, a1]",
+    "    f16 in0__88__c45 = load add_2__place_45c96d777c_0[a0, a1]",
     "    let f16 in1__88__c46 = 4.0",
     "    in0__89__c44 = in0__88__c45 / in1__88__c46",
     "    f32 in0__90__c43 = in0__89__c44",
@@ -11325,15 +11325,15 @@
     "    mul_8[a0, a1] = v__94",
     "for a0 in 0..4096:",
     "  for a1 in 0..2560:",
-    "    f16 in0__114 = load add_2__place_0327bed396_0[a0, a1]",
+    "    f16 in0__114 = load add_2__place_ad793f1d23_0[a0, a1]",
     "    mean_3[a0, a1] = in0__114",
     "for a0 in 0..4096:",
     "  for a1 in 0..2560:",
-    "    f16 in0__143 = load add_2__place_d6cd022542_0[a0]",
-    "    f16 in1__143 = load add_2__place_c565709845_0[a0, a1]",
+    "    f16 in0__143 = load add_2__place_02606698ae_0[a0]",
+    "    f16 in1__143 = load add_2__place_9a9bc414f7_0[a0, a1]",
     "    v__143 = in0__143 * in1__143",
     "    mul_10[a0, a1] = v__143"
-   ]},"inputs":["add_2__place_88cba2f653_0","add_2__place_c8153f359e_0","add_2__place_0327bed396_0","add_2__place_c565709845_0","add_2__place_d6cd022542_0"],"outputs":[["add_2","f16",[4096,10240]],["mul_8","f16",[4096,4]],["mean_3","f16",[4096,2560]],["mul_10","f16",[4096,2560]]]}
+   ]},"inputs":["add_2__place_efa3abb0c8_0","add_2__place_45c96d777c_0","add_2__place_ad793f1d23_0","add_2__place_9a9bc414f7_0","add_2__place_02606698ae_0"],"outputs":[["add_2","f16",[4096,10240]],["mul_8","f16",[4096,4]],["mean_3","f16",[4096,2560]],["mul_10","f16",[4096,2560]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["p_attn_hyper_connection_hc_norm_weight","p_mlp_hyper_connection_hc_norm_weight"],"outputs":["add_2__place_832b31dacd_0","add_2__place_be7ec5c10e_0"],"nodes":[
    {"id":"p_attn_hyper_connection_hc_norm_weight","op":"input","outputs":[["p_attn_hyper_connection_hc_norm_weight","f16",[10240]]]},
@@ -11746,23 +11746,23 @@
     "  add_95__place_3cecb18b28_0[p0] = add_95__place_3cecb18b28_0__value"
    ]},"inputs":["add_95__place_d57f7a5b7c_0"],"outputs":[["add_95__place_3cecb18b28_0","f16",[{"sym":"num_tokens","hint":512}]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["add_95__place_c2081fb6c3_0","add_95__place_0dc215501e_0"],"outputs":["add_95__place_5438a66a76_0"],"nodes":[
-   {"id":"add_95__place_0dc215501e_0","op":"input","outputs":[["add_95__place_0dc215501e_0","f16",[{"sym":"num_tokens","hint":512},160]]]},
-   {"id":"add_95__place_c2081fb6c3_0","op":"input","outputs":[["add_95__place_c2081fb6c3_0","f16",[{"sym":"num_tokens","hint":512},160]]]},
-   {"id":"add_95__place_5438a66a76_0","op":"loop","attrs":{"body":[
+  {"loop_ir":{"inputs":["add_95__place_c19172e173_0","add_95__place_fb68b488a4_0"],"outputs":["add_95__place_a82df66766_0"],"nodes":[
+   {"id":"add_95__place_c19172e173_0","op":"input","outputs":[["add_95__place_c19172e173_0","f16",[{"sym":"num_tokens","hint":512},160]]]},
+   {"id":"add_95__place_fb68b488a4_0","op":"input","outputs":[["add_95__place_fb68b488a4_0","f16",[{"sym":"num_tokens","hint":512},160]]]},
+   {"id":"add_95__place_a82df66766_0","op":"loop","attrs":{"body":[
     "for p0 in 0..num_tokens:",
     "  for p1 in 0..160:",
-    "    f16 v0__c1 = load add_95__place_0dc215501e_0[p0, p1]",
+    "    f16 v0__c1 = load add_95__place_fb68b488a4_0[p0, p1]",
     "    f32 v1__c2 = v0__c1",
     "    let f32 v2__c3 = 1.0",
     "    v3__c4 = -v1__c2",
     "    v4__c5 = exp(v3__c4)",
     "    v5__c6 = v2__c3 + v4__c5",
     "    f16 v6__c7 = v1__c2 / v5__c6",
-    "    f16 v7__c8 = load add_95__place_c2081fb6c3_0[p0, p1]",
-    "    add_95__place_5438a66a76_0__value = v6__c7 * v7__c8",
-    "    add_95__place_5438a66a76_0[p0, p1] = add_95__place_5438a66a76_0__value"
-   ]},"inputs":["add_95__place_c2081fb6c3_0","add_95__place_0dc215501e_0"],"outputs":[["add_95__place_5438a66a76_0","f16",[{"sym":"num_tokens","hint":512},160]]]}
+    "    f16 v7__c8 = load add_95__place_c19172e173_0[p0, p1]",
+    "    add_95__place_a82df66766_0__value = v6__c7 * v7__c8",
+    "    add_95__place_a82df66766_0[p0, p1] = add_95__place_a82df66766_0__value"
+   ]},"inputs":["add_95__place_c19172e173_0","add_95__place_fb68b488a4_0"],"outputs":[["add_95__place_a82df66766_0","f16",[{"sym":"num_tokens","hint":512},160]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["add_95__place_5438a66a76_0","linear_9_wt"],"outputs":["add_95__place_65a85737e3_0"],"nodes":[
    {"id":"add_95__place_5438a66a76_0","op":"input","outputs":[["add_95__place_5438a66a76_0","f16",[{"sym":"num_tokens","hint":512},160]]]},
@@ -11779,22 +11779,22 @@
     "    add_95__place_65a85737e3_0[p0, p1] = add_95__place_65a85737e3_0__value"
    ]},"inputs":["add_95__place_5438a66a76_0","linear_9_wt"],"outputs":[["add_95__place_65a85737e3_0","f16",[{"sym":"num_tokens","hint":512},2560]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["add_95__place_13dbaa5a2b_0","add_95__place_65a85737e3_0","add_95__place_457e9eb17d_0","add_95__place_3cecb18b28_0","add_95__place_3fa57c6d19_0"],"outputs":["add_95","mul_126","mean_3","mul_142"],"nodes":[
-   {"id":"add_95__place_13dbaa5a2b_0","op":"input","outputs":[["add_95__place_13dbaa5a2b_0","f16",[{"sym":"num_tokens","hint":512},10240]]]},
-   {"id":"add_95__place_3cecb18b28_0","op":"input","outputs":[["add_95__place_3cecb18b28_0","f16",[{"sym":"num_tokens","hint":512}]]]},
-   {"id":"add_95__place_3fa57c6d19_0","op":"input","outputs":[["add_95__place_3fa57c6d19_0","f16",[{"sym":"num_tokens","hint":512},2560]]]},
-   {"id":"add_95__place_457e9eb17d_0","op":"input","outputs":[["add_95__place_457e9eb17d_0","f16",[{"sym":"num_tokens","hint":512},4]]]},
-   {"id":"add_95__place_65a85737e3_0","op":"input","outputs":[["add_95__place_65a85737e3_0","f16",[{"sym":"num_tokens","hint":512},2560]]]},
+  {"loop_ir":{"inputs":["add_95__place_2c5060edd1_0","add_95__place_5e9f1c7e13_0","add_95__place_6fd81bce21_0","add_95__place_e1504f6945_0","add_95__place_b30f5f6407_0"],"outputs":["add_95","mul_126","mean_3","mul_142"],"nodes":[
+   {"id":"add_95__place_2c5060edd1_0","op":"input","outputs":[["add_95__place_2c5060edd1_0","f16",[{"sym":"num_tokens","hint":512},10240]]]},
+   {"id":"add_95__place_5e9f1c7e13_0","op":"input","outputs":[["add_95__place_5e9f1c7e13_0","f16",[{"sym":"num_tokens","hint":512},2560]]]},
+   {"id":"add_95__place_6fd81bce21_0","op":"input","outputs":[["add_95__place_6fd81bce21_0","f16",[{"sym":"num_tokens","hint":512},4]]]},
+   {"id":"add_95__place_b30f5f6407_0","op":"input","outputs":[["add_95__place_b30f5f6407_0","f16",[{"sym":"num_tokens","hint":512},2560]]]},
+   {"id":"add_95__place_e1504f6945_0","op":"input","outputs":[["add_95__place_e1504f6945_0","f16",[{"sym":"num_tokens","hint":512}]]]},
    {"id":"add_95","op":"loop","attrs":{"body":[
     "for a0 in 0..num_tokens:",
     "  for a1 in 0..10240:",
-    "    f16 v__65 = load add_95__place_13dbaa5a2b_0[a0, a1]",
+    "    f16 v__65 = load add_95__place_2c5060edd1_0[a0, a1]",
     "    add_95[a0, a1] = v__65",
     "for a0 in 0..num_tokens:",
     "  for a1 in 0..4:",
     "    let f32 in0__93__c38 = 1.0",
     "    let f32 in0__92__c40 = 1.0",
-    "    f16 in0__88__c45 = load add_95__place_457e9eb17d_0[a0, a1]",
+    "    f16 in0__88__c45 = load add_95__place_6fd81bce21_0[a0, a1]",
     "    let f16 in1__88__c46 = 4.0",
     "    in0__89__c44 = in0__88__c45 / in1__88__c46",
     "    f32 in0__90__c43 = in0__89__c44",
@@ -11807,15 +11807,15 @@
     "    mul_126[a0, a1] = v__94",
     "for a0 in 0..num_tokens:",
     "  for a1 in 0..2560:",
-    "    f16 in0__114 = load add_95__place_3fa57c6d19_0[a0, a1]",
+    "    f16 in0__114 = load add_95__place_b30f5f6407_0[a0, a1]",
     "    mean_3[a0, a1] = in0__114",
     "for a0 in 0..num_tokens:",
     "  for a1 in 0..2560:",
-    "    f16 in0__143 = load add_95__place_3cecb18b28_0[a0]",
-    "    f16 in1__143 = load add_95__place_65a85737e3_0[a0, a1]",
+    "    f16 in0__143 = load add_95__place_e1504f6945_0[a0]",
+    "    f16 in1__143 = load add_95__place_5e9f1c7e13_0[a0, a1]",
     "    v__143 = in0__143 * in1__143",
     "    mul_142[a0, a1] = v__143"
-   ]},"inputs":["add_95__place_13dbaa5a2b_0","add_95__place_65a85737e3_0","add_95__place_457e9eb17d_0","add_95__place_3cecb18b28_0","add_95__place_3fa57c6d19_0"],"outputs":[["add_95","f16",[{"sym":"num_tokens","hint":512},10240]],["mul_126","f16",[{"sym":"num_tokens","hint":512},4]],["mean_3","f16",[{"sym":"num_tokens","hint":512},2560]],["mul_142","f16",[{"sym":"num_tokens","hint":512},2560]]]}
+   ]},"inputs":["add_95__place_2c5060edd1_0","add_95__place_5e9f1c7e13_0","add_95__place_6fd81bce21_0","add_95__place_e1504f6945_0","add_95__place_b30f5f6407_0"],"outputs":[["add_95","f16",[{"sym":"num_tokens","hint":512},10240]],["mul_126","f16",[{"sym":"num_tokens","hint":512},4]],["mean_3","f16",[{"sym":"num_tokens","hint":512},2560]],["mul_142","f16",[{"sym":"num_tokens","hint":512},2560]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["add_95__place_4e17050b9d_0","residual"],"outputs":["add_95__place_13dbaa5a2b_0"],"nodes":[
    {"id":"add_95__place_4e17050b9d_0","op":"input","outputs":[["add_95__place_4e17050b9d_0","f16",[{"sym":"num_tokens","hint":512},4,2560]]]},
