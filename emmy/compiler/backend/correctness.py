@@ -382,6 +382,8 @@ def strict_correctness_proof(
         proof["exact_comparison"] = exact
     if one_code:
         proof["one_code_outputs"] = one_code
+    if failure and exact is not None and not partial and (distance := _errors_over_reference(exact["per_output"])):
+        proof["beyond_strict"] = distance
     if failure:
         proof["error"] = f"{failure} (max_abs={max_abs:.3g}, mean_abs={proof['mean_abs_error']:.3g}, max_rel={max_rel:.3g})"
     elif partial:
@@ -432,6 +434,33 @@ def _rounding_step(value: float, fmt: str | None) -> float:
     return float(np.spacing(floats[fmt](magnitude))) if fmt in floats else 0.0
 
 
+#: How far beyond the strict rule a run may be for its time to be kept with a mark (``Latency.beyond_strict``): the
+#: mean and the largest error against the exact values, each over the eager reference's, and the share of the values of
+#: a quantize node more than one code from the reference's.
+BEYOND_STRICT = {"mean_error": 1.5, "max_error": 1.5, "codes": 0.01}
+
+
+def within_mark(distance: dict | None) -> bool:
+    """Whether ``distance``, a failed proof's ``beyond_strict``, is measured and under its bound (``BEYOND_STRICT``)."""
+    return distance is not None and all(value <= BEYOND_STRICT[name] for name, value in distance.items())
+
+
+def spell_beyond_strict(distance: dict) -> str:
+    """``distance`` for a reader: ``mean error 1.04x eager's, largest 1.05x``, or the share of inner codes off."""
+    if "codes" in distance:
+        return f"{distance['codes']:.2%} of inner codes off"
+    return f"mean error {distance['mean_error']:.2f}x eager's, largest {distance['max_error']:.2f}x"
+
+
+def _errors_over_reference(per_output: dict) -> dict | None:
+    """The mean and the largest error of the outputs that fail the exact comparison, each over the reference's, the
+    worst output's of each; ``None`` where the reference is exact, so there is nothing to measure by."""
+    failed = [stats for stats in per_output.values() if not stats["passes"]]
+    if not failed or any(not stats["reference_mean"] for stats in failed):
+        return None
+    return {f"{kind}_error": max(stats[f"candidate_{kind}"] / stats[f"reference_{kind}"] for stats in failed) for kind in ("mean", "max")}
+
+
 def _exact_error_comparison(outputs: dict, refs: list, exact_out, names: list, formats: dict) -> dict:
     """The candidate's and the reference's largest and mean absolute errors against a high-precision evaluation,
     per output, and whether the candidate is no less accurate on every one (see ``strict_correctness_proof``)."""
@@ -464,8 +493,9 @@ def _exact_error_comparison(outputs: dict, refs: list, exact_out, names: list, f
             one_code = stats["beyond_one_code"] == 0 and stats["candidate_misses"] <= stats["reference_misses"]
         else:
             one_code = False
+        stats["passes"] = bool((largest or one_code) and stats["candidate_mean"] <= stats["reference_mean"] * (1 + _EXACT_MEAN_SLACK))
         per_output[name] = stats
-        ok = ok and (largest or one_code) and stats["candidate_mean"] <= stats["reference_mean"] * (1 + _EXACT_MEAN_SLACK)
+        ok = ok and stats["passes"]
     return {"per_output": per_output, "candidate_no_less_accurate": bool(ok)}
 
 
@@ -600,6 +630,11 @@ def strict_eager_proof(frontend, input_tensors: dict, outputs: dict, lowered, ta
                 faults.append(f"quantize node {name!r}: {int(beyond.sum())}/{differ.size} values more than one code from the eager value")
         proof["quantize_nodes"] = rounding
         if faults:
+            proof.pop("beyond_strict", None)
+            if proof["status"] == "pass":
+                proof["beyond_strict"] = {
+                    "codes": max(node["beyond_one_code"] / node["values"] for node in rounding.values() if node["values"])
+                }
             proof["status"] = "fail"
             proof["error"] = "; ".join([proof["error"], *faults] if "error" in proof else faults)
     return proof, eager_values, exact_values

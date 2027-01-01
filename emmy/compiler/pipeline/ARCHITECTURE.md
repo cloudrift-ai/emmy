@@ -1231,7 +1231,9 @@ one kernel per identity, so a re-record that reaches a stored kernel by another 
 decisions; the pin takes the route whose parent and children all lie in the timed set, never another route that
 mints the same kernel. An isolated
 `--kernel KERNEL --realization NAME --record-greedy` refreshes only the selected kernel's measurement; its timing cannot
-stand for the target and never writes that latency block. A row's `note` is free text a person writes about it, never
+stand for the target and never writes that latency block. A latency whose run did not pass the strict check holds
+how far beyond it the run was (`beyond_strict`: the mean and the largest error over eager's, or the share of inner
+4-bit codes off), a measurement like the time, which a restamp clears with it. A row's `note` is free text a person writes about it, never
 a label computed from the numbers. Both writers refuse a canonical path:
 a re-record works on a copy.
 
