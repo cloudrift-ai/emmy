@@ -213,6 +213,24 @@ def test_the_copies_of_an_inner_loop_that_load_one_cell_are_one_loop() -> None:
     assert sum(isinstance(stmt, Write) for stmt in op.body.iter()) == 4
 
 
+def test_the_copies_of_a_short_loop_that_holds_a_long_one_are_one_loop() -> None:
+    """Sixteen trips are few, but each walks a row of 4096 that no column changes: four columns walk it sixteen times
+    and not sixty-four."""
+    op = _unrolled("""for j in 0..4 unroll=true:
+    for t in 0..16:
+        for k in 0..4096:
+            f32 a = load A[t, k]
+            f32 row <- add(row, a)
+        f32 b = load B[t, j]
+        c = row * b
+        f32 acc <- add(acc, c)
+    f32 O[i, j] = acc""")
+    outer, row = _loops(op)
+    assert (outer.axis.name, row.axis.name) == ("t", "k")
+    assert sum(isinstance(stmt, Accum) for stmt in row.body) == 1
+    assert sum(isinstance(stmt, Accum) for stmt in outer.body) == 4
+
+
 @pytest.mark.parametrize(
     ("body", "why"),
     [

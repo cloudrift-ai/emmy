@@ -64,8 +64,8 @@ def schedule_space(graph, ctx, db=None) -> tuple[object, list[dict]]:
 
 @dataclass(frozen=True)
 class KernelSet:
-    """What a greedy compile of a program ends with: each scheduled kernel beside the program that is that kernel
-    alone (``kernels``); each kernel-set fork it met (``forks``) as the fork's kernel by exact identity, that kernel
+    """What a greedy compile of a program ends with: each scheduled kernel beside that kernel alone
+    (``slice.KernelAlone``, ``kernels``); each kernel-set fork it met (``forks``) as the fork's kernel by exact identity, that kernel
     alone as it stood there, the arms the fork offered by the placement prior, best first, and the one taken; and
     the decisions taken, as the splice watcher reports them (``decisions``)."""
 
@@ -74,12 +74,12 @@ class KernelSet:
     decisions: tuple[tuple[object, dict, list], ...]
 
 
-def kernel_set(graph, ctx, db=None, take: dict | None = None) -> KernelSet:
+def kernel_set(graph, ctx, db=None, take: dict | None = None, ahead: tuple = ()) -> KernelSet:
     """The kernel set a greedy compile of ``graph`` takes (measured evidence, then the priors), with the first
     kernel-set fork it meets decided as ``take`` (an arm's knobs) when one is given: how a tune prices an arm the
     compile did not take, on the fork's kernel alone. A kernel alone is the program a tune of it measures, and its
-    rows land under the identity the whole program's compile asks for (``slice.single_node_graph``). ``graph`` is
-    lowered in place."""
+    rows land under the identity the whole program's compile asks for (``slice.single_node_graph``). ``ahead`` are the
+    programs that compute what ``graph`` reads, where it is a kernel alone itself. ``graph`` is lowered in place."""
     from emmy.compiler.pipeline import TILE_PASSES, Pipeline  # noqa: PLC0415
     from emmy.compiler.pipeline.fork import leaf_knobs  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._subroutine import PIECE  # noqa: PLC0415
@@ -92,7 +92,7 @@ def kernel_set(graph, ctx, db=None, take: dict | None = None) -> KernelSet:
         greedy_decide,
         kernel_set_ranking,
     )
-    from emmy.compiler.pipeline.search.slice import single_node_graph  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.slice import KernelAlone  # noqa: PLC0415
 
     placement = _load_placement_prior()
     greedy = greedy_decide(db=db, prior=None, placement_prior=placement)  # no schedule is ranked: the kernels are the answer
@@ -104,9 +104,9 @@ def kernel_set(graph, ctx, db=None, take: dict | None = None) -> KernelSet:
 
     def alone(fp):
         """The fork's kernel as a program of its own; a piece of a cut stays one, so a pin reads it as the compile does."""
-        sliced = single_node_graph(fp.match.graph, fp.node_id)
+        sliced = KernelAlone.of(fp.match.graph, fp.node_id, ahead)
         if fp.match.root.hints.has(PIECE):
-            sliced.nodes[fp.node_id].hints.set(PIECE, True)
+            sliced.program.nodes[fp.node_id].hints.set(PIECE, True)
         return sliced
 
     def decide(fp):

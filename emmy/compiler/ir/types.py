@@ -124,9 +124,10 @@ def _stamp_stmt(s: Statement, ctx: _StampCtx) -> Statement:
         ctx.ssa_dtypes[s.name] = s.dtype or F32
         return s
     if isinstance(s, Let):
-        # A float literal takes f32 when nothing narrows it; an index keeps its expression's type.
-        if s.dtype is None and isinstance(s.value, Literal) and s.value.dtype == "float":
-            s = s.replace(dtype=F32)
+        # A float literal takes f32 when nothing narrows it, and a whole one, which a value that cancels leaves
+        # (`x - x`), is an integer: a `/` is a true quotient of integers too. An index keeps its expression's type.
+        if s.dtype is None and isinstance(s.value, Literal) and s.value.dtype in ("float", "int"):
+            s = s.replace(dtype=F32 if s.value.dtype == "float" else I32)
         if s.dtype is not None:
             ctx.ssa_dtypes[s.name] = s.dtype
         return s

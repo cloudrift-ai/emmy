@@ -7,6 +7,7 @@ plan's generated constants are evaluated once, and every symbolic axis resolves 
 from __future__ import annotations
 
 import math
+import weakref
 import zlib
 
 import numpy as np
@@ -62,25 +63,43 @@ def host_bytes(buf: BufferSpec, shape: tuple[int, ...], src, constants: dict[str
     return np.zeros(shape, dtype=np_dtype).tobytes()
 
 
-def host_bindings(plan: ExecutionPlan, input_data: dict, sym_values: dict[str, int], *, only=None) -> dict[str, bytes]:
+def host_bindings(
+    plan: ExecutionPlan, input_data: dict, sym_values: dict[str, int], *, only=None, kept: dict | None = None
+) -> dict[str, bytes]:
     """Starting bytes for input and constant buffers (``only`` narrows the set). A buffer bound
     to a device tensor is skipped: its memory is lent to the runtime instead; so is a paged one with slots, whose
     pages the pager keeps, and a paged one nothing supplied — the runtime fills only the pages it allocated
     itself. Output and scratch buffers start
     zeroed inside the runtime. Saturating casts here are intended, not bugs: a
     mask-fill constant (``-1e9``) is meant to become ``-inf`` in fp16 (masked → 0 after
-    softmax)."""
+    softmax).
+
+    ``kept`` is the caller's store of the bytes the last program started from. The schedules of one kernel are
+    benched one after another on the same inputs, and drawing and converting a large weight takes far longer than its
+    launches: a buffer of the same name, type and shape, unsupplied or supplied as the same read-only array, takes its
+    bytes from there. The store then holds this program's bytes alone; what this program does not start from is dropped before
+    anything is made."""
+    wanted: dict[str, tuple] = {}
+    for buf in plan.buffers:
+        if buf.role not in ("input", "constant") or (only is not None and buf.name not in only):
+            continue
+        if buf.name in plan.paged and (plan.paged[buf.name][2] is not None or buf.name not in input_data):
+            continue
+        src = input_data.get(buf.name)
+        if not is_device_tensor(src):
+            shape = buf.resolve_shape(sym_values) or (1,)
+            wanted[buf.name] = (buf, shape, src, (str(buf.dtype), buf.role, shape, plan.constants.get(buf.name)))
+    kept = {} if kept is None else kept
+    for name, (key, source, _) in list(kept.items()):
+        *_, src, wants = wanted.get(name, (None, None))
+        if wants != key or (source() if source is not None else None) is not src:
+            del kept[name]
     out: dict[str, bytes] = {}
     with np.errstate(over="ignore", invalid="ignore"):
-        for buf in plan.buffers:
-            if buf.role not in ("input", "constant") or (only is not None and buf.name not in only):
-                continue
-            if buf.name in plan.paged and (plan.paged[buf.name][2] is not None or buf.name not in input_data):
-                continue
-            src = input_data.get(buf.name)
-            if is_device_tensor(src):
-                continue
-            out[buf.name] = host_bytes(buf, buf.resolve_shape(sym_values) or (1,), src, plan.constants)
+        for name, (buf, shape, src, key) in wanted.items():
+            out[name] = kept[name][2] if name in kept else host_bytes(buf, shape, src, plan.constants)
+            if src is None or (isinstance(src, np.ndarray) and not src.flags.writeable):
+                kept[name] = (key, None if src is None else weakref.ref(src), out[name])
     return out
 
 

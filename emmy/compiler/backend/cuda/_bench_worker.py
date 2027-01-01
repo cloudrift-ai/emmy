@@ -52,7 +52,6 @@ alive, so they don't pay the respawn cost.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import os
 import pickle
 import sys
@@ -88,7 +87,7 @@ def _hung(exc: BaseException) -> bool:
     parent's SIGKILL (``_retire_worker``) ends the context that holds the kernel."""
     from emmy.compiler.backend.cuda.program import HungKernelError
 
-    return isinstance(exc, HungKernelError)
+    return isinstance(exc, HungKernelError) or isinstance(exc.__cause__, HungKernelError)
 
 
 async def _run_job(req: dict) -> dict:
@@ -109,11 +108,7 @@ async def _run_job(req: dict) -> dict:
     from emmy.compiler.backend.correctness import reference_precision
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
-    # A strict comparison takes Torch's full-width reductions for the whole job, the timed forwards included.
-    with (
-        pinned_knobs({**req.get("precision", {}), "COLD_CACHE": req.get("cold_cache", False)}),
-        reference_precision() if req.get("strict_accuracy", False) else contextlib.nullcontext(),
-    ):
+    with pinned_knobs({**req.get("precision", {}), "COLD_CACHE": req.get("cold_cache", False)}):
         spec = req.get("torch_spec")
         if spec is None:
             from emmy.compiler.backend.cuda.program import benchmark_program
@@ -121,6 +116,9 @@ async def _run_job(req: dict) -> dict:
             run_outputs = None
             run_inputs, key = req.get("run_inputs"), req.get("run_inputs_key")
             if key is not None and run_inputs is not None:
+                for array in run_inputs.values():
+                    if hasattr(array, "setflags"):
+                        array.setflags(write=False)  # every row reads the same values: its bytes are made once
                 _RUN_INPUTS_CACHE.clear()
                 _RUN_INPUTS_CACHE[key] = run_inputs
             elif key is not None:
@@ -172,6 +170,7 @@ async def _run_job(req: dict) -> dict:
                     sym_env_out=sym_envs,
                     strict_accuracy=req.get("strict_accuracy", False),
                     return_reference=want_reference,
+                    ahead=req.get("ahead", ()),
                 )
                 results, bench, avail, captured, accuracy_error = response[:5]
                 if want_reference:
@@ -313,7 +312,7 @@ def main() -> None:
             dirty = bool(result.get("_retire_worker", False))
             resp = {"ok": True, **result}
         except BaseException as exc:  # noqa: BLE001 — surface every failure mode to the parent
-            from emmy.compiler.backend.cuda.program import CompileBudgetExceeded
+            from emmy.compiler.backend.cuda.program import CompileBudgetExceeded, KernelAheadError
 
             # A bare ``SystemExit`` repr hides the cause (a CLI-style ``sys.exit`` after a
             # logged error) — point the parent at the traceback + stderr, where it lives.
@@ -329,6 +328,7 @@ def main() -> None:
                 "traceback": traceback.format_exc(),
                 "cache_miss": isinstance(exc, InputsCacheMissError),
                 "compile_budget": isinstance(exc, CompileBudgetExceeded),
+                "ahead": isinstance(exc, KernelAheadError),
                 # The parent retires a dirty child itself (SIGKILL + reap): the ``return`` below
                 # cannot end a hung kernel's context — the interpreter's CUDA teardown blocks
                 # behind the resident kernel, and a request sent to that zombie wedged the next

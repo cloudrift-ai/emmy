@@ -21,11 +21,12 @@ from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.cuda import CudaOp
+from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.schedule import Tile, Work
 from emmy.compiler.ir.schedule.views import cone_seam
 from emmy.compiler.ir.stmt import Accum, Body, Load, Loop, optimize_body, parse_body
-from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
+from emmy.compiler.pipeline import CUDA_PASSES, TILE_LOWERING, Pipeline
 from emmy.compiler.pipeline.passes.lowering.kernel._atom import _hoist_k_invariant, reduce_codegen, store_sink
 from emmy.compiler.pipeline.passes.lowering.kernel._tiling import atomize, grid_tile, register_tile, unit_tile
 from emmy.compiler.pipeline.search.pins import pinned_knobs
@@ -167,6 +168,67 @@ def test_the_rows_of_a_tile_compute_their_operand_in_one_loop() -> None:
     (walk,) = [stmt for stmt in body.iter() if isinstance(stmt, Loop) and stmt.axis.name == J.name]
     assert sum(isinstance(stmt, Accum) for stmt in walk.body) == 2
     assert sorted(stmt.input for stmt in walk.body if isinstance(stmt, Load)) == ["q", "q", "x"]
+
+
+_MASKED_SOFTMAX = """
+for i in 0..8:
+  for j in 0..64:
+    i64 here = load position[0]
+    let f32 none = 0.0
+    let f32 hidden = -1000000000.0
+    for k0 in 0..minimum(512, here + 1) of 512:
+      for d0 in 0..256:
+        f32 q0 = load Q[i, d0]
+        f32 x0 = load X[k0, d0]
+        p0 = q0 * x0
+        s0 <- add(s0, p0) over d0
+      top <- maximum(top, s0) over k0
+    for k1 in 0..minimum(512, here + 1) of 512:
+      for d1 in 0..256:
+        f32 q1 = load Q[i, d1]
+        f32 x1 = load X[k1, d1]
+        p1 = q1 * x1
+        s1 <- add(s1, p1) over d1
+      low1 = s1 - top
+      e1 = exp(low1)
+      total <- add(total, e1) over k1
+    for k2 in 0..512:
+      for d2 in 0..256:
+        f32 q2 = load Q[i, d2]
+        f32 x2 = load X[k2, d2]
+        p2 = q2 * x2
+        s2 <- add(s2, p2) over d2
+      let i64 at2 = k2
+      bool seen2 = at2 <= here
+      mask2 = where(seen2, none, hidden)
+      score2 = s2 + mask2
+      low2 = score2 - top
+      e2 = exp(low2)
+      weight = e2 / total
+      bf16 rounded = weight
+      f32 v = load V[k2, j]
+      wv = rounded * v
+      out <- add(out, wv) over k2
+    O[i, j] = out
+"""
+
+
+def test_the_rows_of_a_tile_sum_a_masked_row_in_one_pass() -> None:
+    """Two rows in one tile each take the softmax of a row of scores up to a loaded position. Each copy loads the
+    position and ends its loop there. It is one value, so the two walk one range: the keys are loaded in one loop for
+    both softmaxes and in one for the product."""
+    graph = Graph()
+    shapes = {"Q": (8, 256), "X": (512, 256), "V": (512, 64)}
+    for name, shape in shapes.items():
+        graph.add_node(InputOp(), inputs=[], output=Tensor(name, shape, "f32"), node_id=name)
+    graph.add_node(InputOp(), inputs=[], output=Tensor("position", (1,), "i64"), node_id="position")
+    op = LoopOp(body=parse_body(_MASKED_SOFTMAX))
+    graph.add_node(op, inputs=[*op.inputs], output=Tensor("O", (8, 64), "f32"), node_id="O")
+    graph.inputs, graph.outputs = [*shapes, "position"], ["O"]
+    with pinned_knobs({"PLACE": "fuse", "WORK": "", "TILE": "f1x2", "STAGE": "", "REDUCE": "", "RASTER": ""}):
+        built = Pipeline.build([*TILE_LOWERING, "lowering/materialize"]).run(graph, ctx=Context.from_target((7, 0)))
+    (kernel,) = (node.op for node in built.nodes.values() if isinstance(node.op, KernelOp))
+    assert sum(isinstance(stmt, Load) and stmt.input == "X" for stmt in optimize_body(kernel.body).iter()) == 2, kernel.body
 
 
 def test_a_read_of_a_loop_bound_accumulator_stays_with_its_loop() -> None:

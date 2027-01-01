@@ -579,10 +579,10 @@ def nest_of(stmt: Statement) -> tuple[list[Loop], list[tuple[Statement, ...]]]:
 def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     """The storing kernel of ``body``, its nests over the loops they share, and the seeds (``storing_nests``)."""
     nests, seeds = storing_nests(body)
-    return (_over_shared_loops(nests, seeds), seeds) if seeds else (nests, seeds)
+    return (over_shared_loops(nests, seeds), seeds) if seeds else (nests, seeds)
 
 
-def _over_shared_loops(nests: Body, states: Collection[str]) -> Body:
+def over_shared_loops(nests: Body, states: Collection[str]) -> Body:
     """``nests`` written out, the loops two of them share one loop. The nest of a state's steps then stands in one loop
     with what reads the state: a read of the cell its scope has just stored is the value stored there."""
     # Each nest is written out alone: two that wait on each other stand behind their stores only over one loop.
@@ -823,24 +823,15 @@ def storing_nests(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     return nests, seeds
 
 
-def seeded(nests: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, tuple]]:
-    """The storing kernel of the states ``seeds`` names (its ``storing_nests``) with each state's seed stored in the
-    state's own buffer, written out, and the extents of each buffer. The buffer has one slot ahead of the first
-    step, which holds the seed: the slot of step ``k + 1`` holds the state after step ``k``. So a step loads the slot
-    at its own coordinate and stores the next one. A read of a step before the first, two steps back or more, reads
-    the seed's slot. The seed is stored over the state's cells in the order its store keeps them.
-
-    A kernel reads its states this way where it runs their steps itself, among its other statements: the host runner,
-    and a kernel whose steps are loops of its term. A buffer has a slot for every step the kernel's loop runs, which
-    may be more than the recurrence has."""
-    extents: dict[str, tuple] = {}
+def seeds_stored(nests: Body, seeds: dict[str, Subroutine]) -> Body:
+    """``nests``, the storing nests of the states ``seeds`` names (``storing_nests``), behind a nest a state that stores
+    its seed, written out, in the state's own buffer at the step ahead of the first. The seed is stored over the state's
+    cells in the order its store keeps them."""
     cells: dict[str, tuple[Axis, ...]] = {}
     for write, scope in BodyAnalysis.from_body(nests).writes:
         if write.output in seeds:
-            # A state of one step is stored at ``0``, under no loop of its own. Its cells are the loops it is stored at.
-            steps = next((axis.extent for axis in scope.enclosing if write.index[0] == Var(axis.name)), 1)
+            # The cells of a state are the loops it is stored at.
             cells[write.output] = tuple(next(axis for axis in scope.enclosing if cell == Var(axis.name)) for cell in write.index[1:])
-            extents[write.output] = (steps + 1, *(axis.extent for axis in cells[write.output]))
     stmts: list[Statement] = []
     for name, seed in seeds.items():
         at = tuple(Var(axis.name) for axis in cells[name])
@@ -853,7 +844,26 @@ def seeded(nests: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, t
         written = written_out(Body(fill))
         own = {*written.defined, *(stmt.axis.name for stmt in written.iter() if isinstance(stmt, Loop))}
         stmts += [stmt.rename(lambda each, name=name, own=own: f"{each}__{name}" if each in own else each) for stmt in written]
-    stmts += nests
+    return Body((*stmts, *nests))
+
+
+def seeded(nests: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, tuple]]:
+    """The storing kernel of the states ``seeds`` names, their seeds stored (``seeds_stored``), written out over the
+    loops its nests share, and the extents of each state's buffer. The buffer has one slot ahead of the first step,
+    which holds the seed: the slot of step ``k + 1`` holds the state after step ``k``. So a step loads the slot at its
+    own coordinate and stores the next one. A read of a step before the first, two steps back or more, reads the
+    seed's slot.
+
+    A kernel reads its states this way where it runs their steps itself, among its other statements: the host runner,
+    and a kernel whose steps are loops of its term. A buffer has a slot for every step the kernel's loop runs, which
+    may be more than the recurrence has."""
+    extents: dict[str, tuple] = {}
+    for write, scope in BodyAnalysis.from_body(nests).writes:
+        if write.output in seeds and write.index[0] != Literal(-1, "int"):
+            # A state of one step is stored at ``0``, under no loop of its own.
+            sizes = {axis.name: axis.extent for axis in scope.enclosing}
+            steps, *cells = (sizes.get(at.name, 1) if isinstance(at, Var) else 1 for at in write.index)
+            extents[write.output] = (steps + 1, *cells)
 
     def slot(stmt: Statement) -> Statement:
         """A read or a store of a state at the slot that holds its step: one past it. A read of a step that may be
@@ -867,7 +877,7 @@ def seeded(nests: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, t
             return stmt.replace(index=(at, *stmt.index[1:]))
         return stmt
 
-    return _over_shared_loops(Body(tuple(stmts)).map(slot), seeds), extents
+    return over_shared_loops(nests.map(slot), seeds), extents
 
 
 def _may_be_negative(at: Expression) -> bool:

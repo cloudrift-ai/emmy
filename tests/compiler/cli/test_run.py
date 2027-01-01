@@ -236,6 +236,63 @@ def test_static_fp8_activation_scale_keeps_a_unit_activation_in_e4m3_range():
     assert float(np.abs(x / scale).max()) < 448
 
 
+def test_a_norms_weight_is_drawn_near_one():
+    """At the std of a projection's weights a norm shrinks its unit input to a few hundredths, so each branch of a decoder
+    layer adds about 1% to the residual and a wrong branch passes the layer's check."""
+    import numpy as np
+
+    from emmy.compiler.backend.cuda.compare import _random_source_values
+
+    for name in ("model.layers.0.input_layernorm.weight", "q_norm.weight", "norm1.weight", "linear_attn.norm.weight"):
+        weight = _random_source_values(np.random.default_rng(7), (4096,), "f32", name=name)
+        assert abs(float(weight.mean()) - 1) < 0.01 and 0.05 < float(weight.std()) < 0.2
+    for name in ("model.layers.0.mlp.up_proj.weight", "norm1.bias", "norm.linear.weight"):
+        assert float(np.abs(_random_source_values(np.random.default_rng(7), (4096,), "f32", name=name)).max()) < 0.2
+
+
+def test_integers_are_drawn_over_the_range_their_reader_gives_them():
+    """An expert's number picks its weights: drawn at unit std nearly every number is -1, 0 or 1, and a kernel that reads
+    the wrong expert's weights passes. A packed word is read by its bits: drawn as a weight is, every one is 0, and so is
+    every output. A row that is one of several terms of an index, and a count nobody indexes with, are left alone."""
+    from emmy.compiler.backend.cuda.compare import _integer_ranges
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.ir.loop import LoopOp
+    from emmy.compiler.ir.stmt import parse_body
+    from emmy.compiler.pipeline import Pipeline
+    from emmy.compiler.tensor import Tensor
+
+    body = """
+for a0 in 0..4:
+  row = load expert[a0]
+  part = load block[a0]
+  for a1 in 0..8:
+    w = load weights[(int)row < 0 ? (int)row + 512 : (int)row, a1]
+    b = load blocks[8 * part + a1]
+    u8 code = load packed[a0, a1 / 2]
+    i32 wide = code
+    let i32 shift = 4
+    high = wide >> shift
+    n = load count[a0]
+    f32 scale = high
+    f32 total = n
+    x = w * b
+    y = x * scale
+    v = y * total
+    out[a0, a1] = v
+"""
+    graph = Graph()
+    shapes = {"expert": ((4,), "i64"), "block": ((4,), "i64"), "weights": ((512, 8), "f32"), "blocks": ((128,), "f32")}
+    shapes |= {"packed": ((4, 4), "u8"), "count": ((4,), "i32")}
+    for name, (shape, dtype) in shapes.items():
+        graph.add_node(InputOp(), [], Tensor(name, shape, dtype), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(body)), list(shapes), Tensor("out", (4, 8), "f32"), node_id="out")
+    graph.inputs, graph.outputs = list(shapes), ["out"]
+    lifted = Pipeline.build(["tile/lift"]).run(graph)
+    ranges = _integer_ranges(lifted, lambda shape: tuple(dim.as_static() for dim in shape))
+    assert ranges == {"expert": (0, 511), "packed": (0, 255)}
+
+
 def test_scatter_row_inputs_are_drawn_distinct():
     """A page table's update writes rows named by its inputs. Drawn at unit std the rows repeat, two writes of different
     values land in one row in either order, and eager and Emmy disagree there."""
@@ -1024,6 +1081,37 @@ def test_strict_correctness_proof_accepts_a_mask_that_matches_its_reference():
     assert theirs["status"] == "fail" and "Emmy's 0, the eager one 1" in theirs["error"]
 
 
+def test_a_reference_that_holds_nan_proves_its_other_cells_alone():
+    """A root of a negative random input is NaN under every schedule. Both sides agree there and nothing was compared,
+    so the proof is partial and says how much it covers; an infinity is a value and counts as compared."""
+    import numpy as np
+
+    from emmy.compiler.backend.correctness import compared_in_part, strict_correctness_proof
+
+    some = {"o": np.array([1.0, np.nan, -np.inf, np.nan]), "p": np.arange(3.0)}
+    proof = strict_correctness_proof(some, some)
+    assert (proof["status"], proof["cells"]) == ("partial", {"o": (2, 4), "p": (3, 3)})
+    assert "'o' 2 of 4" in proof["error"] and "'p'" not in proof["error"]
+    none = {"o": np.full(4, np.nan)}
+    assert strict_correctness_proof(none, none)["cells"] == {"o": (0, 4)}
+    assert strict_correctness_proof({"o": np.array([2.0, np.nan, -np.inf, np.nan]), "p": np.arange(3.0)}, some)["status"] == "fail"
+    whole = {"o": np.array([1.0, -np.inf])}
+    assert strict_correctness_proof(whole, whole)["status"] == "pass" and compared_in_part(whole) is None
+
+
+def test_a_reference_of_one_value_proves_nothing():
+    """Packed 4-bit weights drawn as zero words made every output zero, and a kernel that writes zeros passed."""
+    import numpy as np
+
+    from emmy.compiler.backend.correctness import strict_correctness_proof
+
+    zeros = {"o": np.zeros((2, 3)), "p": np.arange(3.0)}
+    proof = strict_correctness_proof(zeros, zeros)
+    assert proof["status"] == "partial" and "one value in every cell: 'o' (0.0)" in proof["error"] and "'p'" not in proof["error"]
+    for one in ({"o": np.ones(1)}, {"o": np.zeros(8, dtype=np.int64)}):  # one cell; the slots a program fills with zeros
+        assert strict_correctness_proof(one, one)["status"] == "pass"
+
+
 def test_strict_correctness_proof_weighs_a_rounding_flip_against_fp64():
     """A candidate that leaves the elementwise rule against a low-precision reference passes only when
     it is no less accurate than that reference against the exact values; a real fault still fails."""
@@ -1519,7 +1607,7 @@ def test_bench_golden_variants_wrong_answer_gate_uses_worker_outputs(monkeypatch
         return g
 
     compiled = iter([graph_with({"TILE": "mma_m16n8k16_f16_f32/f1x8"}), graph_with({"TILE": "mma_m16n8k16_f16_f32/f1x8"})])
-    ref_outputs = {"n0": np.full((4,), 100.0)}
+    ref_outputs = {"n0": np.array([100.0, 99.0, 98.0, 97.0])}
     row_outputs = iter([{"n0": ref_outputs["n0"].copy()}, {"n0": ref_outputs["n0"] * 0.5}])
     seen_inputs: list = []
 
@@ -2368,12 +2456,12 @@ def test_accuracy_check_pairs_named_outputs_independent_of_mapping_order():
     from emmy.compiler.backend.correctness import check_accuracy, strict_correctness_proof
 
     outputs = {
-        "small": np.zeros(4, dtype=np.float32),
-        "large": np.ones(8, dtype=np.float32),
+        "small": np.arange(4, dtype=np.float32),
+        "large": np.arange(8, dtype=np.float32) + 1,
     }
     eager = {
-        "large": torch.ones(8),
-        "small": torch.zeros(4),
+        "large": torch.arange(8) + 1.0,
+        "small": torch.arange(4) * 1.0,
     }
 
     assert check_accuracy(outputs, eager) is None

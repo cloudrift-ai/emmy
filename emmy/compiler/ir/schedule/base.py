@@ -37,13 +37,18 @@ from __future__ import annotations
 
 import random
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import chain
 from typing import Self
 
 from frozendict import frozendict
 
 from .views import EdgeSite, NodeId
+
+
+def _ordinals(values: Collection) -> bool:
+    return not {*map(type, values)} - {int} and min(values, default=0) >= 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,17 +62,9 @@ class Schedule[KernelT, NodeT, EdgeT]:
     def __post_init__(self) -> None:
         if not isinstance(self.nodes, Mapping) or not isinstance(self.edges, Mapping):
             raise TypeError("schedule node and edge choices must be mappings")
-        if any(type(site) is not int or site < 0 for site in self.nodes):
+        if not _ordinals(self.nodes):
             raise TypeError("schedule node choices must use non-negative integer sites")
-        if any(
-            not isinstance(edge, tuple)
-            or len(edge) != 2
-            or type(edge[0]) is not int
-            or edge[0] < 0
-            or type(edge[1]) is not int
-            or edge[1] < 0
-            for edge in self.edges
-        ):
+        if {*map(type, self.edges)} - {tuple} or {*map(len, self.edges)} - {2} or not _ordinals([*chain.from_iterable(self.edges)]):
             raise TypeError("schedule edge choices must use (consumer, operand) sites")
         object.__setattr__(self, "nodes", frozendict(self.nodes))
         object.__setattr__(self, "edges", frozendict(self.edges))

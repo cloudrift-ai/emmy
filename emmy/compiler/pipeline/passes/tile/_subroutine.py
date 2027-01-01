@@ -229,8 +229,6 @@ def outlined(tile: TileOp) -> Body:
 
 def _outlined_body(body: Body) -> Body:
     """:func:`outlined` of a kernel's Loop ``body``."""
-    # A value of a step is no seam: the cut reads the kernel with each computed where it is read.
-    body = steps_written_out(body)
     return _outlined(body.exact_hash, body)
 
 
@@ -238,7 +236,8 @@ def _outlined_body(body: Body) -> Body:
 def _outlined(exact: int, body: Body) -> Body:
     # ``exact`` keys the memo beside the body: two bodies that differ in a size hint alone are equal, and each
     # keeps its own hint in the body outlined from it.
-    return _stored_as_codes(reductions_outlined(body))
+    # A value of a step is no seam: the cut reads the kernel with each computed where it is read.
+    return _stored_as_codes(reductions_outlined(steps_written_out(body)))
 
 
 def _codes(target: Subroutine) -> Subroutine | None:
@@ -909,8 +908,20 @@ def arm(root: Node, decision, seams: tuple[Seam, ...] | None = None) -> Deferred
     if cut and kept and reads_kept(tile, cut, kept):
         return None
     if cut:
-        return DeferredFork(lambda: realize(root, cut, joins=joins, keeps=kept), taken, structural=True, output=output_map(root))
+        # One value stored: a piece writes its workspace and another reads it, one that joins an output region too, which
+        # does not read the value (:func:`join_pairs`).
+        values = [seam.target for seam in cut if seam.target is not None]
+        cell = None
+        if len(values) == 1 and not kept:
+            cell = lambda: _workspace_shape(values[0], None, values[0] in _kept_last(outlined(tile), values))  # noqa: E731
+        return DeferredFork(lambda: realize(root, cut, joins=joins, keeps=kept), taken, structural=True, output=output_map(root), cell=cell)
     return DeferredFork(lambda: realize_kept(root, kept), taken, structural=True, output=output_map(root))
+
+
+def _workspace_shape(target: Subroutine, order: tuple[int | None, ...] | None, last: bool) -> tuple[Dim, ...]:
+    """The shape of the workspace that holds ``target``'s value, as ``cut_subroutines`` reads one."""
+    cell = workspace_cell(tuple(axis.extent for axis in target.axes), order, last)
+    return tuple(Dim(1) if isinstance(extent, Literal) else extent for extent in cell)
 
 
 def _resolved(tile: TileOp, seams: tuple[Seam, ...], decision: dict[str, str]):
@@ -996,10 +1007,7 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = (
     orders = workspace_orders(body, tuple(workspaces), units)
     tensors = {}
     for target, workspace in workspaces.items():
-        shape = workspace_cell(tuple(axis.extent for axis in target.axes), orders.get(target), target in last)
-        tensors[workspace] = Tensor(
-            name=workspace, shape=tuple(Dim(1) if isinstance(extent, Literal) else extent for extent in shape), dtype=stored[target]
-        )
+        tensors[workspace] = Tensor(workspace, _workspace_shape(target, orders.get(target), target in last), stored[target])
 
     # A port of the kernel's own buffers is no piece's to inherit: a piece that holds such a buffer takes a port of
     # its own below, once it is lifted.

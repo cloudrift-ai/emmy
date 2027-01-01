@@ -679,53 +679,76 @@ def test_embedded_reference_survives_later_greedy_timing_failure(monkeypatch) ->
     assert response["result"] is None and response["results"] is None
 
 
-@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("kind", ["frontend_graph", "trace_args"])
 @pytest.mark.parametrize("fails", [False, True])
 @pytest.mark.parametrize("initial", [(True, True), (False, False)])
-def test_strict_reference_precision_is_scoped_to_worker_job(monkeypatch, request, strict, fails, initial) -> None:
+def test_a_strict_job_times_torch_with_its_defaults(monkeypatch, request, kind, fails, initial) -> None:
+    """Only the eager forward the outputs are checked against gives up Torch's reduced-precision sums. What is timed is
+    the library a user runs, so the same job times the same Torch with ``--strict`` and without, and a job that fails
+    leaves the next one Torch as it was."""
+    import contextlib
+    from types import SimpleNamespace
+
+    import numpy as np
     import torch
 
+    from emmy.compiler.backend import correctness
     from emmy.compiler.backend.cuda import _bench_worker
-    from emmy.compiler.backend.cuda import backend as backend_mod
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.tensor import Tensor
 
     matmul = torch.backends.cuda.matmul
-    fp16 = torch._C._get_cublas_allow_fp16_reduced_precision_reduction()
-    bf16 = torch._C._get_cublas_allow_bf16_reduced_precision_reduction()
-    request.addfinalizer(lambda: setattr(matmul, "allow_fp16_reduced_precision_reduction", fp16))
-    request.addfinalizer(lambda: setattr(matmul, "allow_bf16_reduced_precision_reduction", bf16))
-    setting = initial if hasattr(matmul, "allow_fp16_reduced_precision_reduction_split_k") else initial[0]
-    matmul.allow_fp16_reduced_precision_reduction = setting
-    matmul.allow_bf16_reduced_precision_reduction = setting
+    for dtype in ("fp16", "bf16"):
+        flag = f"allow_{dtype}_reduced_precision_reduction"
+        before = getattr(torch._C, f"_get_cublas_{flag}")()
+        request.addfinalizer(lambda flag=flag, before=before: setattr(matmul, flag, before))
+        setattr(matmul, flag, initial if hasattr(matmul, f"{flag}_split_k") else initial[0])
 
-    async def compare(*_args, **_kwargs):
-        assert matmul.allow_fp16_reduced_precision_reduction == (initial[0] and not strict)
-        assert matmul.allow_bf16_reduced_precision_reduction == (initial[0] and not strict)
-        assert getattr(matmul, "allow_fp16_reduced_precision_reduction_split_k", initial[1]) == initial[1]
-        assert getattr(matmul, "allow_bf16_reduced_precision_reduction_split_k", initial[1]) == initial[1]
+    def reduces() -> tuple:
+        flags = [f"allow_{dtype}_reduced_precision_reduction" for dtype in ("fp16", "bf16")]
+        return tuple((getattr(matmul, flag), getattr(matmul, f"{flag}_split_k", initial[1])) for flag in flags)
+
+    defaults, full = (initial, initial), ((False, initial[1]),) * 2
+    seen: dict[str, tuple] = {}
+
+    def checked(*_args, **_kwargs):
+        seen["checked"] = reduces()
+        return torch.ones(1)
+
+    async def timed(*_args, **_kwargs):
+        seen["timed"] = reduces()
         if fails:
             raise RuntimeError("comparison failed")
-        return {}, None, True, True, None, None, None
+        bench = SimpleNamespace(captured=True)
+        return ({}, bench, True) if kind == "trace_args" else ({}, bench, True, True, None, None, None)
 
-    monkeypatch.setattr(backend_mod, "CudaBackend", lambda **_kwargs: object())
-    monkeypatch.setattr("emmy.compiler.backend.cuda.compare.bench_lowered_vs_torch", compare)
-    request = {
-        "graph": "LOWERED",
-        "torch_spec": ("frontend_graph", "FRONTEND"),
+    graph, outputs = Graph(), {"y": np.ones(1, np.float32)}
+    graph.add_node(InputOp(), [], Tensor("y", (1,)), node_id="y")
+    graph.outputs = ["y"]
+    backend = SimpleNamespace(run=lambda *_args, **_kwargs: (SimpleNamespace(outputs=outputs), None))
+    monkeypatch.setattr("emmy.compiler.backend.cuda.backend.CudaBackend", lambda **_kwargs: backend)
+    monkeypatch.setattr("emmy.compiler.backend.cuda.compare.bench_lowered_vs_torch", timed)
+    monkeypatch.setattr("emmy.compiler.backend.cuda.compare.bench_full_model_real", timed)
+    monkeypatch.setattr("emmy.commands.compile.load_or_trace", lambda _args: (object(), "slug", (object(), (), {})))
+    monkeypatch.setattr("emmy.compiler.loader.binder.bind_inputs", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(correctness, "eager_output", checked)
+    job = {
+        "graph": graph,
+        "torch_spec": (kind, "FRONTEND" if kind == "frontend_graph" else {}),
         "bench_backends": "eager,emmy",
         "warmup": 1,
         "iters": 1,
         "seed": 0,
-        "strict_accuracy": strict,
+        "strict_accuracy": True,
     }
-    if fails:
-        with pytest.raises(RuntimeError, match="comparison failed"):
-            asyncio.run(_bench_worker._run_job(request))
-    else:
-        asyncio.run(_bench_worker._run_job(request))
-    assert matmul.allow_fp16_reduced_precision_reduction == initial[0]
-    assert matmul.allow_bf16_reduced_precision_reduction == initial[0]
-    assert getattr(matmul, "allow_fp16_reduced_precision_reduction_split_k", initial[1]) == initial[1]
-    assert getattr(matmul, "allow_bf16_reduced_precision_reduction_split_k", initial[1]) == initial[1]
+    with pytest.raises(RuntimeError, match="comparison failed") if fails else contextlib.nullcontext():
+        asyncio.run(_bench_worker._run_job(job))
+    assert seen["timed"] == reduces() == defaults
+    if kind == "frontend_graph":
+        # The proof of a kernel runs its own eager forward, ahead of the timed ones.
+        monkeypatch.setattr("emmy.compiler.backend.torch_ref.build_callable", lambda *_args, **_kwargs: (checked, ()))
+        assert correctness.strict_eager_proof(graph, {}, outputs, graph, {})[0]["status"] == "pass"
+    assert seen["checked"] == full and reduces() == defaults
 
 
 def test_frontend_graph_worker_returns_execution_symbolic_environment(monkeypatch) -> None:
@@ -823,6 +846,100 @@ def test_unsupplied_inputs_fill_with_seeded_normal_values() -> None:
     assert not np.array_equal(x, fill("w")), "each buffer draws its own stream"
     assert np.isfinite(x).all() and 0.8 < float(x.astype(np.float32).std()) < 1.2
     assert not np.array_equal(x[:101], x[101:202]), "no short period"
+
+
+def test_the_schedules_of_one_kernel_start_from_bytes_made_once_outside_the_gpu_lock(monkeypatch) -> None:
+    """Every schedule of a kernel reads the same inputs, and drawing or converting a large weight takes seconds: the
+    bytes are made once, before the card is taken, and stay only until another kernel's are made. An array its owner may
+    still write is converted again."""
+    import contextlib
+
+    import numpy as np
+
+    from emmy.compiler.backend import gpu_lock
+    from emmy.compiler.backend.binding import host_bindings
+    from emmy.compiler.backend.cuda import program
+    from emmy.compiler.backend.plan import BufferSpec, ExecutionPlan
+    from emmy.compiler.dim import Dim
+    from emmy.compiler.dtype import F16
+
+    def plan(*names: str, size: int = 64) -> ExecutionPlan:
+        buffers = [BufferSpec(name=name, shape=(Dim(size),), dtype=F16, role="input") for name in names]
+        return ExecutionPlan("cuda", list(names), [], buffers, {}, {}, [], {})
+
+    weight, state = (np.random.default_rng(1).standard_normal(64, dtype=np.float32) for _ in range(2))
+    weight.setflags(write=False)
+    kept: dict = {}
+    first = host_bindings(plan("x", "w", "s"), {"w": weight, "s": state}, {}, kept=kept)
+    assert first == host_bindings(plan("x", "w", "s"), {"w": weight, "s": state}, {})
+    state[:] = 0
+    again = host_bindings(plan("x", "w", "s"), {"w": weight, "s": state}, {}, kept=kept)
+    assert again["x"] is first["x"] and again["w"] is first["w"] and again["s"] == bytes(128)
+    other = host_bindings(plan("x", size=32), {}, {}, kept=kept)
+    assert len(other["x"]) == 64 and kept.keys() == {"x"}, "another kernel's inputs take the store"
+
+    @contextlib.contextmanager
+    def taken():
+        assert program._KEPT_BYTES.keys() == {"x"}
+        raise InterruptedError
+        yield
+
+    monkeypatch.setattr(program, "_KEPT_BYTES", {})
+    monkeypatch.setattr(program, "plan_from_graph", lambda _graph: plan("x"))
+    monkeypatch.setattr(gpu_lock, "gpu_lock", taken)
+    for launch in (program.run_program, program.benchmark_program):
+        with pytest.raises(InterruptedError):
+            launch(None)
+
+
+def test_a_kernel_alone_reads_what_the_kernels_ahead_store() -> None:
+    """One kernel of a program is benched on what the kernels ahead of it computed: one draw of an input both read, and no
+    value of their buffers drawn. Where one of them hangs, nothing of the kernel ran, and the worker's context is lost."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from emmy.compiler.backend.cuda._bench_worker import _hung
+    from emmy.compiler.backend.cuda.compare import bench_lowered_vs_torch
+    from emmy.compiler.backend.cuda.program import HungKernelError, KernelAheadError
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.ir.tensor.ir import ElementwiseOp
+    from emmy.compiler.tensor import Tensor
+
+    def program(reads: tuple[str, ...], out: str) -> Graph:
+        graph = Graph()
+        for name in reads:
+            graph.add_node(InputOp(), [], Tensor(name, (8,)), node_id=name)
+        graph.add_node(ElementwiseOp("multiply"), [reads[0], reads[-1]], Tensor(out, (8,)), node_id=out)
+        graph.inputs, graph.outputs = list(reads), [out]
+        return graph
+
+    ran: list[dict] = []
+
+    class Backend:
+        def run(self, graph, *, input_data, taps=()):
+            ran.append(input_data)
+            a, b = (input_data[name] for name in graph.nodes[graph.outputs[0]].inputs)
+            return SimpleNamespace(outputs={graph.outputs[0]: a * b}, taps={}, time_ms=1.0), None
+
+    def bench(backend):
+        ahead, alone = program(("x",), "squares"), program(("squares", "x"), "out")
+        kwargs = {"seed": 0, "do_bench": False, "warmup": 0, "iters": 1, "bench_backends": "emmy", "ahead": (ahead,)}
+        asyncio.run(bench_lowered_vs_torch(None, alone, backend, **kwargs))
+
+    bench(Backend())
+    (first, second) = ran
+    assert first.keys() == {"x"} and second.keys() == {"squares", "x"}
+    assert second["x"] is first["x"] and np.array_equal(second["squares"], first["x"] ** 2)
+
+    class Hanging(Backend):
+        def run(self, graph, **kwargs):
+            raise HungKernelError("kernel 'ahead' did not complete")
+
+    with pytest.raises(KernelAheadError, match="'ahead' did not complete") as hung:
+        bench(Hanging())
+    assert _hung(hung.value)
 
 
 @requires_cuda

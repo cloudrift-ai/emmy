@@ -115,15 +115,17 @@ def _loading_once(body: Body) -> Body:
     """``body``, the statements of a cell one thread computes, with the loops that walk one range joined where that
     saves a load. The lift stands a store of a fold's round in a loop beside the fold, so that both spellings are
     offered one schedule; a schedule that shares neither loop out leaves both to the thread, which would load the row
-    twice. A loop the schedule does share out steps, and that body stays as the schedule wrote it."""
+    twice. Each value is computed once first: the copies a tile makes of a loop walk one range only when its end, loaded
+    by each copy, is one value. A loop the schedule does share out steps, and that body stays as the schedule wrote it."""
     if any(isinstance(stmt, Loop) and stmt.step is not None for stmt in body.iter()):
         return body
 
     def loads(body: Body) -> int:
-        return len(list(optimize_body(body).iter_of_type(Load)))
+        return len(list(body.iter_of_type(Load)))
 
-    joined = loops_shared(body)
-    return joined if joined != body and loads(joined) < loads(body) else body
+    once = optimize_body(body)
+    joined = loops_shared(once)
+    return joined if loads(optimize_body(joined)) < loads(once) else body
 
 
 def _in_shared_memory(match: Match, root: Node, kernel: KernelOp, tile: TileOp, scheduled: TileOp, ctx) -> tuple[KernelOp, Node]:
@@ -156,9 +158,12 @@ def _held(op: KernelOp, outputs, own, retained) -> KernelOp | None:
         split -= 1
         threads *= tile.axes[split].extent.as_static()
     block = {axis.name: axis.extent.as_static() for axis in tile.axes[:split]}
-    # Only a plain load or store of a buffer of its own is moved into shared memory.
+    # Only a plain load or store of a buffer of its own is moved into shared memory. A copy into a slab is none: it loads
+    # several cells at once, which the padded rows do not align.
     accesses = [s for s in tile.body.iter() if {*s.external_reads(), *s.external_writes()} & set(own)]
-    plain = all(isinstance(s, Load) or isinstance(s, Write) and not s.atomic for s in accesses)
+    plain = all(
+        len(s.names) == 1 if isinstance(s, Load) else isinstance(s, Write) and not s.atomic and len(s.values) == 1 for s in accesses
+    )
     if threads != tile.block_threads or not plain or not set(own) <= set(own_buffers(tile.body, outputs)):
         return None
     from emmy.compiler.pipeline.passes.tile._fromloop import block_positions  # noqa: PLC0415
@@ -205,7 +210,7 @@ def _in_registers(match: Match, root: Node, tile: TileOp):
     choice = tile.schedule.kernel
     try:
         # The schedule took the term of one step, which the kernel it realizes gives (``wire.kernel_tile``).
-        body = resident_walk(one_step(kernel_tile(tile)), choice.state_tile.atom, choice.work.units[0], choice.state_tile.bk)
+        body = resident_walk(one_step(kernel_tile(tile), used=True), choice.state_tile.atom, choice.work.units[0], choice.state_tile.bk)
     except Unresident as exc:
         raise RuleSkipped(f"registers do not hold this kernel's state: {exc}", reject=True) from exc
     return _drop_private_ports(match, root, KernelOp(body=Body((body,)), source=tile, knobs=tile.knobs), "resident")

@@ -18,7 +18,7 @@ from frozendict import frozendict
 
 from emmy.compiler.ir.atom import ATOM_REGISTRY
 from emmy.compiler.ir.pure.fold import Fold
-from emmy.compiler.ir.schedule.base import ScheduleProblem, ScheduleRefused, Site, note_pin_refusal, pin_refusal
+from emmy.compiler.ir.schedule.base import Schedule, ScheduleProblem, ScheduleRefused, Site, note_pin_refusal, pin_refusal
 from emmy.compiler.ir.schedule.catalog import map_tile_moves, producer_band_moves, raster_moves
 from emmy.compiler.ir.schedule.choices import (
     PlacedTile,
@@ -79,6 +79,7 @@ from .schedule import (
     classic_state_keys,
     classic_state_tile_keys,
     holds_state,
+    is_off,
     node_id_spelling,
     output_sweep_works,
     packed_works,
@@ -525,7 +526,7 @@ class ClassicNodeSite(Site[ClassicSchedule]):
                 note_pin_refusal(classic_node_key(tile, "TILE", self.id), named, untiled)
 
             def refusal(plan: Tile) -> str | None:
-                return (untiled if plan.is_tiled else None) or _contraction_plan_refusal(node, facts, atoms, plan)
+                return (untiled if plan.is_tiled else None) or _contraction_plan_refusal(tile, node, facts, atoms, plan)
 
             def catalog() -> Iterator[Tile]:
                 atoms = self.problem.catalog_atoms(self.id)
@@ -566,7 +567,7 @@ class ClassicNodeSite(Site[ClassicSchedule]):
 
         def plans() -> tuple[Tile, ...]:
             atoms = tuple(name for name in problem.atoms_of(self.id) if not ATOM_REGISTRY[name].row_only)
-            offered = _contraction_plans(self.node, problem.tile.contractions[self.id], atoms)
+            offered = _contraction_plans(problem.tile, problem.target, self.node, problem.tile.contractions[self.id], atoms)
             return tuple(plan for plan in offered if not plan.is_tiled) if self._untiled else tuple(offered)
 
         return problem.derived(("plans", self.id), plans)
@@ -628,7 +629,8 @@ class ClassicNodeSite(Site[ClassicSchedule]):
         # reading with the featurizer version that refits them.
         if _f32_product(tile, self.problem.target, node):
             return False
-        return any(self._placed_ok(ReductionSchedule(plan, Reduce())) for plan in _warp_plans(node, facts, self.problem.atoms_of(self.id)))
+        plans = _warp_plans(tile, self.problem.target, node, facts, self.problem.atoms_of(self.id))
+        return any(self._placed_ok(ReductionSchedule(plan, Reduce())) for plan in plans)
 
     @cached_property
     def node_set(self) -> frozenset[NodeSchedule]:
@@ -701,6 +703,21 @@ class ClassicNodeSite(Site[ClassicSchedule]):
         incident = self.problem.tile.incident_edges[self.id]
         return tuple(frozendict({edge: choice for edge in incident}) for choice in self.edges) if incident else (frozendict(),)
 
+    @cached_property
+    def settled(self) -> _LocalSupport | None:
+        """The one support of a site that has no choice, where it decides nothing for any other site: its values are
+        off and it claims no inventory, axis or seam, so every prefix admits it and no later pick reads it
+        (:func:`_relation_refusal`). ``None`` for every other site, the root of a folded score among them, whose tile
+        the score's asks after."""
+        if len(self.nodes) != 1 or self.id in self.problem.tile.score_roots:
+            return None
+        supports = [support for choice in self.compatible(_Relation()) for support in choice.supports]
+        if len(supports) != 1 or len(self.edge_picks) != 1:
+            return None
+        (support,) = supports
+        claims = support.work, support.axes, support.fragments, support.rasters
+        return support if is_off(support.node) and support.producer_eligible and not any(claims) else None
+
     @cached_method
     def choice(self, node: NodeSchedule) -> _Choice:
         return _Choice(self, node)
@@ -770,11 +787,15 @@ class ClassicNodeSite(Site[ClassicSchedule]):
 
     def _check_stage_pin(self) -> None:
         """A hand-pinned non-direct transport no support resolves is a wrong spelling, not an empty pool:
-        raised with the rule's own message the first time a prefix reads this site."""
+        raised with the rule's own message the first time a prefix reads this site, and with the reason of the pinned
+        tile where that one left nothing to copy for."""
         problem = self.problem
         pinned = None if self.stage_key is None else problem.row.get(self.stage_key)
         if pinned and problem.loud_pins and problem.validate_pins and not any(choice.supports for choice in self.choices):
-            raise ValueError(f"STAGE pin {pinned!r} does not resolve for this contraction")
+            named = self._named("TILE")
+            why = pin_refusal(classic_node_key(problem.tile, "TILE", self.id), named) if named else None
+            tile = f": TILE={named} is refused: {why}" if why else ""
+            raise ValueError(f"STAGE pin {pinned!r} does not resolve for this contraction{tile}")
 
     def _check_tile_pin(self) -> None:
         """A hand pin naming this site (``TILE@<route>``) and a tile the site does not offer is a wrong pin, not an
@@ -837,9 +858,9 @@ class ClassicKernelSite(Site[ClassicSchedule]):
         return len(self._unshared) + len(self._sharing) * (2 ** len(self._shareable[1]) if any(self._shareable) else 0)
 
     def _each(self, held: Callable[[], Iterable[frozenset[str]]]) -> Iterator[KernelSchedule]:
-        states = self._states()
-        for work in self._works():
-            for raster in self._rasters():
+        states = self._states
+        for work in self._works:
+            for raster in self._rasters:
                 for state in states:
                     if state == _SHARED:
                         yield from (KernelSchedule(work, raster, state, held=each) for each in held() if holds_state(work, raster))
@@ -914,7 +935,7 @@ class ClassicKernelSite(Site[ClassicSchedule]):
         f16-accumulate policy; a row that names a geometry gets it whatever the policy."""
         problem = self.problem
         (key,) = classic_state_tile_keys(problem.tile)
-        named = problem.row.get(key) or (problem.bare_pins.get("TILE") if self._states() == (_RESIDENT,) else None)
+        named = problem.row.get(key) or (problem.bare_pins.get("TILE") if self._states == (_RESIDENT,) else None)
         pinned = problem.row.get("WORK")
         return tuple(
             KernelSchedule(work, Raster.parse(""), _RESIDENT, tile)
@@ -924,6 +945,7 @@ class ClassicKernelSite(Site[ClassicSchedule]):
             if tile.spell() == named or (not named and not tile.atom.row_only and _atom_policy_ok(tile.atom, problem))
         )
 
+    @cached_property
     def _states(self) -> tuple[Stage, ...]:
         """The storages the row leaves the kernel, of :attr:`ClassicProblem.state_stages`: shared memory where some
         buffer may be there, global memory where the row keeps none there."""
@@ -975,6 +997,7 @@ class ClassicKernelSite(Site[ClassicSchedule]):
         tile = self.problem.tile
         return set(output_sweep_works(tile))
 
+    @cached_property
     def _works(self) -> tuple[Work, ...]:
         def catalog() -> tuple[Work, ...]:
             domain = {Work(), *self._inventories(), *self._sweep_widths(), *self._packed()}
@@ -1009,6 +1032,7 @@ class ClassicKernelSite(Site[ClassicSchedule]):
                 return ()
         return catalog()
 
+    @cached_property
     def _rasters(self) -> tuple[Raster, ...]:
         tile = self.problem.tile
         values = raster_moves() if any(view.as_contraction() is not None for view in tile.views) else ("",)
@@ -1120,6 +1144,19 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
     @cached_property
     def node_sites(self) -> tuple[ClassicNodeSite, ...]:
         return tuple(ClassicNodeSite(self, site) for site in self.tile.node_sites)
+
+    @cached_method
+    def settled_run(self, order: tuple[NodeId, ...], position: int) -> ClassicSchedule | None:
+        """The choices of the settled sites (:attr:`ClassicNodeSite.settled`) that stand next to each other in
+        ``order`` from ``position`` on, ``None`` where the site there has a choice."""
+        nodes: dict[NodeId, NodeSchedule] = {}
+        edges: dict[EdgeSite, EdgeSchedule] = {}
+        for site in order[position:]:
+            if (support := self.node_site(site).settled) is None:
+                break
+            nodes[site] = support.node
+            edges.update(support.edges)
+        return Schedule(None, nodes, edges) if nodes else None
 
     @cached_property
     def kernel_site(self) -> ClassicKernelSite:

@@ -223,19 +223,25 @@ def map_tile_moves() -> list[Tile]:
 # at head_dim 256 the score's seam allows exactly one warp column there, so the 32 atoms are the only
 # spelling of it. Both are still bounded by ``MAX_FRAGMENT_CELLS`` and, per atom, by
 # ``MAX_FRAGMENT_REGISTERS`` below — the wide points are grid gaps under those limits, not a raise.
-_WARP_TILE_SPACE = Space(
-    dims=(
-        Dimension("wm", (1, 2, 4, 8, 16)),
-        Dimension("wn", (1, 2, 4, 8, 16)),
-        Dimension("fm", (1, 2, 3, 4, 8)),
-        Dimension("fn", (1, 2, 4, 8, 16, 32)),
-        Dimension("bk", (1, 2, 4, 8, 16, 32)),
-    ),
-    bounds=(
-        Bound(("wm", "wn"), limit=MAX_THREADS_PER_BLOCK, coeff=WARP_SIZE),
-        Bound(("fm", "fn"), limit=MAX_FRAGMENT_CELLS),
-    ),
-)
+def _warp_space(fn: tuple[int, ...]) -> Space:
+    return Space(
+        dims=(
+            Dimension("wm", (1, 2, 4, 8, 16)),
+            Dimension("wn", (1, 2, 4, 8, 16)),
+            Dimension("fm", (1, 2, 3, 4, 8)),
+            Dimension("fn", fn),
+            Dimension("bk", (1, 2, 4, 8, 16, 32)),
+        ),
+        bounds=(
+            Bound(("wm", "wn"), limit=MAX_THREADS_PER_BLOCK, coeff=WARP_SIZE),
+            Bound(("fm", "fn"), limit=MAX_FRAGMENT_CELLS),
+        ),
+    )
+
+
+_WARP_TILE_SPACE = _warp_space((1, 2, 4, 8, 16, 32))
+#: What a row may name: every ``fn`` the budgets hold, since the widths :func:`fitted_columns` adds follow the output.
+_NAMED_WARP_TILE_SPACE = _warp_space(tuple(range(1, MAX_FRAGMENT_CELLS + 1)))
 
 
 @functools.cache
@@ -268,12 +274,35 @@ def _chunk_in_catalog(atom, bk: int) -> bool:
     return bk <= 8 or atom.atom_k * bk <= MAX_CHUNK_ELEMS
 
 
+#: Two register columns ride one load of a staged B: ``ldmatrix.x4`` fills two fragments, as Volta's 16-byte load does. A
+#: tile of nine columns therefore loads as much as one of ten.
+COLUMNS_PER_LOAD = 2
+
+
+def fitted_columns(blocks: int, columns: int, cores: int, step: int) -> tuple[int, ...]:
+    """The ``fn``, a multiple of ``step``, that make an output's blocks fill the card, where no power of two does. The
+    output is ``columns`` units of ``fn`` wide, one row of blocks across it stands ``blocks`` times, and a card of
+    ``cores`` SMs runs all of them in whole passes, so its busiest SM computes ``passes · fn`` units a row. Of the
+    widths that take the same number of passes the narrowest leaves that SM the least work. Such a width is worth a
+    row where no wider one leaves it less; a narrower one that leaves it more only copies more of the weight for each
+    cell."""
+    fits: dict[int, int] = {}
+    for fn in range(MAX_FRAGMENT_CELLS // step * step, 0, -step):
+        fits[-(-blocks * -(-columns // fn) // cores)] = fn
+    kept, least = [], None
+    for passes, fn in fits.items():
+        if least is None or passes * fn <= least:
+            least = passes * fn
+            kept.append(fn)
+    return tuple(fn for fn in kept if fn & (fn - 1))
+
+
 def warp_tile_in_catalog(plan: Tile) -> bool:
-    """Whether a parsed warp plan is a point of the warp tile domain — the same grid and budgets
-    :func:`warp_tile_moves` enumerates, asked of one value instead of walked."""
+    """Whether a parsed warp plan is a point of the warp tile domain: the grid and budgets :func:`warp_tile_moves`
+    enumerates, at any ``fn`` they hold, asked of one value instead of walked."""
     point = {"wm": plan.units[0], "wn": plan.units[1], "fm": plan.regs[0], "fn": plan.regs[1], "bk": plan.bk}
     return (
-        _WARP_TILE_SPACE.contains(point)
+        _NAMED_WARP_TILE_SPACE.contains(point)
         and plan.regs[0] * plan.regs[1] * plan.atom.accumulator_registers_per_lane <= MAX_FRAGMENT_REGISTERS
         and _chunk_in_catalog(plan.atom, plan.bk)
     )
@@ -354,6 +383,7 @@ def coop_reduce_moves(*, transposed_lanes: tuple[int, ...] = (32,)) -> list[Redu
 
 __all__ = [
     "Bound",
+    "COLUMNS_PER_LOAD",
     "Dimension",
     "MAX_FRAGMENT_CELLS",
     "MAX_FRAGMENT_REGISTERS",
@@ -361,6 +391,7 @@ __all__ = [
     "SPLITK_WIDTHS",
     "Space",
     "coop_reduce_moves",
+    "fitted_columns",
     "producer_band_moves",
     "raster_moves",
     "scalar_tile_moves",

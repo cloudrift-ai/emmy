@@ -226,9 +226,9 @@ def test_the_statement_module_exports_a_pinned_list() -> None:
     assembly = ["Call", "Subroutine"]
     # The names of a statement type's fields, for the one pass that generalizes whole statements.
     declaring = ["fields_of"]
-    # What a step does with the state it carries, which a pass asks for instead of matching the step's statements, and
-    # the refusal of a question a kernel does not answer.
-    asked = ["state_step", "NotTold"]
+    # What a step does with the state it carries, and where a masked value is read, which a pass asks for instead of
+    # matching the step's statements, and the refusal of a question a kernel does not answer.
+    asked = ["state_step", "read_where_used", "NotTold"]
     assert sorted(stmt.__all__) == sorted(statement_types + containers + functions + steps + assembly + declaring + asked)
 
 
@@ -535,7 +535,7 @@ def test_a_kernel_ir_kind_is_declared_not_programmed() -> None:
         for name, member in vars(cls).items()
         if isinstance(member, (types.FunctionType, property, functools.cached_property, staticmethod, classmethod))
     ]
-    assert len(statement_types) == 32 and all(
+    assert len(statement_types) == 33 and all(
         cls.__module__ == "emmy.compiler.ir.kernel.ir" and "_fields" in vars(cls) for cls in statement_types
     )
     assert not offenders, "state these as field roles, or move them to functions over the statement:\n" + "\n".join(sorted(offenders))

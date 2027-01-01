@@ -369,6 +369,30 @@ def test_a_cut_piece_reads_its_programs_constants():
         assert row.knobs["STAGE"] == "d2/smem-async" and realized(document, row) is None
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["fused/gdn-conv-join-in-place-name", "attention/rmsnorm-qk-sdpa-composed-cut", "matmul/f16-cut-splitk-unit-row"],
+)
+def test_the_pieces_ahead_compute_every_buffer_a_piece_reads_from_them(case):
+    """A bench of one piece runs the pieces ahead of it once and hands over what they store, a chain of cuts and a split's
+    partial results among it. What is left to draw is an input of the program itself. The stored piece may name a
+    buffer as another parent did, so the names are the ones it reads."""
+    from emmy.compiler.pipeline.search.golden.restamp import producing_program
+
+    document = GoldenFile.load(Path(__file__).parents[1] / f"realization/cases/{case}.json", repository=False)
+    reading = 0
+    for kernel in document.kernels:
+        if not (path := document.path_to(kernel.ref)):
+            assert producing_program(document, kernel, {}) is None
+            continue
+        reads, own = set(kernel.program({}).inputs), set(document.kernel(path[0].parent).program({}).inputs)
+        ahead = producing_program(document, kernel, {})
+        assert reads - own <= (set(ahead.outputs) if ahead is not None else set())
+        assert ahead is None or set(ahead.inputs) <= own
+        reading += ahead is not None
+    assert reading
+
+
 def test_isolated_derived_piece_can_take_its_own_cut(tmp_path):
     """Replay's default fuse decision must not close the piece's tuning space."""
     from emmy.commands.compile import resolve_golden_arg
@@ -1200,6 +1224,8 @@ class _FakeDump:
 
 def test_embedded_loop_pins_receive_greedy_output_reference(monkeypatch, tmp_path, caplog):
     """Exact Loop targets have no Torch twin, so pinned replay must compare against the greedy Loop execution."""
+    import numpy as np
+
     from emmy.commands import run as run_module
     from emmy.commands.compile import resolve_golden_arg
 
@@ -1270,7 +1296,7 @@ def test_embedded_loop_pins_receive_greedy_output_reference(monkeypatch, tmp_pat
 
     args.strict_correctness = True
     returned["accuracy_error"] = "strict eager correctness unavailable: frontend IR is not runnable"
-    returned["reference"] = ({"x": [1.0]}, {"y": [1.0]})
+    returned["reference"] = ({"x": np.array([1.0])}, {"y": np.array([1.0])})
     seen.clear()
     assert _exit_code(lambda: run_module._handle_run_ir(args, FakeBackend, _FakeDump, selection)) == 1
     assert seen == {"want_ref": True, "ref": returned["reference"], "strict_reference": "same-input-greedy"}
@@ -1304,6 +1330,8 @@ def test_a_walk_recording_the_greedy_pick_still_times_it_isolated(monkeypatch, t
     """``--record-greedy`` records the greedy pick from its per-kernel ISOLATED re-bench, and asks the worker for the
     greedy's own outputs — the only reference a target with no Torch twin has — on a walk over a fresh trace
     inventory too, which holds no measured row to pin."""
+    import numpy as np
+
     from emmy.commands import run as run_module
     from emmy.commands.compile import resolve_golden_arg
 
@@ -1338,7 +1366,7 @@ def test_a_walk_recording_the_greedy_pick_still_times_it_isolated(monkeypatch, t
                 "captured": False,
                 "torch_available": False,
                 "accuracy_error": returned["accuracy_error"],
-                "run_io": ({"x": [1.0]}, {"y": [1.0]}),
+                "run_io": ({"x": np.array([1.0])}, {"y": np.array([1.0])}),
                 "greedy_error": None,
                 "reference_run_us": None,
             }
@@ -1738,6 +1766,9 @@ class _TimedBackend:
 
     def __init__(self, **_kwargs):
         pass
+
+    def compile(self, graph):
+        return graph
 
     async def benchmark_compare_async(self, graph, **_kwargs):
         return {
@@ -2461,6 +2492,47 @@ def test_a_piece_whose_buffers_name_no_size_runs_at_each_size_of_its_target(tmp_
     groups = GoldenFile.load(path).target_rows()
     assert sorted(dict(sizes)["seq"] for _, _, sizes in groups) == [4096, 131072]
     assert all(combine.name in {row.name for row in rows} for rows in groups.values())
+
+
+def test_a_target_that_a_bigger_target_cuts_out_too_runs_as_itself(tmp_path):
+    """One kernel can be a traced program's own target and a piece of a bigger one: its name runs, times and groups its
+    own program, never the bigger one it is also cut from. What the file says it took stays: the import still files the
+    bigger target's decisions on the way down to the kernel's rows."""
+    from emmy.commands.compile import golden_row, resolve_golden_arg
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.golden.evidence import import_file
+    from emmy.compiler.pipeline.search.golden.working import record_latency
+
+    document = _branching_route_document()
+    [big] = document.targets()
+    minted = {child: route for route in document.routing for child in route.children}
+    nested = next(route for route in document.routing if route.parent in minted)
+    document.programs.append(_relu_graph().to_wire())  # any second program: the kernel says which one it came from
+    document.kernels[:] = [replace(kernel, traced=1) if kernel.ref == nested.parent else kernel for kernel in document.kernels]
+    small = document.kernel(nested.parent)
+    document.rows[:] = [Row(name="big", kernel=big.ref), Row(name="small", kernel=small.ref), Row(name="part", kernel=nested.children[0])]
+    path = tmp_path / "working.json"
+    document.dump(path)
+    document = GoldenFile.load(path)
+    big, small = (document.kernel(document.rows_of(name)[0].kernel) for name in ("big", "small"))
+
+    for name in ("small", "part"):
+        selection = resolve_golden_arg(_args(path, realization=name))
+        assert selection.graph.outputs == list(small.loop_ir["outputs"]), "the small target's program"
+    assert golden_row(document, document.rows_of("small")[0]).route == {}, "no decision of the bigger target"
+    assert {key[0]: {row.name for row in rows} for key, rows in document.target_rows().items()} == {
+        big.ref: {"big"},
+        small.ref: {"small", "part"},
+    }
+
+    record_latency(path, "small", hardware_id="card", emmy_us=1.0)
+    timed = GoldenFile.load(path)
+    [latency] = (timed.rows_of("small")[0].latency or {}).values()
+    assert latency.kernels == timed.kernel_set(timed.rows_of("small")[0].kernel) and big.ref not in latency.kernels
+
+    db = SearchDB()
+    import_file(db, path, "golden:test")
+    assert {kernel for _, _, kernel, *_ in db.iter_taken()} == {big.exact_identity, small.exact_identity}
 
 
 def test_a_program_appended_at_two_sizes_replays_at_each(monkeypatch, tmp_path):

@@ -180,6 +180,67 @@ def _twin_norm_graph() -> Graph:
     )
 
 
+@pytest.mark.parametrize("sizes", [(4096, 131072), (131072, 4096)])
+def test_a_piece_keeps_the_size_its_kernel_is_compiled_for(sizes: tuple[int, int]) -> None:
+    """Two sizes of one symbolic kernel are equal graphs, and one process cuts both: each piece is its own kernel's at
+    that size, whichever came first. Its features follow, and the row it finds in the DB is the one of its size."""
+    import torch
+
+    from emmy.commands.trace import graph_from_code
+    from emmy.compiler.pipeline.search.bench_record import kernel_row
+    from emmy.compiler.pipeline.search.dataset.kernel import KernelKey
+    from emmy.compiler.pipeline.search.features import stamps
+    from emmy.compiler.pipeline.search.policy.greedy import _kernel_rows
+    from emmy.compiler.specialize import rehint_program
+    from emmy.compiler.wire import kernel_bindings
+
+    code = "(lambda x, w: (lambda k: k * torch.rsqrt(k.pow(2).mean(0, keepdim=True) + 1e-6))(torch.matmul(x, w)))"
+    code += "(torch.randn(16, 64, dtype=torch.float16), torch.randn(64, 32, dtype=torch.float16))"
+    program = graph_from_code(code, dynamic_shapes={"x0": {0: torch.export.Dim("seq_len", min=2, max=1 << 20)}, "x1": {}})[0]
+    db = SearchDB()
+    for size in sizes:
+        lifted, root = _lifted(rehint_program(program, {"seq_len": size}))
+        pieces = [
+            piece.op.with_io(fragment, piece)
+            for arm in _CUT.rewrite(_match(lifted, root), root)
+            if arm.structural
+            for fragment in [arm.expand()[0]]
+            for piece in _pieces(fragment)
+        ]
+        sized = [piece for piece in pieces if kernel_bindings(piece)]
+        assert sized and all(kernel_bindings(piece) == {"seq_len": size} for piece in sized)
+        extents = {loop.axis.hint_extent for piece in sized for loop in piece.loop_body.loops if not loop.axis.extent.is_static}
+        assert extents == {size}
+        assert all(size in (stamps(piece)["S_ext_free_max"], stamps(piece)["S_ext_reduce_max"]) for piece in sized)
+        for piece in sized:
+            # A piece stored outside its program: its wire does not read back, so the row takes the live kernel's key.
+            db.record_kernel(kernel_row(piece).keyed(piece.identity_key(with_io=True), KernelKey.of(piece)))
+            for rows in sizes:
+                db.record_perf(_CTX, piece.identity_key(with_io=True), bindings={"seq_len": rows}, knobs={}, status="ok", us=float(rows))
+            assert _kernel_rows(db, _CTX, piece) == [({}, float(size))]
+
+
+@pytest.mark.parametrize("sizes", [(4096, 131072), (131072, 4096)])
+def test_a_loop_nest_is_lifted_at_its_own_size(sizes: tuple[int, int]) -> None:
+    """A cut and a split lift each nest once a process, and two nests that differ in the expected size alone are equal."""
+    from emmy.compiler.dim import Dim
+    from emmy.compiler.ir.axis import Axis
+    from emmy.compiler.pipeline.passes.tile._row import lift_nest
+
+    written = parse_body("for s in 0..seq_len:\n  for k in 0..64:\n    x = load a[s, k]\n    acc <- add(acc, x)\n  o[s] = acc")
+
+    def lifted_at(rows: Dim) -> TileOp:
+        at = [
+            stmt.rewrite(lambda name: name, axis_fn=lambda axis: axis if axis.extent.is_static else Axis(axis.name, rows))
+            for stmt in written
+        ]
+        return lift_nest(Body(at), {"a": (rows, Dim(64)), "o": (rows,)})
+
+    for size in sizes:
+        kernel = lifted_at(Dim("seq_len", hint=size))
+        assert [loop.axis.hint_extent for loop in kernel.loop_body.loops] == [size, 64]
+
+
 @pytest.mark.parametrize("siblings", [False, True])
 def test_placement_cut_preserves_a_cross_cta_split_receipt(siblings: bool) -> None:
     """A split piece can re-enter placement; cutting it must not make REDUCE pending again. With ``siblings`` the cut
@@ -505,8 +566,9 @@ def _loaded(target) -> set[str]:
     strict=True,
     raises=ValueError,
     reason=(
-        "known gap (#1710, value-twice): a value the kernel reads at two index spellings is two seams over two "
-        "workspaces (normalize/outline.rs), so a cut computes it twice; main offers one"
+        "known gap (#1710, value-twice): a value the kernel reads at some of the cells of another one is a cut of its "
+        "own, so a kernel that takes both computes those cells twice; main offers one. It waits for the owner: one cut "
+        "for both takes away the choice to cut the narrow one alone"
     ),
 )
 def test_a_piece_of_a_flat_index_loads_the_rows_the_calls_read() -> None:
@@ -835,8 +897,9 @@ def test_a_moved_seam_is_re_spelled_by_the_pieces_it_minted() -> None:
     strict=True,
     raises=AssertionError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
+        "offered; main offers it"
     ),
 )
 @pytest.mark.parametrize("position", range(4))
@@ -863,8 +926,9 @@ def test_a_moved_keep_is_re_spelled_by_the_kernel_it_left(position: int) -> None
     strict=True,
     raises=StopIteration,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
+        "offered; main offers it"
     ),
 )
 def test_a_moved_keep_is_re_spelled_beside_the_cut_its_decision_takes() -> None:
@@ -1817,8 +1881,9 @@ def _history_window_projection_graph() -> Graph:
     strict=True,
     raises=AssertionError,
     reason=(
-        "known gap (#1710, value-twice): a value the kernel reads at two index spellings is two seams over two "
-        "workspaces (normalize/outline.rs), so a cut computes it twice; main offers one"
+        "known gap (#1710, value-twice): a value the kernel reads at some of the cells of another one is a cut of its "
+        "own, so a kernel that takes both computes those cells twice; main offers one. It waits for the owner: one cut "
+        "for both takes away the choice to cut the narrow one alone"
     ),
 )
 def test_a_product_read_through_a_window_clamp_is_stored_over_its_tokens() -> None:

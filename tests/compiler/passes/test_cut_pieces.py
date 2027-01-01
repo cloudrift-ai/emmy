@@ -37,7 +37,7 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     stored_as,
 )
 from emmy.compiler.pipeline.pipeline import ForkPoint, Run, _is_structural_option, _structural_domain
-from emmy.compiler.pipeline.search.db import RoutingRow
+from emmy.compiler.pipeline.search.db import RoutingRow, cell_text
 from emmy.compiler.pipeline.search.golden import Measurements, Row, mint, restamp
 from emmy.compiler.pipeline.search.pins import pinned_knobs, spelled_arm, tracking_place_keys, unmatched_place_pins
 from tests.compiler.helpers import case_target_tile, direct_classic_leaf, inventory_document, requires_cuda
@@ -1695,3 +1695,95 @@ def test_a_measured_decision_of_two_seams_is_picked_from_the_db_with_no_pin() ->
     pieces = {document.kernel(ref).exact_identity for ref in route.children}
     assert pieces <= built(db)
     assert not pieces <= built(None), "with nothing measured the fork takes its first arm, the fused kernel"
+
+
+_LAST_STEP = """
+sub zero(p0 in 0..4) -> v0:
+  let v0 = 0
+sub walk(p0 in 0..3, p1 in 0..4) -> v1 seed zero[]:
+  back = recur(p0 - 1, p1)
+  x = load a[p0, p1]
+  v1 = x + back
+for a0 in 0..2:
+  for a1 in 0..4:
+    last = call walk[a](2, a1)
+    y = load c[a0, a1]
+    o = last * y
+    out[a0, a1] = o
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "cells"),
+    [(_LAST_STEP, ["cell 4"]), (_LAST_STEP.replace("walk[a](2, a1)", "walk[a](a0 + 1, a1)"), ["cell 3x4"])],
+    ids=["the last step alone", "more than one step"],
+)
+def test_a_cut_of_a_recurrence_says_the_shape_of_the_steps_it_stores(body: str, cells: list[str]) -> None:
+    _, root = _lifted(body, {"a": (3, 4), "c": (2, 4)}, {"out": (2, 4)})
+    assert _held_to_their_cells(root) == cells
+
+
+def _held_to_their_cells(root: Node) -> list[str]:
+    """The shape each cut of one value on the ballot says it adds (``DeferredFork.cell``), each held to the buffer that
+    one piece of the cut, once built, writes and another reads."""
+    said = []
+    for option in _CUT._placement_forks(root, root.op):
+        if option.cell is not None:
+            nodes = option.expand()[0].nodes.values()
+            read = {name for node in nodes for name in node.inputs}
+            (added,) = (tensor for node in nodes if isinstance(node.op, TileOp) for tensor in node.outputs if tensor.name in read)
+            assert cell_text(option.cell()) == cell_text(added.shape), option.knobs
+            said.append(cell_text(added.shape))
+    return said
+
+
+def test_only_a_cut_a_measured_kernel_can_price_is_built_and_the_cheapest_is_picked() -> None:
+    """A cut has a price where each of its pieces is a measured kernel, so one that adds a buffer of a shape no measured
+    kernel writes and reads has none: the pick does not build it to learn that. The cut whose pieces are measured keeps
+    its price. The shape asked in vain is part of what the compile read, so a row that changes the answer moves the digest."""
+    from emmy.compiler.pipeline.search.bench_record import kernel_row
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.policy.greedy import _route_candidates, evidence_reads
+
+    document = inventory_document(_norm_residual_graph())
+    [target] = document.targets()
+    tile = target.op()
+    alone = Graph()
+    for name, tensor in tile.inputs.items():
+        alone.add_node(InputOp(), [], tensor, node_id=name)
+    root = alone.add_node(tile, list(tile.inputs), next(iter(tile.outputs.values())), node_id=next(iter(tile.outputs)))
+    cells = _held_to_their_cells(alone.nodes[root])
+    assert len(set(cells)) > 1, "cuts of one shape alone would show nothing"
+
+    def fork() -> tuple[ForkPoint, list]:
+        options = _CUT._placement_forks(alone.nodes[root], tile)
+        match = Match(graph=alone, root_node_id=root, rule=Rule(name="test", pattern=[]))
+        return ForkPoint(match=match, options=options, root_op=tile, ctx=_CTX), [option for option in options if option.cell is not None]
+
+    def measured(db, pieces, us: float) -> None:
+        for piece in pieces:
+            db.record_kernel(kernel_row(piece))
+            db.record_perf(_CTX, piece.identity_key(with_io=True), bindings={}, knobs={"WORK": "w1x8"}, status="ok", us=us)
+
+    def pieces_of(option) -> list[TileOp]:
+        fragment = option.expand()[0]
+        return [node.op.with_io(fragment, node) for node in fragment.nodes.values() if isinstance(node.op, TileOp)]
+
+    _, cuts = fork()
+    other = next(at for at, cell in enumerate(cells) if cell != cells[0])
+    db = SearchDB()
+    measured(db, pieces_of(cuts[0]), 1.0)
+    known = db.cells(_CTX)
+    assert cells[0] in known
+    point, cuts = fork()
+    with evidence_reads() as read:
+        priced = _route_candidates(point, db)
+    assert [option.knobs for option, _ in priced] == [cuts[0].knobs]
+    assert [("_built" in cut.__dict__) for cut in cuts] == [cell in known for cell in cells]
+    assert {cell for cell in cells if cell not in known} == {name for name in read if name.startswith("cell ")}
+
+    before = db.evidence_digest(_CTX, read)
+    measured(db, pieces_of(fork()[1][other]), 0.1)
+    assert db.evidence_digest(_CTX, read) != before
+    point, cuts = fork()
+    assert min(_route_candidates(point, db), key=lambda found: found[1])[0].knobs == cuts[other].knobs

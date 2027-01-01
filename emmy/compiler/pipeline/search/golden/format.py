@@ -29,7 +29,7 @@ from emmy.compiler.graph import Graph
 from emmy.compiler.pipeline.knob import KnobType, family_of, get, validate_family_value
 from emmy.compiler.pipeline.search.dataset.kernel import KernelDef, KernelKey
 from emmy.compiler.pipeline.search.db import RoutingRow, is_placement_knob
-from emmy.compiler.wire import Wire
+from emmy.compiler.wire import Wire, symbolic_vars
 
 logger = logging.getLogger("emmy.compiler.pipeline")
 
@@ -318,6 +318,8 @@ class GoldenFile(Wire):
             measured = row.measurements
             if repository and measured is not None and (measured.reference_us is None or measured.reference_backend is None):
                 raise ValueError(f"{where}.measurements must carry reference_us and reference_backend")
+            if repository and measured is not None and (unnamed := symbolic_vars(kernels[row.kernel].loop_ir) - row.bindings.keys()):
+                raise ValueError(f"{where}: a timed row must name its kernel's sizes, and it names no {', '.join(sorted(unnamed))}")
 
     # --- reading ---------------------------------------------------------------------------
 
@@ -349,11 +351,8 @@ class GoldenFile(Wire):
         pieces' rows in one input regime and at one set of sizes — what one ``run --golden PATH`` realization benches,
         named by its shortest row name. A row's sizes are the bindings its own kernel's buffers name
         (:func:`~emmy.compiler.wire.symbolic_vars`). A row with none — a split's combine step, whose row records a
-        reduce axis its table keeps from its parent, or a row recorded before rows named a size — counts at every size
-        of its target, as it does in a compile's pick, so it joins each of the target's groups in its regime instead
-        of making one of its own."""
-        from emmy.compiler.wire import symbolic_vars  # noqa: PLC0415
-
+        reduce axis its table keeps from its parent — runs at every size of its target, so it joins each of the
+        target's groups in its regime instead of making one of its own."""
         targets = {kernel.ref for kernel in self.targets()}
         own: dict[int, set[str]] = {}  # each kernel's sizes, read for the rows that record any
         out: dict[tuple, list[Row]] = {}
@@ -463,17 +462,19 @@ class GoldenFile(Wire):
                 graph.inputs = [name for name in graph.inputs if name != node_id]
         return graph
 
-    def path_to(self, ref: int, preferred: Iterable[RoutingRow] = ()) -> list[RoutingRow]:
+    def path_to(self, ref: int, preferred: Iterable[RoutingRow] = (), *, past_targets: bool = False) -> list[RoutingRow]:
         """The kernel-set decisions from a target down to the kernel ``ref`` points at, in order: empty for a
         target, the minting route and its ancestors for a piece. The first route that reaches a piece is its
-        path, the ``preferred`` routes before the file's."""
+        path, the ``preferred`` routes before the file's. A target can be a piece of a bigger one too: it is run, timed
+        and recorded as itself, and only with ``past_targets`` does the path go on to the decisions that mint it."""
+        targets = set() if past_targets else {kernel.ref for kernel in self.targets()}
         parents: dict[int, RoutingRow] = {}
         for route in (*preferred, *self.routing):
             for child in route.children:
                 parents.setdefault(child, route)
         path: list[RoutingRow] = []
         seen = {ref}
-        while (route := parents.get(ref)) is not None and route.parent not in seen:
+        while ref not in targets and (route := parents.get(ref)) is not None and route.parent not in seen:
             path.insert(0, route)
             ref = route.parent
             seen.add(ref)

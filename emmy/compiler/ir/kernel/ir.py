@@ -76,6 +76,7 @@ from emmy.emmy_ir import (  # the Kernel IR statement types, declared with the s
     MbarrierInit,
     MbarrierWait,
     MmaSyncPtx,
+    ProxyFence,
     RegFragment,
     RegStore,
     SetMaxNReg,
@@ -358,7 +359,8 @@ def fragment_registers(stmt: RegFragment) -> int:
 # miss since B128 dominates). Only the row mask changes: 0x7 / 0x3 / 0x1. The
 # 8-row × atom period divides the slab + slot strides, so the XOR is correct
 # measured from the buffer base. Maps mode → (element shift, row mask); the
-# chunk delta is always ``<< 3``.
+# chunk delta is always ``<< 3``. A slab of bytes (a ``wgmma`` cell's FP8 operands) takes the byte
+# formula as it is, which the PTX compiler derives from the slab's element.
 #
 # The XOR is purely address-based, so it is also the SOFTWARE swizzle: a
 # ``cp.async``-filled slab applies the same helper to its fill DESTINATION
@@ -584,6 +586,7 @@ __all__ = [
     "MbarrierArriveExpectTx",
     "MbarrierArrive",
     "MbarrierWait",
+    "ProxyFence",
     "SetMaxNReg",
     "WgmmaDescriptor",
     "WgmmaMma",

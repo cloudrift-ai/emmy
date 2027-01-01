@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import gc
 import logging
+import time
 
 from emmy import config
 from emmy.compiler.backend.correctness import (
@@ -75,6 +76,11 @@ _SYNTH_WEIGHT_STD = 0.02
 _SYNTH_STD = {"_scale_2": _SYNTH_WEIGHT_STD, "input_scale": 1.0}
 
 
+#: The std around 1 a norm's weight is drawn at. It scales a unit activation, as a trained one does: at the 0.02 of
+#: a projection's weights every branch of a decoder layer adds about 1% to its residual, and a wrong branch passes.
+_SYNTH_NORM_STD = 0.1
+
+
 #: How many std from zero a synthesized tensor's calibrated amax (largest absolute value) sits. Real activations
 #: carry outliers far past their std, and inside a program an activation outgrows the unit std of the inputs: a
 #: gated MLP multiplies two projections. The headroom keeps the e4m3 block scales of such an activation well under
@@ -82,7 +88,7 @@ _SYNTH_STD = {"_scale_2": _SYNTH_WEIGHT_STD, "input_scale": 1.0}
 _SYNTH_AMAX_STDS = 64.0
 
 
-def _random_source_values(rng, shape, dtype, *, name: str | None = None):
+def _random_source_values(rng, shape, dtype, *, name: str | None = None, coded: bool = False):
     """Return nontrivial deterministic values in a constant's declared storage dtype.
 
     Packed 4-bit pairs are uniform random bytes, so every code appears in both halves of a byte, as in a real
@@ -96,7 +102,9 @@ def _random_source_values(rng, shape, dtype, *, name: str | None = None):
     (``*_scale_inv``) is its block's amax over 448, an amax of one to four std, so that the weight it scales has
     the same std; larger scales overflow an FP16 trunk's projections. A static FP8 activation scale
     (``activation_scale``) is ``amax / 448`` for an activation of unit std: drawn smaller, a unit-std activation
-    divided by it passes 448, and torch's cast to e4m3, which has no infinity, gives NaN. Any other scale gets a
+    divided by it passes 448, and torch's cast to e4m3, which has no infinity, gives NaN. A norm's weight
+    (the ``weight`` of a module named a norm) is near 1. The scale of a weight stored as packed 4-bit integers
+    (``coded``) is its group's amax over 8, an amax of one to four std. Any other scale gets a
     log-uniform draw from 1e-4 to 1e-1. A scale drawn from a normal distribution can be negative or near zero, and its
     reciprocal then overflows the 8-bit block scales computed from it."""
     import numpy as np  # noqa: PLC0415
@@ -105,7 +113,7 @@ def _random_source_values(rng, shape, dtype, *, name: str | None = None):
     from emmy.compiler.dtype import get as get_dtype  # noqa: PLC0415
 
     canonical = get_dtype(dtype or "f32").name
-    leaf = name.rsplit(".", 1)[-1] if name is not None else ""
+    module, _, leaf = (name or "").rpartition(".")
     e4m3_max, e2m1_max = float(np.nanmax(decode_f8(np.arange(256, dtype=np.uint8), "f8e4m3"))), max(F4_VALUES)
     std = next((v for suffix, v in _SYNTH_STD.items() if leaf.endswith(suffix)), None)
     if canonical == "f4e2m1x2":
@@ -125,8 +133,12 @@ def _random_source_values(rng, shape, dtype, *, name: str | None = None):
         return np.full(shape, _SYNTH_AMAX_STDS / e4m3_max, dtype=np.float32)
     if leaf.endswith("_scale_inv"):
         return (rng.uniform(1, 4, shape) * _SYNTH_WEIGHT_STD / e4m3_max).astype(np.float32)
+    if "scale" in leaf and coded:
+        return (rng.uniform(1, 4, shape) * _SYNTH_WEIGHT_STD / 8).astype(np.float32)
     if "scale" in leaf:
         return np.exp(rng.uniform(np.log(1e-4), np.log(1e-1), shape)).astype(np.float32)
+    if leaf == "weight" and "norm" in module.rpartition(".")[2]:
+        return 1 + rng.standard_normal(shape, dtype=np.float32) * _SYNTH_NORM_STD
     return rng.standard_normal(shape, dtype=np.float32) * 0.02
 
 
@@ -187,6 +199,54 @@ def _scatter_index_inputs(graphs) -> dict[str, list]:
                         for name in index.free_vars() & loaded.keys():
                             rows(graph, loaded[name], graph.buffer(write.output), axis)
     return extents
+
+
+#: The operations that read an integer as a word of bits.
+_BIT_READS = {"right_shift", "left_shift", "bitwise_and", "bitwise_or", "bitwise_xor"}
+
+
+def _integer_ranges(graph, static) -> dict[str, tuple[int, int]]:
+    """The integer inputs and constants whose values their readers name, each with the least and the greatest one. A value
+    read as a row to load (``row = load expert[a0]``, ``weights[row, a1]``) is a row of the table, of the shortest where it
+    reads several; one read by its bits (4-bit codes and zero points packed into a word) is any word of its type. Drawn
+    as an activation is, nearly every expert number names one of three rows, so a kernel that reads the wrong expert
+    passes its check, and every packed weight is zero, so every kernel that writes zeros does. A row that enters its
+    index with other terms is left out: its range is not the axis."""
+    import numpy as np  # noqa: PLC0415
+
+    from emmy.compiler.ir.base import ConstantOp, InputOp  # noqa: PLC0415
+    from emmy.compiler.ir.expression import Var  # noqa: PLC0415
+    from emmy.compiler.ir.stmt import Assign, Load  # noqa: PLC0415
+    from emmy.compiler.wire import kernel_tile  # noqa: PLC0415
+
+    rows: dict[str, tuple[int, int]] = {}
+    words: dict[str, tuple[int, int]] = {}
+    for tile in filter(None, (kernel_tile(node.op) for node in graph.nodes.values())):
+        body = tile.loop_body
+        read: dict[str, object] = {}  # a value of the body that is an integer buffer's, as it is loaded or copied
+        for load in body.iter_of_type(Load):
+            source = graph.producer(load.input)
+            if source is None or not isinstance(source.op, InputOp | ConstantOp) or source.output.dtype.name in QUANTIZED_FORMATS:
+                continue
+            if source.output.dtype.name != "bf16" and np.issubdtype(source.output.dtype.np, np.integer):
+                read.update(dict.fromkeys(load.names, source))
+        for assign in body.iter_of_type(Assign):
+            if isinstance(assign.value, Var) and assign.value.name in read:
+                read[assign.name] = read[assign.value.name]
+            for node in assign.value.subterms():
+                if node.operation is not None and node.operation.name in _BIT_READS:
+                    word = node.operands[0]
+                    if isinstance(word, Var) and word.name in read:
+                        limits = np.iinfo(read[word.name].output.dtype.np)
+                        words[read[word.name].id] = (int(limits.min), int(limits.max))
+        for load in body.iter_of_type(Load):
+            table = graph.buffer(load.input)  # none for a buffer of the kernel's own
+            for index, extent in zip(load.index, static(table.shape), strict=True) if table is not None else ():
+                names = index.free_vars()
+                if len(names) == 1 and names <= read.keys() and index.eval({min(names): extent - 1}) == extent - 1:
+                    row = read[min(names)].id
+                    rows[row] = (0, min(rows.get(row, (0, extent - 1))[1], extent - 1))
+    return words | rows
 
 
 def _distinct_rows(rng, length: int, extent: int):
@@ -275,6 +335,7 @@ async def bench_lowered_vs_torch(
     sym_env_out=None,
     strict_accuracy=False,
     return_reference=False,
+    ahead=(),
 ):
     """Run + (optionally) benchmark a lowered graph against its torch reference on
     shared random inputs. The bench primitive behind ``run --ir`` and a golden target's ``run --bench``.
@@ -307,12 +368,17 @@ async def bench_lowered_vs_torch(
     proof and ``(input_data, eager_outputs_by_name)`` for same-input pinned replay. When
     ``ref_out`` is a list, that reference is also stored before repeated timing so a later
     watchdog cannot discard completed same-input evidence; reference-free Loop IR instead
-    stores its greedy Emmy output. ``ref_us_out`` receives the initial Emmy execution timing.
+    stores its greedy Emmy output. ``ahead`` are lowered programs that compute what ``lowered`` reads, where it is one
+    kernel of a program (``slice.producers_graph``): each runs once, in order, on random inputs of its own, and their
+    outputs stand in for the random ones; one that fails or hangs ends the bench (``KernelAheadError``). Only where the
+    kernel's range ends is not theirs to say (:func:`_range_end_inputs`). ``ref_us_out`` receives the initial Emmy execution timing.
     Does no printing / dumping — callers own that."""
     import numpy as np
     import torch
 
     from emmy.compiler.backend import torch_ref
+    from emmy.compiler.backend.cuda.program import KernelAheadError
+    from emmy.compiler.dtype import get as get_dtype
     from emmy.compiler.ir.base import ConstantOp, InputOp
     from emmy.compiler.loader.binder import bind_constants
 
@@ -325,7 +391,9 @@ async def bench_lowered_vs_torch(
     # (e.g. ``S * 2``) eval over the collected env.
     from emmy.compiler.dim import Dim
 
-    sym_env = collect_sym_env(([frontend] if frontend is not None else []) + [lowered])
+    programs = [*ahead, lowered]
+    graphs = ([frontend] if frontend is not None else []) + programs
+    sym_env = collect_sym_env(graphs)
     if sym_env_out is not None:
         sym_env_out.append(dict(sym_env))
 
@@ -336,15 +404,27 @@ async def bench_lowered_vs_torch(
     # emmy (lowered graph) and the torch ref (frontend graph). ``bind_constants``
     # replays each constant's ``load_ops`` on it, so a weight that lowering transposed +
     # renamed (linear: out×in → in×out) stays the same underlying tensor on both sides.
+    integers = {name: limits for program in programs for name, limits in _integer_ranges(program, _static).items()}
+
+    def integer_values(shape, dtype, limits):
+        return rng.integers(*limits, shape, dtype=np.int64, endpoint=True).astype(get_dtype(dtype).np)
+
+    constants = [(nid, node.op) for program in programs for nid, node in program.nodes.items() if isinstance(node.op, ConstantOp)]
+    words = {op.source_path: integers[nid] for nid, op in constants if nid in integers}
+    packed = {path.rpartition(".")[0] for path in words if path}
     sources: dict[str, np.ndarray] = {}
-    for gph in ([frontend] if frontend is not None else []) + [lowered]:
+    for gph in graphs:
         for node in gph.nodes.values():
             op = node.op
             if not (isinstance(op, ConstantOp) and op.value is None):
                 continue
             if op.source_path and op.source_path not in sources:
                 shp = _static(op.source_shape or node.output.shape)
-                sources[op.source_path] = _random_source_values(rng, shp, op.source_dtype, name=op.source_path)
+                if op.source_path in words:
+                    sources[op.source_path] = integer_values(shp, op.source_dtype or node.output.dtype, words[op.source_path])
+                    continue
+                coded = op.source_path.rpartition(".")[0] in packed
+                sources[op.source_path] = _random_source_values(rng, shp, op.source_dtype, name=op.source_path, coded=coded)
             # A merged (source_parts) constant draws one random source PER PART, keyed by the
             # part path — the same tensors the pre-merge frontend reference binds its separate
             # weights from, so emmy's concat and the torch ref stay numerically aligned.
@@ -354,18 +434,24 @@ async def bench_lowered_vs_torch(
 
     input_data: dict[str, object] = {}
     input_tensors: dict[str, object] = {}
-    placed = _range_end_inputs(lowered, sym_env)
-    if (position := _chunk_position(lowered, _static)) is not None:
-        placed["position"] = position
-    scale_leaves = scale_input_leaves({nid: node.output.dtype for nid, node in lowered.nodes.items() if isinstance(node.op, InputOp)})
-    scatter_rows = _scatter_index_inputs(([frontend] if frontend is not None else []) + [lowered])
-    for nid, node in lowered.nodes.items():
-        if isinstance(node.op, InputOp):
+    placed: dict[str, int] = {}
+    for program in programs:
+        placed |= _range_end_inputs(program, sym_env)
+        if (position := _chunk_position(program, _static)) is not None:
+            placed["position"] = position
+    computed = {name for program in ahead for name in program.outputs}
+    inputs = {nid: node for program in programs for nid, node in program.nodes.items() if isinstance(node.op, InputOp)}
+    scale_leaves = scale_input_leaves({nid: node.output.dtype for nid, node in inputs.items()})
+    scatter_rows = _scatter_index_inputs(graphs)
+    for nid, node in inputs.items():
+        if nid not in computed:
             # The checkpoint key's leaf is what names a weight's scale to the draw of a source.
             draw, name = (_random_source_values, scale_leaves[nid]) if nid in scale_leaves else (_random_input_values, nid)
             shape = _static(node.output.shape)
             if nid in scatter_rows:
                 arr = _distinct_rows(rng, shape[0], min(_static(scatter_rows[nid])))
+            elif nid in integers:
+                arr = integer_values(shape, node.output.dtype, integers[nid])
             else:
                 arr = draw(rng, shape, node.output.dtype, name=name)
             if nid in placed:
@@ -382,18 +468,35 @@ async def bench_lowered_vs_torch(
                 input_tensors[nid] = to_cuda_tensor(arr, node.output.dtype)
     # A piece's boundary holds every buffer the kernel before it wrote, and the loop above draws its first alone.
     for name in placed.keys() - input_data.keys():
-        input_data[name] = np.full(_static(lowered.buffer(name).shape), placed[name])
+        buffer = next(found for program in reversed(programs) if (found := program.buffer(name)) is not None)
+        input_data[name] = np.full(_static(buffer.shape), placed[name])
 
-    input_data.update(bind_constants(lowered, sources))
+    for program in programs:
+        input_data.update(bind_constants(program, sources))
     if frontend is not None:
         for fid, arr in bind_constants(frontend, sources).items():
             input_tensors[fid] = to_cuda_tensor(arr, frontend.nodes[fid].output.dtype)
 
     # Fallback for any value-None constant with no source_path (synthetic).
-    for nid, node in lowered.nodes.items():
+    for nid, node in ((nid, node) for program in programs for nid, node in program.nodes.items()):
         if isinstance(node.op, ConstantOp) and node.op.value is None and nid not in input_data:
             arr = rng.standard_normal(_static(node.output.shape), dtype=np.float32) * 0.02
             input_data[nid] = arr.flatten().tolist()
+
+    def of(program) -> dict:
+        return {name: value for name, value in input_data.items() if program.buffer(name) is not None}
+
+    started = time.perf_counter()
+    for program in ahead:
+        try:
+            made, _ = backend.run(program, input_data=of(program))
+        except Exception as exc:
+            raise KernelAheadError(f"a kernel that computes what the benched one reads failed: {exc}") from exc
+        input_data.update((name, value) for name, value in made.outputs.items() if name not in placed)
+    if ahead:
+        names = ", ".join(sorted(computed & lowered.nodes.keys()))
+        logger.info("inputs computed by the kernels ahead in %.1f s: %s", time.perf_counter() - started, names)
+        input_data = of(lowered)
 
     quantized = quantize_nodes(frontend, lowered) if strict_accuracy and frontend is not None else ()
     result, _ = backend.run(lowered, input_data=input_data, taps=quantized)

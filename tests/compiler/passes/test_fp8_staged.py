@@ -19,15 +19,22 @@ from emmy.compiler.context import Context
 from emmy.compiler.diagnostics.bank_conflicts import lane_bank_distribution
 from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import F8E4M3, F16, F32, DataType
-from emmy.compiler.graph import Tensor
+from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.address import BYTE_SLAB_PAD
 from emmy.compiler.ir.axis import Axis
+from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import BinaryExpression, Literal, Var
-from emmy.compiler.ir.kernel.ir import FragmentLoad, MmaSyncPtx, Smem
+from emmy.compiler.ir.frontend.ir import LinearOp
+from emmy.compiler.ir.kernel.ir import FragmentLoad, LdmatrixLoad, MmaSyncPtx, RegFragment, Smem, WgmmaDescriptor, WgmmaMma
 from emmy.compiler.ir.schedule import Stage, Tile, Work
 from emmy.compiler.ir.schedule.catalog import stage_moves
+from emmy.compiler.ir.schedule.classic import ClassicProblem
 from emmy.compiler.ir.schedule.staging import resolve_warp_stage
 from emmy.compiler.ir.stmt import parse_body
+from emmy.compiler.ir.tensor.ir import ElementwiseOp
+from emmy.compiler.ir.tile import TileOp
+from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, requires_cuda, requires_sm, statements
 from tests.compiler.terms import contraction
 
@@ -176,6 +183,46 @@ def test_byte_a_widens_into_the_tensor_core_slab(dtype):
         _, kernels = compile_with_kernels(_byte_a_graph(dtype), ctx=Context.from_target((12, 0)), db=None)
     [kernel] = kernels.values()
     assert statements(kernel, MmaSyncPtx) and _slab(kernel, "_a_smem") is not None
+
+
+@pytest.mark.parametrize(("a", "b"), [("f16", "f8e4m3"), ("f8e4m3", "bf16"), ("f8e4m3", "f8e4m3")])
+def test_every_offered_tile_reads_a_slab_at_the_type_it_holds(a, b):
+    """GPU-free. Of the ``mma.sync`` and the ``wgmma`` cells a product is offered on sm_90, one tile a transport: an
+    instruction that converts nothing (``ldmatrix``, a ``wgmma`` descriptor) reads a slab of its own type, and a fragment
+    load states the type its slab holds. An FP8 weight beside an f16 activation was offered ``wgmma`` cells, which read the
+    weight's bytes as f16."""
+    ctx = Context.from_target((9, 0))
+
+    def product():
+        graph = Graph()
+        for name, dtype in (("a", a), ("b", b)):
+            graph.add_node(InputOp(), [], Tensor(name, (128, 256), dtype), node_id=name)
+            if dtype == "f8e4m3":
+                graph.add_node(ElementwiseOp("from_f8e4m3"), [name], Tensor(f"{name}v", (128, 256), "f16"), node_id=f"{name}v")
+        reads = [name if name in "ab" and dtype != "f8e4m3" else f"{name}v" for name, dtype in (("a", a), ("b", b))]
+        graph.add_node(LinearOp(), reads, Tensor("c", (128, 128), "f16"), node_id="c")
+        graph.inputs, graph.outputs = ["a", "b"], ["c"]
+        return graph
+
+    lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(product(), ctx=ctx, db=None)
+    (tile,) = (node.op for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    picks = {}
+    for choice in ClassicProblem(tile, ctx).node_site(next(iter(tile.contractions))).choices:
+        if choice.node.tile.is_warp:
+            for stage in {edge.stage for support in choice.supports for edge in support.edges.values() if not edge.stage.is_direct}:
+                picks.setdefault((choice.node.tile.atom.is_wgmma, stage.transport), (choice.node.tile, stage))
+    assert picks
+    for plan, stage in picks.values():
+        work = Work(kind="warp", units=plan.units)
+        with pinned_knobs({"PLACE": "fuse", "TILE": plan.spell(), "WORK": work.spell(), "STAGE": stage.spell(), "REDUCE": ""}):
+            _, kernels = compile_with_kernels(product(), ctx=ctx)
+        slabs = {slab.name: slab.dtype.name for slab in statements(kernels, Smem)}
+        fragments = {fragment.name: fragment.dtype.name for fragment in statements(kernels, RegFragment)}
+        taken = [(load.src_buffer, fragments[load.frag]) for load in statements(kernels, LdmatrixLoad)]
+        taken += [(load.src_buffer, load.src_dtype.name) for load in statements(kernels, FragmentLoad) if load.staged and load.src_dtype]
+        descriptors = {descriptor.name: descriptor.smem for descriptor in statements(kernels, WgmmaDescriptor)}
+        taken += [(descriptors[side], cell.ab_dtype) for cell in statements(kernels, WgmmaMma) for side in (cell.a_desc, cell.b_desc)]
+        assert all(slabs[slab].removeprefix("f8") == dtype.removeprefix("f8") for slab, dtype in taken), (plan.spell(), stage.spell())
 
 
 @requires_cuda
