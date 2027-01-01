@@ -827,7 +827,7 @@ fn whole(times: f64) -> f64 {
 
 /// The numbers a parameter's calls pass it: from `lo` to `hi`, all of them `lo` and a whole number of `step`s.
 #[derive(Clone, Copy, PartialEq)]
-struct Span {
+pub(super) struct Span {
     lo: i64,
     hi: i64,
     step: i64,
@@ -842,7 +842,7 @@ fn divisor(a: i64, b: i64) -> i64 {
 
 impl Span {
     /// What `read` takes under `ctx`; `None` where it has no ends.
-    fn of(read: &Expression, ctx: &SimplifyCtx) -> Option<Span> {
+    pub(super) fn of(read: &Expression, ctx: &SimplifyCtx) -> Option<Span> {
         let Interval { lo, hi } = read.range(ctx)?;
         if lo <= -SYMBOLIC_AXIS_HI || hi >= SYMBOLIC_AXIS_HI - 1 {
             return None;
@@ -862,6 +862,11 @@ impl Span {
             hi: self.hi.max(other.hi),
             step: divisor(divisor(self.step, other.step), self.lo - other.lo),
         }
+    }
+
+    /// Whether every one of them is a cell of a loop of `extent` trips.
+    pub(super) fn within(self, extent: i64) -> bool {
+        self.lo >= 0 && self.hi < extent
     }
 
     fn extent(self) -> i64 {
