@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from emmy.compiler.graph import Graph
+    from emmy.compiler.graph import Graph, Node
 
 
 @dataclass(frozen=True)
@@ -92,6 +92,14 @@ def topo_order(graph: Graph, keep: set[str]) -> list[str]:
     return [nid for nid in graph.topological_order() if nid in keep]
 
 
+def _given(graph: Graph, node: Node) -> tuple[str, ...]:
+    """The first buffer of ``node``, and the others that ``graph`` takes: read by a node, or an output. A buffer nobody
+    takes is the kernel's own, a port that keeps the states it runs. It is no data of a program: a schedule lays it out
+    as it likes, with the last two states alone, in shared memory or in registers."""
+    first, *rest = node.buffer_names()
+    return (first, *(name for name in rest if name in graph.outputs or graph.buffer_users(name)))
+
+
 def single_node_graph(graph: Graph, node_id: str) -> Graph:
     """Slice ``graph`` to the single kernel node ``node_id`` plus its
     leaf-op closure, with every compute-op input turned into a synthetic
@@ -107,18 +115,19 @@ def single_node_graph(graph: Graph, node_id: str) -> Graph:
     for kid in topo_order(graph, keep):
         src = graph.nodes[kid]
         if kid in synthetic:
-            # A synthetic boundary mirrors ALL of the producer's buffers so a
+            # A synthetic boundary mirrors every buffer the producer gives away, so a
             # consumer edge naming a non-primary buffer still resolves in-slice,
-            # and every buffer becomes a slice input (fed bench data by name).
-            sub.add_node(InputOp(), [], outputs=src.outputs, node_id=src.id)
-            sub.inputs.extend(src.buffer_names())
+            # and each becomes a slice input (fed bench data by name).
+            given = _given(graph, src)
+            sub.add_node(InputOp(), [], outputs=(src.output, *(t for t in src.outputs[1:] if t.name in given)), node_id=src.id)
+            sub.inputs.extend(given)
         else:
             sub.add_node(src.op, list(src.inputs), outputs=src.outputs, node_id=src.id)
             if isinstance(src.op, InputOp):
                 sub.inputs.extend(src.buffer_names())
-    # Every buffer of the sliced node is a slice output (a non-primary buffer
+    # Every buffer the sliced node gives away is a slice output (a non-primary buffer
     # with no in-slice consumer must plan as an output, not dead scratch).
-    sub.outputs.extend(graph.nodes[node_id].buffer_names())
+    sub.outputs.extend(_given(graph, graph.nodes[node_id]))
     # A paged buffer the slice reads stays paged: the paging decides which schedules the kernel can take.
     names = {getattr(node.op, "name", None) for node in sub.nodes.values()}
     if paged := tuple(e for e in graph.hints.get("cuda.paged_buffers", ()) if sub.buffer(e[0]) is not None or e[0] in names):
@@ -150,9 +159,9 @@ def producers_graph(graph: Graph, node_id: str) -> Graph | None:
         if isinstance(src.op, InputOp):
             sub.inputs.extend(src.buffer_names())
         if kid in read:
-            sub.outputs.extend(src.buffer_names())
+            sub.outputs.extend(_given(graph, src))
     # A kernel further ahead may also store values for kernels that are not here. A program holds no buffer that nobody
     # takes, so they go out too.
     taken = {name for node in sub.nodes.values() for name in node.inputs}.union(sub.inputs, sub.outputs)
-    sub.outputs.extend(name for node in sub.nodes.values() for name in node.buffer_names() if name not in taken)
+    sub.outputs.extend(name for kid in sub.nodes for name in _given(graph, graph.nodes[kid]) if name not in taken)
     return sub
