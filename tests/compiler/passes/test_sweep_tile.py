@@ -482,16 +482,6 @@ def test_a_packed_reduce_launches_each_cell_once() -> None:
 _SLOW = pytest.mark.sweep  # minutes each: the offer of a 16-bit product holds hundreds of register shapes
 
 
-@pytest.mark.known_gap(
-    "heads",
-    "f32",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart under a test on the chunk, so a product of each chunk stores one output. A row may tile two of them, "
-        "which the binder refuses; main has one product there"
-    ),
-)
 @pytest.mark.parametrize(
     ("code", "placed", "tiled"),
     [
