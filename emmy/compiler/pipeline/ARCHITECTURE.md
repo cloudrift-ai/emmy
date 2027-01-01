@@ -957,6 +957,10 @@ the decisions, the measurements). What is computed:
   subroutine; read as one call, a state kernel would show no load, no reduction and one statement of work per cell.
 - **Warp eligibility** is the classic scheduling problem's answer on that kernel (`Featurizer.warp_eligible`), asked
   when a schedule row is featurized and emitted there as the column `S_warp_eligible`. A placement arm gets none.
+- **The launch of a schedule row** — its blocks, the threads of one, the blocks a sum is split over — is read off the axes
+  the kernel's grid binds and the row, once for the whole kernel. The other `D_*` columns are sums over the nodes that
+  carry a schedule; summed the same way, a node with no tile would count a block for every output cell beside the tiled
+  one's. A placement arm has no such row, and its split's occupancy is counted from the cells of the output alone.
 
 A cache may hold a computed value under a version, and is re-created when stale: the tune DB's `kernel` key (below),
 a dataset (its format version and `feat_ver`), the weights (`feat_ver`), a memo on an immutable kernel. Nothing

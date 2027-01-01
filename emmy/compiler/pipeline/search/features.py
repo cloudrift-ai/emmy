@@ -88,7 +88,11 @@ CTX_PREFIX = "H_"
 # kernel at 512 tokens and at 131,072 had one feature row. And it counts a loop over a range at the steps it takes: a
 # split's partial, whose blocks each walk their share of the sum, had the work of a whole sum per block. Earlier
 # datasets and weights must be rebuilt.
-FEATURIZER_VERSION = 18
+# Version 19 reads the blocks, the threads and the split of a schedule row off the kernel's launch. Before, every node of
+# the kernel that carries a schedule counted its own and the counts were added up, no side was rounded up to whole
+# blocks, and a block of scalar cells counted as one cell. Five columns that were 0 on every row are gone.
+# Earlier datasets and weights must be rebuilt.
+FEATURIZER_VERSION = 19
 
 # The features that name a candidate's regime rather than describe it — the ``S_ext_n_symbolic_axis`` stamp a
 # masked-tile (symbolic-axis) kernel carries. The stamp VOCABULARY belongs here with the rest of the feature
