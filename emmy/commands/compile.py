@@ -459,15 +459,21 @@ def _route_pins(document, ref: int, preferred=()) -> dict[str, str]:
     the compile meets. A kernel two recorded routes mint takes its path through the ``preferred`` routes first."""
     route = {}
     for decision in document.path_to(ref, preferred):
-        parent = document.kernel(decision.parent).name
-        for key, value in decision.arm.items():
-            family, _, site = str(key).partition("@")
-            if family == "PLACE":
-                key = f"PLACE@{parent}" + (f"/{site}" if site else "")
-            elif family == "REDUCE":
-                key = f"REDUCE@{parent}"
-            route[str(key)] = str(value)
+        route |= kernel_pins(document.kernel(decision.parent).name, decision.arm)
     return route
+
+
+def kernel_pins(kernel: str, arm: dict) -> dict[str, str]:
+    """A kernel-set decision's knobs as pins on the kernel named ``kernel``, which it was taken on."""
+    pins = {}
+    for key, value in arm.items():
+        family, _, site = str(key).partition("@")
+        if family == "PLACE":
+            key = f"PLACE@{kernel}" + (f"/{site}" if site else "")
+        elif family == "REDUCE":
+            key = f"REDUCE@{kernel}"
+        pins[str(key)] = str(value)
+    return pins
 
 
 def golden_row(document, row) -> PinnedRow:
