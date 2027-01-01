@@ -104,6 +104,9 @@ class BenchmarkResult:
     # the bench fell back to plain launches — callers that pair this result
     # with peer torch timings use the flag to keep one table single-semantics.
     captured: bool = False
+    # Why a graph asked for could not be captured, the launches' or the whole program's: the headline time then holds
+    # host launches, or sums kernels replayed alone, and stands beside no captured one.
+    capture_error: str | None = None
     # Whole-program time per iteration, measured as replays of ONE CUDA graph
     # holding every launch in program order (median / min over measured iters).
     # ``time_ms``/``min_ms`` sum per-launch windows that each replay a single
