@@ -534,7 +534,7 @@ fn over_what_it_reads(
         taken.told_by_others(&mut out, told_by);
     }
     // Asked last: the half and the eighth of a loop beside its last digit are that loop, and it is taken for them above.
-    taken.told_by_others(&mut out, quotient_told_by);
+    taken.told_by_others(&mut out, told_by_first_digits);
     let axes = (taken.args.iter().enumerate())
         .map(|(place, arg)| {
             let named = arg.as_var().map(|name| &taken.around[name]);
@@ -770,77 +770,48 @@ fn told_by(
     Some(affine_sum(form, &|_| unranked()))
 }
 
-/// `read` over the names of `others` where each loop it reads stands in a quotient one of them tells ([`quotients_of`]),
-/// or where it is told by the first digits of one of them ([`by_first_digits`]).
-fn quotient_told_by(
+/// `read` where it is a multiple of the first digits of one of `others` and a number, over the name of that one: beside
+/// a column `128 * h + c` of the head `h`, where `c` stays below 128, the head is that column over 128, and beside a query
+/// head `v / 128` the key head `v / 256` is half of it.
+fn told_by_first_digits(
     read: &Expression,
     others: &[(&Expression, Name)],
     ctx: &SimplifyCtx,
 ) -> Option<Expression> {
-    let told = quotients_of(read, others);
-    let named = |name: &Name| others.iter().any(|(_, other)| other == name);
-    if told.free_vars().iter().all(named) {
-        return Some(told);
-    }
-    (others.iter()).find_map(|(other, name)| by_first_digits(read, other, name, ctx))
-}
-
-/// `read` over the name of `other`, where it is a multiple of the first digits of that one and a number: beside a column
-/// `128 * h + c` of a head `h`, where `c` stays below 128, the head is that column over 128 and the head's first column
-/// 128 times that.
-fn by_first_digits(
-    read: &Expression,
-    other: &Expression,
-    name: &Name,
-    ctx: &SimplifyCtx,
-) -> Option<Expression> {
-    let mut read = affine_terms(read, ExprClass::Index);
-    let mut last = affine_terms(other, ExprClass::Index);
-    let times = (read.terms.iter()).fold(0, |by, (times, _)| divisor(by, *times as i64)) as f64;
-    let (first, held) = read.terms.first()?;
-    let by = whole(times_of(held, &last) * times / first);
-    let holds = |(own, held): &(f64, Expression)| times_of(held, &last) * times == by * own;
-    if by <= 1.0 || !read.terms.iter().all(holds) {
-        return None;
-    }
-    (last.terms).retain(|(_, held)| times_of(held, &read) == 0.0);
-    let last = Span::of(&affine_sum(last, &|_| unranked()), ctx)?;
-    let ahead = last.lo.div_euclid(by as i64);
-    if last.hi.div_euclid(by as i64) != ahead {
-        return None;
-    }
-    let of = vec![Expression::var(name), Expression::int(by as i64)];
-    read.terms = vec![(times, Expression::apply(Operation::Divide, of))];
-    read.offset -= times * ahead as f64;
-    Some(affine_sum(read, &|_| unranked()))
-}
-
-/// `read` with each quotient by a multiple of what one of `others` divides the same place by as a quotient of that one:
-/// beside the query head's first column `128 * (v / 128)` the key head `v / 256` is that column over 256.
-fn quotients_of(read: &Expression, others: &[(&Expression, Name)]) -> Expression {
-    let divided = |e: &Expression| match e.operation() {
-        Some((op @ (Operation::Divide | Operation::FloorDivide), [of, by])) => {
-            Some((op, of.clone(), by.int_literal().filter(|by| *by > 0)?))
+    let over = |of: &Expression, by: i64| {
+        Expression::apply(Operation::Divide, vec![of.clone(), Expression::int(by)])
+    };
+    let parted = |e: &Expression| match e.operation() {
+        Some((Operation::Divide | Operation::FloorDivide, [of, by])) => {
+            by.int_literal().map(|by| (of.clone(), by))
         }
         _ => None,
     };
-    if let Some((op, of, by)) = divided(read) {
-        let tells = others.iter().find_map(|(other, name)| {
-            let form = affine_terms(other, ExprClass::Index);
-            let [(times, held)] = &form.terms[..] else {
-                return None;
-            };
-            let (its, place, least) = divided(held)?;
-            let times = whole(*times) as i64;
-            let told =
-                its == op && place == of && by % least == 0 && times > 0 && form.offset == 0.0;
-            told.then_some((*name, by / least * times))
+    let form = affine_terms(read, ExprClass::Index);
+    let (first, held) = form.terms.first()?;
+    let (place, by) = parted(held).unwrap_or((held.clone(), 1));
+    others.iter().find_map(|(other, name)| {
+        // What one of the first digits counts, where `other` holds the same place, parted finer or as `read` has it.
+        let whole_of = affine_terms(other, ExprClass::Index);
+        let unit = whole_of.terms.iter().find_map(|(times, held)| {
+            let (its, least) = parted(held).unwrap_or((held.clone(), 1));
+            (its == place && by % least == 0).then_some(by / least * whole(*times) as i64)
         });
-        if let Some((name, by)) = tells {
-            return Expression::apply(op, vec![Expression::var(&name), Expression::int(by)]);
-        }
-    }
-    read.map_children(&mut |child| quotients_of(child, others))
+        let unit = unit.filter(|unit| *unit > 0)?;
+        let digits = over(other, unit).simplify(ctx).ok()?;
+        let told = affine_terms(&digits, ExprClass::Index);
+        let times = first / times_of(held, &told);
+        let same = |(own, held): &(f64, Expression)| times_of(held, &told) * times == *own;
+        let all = told.terms.len() == form.terms.len() && form.terms.iter().all(same);
+        (all && whole(times) != 0.0).then(|| {
+            let as_told = AffineTerms {
+                terms: vec![(times, over(&Expression::var(name), unit))],
+                offset: form.offset - times * told.offset,
+                float: false,
+            };
+            affine_sum(as_told, &|_| unranked())
+        })
+    })
 }
 
 /// How many times `form` holds `term`.
