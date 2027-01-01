@@ -106,7 +106,7 @@ def test_every_offered_row_binds(kernel) -> None:
 
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
-@pytest.mark.parametrize(("tile", "work"), [("f2x2", "t8x8"), ("mma_m16n8k16_bf16_f32/f1x1", "w1x2")], ids=["scalar", "mma"])
+@pytest.mark.parametrize(("tile", "work"), [("f2x2", "t16x8"), ("mma_m16n8k16_bf16_f32/f1x1", "w1x2")], ids=["scalar", "mma"])
 def test_a_converted_output_beside_a_tiled_product_matches_on_the_gpu(tile: str, work: str) -> None:
     from emmy.compiler.backend.cuda.backend import CudaBackend  # noqa: PLC0415
 
