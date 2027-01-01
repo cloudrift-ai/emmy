@@ -1730,40 +1730,14 @@ def _staged(ops: _AtomOps, cells, offset, mn: tuple[Side, Side]):
             if not fills
             else SyncTransport(operands=fills, copy_operands=copies, inputs=ops.inputs, **common)
         )
-        # The per-tensor scale levels, applied once per output element after the K-loop. The cell
-        # multiplies the RAW e4m3 block scales into each block's sum and knows nothing of the
-        # second level, so a factor that the operand's own chain applies per element has to land
-        # here instead. It is synthesized rather than read off the term: the term spells that
-        # factor INSIDE a rounding to the fragment dtype, which nothing can hoist out of, so no
-        # epilogue at the tile layer names it. The emitted cell is therefore not a
-        # rounding-for-rounding account of the declared program, and its parity is a tolerance
-        # rather than the exact oracle.
-        # One residue chain PER CHANNEL: the A-side factors are shared, each channel's weight-side
-        # factors are its own. Folding them all into a single product would apply one channel's
-        # per-tensor scale to the other, which is wrong by a scalar and invisible in the emitted
-        # source — only numerical parity catches it.
-        alpha_stmts: list[Statement] = []
-        alpha_of: list[str] = []
-        counter = 0
-        for side in bs_pair.b:
-            alpha = ""
-            for ld in (*bs_pair.a.alpha, *side.alpha):
-                leaf = f"_bs_alpha_l{counter}"
-                alpha_stmts.append(Load(names=(leaf,), input=ld.input, index=ld.index, dtype=ld.dtype))
-                step = f"_bs_alpha{counter}"
-                alpha_stmts.append(Assign(step, Var(leaf)) if not alpha else Assign(step, apply("multiply", alpha, leaf)))
-                alpha = step
-                counter += 1
-            alpha_of.append(alpha)
+        # The cell multiplies the raw block scales, so the constant each operand counts its values in lands here.
         finalize = [
-            *alpha_stmts,
-            *(
-                FragmentApply(out=cf, op=ElementwiseImpl("multiply"), args=fragment_args((cf, alpha_of[f]), (FRAG, UNIFORM)), in_place=True)
-                for f in range(len(ops.channels))
-                for i in range(mn[0].reg)
-                for j in range(mn[1].reg)
-                for cf in (_fold_frag(ops.frag(f"_c{i}_{j}"), f),)
-            ),
+            FragmentApply(out=cf, op=ElementwiseImpl("multiply"), args=fragment_args((cf, unit), (FRAG, UNIFORM)), in_place=True)
+            for f, side in enumerate(bs_pair.b)
+            for unit in (Literal(bs_pair.a.unit * side.unit, "float"),)
+            for i in range(mn[0].reg)
+            for j in range(mn[1].reg)
+            for cf in (_fold_frag(ops.frag(f"_c{i}_{j}"), f),)
         ]
     elif packed is not None or stage.transport == "smem" or stage.smem:
         if packed is not None:

@@ -28,7 +28,7 @@ from emmy.compiler.ir.expression import Literal
 from emmy.compiler.ir.kernel.ir import CpAsyncCopy, FragmentLoad, FragmentPromote, MmaSyncPtx, RegFragment, Smem, TmaLoad
 from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.schedule import Stage, Tile, Work
-from emmy.compiler.ir.schedule.packing import packed_readings
+from emmy.compiler.ir.schedule.packing import PACKED_UNIT, packed_readings
 from emmy.compiler.ir.schedule.staging import resolve_warp_stage
 from emmy.compiler.ir.stmt import Let, Load, parse_body
 from tests.compiler.helpers import compile_with_kernels, literal_classic_context, requires_cuda, requires_sm, rootmost_cuts, statements
@@ -65,10 +65,9 @@ def _lit(v: int):
 
 
 def _packed_cone(k: int, *, block: int = 16, k_last: bool = True, row: str = "n", prefix: str = "") -> Fold:
-    """The NVFP4 speller's decode cone as the tile lowering sees it — flat reshape arithmetic over
-    the checkpoint's three tensors, exactly the shape the whole-graph lowering produces (verified
-    against it): a block-scale byte decoded and multiplied by the per-tensor scale, and a packed
-    byte shifted to its code of ``k`` and decoded.
+    """The NVFP4 speller's decode cone as the lift leaves it — flat reshape arithmetic over the
+    checkpoint's packed bytes and block scales: a block-scale byte decoded and counted in ``PACKED_UNIT``, and a
+    packed byte shifted to its code of ``k`` and decoded. The per-tensor scale stands behind the sum.
 
     ``k_last=False`` swaps the bits load's index so the packed axis is the ROW — the layout the
     drain cannot read."""
@@ -78,12 +77,11 @@ def _packed_cone(k: int, *, block: int = 16, k_last: bool = True, row: str = "n"
     bits_index = f"{n}, {byte}" if k_last else f"{byte}, {n}"
     body = parse_body(
         f"""
-        {q}in0 = load {q}w_scale_2[0, 0]
         {q}in1 = load {q}w_scale_bits[{n}, {flat} / {block} % {k // block}]
         {q}in2 = load {q}w_bits[{bits_index}]
         {q}v0 = from_f8e4m3({q}in1)
         {q}v1 = copy({q}in2)
-        {q}v2 = multiply({q}in0, {q}v0)
+        {q}v2 = multiply({PACKED_UNIT}, {q}v0)
         let {q}s = 4 * ({flat} % 2)
         {q}c = {q}v1 >> {q}s
         f16 {q}in3 = from_f4e2m1({q}c)
@@ -103,7 +101,6 @@ def _node(*, m=512, n=4096, k=4096, block=16, a_dtype=F16, k_last=True):
         "x": Tensor("x", (m, k), a_dtype),
         "w_bits": Tensor("w_bits", (n, k // 2) if k_last else (k // 2, n), F4E2M1x2),
         "w_scale_bits": Tensor("w_scale_bits", (n, k // block), F8E4M3),
-        "w_scale_2": Tensor("w_scale_2", (1, 1), F32),
     }
     return node, inputs, axes, ka
 
@@ -177,7 +174,6 @@ def _two_channel_node(*, m=512, n=4096, k=4096, blocks=(16, 16)):
         inputs |= {
             f"{q}w_bits": Tensor(f"{q}w_bits", (n, k // 2), F4E2M1x2),
             f"{q}w_scale_bits": Tensor(f"{q}w_scale_bits", (n, k // block), F8E4M3),
-            f"{q}w_scale_2": Tensor(f"{q}w_scale_2", (1, 1), F32),
         }
     return node, inputs, axes, ka
 
@@ -1146,26 +1142,22 @@ def _pair_node(*, m=512, n=4096, k=4096, block=16):
     inputs = {
         "w_bits": Tensor("w_bits", (n, k // 2), F4E2M1x2),
         "w_scale_bits": Tensor("w_scale_bits", (n, k // block), F8E4M3),
-        "w_scale_2": Tensor("w_scale_2", (1, 1), F32),
         "a_w_bits": Tensor("a_w_bits", (m, k // 2), F4E2M1x2),
         "a_w_scale_bits": Tensor("a_w_scale_bits", (m, k // block), F8E4M3),
-        "a_w_scale_2": Tensor("a_w_scale_2", (1, 1), F32),
     }
     return node, inputs, axes, ka
 
 
-def test_the_pair_reading_splits_each_side_into_codes_scale_and_residue():
-    """What the cell takes: the packed codes, the RAW block-scale load, and the k-invariant factor
-    the epilogue applies. The per-tensor scale is that residue — it is the one part of the
-    operand's chain the instruction has no operand for."""
+def test_the_pair_reading_splits_each_side_into_codes_scale_and_unit():
+    """What the cell takes: the packed codes and the RAW block-scale load, and the unit the epilogue applies, the one part
+    of the operand's chain the instruction has no operand for."""
     node, inputs, _axes, ka = _pair_node()
     pair = _packed(node, inputs)[1]
     assert pair is not None and pair.block == 16
     assert len(pair.b) == 1  # one product channel, one streamed operand
     assert pair.a.bits.input == "a_w_bits" and pair.b[0].bits.input == "w_bits"
     assert pair.a.scale.input == "a_w_scale_bits" and pair.b[0].scale.input == "w_scale_bits"
-    assert [ld.input for ld in pair.a.alpha] == ["a_w_scale_2"]
-    assert [ld.input for ld in pair.b[0].alpha] == ["w_scale_2"]
+    assert pair.a.unit == pair.b[0].unit == PACKED_UNIT
 
 
 def _kernel_graph(op, inputs, output):
@@ -1196,13 +1188,11 @@ def _fused_pair_node(*, m=512, n=4096, k=4096, block=16):
     inputs = {
         "a_w_bits": Tensor("a_w_bits", (m, k // 2), F4E2M1x2),
         "a_w_scale_bits": Tensor("a_w_scale_bits", (m, k // block), F8E4M3),
-        "a_w_scale_2": Tensor("a_w_scale_2", (1, 1), F32),
     }
     for q in ("g_", "u_"):
         inputs |= {
             f"{q}w_bits": Tensor(f"{q}w_bits", (n, k // 2), F4E2M1x2),
             f"{q}w_scale_bits": Tensor(f"{q}w_scale_bits", (n, k // block), F8E4M3),
-            f"{q}w_scale_2": Tensor(f"{q}w_scale_2", (1, 1), F32),
         }
     return node, inputs, axes, ka
 
@@ -1216,9 +1206,6 @@ def test_the_pair_reading_takes_a_fused_two_channel_node():
     assert pair.a.bits.input == "a_w_bits"  # ONE shared row operand
     assert [op.bits.input for op in pair.b] == ["g_w_bits", "u_w_bits"]  # one per channel, in order
     assert [op.scale.input for op in pair.b] == ["g_w_scale_bits", "u_w_scale_bits"]
-    # Each channel keeps its OWN k-invariant residue: one combined factor would scale a channel
-    # by its sibling's per-tensor level.
-    assert [[ld.input for ld in op.alpha] for op in pair.b] == [["g_w_scale_2"], ["u_w_scale_2"]]
 
 
 def test_the_pair_reading_declines_a_fused_node_whose_channels_disagree_on_block():

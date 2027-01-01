@@ -624,15 +624,17 @@ def test_every_block_scaled_contraction_is_a_placement_seam(tmp_path):
     Cutting it gives it a kernel whose grid supplies the output-axis pair a fragment needs, which is how the cell
     reaches this shape at all. Its decoded operands are seams too, as every value read at more coordinates than it is
     computed over is: cutting one stores the decoded values and the contraction then reads a plain operand, and
-    evidence decides whether that pays. A subroutine is told from the others of its kernel by the buffers it reads."""
+    evidence decides whether that pays. A subroutine is told from the others of its kernel by the buffers it reads, the
+    tensors' own scales aside, which stand behind the sum and not in it."""
     seen = 0
     for tile, seams in _seams_of(_w4a4_gate_up_down(tmp_path, m=16, k=128)):
         pairs = [t for t in _folds(tile.op) if t.as_contraction() is not None and _edge_readings(tile, t)[0] is not None]
-        offered = {frozenset(seam.target.buffers) for seam in seams if seam.target is not None}
+        offered = {frozenset(b for b in seam.target.buffers if not b.endswith("_scale_2")) for seam in seams if seam.target is not None}
         for con in pairs:
             seen += 1
-            # A kernel's ROOT term is the kernel: only a nested contraction is asked for its own seam.
-            assert con is tile.op or _buffers_read(con) in offered, "a block-scaled contraction lost its cuttable seam"
+            # A kernel's root sum, its scales behind it, is the kernel: only a nested contraction is asked for its own seam.
+            root = con is tile.op or any(con is operand for operand in tile.op.operands)
+            assert root or _buffers_read(con) in offered, "a block-scaled contraction lost its cuttable seam"
     assert seen, "the fixture offered no block-scaled contraction to ask about"
 
 

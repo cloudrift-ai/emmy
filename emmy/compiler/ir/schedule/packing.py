@@ -29,6 +29,11 @@ from frozendict import frozendict
 from emmy.compiler.ir.expression import BinaryExpression, CastExpression, Expression, Literal, Var
 from emmy.compiler.ir.stmt import Assign, Body, Load
 
+#: What a packed 4-bit value is counted in, as a factor of its code times its block's scale. Codes reach 6 and block scales
+#: 448, so a value reaches 1.3125, and its smallest step 2^-21: f16 holds every one exactly, as bf16 does, and a sum of them
+#: stays as far from f16's ends whatever the tensor's own scale is, which the lift applies behind the sum.
+PACKED_UNIT = 2.0**-11
+
 
 def _idx_vars(index) -> set[str]:
     """Every free Var name across an index tuple's expressions."""
@@ -302,25 +307,20 @@ class BlockScaledOperand:
     """One side of the block-scaled reading, split into the three things the instruction wants.
 
     ``scale`` is the RAW block-scale Load the factor decodes (a 1-byte, one-value-per-element
-    storage dtype — what the instruction takes as its scale operand), and ``alpha`` the factor's
-    k-invariant Loads, whose product the epilogue applies once per output element instead of
-    once per k.
+    storage dtype — what the instruction takes as its scale operand), and ``unit`` the constant the
+    factor multiplies the decoded scale by (:data:`PACKED_UNIT`), which the instruction knows nothing of: the
+    epilogue applies it once per output element.
 
     The codes arrive one of two ways, and the operand's slab follows. ``bits`` set: they are
     stored, so the slab COPIES them. ``codes`` set instead: this matmul's own kernel computes
     them (loop fusion inlined the quantize), so there is no buffer to copy and the slab is
     compute-FILLED from ``cone`` — the stmts producing that byte, which derive both its nibbles
     from one k coordinate exactly as the copied form's index does.
-
-    The instruction consumes ``bits`` and ``scale`` and nothing else, so whatever the factor does
-    BETWEEN the raw scale and the multiply — today a decode, a multiply by ``alpha`` and a round
-    to the fragment dtype — has no counterpart in the emitted cell. That is the bounded gap the
-    branch accepts here rather than restating the declared program (PR decision 18).
     """
 
     bits: Load | None
     scale: Load
-    alpha: tuple[Load, ...]
+    unit: float
     codes: str | None = None
     cone: tuple = ()
 
@@ -343,27 +343,26 @@ class BlockScaledPair:
 
 
 def _split_block_scale(read: PackedKBlockB, cone: list, k_name: str, inputs) -> BlockScaledOperand | None:
-    """Split one operand's factor into its raw block-scale Load and its k-invariant residue.
+    """One operand's factor read as its raw block-scale Load, decoded, times a constant.
 
-    The factor's own backward cone must hold exactly one k-indexed Load — the block scale the
-    k-block guard already proved constant per block — at a 1-byte storage dtype the instruction's
-    scale operand can take; every other Load in it must be k-free, and those are the residue.
-    Anything else declines, and the operand keeps the decode-based readings.
-    """
+    The load is the one the k-block guard proved constant per block, at a 1-byte storage dtype the instruction's scale
+    operand can take. A factor that reads or computes anything else declines, and the operand keeps the decode-based
+    readings."""
     codes_cone = () if read.codes is None else tuple(Body(tuple(cone)).backward_cone([read.codes]).members)
     factor_cone, _ = read.factor_program(cone)
-    loads = [st for st in factor_cone if isinstance(st, Load)]
-    scales = [ld for ld in loads if k_name in _idx_vars(ld.index)]
-    if len(scales) != 1:
+    (*loads, scale), unit = [st for st in factor_cone if isinstance(st, Load)] or [None], 1.0
+    dt = getattr(inputs.get(scale.input), "dtype", None) if scale is not None else None
+    if loads or dt is None or dt.nbytes != 1 or dt.logical_elems != 1 or k_name not in _idx_vars(scale.index):
         return None
-    scale = scales[0]
-    dt = getattr(inputs.get(scale.input), "dtype", None)
-    if dt is None or dt.nbytes != 1 or dt.logical_elems != 1:
-        return None  # the scale operand is one raw byte per block; nothing else spells it
-    alpha = tuple(ld for ld in loads if ld is not scale)
-    if any(_idx_vars(ld.index) for ld in alpha):
-        return None  # the residue must be CELL-UNIFORM: the epilogue applies it once per output element
-    return BlockScaledOperand(bits=read.bits, scale=scale, alpha=alpha, codes=read.codes, cone=codes_cone)
+    for st in factor_cone:
+        if st is scale or not isinstance(st, Assign) or isinstance(st.value, Var):
+            continue
+        op, constants = st.value.operation, [e.value for e in st.value.operands if isinstance(e, Literal)]
+        if op.name == "multiply" and len(constants) == 1:
+            unit *= constants[0]
+        elif op.decodes is None:
+            return None
+    return BlockScaledOperand(bits=read.bits, scale=scale, unit=unit, codes=read.codes, cone=codes_cone)
 
 
 def block_scaled_atom(atom) -> bool:
