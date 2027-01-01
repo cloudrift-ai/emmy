@@ -419,12 +419,14 @@ realizations of one decision. Where one matrix acts on every kept cell (`Fold.af
 probe or the step itself gives them, and a prefix carries the state across them. Where a step defines one row of the
 state from the rows above and writes the cells left of that row's diagonal, no one matrix does; a part's map differs
 from the identity on the rows it wrote, so the steps compose as those rows (`tile/_compose_walk.py`), one step a part to
-every depth, and no piece carries a state. Which cells a step changes, and which loads still find the seed, is asked of
-the step (`state_step`), never read off how its choice is written. Both read the step and nothing else, both spell the
-arm `g<n>k<p>` on the state's site, and evidence decides between the arm and the walk whole. A `REDUCE` pin that asks
-for a split where the step is neither raises why, or what the step does not say (`NotTold`). A kernel that keeps a value
-offers neither: a part of its steps would load the kept value from a buffer that only the whole kernel stores, and what
-stands there may be computed from the state, which the load does not show.
+every depth, and no piece carries a state. The rows below also read the cells a step leaves, which hold the seed: what
+they take from those is added to what a row starts from, unless the kernel's own seed is zero. Which cells a step
+changes, and which loads still find the seed, is asked of the step (`state_step`), never read off how its choice is
+written. Both read the step and nothing else, both spell the arm `g<n>k<p>` on the state's site, and evidence decides
+between the arm and the walk whole. A `REDUCE` pin that asks for a split where the step is neither raises why, or what
+the step does not say (`NotTold`). A kernel that keeps a value offers neither: a part of its steps would load the kept
+value from a buffer that only the whole kernel stores, and what stands there may be computed from the state, which the
+load does not show.
 
 **A one-option fork is still a fork.** Every pass returns its decision as a fork even when nothing competes — the
 lone unsplit arm, a pinned `PLACE` fuse, a fully forced schedule walk — and the engine records a one-option fork as

@@ -63,7 +63,8 @@ SM/DRAM/FMA throughput, registers), appended as extra table columns and nested p
 nothing.
 
 Bench subprocesses coordinate on a per-uid advisory GPU lock (`EMMY_GPU_LOCK`), so only the
-kernel-launch phase serializes across xdist workers; trace, compile and dump-writing run unlocked.
+part that launches serializes across xdist workers, PyTorch's reference forward and the whole `torch.compile` build
+(its autotune times kernels) included; trace, Emmy's compile and dump-writing run unlocked.
 
 **Never write a benchmark script.** `emmy run --bench --json` is the record every consumer reads,
 and `--record` writes a measured latency back into a case. A missing capability there is a flag to
