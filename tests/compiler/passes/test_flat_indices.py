@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from emmy.compiler.dim import Dim
+from emmy.compiler.dim import DYNAMIC_DIM_MAX, Dim
 from emmy.compiler.dtype import F32
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.address import flat_index
@@ -65,6 +65,15 @@ def test_a_buffer_past_the_32_bit_range_widens_each_coordinate() -> None:
     """The cast sits on each coordinate before it meets its stride, never on the finished sum."""
     wide = flat_index(tuple(Var(f"a{n}") for n in range(4)), (Dim(4), Dim(512), Dim(2048), Dim(1024)))
     assert str(wide) == "(long long)a0 * 1073741824 + (long long)a1 * 2097152 + (long long)a2 * 1024 + (long long)a3"
+
+
+def test_a_symbolic_size_counts_at_its_cap() -> None:
+    """A run may pass the size a symbolic axis was traced at, and never its cap: 4 x 4096 x 2048 x 1024 elements pass the
+    32-bit range, 4096 x 1024 do not."""
+    wide = flat_index(tuple(Var(f"a{n}") for n in range(4)), (Dim(4), Dim("seq_len"), Dim(2048), Dim(1024)))
+    assert all(f"(long long)a{n}" in str(wide) for n in range(4))
+    assert Dim("seq_len").hint < DYNAMIC_DIM_MAX
+    assert "long long" not in str(flat_index((Var("a"), Var("b")), (Dim("seq_len"), Dim(1024))))
 
 
 def test_a_symbolic_stride_past_the_32_bit_range_is_taken_in_64_bits() -> None:

@@ -799,7 +799,7 @@ macro_rules! with_statement_types {
                     role: Name [] = Name::from("a"),
                 }
                 /// `unsigned long long name = emmy_wgmma_desc(...)` — the shared-memory matrix descriptor a `wgmma.mma_async`
-                /// operand is read through (:func:`wgmma_descriptor_bits`). Replaces :class:`LdmatrixLoad` on a descriptor-fed
+                /// operand is read through. Replaces :class:`LdmatrixLoad` on a descriptor-fed
                 /// operand: the tensor core reads the slab itself, so no per-lane registers are filled. `smem_index` (elements
                 /// into `smem`) selects the ring slot and the k step; `lbo_bytes` / `sbo_bytes` are the leading / stride byte
                 /// offsets between core matrices, which the lowering derives from the slab's layout.

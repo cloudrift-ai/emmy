@@ -21,7 +21,7 @@ type Stands = HashMap<Key, (Arc<Subroutine>, Option<Vec<usize>>)>;
 
 /// `body` with one subroutine for the plain values that are one value over the same cells. No value goes that has no other in
 /// its place: where only one that would go calls it, both stay.
-pub(super) fn twins_called(body: &Body) -> Result<Body> {
+pub(super) fn one_value_called(body: &Body) -> Result<Body> {
     // Every subroutine, each behind the ones it calls.
     let mut all: Vec<Arc<Subroutine>> = Vec::new();
     let mut reaches: HashMap<Key, HashSet<Key>> = HashMap::new();
@@ -49,7 +49,7 @@ pub(super) fn twins_called(body: &Body) -> Result<Body> {
     }
     // The first of each value, which calls none of the others, stands for them.
     let mut first: HashMap<String, (Key, Vec<usize>)> = HashMap::new();
-    let mut twins: HashMap<Key, (Key, Vec<usize>)> = HashMap::new();
+    let mut stood_for: HashMap<Key, (Key, Vec<usize>)> = HashMap::new();
     for sub in all.iter().filter(plain) {
         if reading[&buffers(sub)] < 2 {
             continue;
@@ -63,7 +63,7 @@ pub(super) fn twins_called(body: &Body) -> Result<Body> {
                 for (its, mine) in places.iter().zip(order) {
                     at[*its] = mine;
                 }
-                twins.insert(key(sub), (of.clone(), at));
+                stood_for.insert(key(sub), (of.clone(), at));
             }
             None => {
                 first.insert(value, (key(sub), order));
@@ -71,19 +71,19 @@ pub(super) fn twins_called(body: &Body) -> Result<Body> {
         }
     }
     loop {
-        let gone = no_longer_called(body, &all, &twins);
-        let before = twins.len();
-        twins.retain(|sub, _| reaches[sub].is_disjoint(&gone));
-        if twins.len() == before {
+        let gone = no_longer_called(body, &all, &stood_for);
+        let before = stood_for.len();
+        stood_for.retain(|sub, _| reaches[sub].is_disjoint(&gone));
+        if stood_for.len() == before {
             break;
         }
     }
-    if twins.is_empty() {
+    if stood_for.is_empty() {
         return Ok(body.clone());
     }
     let mut now = Stands::new();
     for sub in &all {
-        let stands = match twins.get(&key(sub)) {
+        let stands = match stood_for.get(&key(sub)) {
             Some((of, at)) => (now[of].0.clone(), Some(at.clone())),
             None => (calling(sub, &now)?, None),
         };
@@ -152,15 +152,15 @@ fn each_expression(body: &Body, read: &mut dyn FnMut(&Expression)) {
     }
 }
 
-/// Those of `all` that nothing `body` reaches calls once each of `twins` is another one, and that have no twin.
+/// Those of `all` that nothing `body` reaches calls once each of `stood_for` is another one, and that nothing stands for.
 fn no_longer_called(
     body: &Body,
     all: &[Arc<Subroutine>],
-    twins: &HashMap<Key, (Key, Vec<usize>)>,
+    stood_for: &HashMap<Key, (Key, Vec<usize>)>,
 ) -> HashSet<Key> {
-    let of = |sub: Key| twins.get(&sub).map_or(sub, |(other, _)| other.clone());
+    let of = |sub: Key| stood_for.get(&sub).map_or(sub, |(other, _)| other.clone());
     let calls: HashMap<Key, Vec<Key>> = all.iter().map(|sub| (key(sub), called(sub))).collect();
-    let mut left: HashSet<Key> = (calls.keys().filter(|sub| !twins.contains_key(sub)))
+    let mut left: HashSet<Key> = (calls.keys().filter(|sub| !stood_for.contains_key(sub)))
         .cloned()
         .collect();
     let mut open: Vec<Key> = calls_in(body).into_iter().map(of).collect();
@@ -304,15 +304,15 @@ mod tests {
 
     /// Every value of the kernel that is offered as a cut without this step is offered with it, over the same cells.
     #[test]
-    fn a_cut_that_goes_has_a_twin_with_the_same_cells() {
+    fn a_cut_that_goes_leaves_one_with_the_same_cells() {
         for given in [
             kernel(16, "t, k"),
             kernel(4, "t, k"),
             kernel(16, "15 - t, k"),
         ] {
             let before =
-                crate::normalize::outline::before_twins(&parse_body(&given).unwrap()).unwrap();
-            let after = values(&twins_called(&before).unwrap());
+                crate::normalize::outline::values_apart(&parse_body(&given).unwrap()).unwrap();
+            let after = values(&one_value_called(&before).unwrap());
             for value in values(&before) {
                 assert!(after.contains(&value), "{} by {}", value.0, value.1);
             }

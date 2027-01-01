@@ -154,6 +154,7 @@ mod definitions;
 mod levels;
 mod masks;
 mod once;
+mod one_value;
 mod outline;
 mod parts;
 mod plain;
@@ -162,7 +163,6 @@ mod simplify;
 mod stacked;
 mod states;
 pub(crate) mod subroutines;
-mod twins;
 
 pub use canonical::{
     AffineTerms, affine_node, affine_sum, affine_terms, canonical_values, distinct_names,

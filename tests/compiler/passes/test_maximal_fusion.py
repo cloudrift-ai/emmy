@@ -9,12 +9,12 @@ from emmy.compiler.ir.frontend.ir import LinearOp
 from emmy.compiler.ir.loop import Assign, Loop, LoopOp
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
-from tests.compiler.helpers import golden_lane, same_computation
+from tests.compiler.helpers import golden_lane, reduce_axis_names, same_computation
 from tests.compiler.passes.test_roll_recurrence import _SINKHORN, _delta
 
 
 def _nests_reduce(loop_op: LoopOp) -> bool:
-    reduce_names = loop_op.reduce_axis_names
+    reduce_names = reduce_axis_names(loop_op.body)
 
     def walk(body, inside_reduce: bool) -> bool:
         for stmt in body:

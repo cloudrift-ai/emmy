@@ -178,7 +178,7 @@ Everything in this table recurs on nearly every page below. The rest of the docu
 | `search/strategy/` | The search shape above the loop: `base.SearchStrategy` and its one realization, `greedy.GreedyStrategy` — the greedy compile's retry orchestration (Part 4). |
 | `search/inventory.py` | `KernelInventory`, the splice watcher that reports each kernel-set decision a lowering takes, and the tune-DB routing-row writers. The golden restamp and `run --golden PATH` compose one into their pipeline (Parts 5–7). |
 | `search/autotune.py` | `run --tune`'s proposal side: `kernel_set` walks a program as a greedy compile does and returns its kernels, each alone as a program, and the kernel-set forks it met with their arms by the placement prior — what a tune of a whole program measures; `schedule_space` enumerates one scheduled kernel under the greedy kernel set — every complete schedule row, a carried state's storage among its sites — `prior_scores` ranks its rows, and `Autotuner` proposes the prior's best rows, then Bayesian optimization batches over the knob values split into their parts. A nonempty pool of all-off rows has zero feature dimensions; its rows are still measured, not skipped. It never touches the GPU; `run` measures. |
-| `search/bench_record.py` | The perf-row writers: `persist_kernel_perf` (a `kernel` + `perf` row per benched kernel), `persist_bench_failure` (the `bench_fail` row of the kernel a failure names), `kernel_row` and `point_stats`. `run --bench` records through them (Part 5). |
+| `search/bench_record.py` | The perf-row writers: `persist_kernel_perf` (a `kernel` + `perf` row per benched kernel), `persist_bench_failure` (the `bench_fail` row of the kernel a failure names) and `kernel_row`. `run --bench` records through them (Part 5). |
 | `search/prior/` | The ONE ranking path: the `Prior` ABC (`base.py`) and its one implementation, `OfflinePrior` (`offline.py`), which `load_prior` builds from the weights artifact. `catboost_model.py` holds `CatBoostModel`, the offline prior's scoring function as a value object — the one definition the fitter trains and the deploy path ranks by. `fit/` is the offline fitter, split by responsibility — `catboost.py` trainer, `cv.py` fold harness, `tables.py` the rank-table rendering, `run.py` the pure `emmy fit` run harness. The candidate pool it all trains over is `search/dataset/group.Group`, one layer down: a pool is data, not a fitter detail. |
 | `search/metrics.py` | What a scored candidate pool is worth, as pure functions over numbers: golden ranks and their tie conventions, `topk_pick` / `topk_regret` against measured latencies, and Spearman ρ. No model, no I/O, no strings, so the callers cannot each hold a slightly different definition — every rank and regret metric resolves here. Rendering lives with the caller (`prior/fit/tables.py` for the fit's rank tables; the other top-k summaries have not been unified yet). |
 | `search/dataset/` | The training data as values and as a document. `Group` (`group.py`) — one candidate pool packed as a matrix plus one label per row; the base says nothing about what the labels mean, which is all a ranking metric needs. `GoldenGroup` is the subclass whose labels MARK rows (`golden_ids`) rather than measure them, and it carries the `GoldenPool`s it was built from (`pool.py`: card, regime, sizes, the verified `GoldenRow`s, and the `KernelDef` the pool is enumerated from — `kernel.py`); `MeasuredGroup` is the one whose labels ARE the microseconds. `Dataset` (`document.py`) is the groups as a directory — `manifest.json` beside one `.npy` per group — written by `emmy db export`, read by `emmy fit` and `eval prior`; the leaf values are wire classes. `measured_features` (`sample.py`) is the feature row of a measured `perf` row, computed from the row's kernel, and `ShapeKey` the compact shape key read off a kernel's stamps. Nothing here reads a DB — `db/export.py` builds the groups, the one place the two packages meet — and nothing imports `search/prior/`: a group carries every column it was given, and the model narrows to the ones it wants when it asks for the matrix. |
@@ -306,7 +306,7 @@ pass 0, so a rule whose output is already in the graph must `RuleSkipped` or hav
 Most rules satisfy this implicitly via op-type changes (`LoopOp` → `TileOp`); the rest carry explicit
 `raise RuleSkipped("already X")` guards.
 
-### How fragments are spliced in (`engine._apply_replacement`)
+### How fragments are spliced in (`Graph.splice`)
 
 1. Walk the fragment in topo order. `InputOp` nodes forward their id to the existing graph buffer (external
    reference); non-Input nodes are added with fresh ids.
@@ -797,7 +797,7 @@ unchanged.** A retired cut withdraws ONE splice — the blocklisted decision ide
 decided again over what remains.
 
 **Evidence joins on the kernel's exact identity and the context, and no feature takes part.** A measured row describes a
-candidate when it was measured on the candidate's kernel: the index (`greedy._Measured`) is keyed by exact identity for
+candidate when it was measured on the candidate's kernel: the index (`SearchDB`) is keyed by exact identity for
 the evidence pick (tune DB rows and golden rows alike) and for the disqualification tier, and a fork asks for the rows
 of its own kernel (`wire.kernel_identity`), or of the stored kernel that is its kernel in another spelling (below). So a
 featurizer change cannot disable a measured read, distinct bodies with equal histograms never exchange schedules, and a
@@ -1549,17 +1549,6 @@ The export packs the pools over the FULL featurization, and a fit trains on ever
 (`search/features.Featurizer`) is the one definition of what both priors read, at fit and at deploy, so no
 hand-written list can leave a computed feature out. The model records the columns it reads.
 
-**The per-fork view is retired.** Until 2026-08 this part also documented three node-tree diagnostics: fork-sibling
-regret (what following the prior's pick at each fork cost, bucketed by knob family), a golden-anchored descent (how
-far a golden's path was covered by the explored tree), and per-feature blame / ablation Δ. They are gone, with
-`Dataset.from_node_rows` and the `Prior.masking_exact` chain that existed only to caveat the ablation numbers.
-
-Two reasons, and the second is why nothing replaced them in kind. They answered questions about a search tree, and
-the store holds none: every `perf` row is a benched kernel variant with no parent, so the fork metrics had nothing to
-group by and degraded to leaf-level numbers that `eval prior`'s summaries now compute directly. And the ablation half
-rested on hiding one feature at a time, which attributes an effect among correlated features with no unique answer —
-hiding any one of a redundant block of geometry features costs the same Δ.
-
 `--offline-file` (env `EMMY_OFFLINE_FILE`) swaps in a candidate weights artifact — comparing two fits is running the
 same eval against two files and diffing the reports.
 
@@ -1735,13 +1724,8 @@ kernel's own (a state's slots, a kept value) is another, with a site at the cont
 The prior reads the storage as two indicators, one for shared and one for register storage, rather than
 shared-memory pipeline features.
 
-**`WSPEC`** (STR codec, RETIRED) — the warp-specialization producer band `p<np>` is INVENTORY: realized rows spell
-it as `WORK`'s `+p<np>` suffix, `SCHEDULE_FAMILIES` no longer lists it, no shipped golden carries the key, and the
-enumeration neither reads the `EMMY_WSPEC` pin nor offers a `WSPEC` level — pin `EMMY_WORK=w4x2+p2` instead. A stray
-`WSPEC` key on a stored row is no longer stripped before matching; it simply names a family no row decides, which
-the "family not decided at this fork" rule already reads as free. The `Knob` declaration is gone, and so is the
-codec that served it — what survives is one integer, `WarpSpec.producer_warps`, which the materializer reads off
-`TileOp.workers`. A band is
+**The producer band** — the warp-specialization band `p<np>` is INVENTORY: a row spells it as `WORK`'s `+p<np>` suffix
+(pin `EMMY_WORK=w4x2+p2`), and the materializer reads it off `TileOp.workers` as `WarpSpec.producer_warps`. A band is
 legal on a warp `TILE` over a resolved **TMA** `STAGE` within the thread budget (`block_threads + 32·p ≤ 1024`,
 `32·p ≤ block_threads`) with no cross-CTA split; an inventory whose band nothing can drive enumerates no row at
 all, rather than silently degrading to uniform. Empty = uniform SIMT. Materialized as the staged K-loop's
@@ -1859,8 +1843,8 @@ and the marker prefix can't drift). The three tile passes have a letter each, so
 after the cut pass: the greedy decides every kernel-set fork as a full compile does (no arm is scheduled to decide
 one) and the tile IR shows the chosen kernel set unscheduled. Skipped rules collapse to a one-liner. The bracketing
 makes per-rule / per-pass slicing trivial via `awk`; ANSI color is applied only inside the diff body so the markers
-stay plain ASCII. Color follows `compile --color`. Body-carrying ops render through their own `pretty_body` (the
-in-flight `TileGraphOp` pretty-prints its block-DAG), so a tile-pass diff reads as a readable block-DAG delta. The
+stay plain ASCII. Color follows `compile --color`. Body-carrying ops render through their own `pretty_body`, so a
+tile-pass diff reads as a change of the term. The
 structured `.rules.json` dump is unaffected — the diff is purely presentation.
 
 ## Invariants
