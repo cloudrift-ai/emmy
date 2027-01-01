@@ -6,15 +6,16 @@ event windows measure dense GPU work instead of per-launch dispatch gaps. These 
 
 - the captured ``benchmark_program`` path returns the same result shape with sane timings,
 - captured replays compute the same outputs as the plain launch loop,
-- the all-or-nothing fallback: a capture failure on either side falls the *whole*
-  ``bench_lowered_vs_torch`` invocation back to uncaptured timing (``captured=False``), never mixing
-  semantics within one table,
+- a side of ``bench_lowered_vs_torch`` that cannot be captured: it has its reason and no time, so one table never
+  mixes semantics,
 - the whole-program (e2e) timing windows: automatic for multi-launch programs under capture, ``None``
   for single-launch programs (the solo window is the program time) and when capture is off or the
   program-graph capture fails — which is never fatal.
 """
 
 import asyncio
+
+import pytest
 
 from emmy.compiler.backend.base import BenchmarkResult
 from emmy.compiler.backend.cuda import compare as compare_mod
@@ -171,7 +172,7 @@ def test_reference_free_benchmark_respects_iteration_budget():
 
     backend = SimpleNamespace(run=lambda graph, **kwargs: (SimpleNamespace(outputs={}, time_ms=1.0), None), benchmark_async=benchmark)
     asyncio.run(bench_lowered_vs_torch(None, Graph(), backend, seed=0, do_bench=True, warmup=0, iters=1, bench_backends="emmy"))
-    assert calls == [{"warmup": 0, "num_iters": 1, "capture_graphs": True, "input_data": {}}]
+    assert calls == [{"warmup": 0, "num_iters": 1, "input_data": {}}]
 
 
 @requires_cuda
@@ -191,49 +192,28 @@ def test_bench_lowered_vs_torch_captures():
 
 
 @requires_cuda
-def test_emmy_capture_failure_falls_back_uncaptured(monkeypatch):
+@pytest.mark.parametrize("failing", ["Emmy", "Eager PyTorch"])
+def test_only_the_side_that_cannot_be_captured_loses_its_time(monkeypatch, failing):
     from emmy.compiler.backend.cuda.backend import CudaBackend
-    from emmy.compiler.backend.cuda.compare import bench_lowered_vs_torch
     from emmy.compiler.backend.cuda.program import CompiledProgram
 
-    def _boom(self, batch_sizes):
+    def _boom(*args, **kwargs):
         raise GraphCaptureError("forced capture failure")
 
-    monkeypatch.setattr(CompiledProgram, "capture_launch_graphs", _boom)
+    if failing == "Emmy":
+        monkeypatch.setattr(CompiledProgram, "capture_launch_graphs", _boom)
+    else:
+        monkeypatch.setattr(compare_mod, "_capture_torch_fn", _boom)
     fe, lowered = _lowered_rmsnorm()
-    results, _, torch_available, captured, _accuracy = asyncio.run(
-        bench_lowered_vs_torch(fe, lowered, CudaBackend(), seed=0, do_bench=True, warmup=2, iters=5, bench_backends="eager,emmy")
-    )
-    assert torch_available
-    assert captured is False, "emmy-side capture failure must fall the whole bench back to uncaptured"
-    assert results.get("Eager PyTorch", 0) > 0
-    assert results.get("Emmy", 0) > 0
-
-
-@requires_cuda
-def test_torch_capture_failure_disables_emmy_capture(monkeypatch):
-    from emmy.compiler.backend.cuda.backend import CudaBackend
-    from emmy.compiler.backend.cuda.program import CompiledProgram
-
-    def _boom(fn, batch_size=1):
-        raise RuntimeError("forced torch capture failure")
-
-    emmy_captures: list = []
-    orig = CompiledProgram.capture_launch_graphs
-    monkeypatch.setattr("emmy.compiler.backend.cuda.compare._capture_torch_fn", _boom)
-    monkeypatch.setattr(CompiledProgram, "capture_launch_graphs", lambda self, bs: emmy_captures.append(bs) or orig(self, bs))
-
-    fe, lowered = _lowered_rmsnorm()
-    results, _, torch_available, captured, _accuracy = asyncio.run(
+    results, bench, torch_available, captured, _accuracy = asyncio.run(
         compare_mod.bench_lowered_vs_torch(
             fe, lowered, CudaBackend(), seed=0, do_bench=True, warmup=2, iters=5, bench_backends="eager,emmy"
         )
     )
-    assert torch_available
-    assert captured is False
-    assert not emmy_captures, "torch-side capture failure must also disable emmy-side capture"
-    assert results.get("Eager PyTorch", 0) > 0
-    assert results.get("Emmy", 0) > 0
+    assert torch_available and captured is bench.captured is (failing != "Emmy")
+    assert "forced capture failure" in results.pop(failing)
+    [timed] = results.values()
+    assert timed > 0
 
 
 @requires_cuda
