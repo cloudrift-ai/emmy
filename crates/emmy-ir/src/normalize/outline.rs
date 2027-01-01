@@ -649,7 +649,7 @@ impl Arguments<'_> {
                 .filter(|other| **other != place)
                 .map(|other| (&self.args[*other], names[*other]))
                 .collect();
-            if let Some(as_others) = told_by(&self.args[place], &others) {
+            if let Some(as_others) = told_by(&self.args[place], &others, self.ctx) {
                 left.retain(|other| *other != place);
                 told.push((names[place], as_others));
             }
@@ -728,10 +728,14 @@ impl Arguments<'_> {
 }
 
 /// What a parameter is over the names of others, where they tell it.
-type Told = fn(&Expression, &[(&Expression, Name)]) -> Option<Expression>;
+type Told = fn(&Expression, &[(&Expression, Name)], &SimplifyCtx) -> Option<Expression>;
 
 /// `read` over the names of `others`: each loop it reads is one of them, or it is a sum of them and a number.
-fn told_by(read: &Expression, others: &[(&Expression, Name)]) -> Option<Expression> {
+fn told_by(
+    read: &Expression,
+    others: &[(&Expression, Name)],
+    _: &SimplifyCtx,
+) -> Option<Expression> {
     let bare: HashMap<Name, Expression> = (others.iter())
         .filter_map(|(other, name)| Some((*other.as_var()?, Expression::var(name))))
         .collect();
@@ -766,11 +770,49 @@ fn told_by(read: &Expression, others: &[(&Expression, Name)]) -> Option<Expressi
     Some(affine_sum(form, &|_| unranked()))
 }
 
-/// `read` over the names of `others` where each loop it reads stands in a quotient one of them tells ([`quotients_of`]).
-fn quotient_told_by(read: &Expression, others: &[(&Expression, Name)]) -> Option<Expression> {
+/// `read` over the names of `others` where each loop it reads stands in a quotient one of them tells ([`quotients_of`]),
+/// or where it is told by the first digits of one of them ([`by_first_digits`]).
+fn quotient_told_by(
+    read: &Expression,
+    others: &[(&Expression, Name)],
+    ctx: &SimplifyCtx,
+) -> Option<Expression> {
     let told = quotients_of(read, others);
     let named = |name: &Name| others.iter().any(|(_, other)| other == name);
-    told.free_vars().iter().all(named).then_some(told)
+    if told.free_vars().iter().all(named) {
+        return Some(told);
+    }
+    (others.iter()).find_map(|(other, name)| by_first_digits(read, other, name, ctx))
+}
+
+/// `read` over the name of `other`, where it is a multiple of the first digits of that one and a number: beside a column
+/// `128 * h + c` of a head `h`, where `c` stays below 128, the head is that column over 128 and the head's first column
+/// 128 times that.
+fn by_first_digits(
+    read: &Expression,
+    other: &Expression,
+    name: &Name,
+    ctx: &SimplifyCtx,
+) -> Option<Expression> {
+    let mut read = affine_terms(read, ExprClass::Index);
+    let mut last = affine_terms(other, ExprClass::Index);
+    let times = (read.terms.iter()).fold(0, |by, (times, _)| divisor(by, *times as i64)) as f64;
+    let (first, held) = read.terms.first()?;
+    let by = whole(times_of(held, &last) * times / first);
+    let holds = |(own, held): &(f64, Expression)| times_of(held, &last) * times == by * own;
+    if by <= 1.0 || !read.terms.iter().all(holds) {
+        return None;
+    }
+    (last.terms).retain(|(_, held)| times_of(held, &read) == 0.0);
+    let last = Span::of(&affine_sum(last, &|_| unranked()), ctx)?;
+    let ahead = last.lo.div_euclid(by as i64);
+    if last.hi.div_euclid(by as i64) != ahead {
+        return None;
+    }
+    let of = vec![Expression::var(name), Expression::int(by as i64)];
+    read.terms = vec![(times, Expression::apply(Operation::Divide, of))];
+    read.offset -= times * ahead as f64;
+    Some(affine_sum(read, &|_| unranked()))
 }
 
 /// `read` with each quotient by a multiple of what one of `others` divides the same place by as a quotient of that one:
@@ -1407,6 +1449,38 @@ mod tests {
             weight.contains("p1 in 0..64") && !weight.contains("0..32"),
             "{weight}"
         );
+    }
+
+    /// A head of 16 columns has a scale of its own and a norm: a column is told of the head, so a value of both is over the
+    /// columns alone.
+    #[test]
+    fn the_first_digits_of_a_parameter_are_no_other_parameter() {
+        let text = outlined(
+            "for v in 0..128:\n  for d in 0..16:\n    for k in 0..32:\n      w = load W[16 * (v / 32) + d + 64, k]\n      \
+             s = load S[v / 32 + 4]\n      a = w * s\n      q <- add(q, a) over k\n    for e in 0..16:\n      \
+             for l in 0..32:\n        x = load W[16 * (v / 32) + e + 64, l]\n        t = load S[v / 32 + 4]\n        \
+             b = x * t\n        r <- add(r, b) over l\n      c = r * r\n      n <- add(n, c) over e\n    u = q / n\n    \
+             z = load T[v, d]\n    y = u * z\n    o <- add(o, y) over d\n  O[v] = o",
+        );
+        let over: Vec<String> = headers(&text);
+        let over: Vec<&str> = (over.iter())
+            .map(|header| header.split_once(':').map_or("", |(over, _)| over))
+            .collect();
+        assert_eq!(
+            over,
+            [
+                "(p0 in 0..64)",
+                "(p0 in 0..4)",
+                "(p0 in 0..64)",
+                "(p0 in 0..128)"
+            ]
+        );
+        // Heads 16 columns apart that read 24: a column does not tell the head.
+        let apart = outlined(
+            "for h in 0..4:\n  for c in 0..24:\n    for k in 0..32:\n      w = load W[16 * h + c, k]\n      \
+             s = load S[h]\n      a = w * s\n      q <- add(q, a) over k\n    O[h, c] = q",
+        );
+        assert!(headers(&apart)[0].starts_with("(p0 in 0..4, p1 in 0..24)"));
     }
 
     /// An operand each column computes again is a subroutine, and what loads alone is none.
