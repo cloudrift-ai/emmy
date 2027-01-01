@@ -190,14 +190,12 @@ No loop is joined, turned or reordered, no statement moves, no sum is put in its
 named. So two spellings may be two bodies.
 
 **The roll** (`normalize/roll.rs`). Fusion joins an unrolled recurrence as subroutines that call each other. A link is
-a state written with what stands between it and the state before expanded. The state before is the nearest subroutine
-of the same parameters that the link reaches. A link may call older ones beside it: every row of a substitution may
-read a row of its matrix, and a chunk of inputs may have the shape of the state by chance. A state may be a value the
-kernel stores: the last one often is. A run of links is a recurrence where they are one body with one whole number in
-it: their texts are the same once every name is replaced by the order it is first met in and every whole number on a
-coordinate by a hole, and the numbers of each hole move by one stride. An older subroutine that a link calls keeps its
-identity in the text, so links that read two of them are no run. An index with no number beside its terms has the
-number zero. The step is that body, the seed the state ahead of the run, and a call of the k-th link a call at step k.
+a state written with what stands between it and the state before expanded, so that it calls that state and, beside it,
+only what is computed of none, or of the value the chain starts from: every row of a substitution may read a row of its
+matrix. A state may be a value the kernel stores: the last one often is. A run of links is a recurrence where they are
+one body with one whole number in it: their texts are the same once every name is replaced by the order it is first met
+in and every whole number on a coordinate by a hole, and the numbers of each hole move by one stride. An index with no number beside its terms has the number zero. The step is that body, the seed the state
+ahead of the run, and a call of the k-th link a call at step k.
 
 The ends of a run are often written another way: the first row of a triangle is one cell and has no loop. Such a link
 belongs to the run where the step at its place is the same kernel, told by the key. A first step that reads a buffer
@@ -213,8 +211,7 @@ value too, which then has one place more than the recurrence has steps.
 Which runs are rolled follows from what they compute. A run is a recurrence where writing it out would compute a state
 more than once: a step reads the state before twice or at a cell that is not its own, or something beside the next
 step reads a state. Any other run is the operations it is, a sum of four terms among them, and is rolled only where
-the body does not end written out. That is asked once the runs that are recurrences are rolled, since those may be all
-that kept the body from ending.
+the body does not end written out.
 
 **Copies under a test.** The outputs of a chain's steps, stacked, are a choice that takes one copy at each trip of a
 loop. Where the copies are one body with a whole number that moves by one stride (`normalize/stacked.rs`), they are

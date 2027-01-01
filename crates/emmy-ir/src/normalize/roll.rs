@@ -2,9 +2,9 @@
 //!
 //! Fusion joins a region as subroutines that call each other. A state of a chain is a subroutine whose value the next
 //! step reads, or a value the kernel stores; what stands between two states is inside the step. A link is a state
-//! written with what stands between it and the state before expanded. The state before is the nearest subroutine of the
-//! same parameters; beside it a link may call older ones, which keep their identity in its text. A step may hold several
-//! states in turn; then every second or third of them is a link. Where a run of links is one body with one
+//! written with what stands between it and the state before expanded, so that it calls that state and, beside it,
+//! only what is no state and computed of none: the inputs of the chain, which every step may read. A step may hold
+//! several states in turn; then every second or third of them is a link. Where a run of links is one body with one
 //! whole number in it, the run is a recurrence: its step that body, its seed the state ahead of the run, and a call
 //! of the k-th link a call of the recurrence at step k. Written out instead, a chain that reads the state before at
 //! two cells doubles at every link.
@@ -542,10 +542,12 @@ fn reach(
     all
 }
 
-/// The states `sub` may stand on as a step of a chain: the nearest subroutines of its parameters that it reaches, none through
-/// another. Read off the calls alone. One of them may be no state of a chain: what stands between two states may have their
-/// parameters, and so may what the chain starts from or reads at every step. That is not asked here, since a run is links of
-/// one text ([`Chains::run`]), and a text names what its link reads that is older than the state before.
+/// The states `sub` may stand on as a step of a chain: the nearest subroutines of its parameters through which alone
+/// `sub` and what stands between the two reach anything older that is a state or computed of one. A step may read
+/// several, none through another: a first step adds what the chain starts from to what it adds itself, and which of the two
+/// is the state only the next step tells. After these come the nearest for a step that also reads what the chain starts
+/// from: a state with none behind it is an input to them. Read off the calls alone: nothing is written out, and whether
+/// the link reads cells that state has is not asked here.
 fn states_before(
     sub: &Arc<Subroutine>,
     found: &Called,
@@ -569,15 +571,52 @@ fn states_before(
         .filter(|other| alike(other))
         .map(|other| (reach(other, found, known).len(), other))
         .collect();
+    // What may be a state, and what is computed of one. Any other subroutine is an input of the chain, which every step
+    // may read: the rows of a chunk, one for each step.
+    let alike: HashSet<usize> = states.iter().map(|(_, other)| key(other)).collect();
+    // What the chain starts from is a state with none behind it.
+    let later: HashSet<usize> = (alike.iter().copied())
+        .filter(|at| {
+            let (state, _, _) = &found[at];
+            !reach(state, found, known).is_disjoint(&alike)
+        })
+        .collect();
     // The nearest first: the one that reaches the most.
     states.sort_by_key(|(reached, other)| (std::cmp::Reverse(*reached), other.name));
-    let mut nearest: Vec<Arc<Subroutine>> = Vec::new();
-    for (_, state) in states {
-        if !(nearest.iter()).any(|held| reach(held, found, known).contains(&key(state))) {
-            nearest.push(state.clone());
+    let mut out: Vec<Arc<Subroutine>> = Vec::new();
+    for moving in [alike, later] {
+        let of_a_state: HashSet<usize> = (all.iter())
+            .filter(|at| {
+                moving.contains(at)
+                    || found
+                        .get(at)
+                        .is_some_and(|(sub, _, _)| !reach(sub, found, known).is_disjoint(&moving))
+            })
+            .copied()
+            .collect();
+        let mut nearest: Vec<Arc<Subroutine>> = Vec::new();
+        for (_, state) in &states {
+            if (nearest.iter()).any(|held| reach(held, found, known).contains(&key(state))) {
+                continue;
+            }
+            let older = reach(state, found, known);
+            let between = |at: &usize| *at != key(state) && !older.contains(at);
+            let alone = std::iter::once(&key(sub))
+                .chain(all.iter().filter(|at| between(at)))
+                .filter_map(|at| found.get(at))
+                .all(|(_, called, _)| {
+                    (called.iter())
+                        .all(|next| !older.contains(&key(next)) || !of_a_state.contains(&key(next)))
+                });
+            if alone {
+                nearest.push((*state).clone());
+            }
         }
+        out.extend(nearest);
     }
-    nearest
+    let mut met = HashSet::new();
+    out.retain(|state| met.insert(key(state)));
+    out
 }
 
 /// What `sub` computes from `state` on, told by its own statements and by what it calls: a number that two links of one
@@ -934,7 +973,7 @@ impl Chains {
 
     /// The run to roll next: one of the smallest step, so that a chain inside the step of another is rolled ahead of it. Of
     /// runs that overlap the longest is taken: two steps that are one another by chance stand in a longer chain.
-    fn next(&mut self, every: bool) -> Option<Run> {
+    fn next(&mut self, every: &dyn Fn() -> bool) -> Option<Run> {
         let mut candidates = self.candidates();
         candidates.sort_by_key(|held| (held.size, std::cmp::Reverse(held.states.len())));
         let mut best: Option<Run> = None;
@@ -947,7 +986,7 @@ impl Chains {
             };
             if asked
                 && let Some(run) = self.run(candidate)
-                && (self.walks(&run) || every)
+                && (self.walks(&run) || every())
                 && (best.as_ref()).is_none_or(|held| run.links.len() > held.links.len())
             {
                 best = Some(run);
@@ -1702,10 +1741,9 @@ fn rolled(body: &Body, run: &Run, turn: usize) -> Result<Option<Body>> {
 }
 
 /// `body` with each chain of values that are one step taken again one recurrence: each that computes a state more than once
-/// where it is written out ([`Chains::walks`]), and of any other chain what it takes until the body `ends` written out.
-pub(super) fn chains_rolled(body: &Body, ends: &dyn Fn(&Body) -> bool) -> Result<Body> {
+/// where it is written out ([`Chains::walks`]), or, where `every` says so, each there is.
+pub(super) fn chains_rolled(body: &Body, every: &dyn Fn() -> bool) -> Result<Body> {
     let mut held = body.clone();
-    let mut every = false;
     // Each turn takes one chain away or merges copies, and a kernel reaches only so many subroutines.
     for turn in 0..64 {
         let stored = stored(&held)?;
@@ -1718,13 +1756,10 @@ pub(super) fn chains_rolled(body: &Body, ends: &dyn Fn(&Body) -> bool) -> Result
             Some(next) => next,
             None => copies_merged(&held)?,
         };
-        if !next.ptr_eq(&held) {
-            (held, every) = (next, false);
-        } else if every || ends(&held) {
+        if next.ptr_eq(&held) {
             break;
-        } else {
-            every = true;
         }
+        held = next;
     }
     Ok(held)
 }
@@ -1760,7 +1795,7 @@ mod tests {
             )
         };
         let rolled =
-            body_text(&chains_rolled(&body(&chain(5, true, &step)), &|_| true).unwrap()).unwrap();
+            body_text(&chains_rolled(&body(&chain(5, true, &step)), &|| false).unwrap()).unwrap();
         assert!(
             rolled.contains("(t in 0..5, i in 0..8) -> v seed s0[B]:"),
             "{rolled}"
@@ -1778,7 +1813,7 @@ mod tests {
             _ => format!("  a = call {before}(7 - i)\n  v = exp(a)\n"),
         };
         let parted =
-            body_text(&chains_rolled(&body(&chain(5, false, &sine)), &|_| true).unwrap()).unwrap();
+            body_text(&chains_rolled(&body(&chain(5, false, &sine)), &|| false).unwrap()).unwrap();
         assert_eq!(parted.matches(" seed ").count(), 2, "{parted}");
         assert!(
             parted.contains("sub s3(i in 0..8) -> v:\n  a = call"),
@@ -1788,7 +1823,7 @@ mod tests {
         let past =
             |_: usize, before: &str| format!("  a = call {before}(2 * i + 1)\n  v = exp(a)\n");
         let given = body(&chain(4, false, &past));
-        assert!(chains_rolled(&given, &|_| true).unwrap().ptr_eq(&given));
+        assert!(chains_rolled(&given, &|| false).unwrap().ptr_eq(&given));
         // Two strides in one hole end the roll.
         let uneven = |at: usize, before: &str| {
             format!(
@@ -1797,7 +1832,7 @@ mod tests {
             )
         };
         let left =
-            body_text(&chains_rolled(&body(&chain(4, true, &uneven)), &|_| true).unwrap()).unwrap();
+            body_text(&chains_rolled(&body(&chain(4, true, &uneven)), &|| false).unwrap()).unwrap();
         assert!(left.contains("(t in 0..2, i in 0..8)"), "{left}");
     }
 
@@ -1810,11 +1845,11 @@ mod tests {
         };
         let text = chain(4, true, &step);
         let given = body(&text);
-        assert!(chains_rolled(&given, &|_| true).unwrap().ptr_eq(&given));
-        let every = body_text(&chains_rolled(&given, &|_| false).unwrap()).unwrap();
+        assert!(chains_rolled(&given, &|| false).unwrap().ptr_eq(&given));
+        let every = body_text(&chains_rolled(&given, &|| true).unwrap()).unwrap();
         assert!(every.contains(" seed s0[B]:"), "{every}");
         let read = format!("{text}\nfor i in 0..8:\n  y = call s2[B, X](i)\n  P[i] = y");
-        let rolled = body_text(&chains_rolled(&body(&read), &|_| true).unwrap()).unwrap();
+        let rolled = body_text(&chains_rolled(&body(&read), &|| false).unwrap()).unwrap();
         assert!(
             rolled.contains("(t in 0..4, i in 0..8) -> v seed s0[B]:"),
             "{rolled}"
@@ -1834,7 +1869,7 @@ mod tests {
             )
         };
         let text = chain(4, true, &step).replace("  v = load B[i]", "  f16 v = load B[i]");
-        let rolled = body_text(&chains_rolled(&body(&text), &|_| true).unwrap()).unwrap();
+        let rolled = body_text(&chains_rolled(&body(&text), &|| false).unwrap()).unwrap();
         assert!(
             rolled.contains("(t in 0..4, i in 0..8) -> v seed"),
             "{rolled}"
@@ -1858,7 +1893,7 @@ mod tests {
             );
         }
         text += "for i in 0..8:\n  y = call s4[B](i)\n  O[i] = y";
-        let rolled = body_text(&chains_rolled(&body(&text), &|_| true).unwrap()).unwrap();
+        let rolled = body_text(&chains_rolled(&body(&text), &|| false).unwrap()).unwrap();
         assert!(
             rolled.contains("(t in 0..4, i in 0..8) -> v seed s0[B]:"),
             "{rolled}"
@@ -1899,7 +1934,7 @@ mod tests {
                  a = call s{before}[{held}](i)\n  b = call c{at}[W, B](i)\n  v = a + b\n"
             )
         });
-        let rolled = body_text(&chains_rolled(&given, &|_| true).unwrap()).unwrap();
+        let rolled = body_text(&chains_rolled(&given, &|| false).unwrap()).unwrap();
         assert!(
             rolled.contains("(t in 0..5, i in 0..8) -> v seed s0[B]:"),
             "{rolled}"
@@ -1916,7 +1951,7 @@ mod tests {
                 "sub s{at}(i in 0..8) -> v:\n  a = call s{before}[B](i)\n  b = call s{before}[B](7 - i)\n  c = {scale}(b)\n  v = a * c\n"
             )
         });
-        let rolled = body_text(&chains_rolled(&given, &|_| true).unwrap()).unwrap();
+        let rolled = body_text(&chains_rolled(&given, &|| false).unwrap()).unwrap();
         assert!(
             rolled.contains("(t in 0..4, i in 0..8) -> v seed s0[B]:"),
             "{rolled}"
@@ -1937,34 +1972,12 @@ mod tests {
                 before = at - 1
             )
         });
-        let rolled = body_text(&chains_rolled(&given, &|_| true).unwrap()).unwrap();
+        let rolled = body_text(&chains_rolled(&given, &|| false).unwrap()).unwrap();
         assert!(
             rolled.contains("(t in 0..4, i in 0..8) -> v seed s0[B]:"),
             "{rolled}"
         );
         assert!(rolled.contains("call rows[X](t + 1, i)"), "{rolled}");
-    }
-
-    /// Whether the body ends written out is asked of the body whose recurrences are rolled: a chain that computes no
-    /// state twice is no loop because another chain beside it would double.
-    #[test]
-    fn a_chain_is_its_operations_beside_a_recurrence() {
-        let twice = chain(5, false, &|_, before| {
-            format!(
-                "  a = call {before}(i)\n  b = call {before}(7 - i)\n  u = a + b\n  v = u * 0.5\n"
-            )
-        });
-        let once = chain(5, false, &|_, before| {
-            format!("  a = call {before}(i)\n  v = exp(a)\n")
-        })
-        .replace("call s", "call r")
-        .replace("sub s", "sub r")
-        .replace("O[i]", "P[i]");
-        let ends = |held: &Body| body_text(held).unwrap().contains(" seed ");
-        let given = body(&format!("{twice}\n{once}"));
-        let held = body_text(&chains_rolled(&given, &ends).unwrap()).unwrap();
-        assert_eq!(held.matches(" seed ").count(), 1, "{held}");
-        assert_eq!(held.matches("exp(").count(), 5, "{held}");
     }
 
     /// A row substitution reads a row of the matrix it starts from at every step, and that matrix is as large as the state.
@@ -1977,7 +1990,7 @@ mod tests {
                 before = at - 1
             )
         });
-        let rolled = body_text(&chains_rolled(&given, &|_| true).unwrap()).unwrap();
+        let rolled = body_text(&chains_rolled(&given, &|| false).unwrap()).unwrap();
         assert!(
             rolled.contains("(t in 0..5, i in 0..8) -> v seed _start[B]:"),
             "{rolled}"
@@ -2011,7 +2024,7 @@ mod tests {
         let called = body(&format!(
             "{text}for i in 0..8:\n  y = call s4[{held}](i)\n  O[i] = y"
         ));
-        assert!(chains_rolled(&called, &|_| true).unwrap().ptr_eq(&called));
+        assert!(chains_rolled(&called, &|| false).unwrap().ptr_eq(&called));
         let buffers = |upto: usize| {
             let held: Vec<String> = (1..=upto).map(|at| format!("W{at}")).collect();
             [vec!["B".to_string()], held].concat().join(", ")
@@ -2019,6 +2032,6 @@ mod tests {
         let loaded = stepped_chain("", 4, &buffers(4), &|at| {
             link(at, &format!("r = load W{at}[i]"), &buffers(at - 1))
         });
-        assert!(chains_rolled(&loaded, &|_| true).unwrap().ptr_eq(&loaded));
+        assert!(chains_rolled(&loaded, &|| false).unwrap().ptr_eq(&loaded));
     }
 }
