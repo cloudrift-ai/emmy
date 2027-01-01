@@ -88,15 +88,6 @@ def _spell(cap: tuple[int, int]) -> str:
 
 
 @pytest.mark.known_gap(
-    "fused/gdn-conv-cut-inside-contraction_xfail_realized.json",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, cut-gone): the case's decision is no cut the fresh kernel offers (the projection is "
-        "read at three places and is no longer one subroutine called at all three). The case is about a piece that "
-        "nothing reads, and no two cuts of the fresh kernel leave one: it needs another program, not another decision"
-    ),
-)
-@pytest.mark.known_gap(
     "reduce/sinkhorn-two-chains-sm70_xfail_realized.json",
     reason=(
         "known gap (#1710, cut-gone): the case's cut of the steps names them as they were stored, and the restamp "
