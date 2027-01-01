@@ -193,7 +193,9 @@ impl Lowerer {
             op: Operand::Tuple(regs.clone()),
             ty,
         };
-        self.hold(name, val);
+        if let Some(scope) = self.names.last_mut() {
+            scope.insert(name, val);
+        }
         regs
     }
 
@@ -205,7 +207,9 @@ impl Lowerer {
         let role = &*node.role;
         if node.is_scalar() {
             let reg = self.b.state(Bank::B32);
-            self.hold(node.name, Val::reg(reg, VTy::U32));
+            if let Some(scope) = self.names.last_mut() {
+                scope.insert(node.name, Val::reg(reg, VTy::U32));
+            }
             return Ok(());
         }
         let count = node.registers()?;

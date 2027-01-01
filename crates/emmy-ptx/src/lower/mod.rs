@@ -229,9 +229,7 @@ pub(crate) struct Lowerer {
     shared: Vec<Shared>,
     pool: HashMap<Name, u64>,
     /// The names in scope, one table per open body, the innermost last.
-    names: Vec<HashMap<Name, (usize, Val)>>,
-    /// How many names were bound so far.
-    bound: usize,
+    names: Vec<HashMap<Name, Val>>,
     /// How many statements read each name.
     uses: HashMap<Name, u32>,
     /// The names some statement updates in place: each is a state from where it is defined.
@@ -311,7 +309,6 @@ pub(crate) fn lower(kernel: &Kernel, target: Target, precision: Precision) -> Re
         shared: Vec::new(),
         pool: interface.shared_offsets.iter().copied().collect(),
         names: vec![HashMap::new()],
-        bound: 0,
         uses: HashMap::new(),
         updated: HashSet::new(),
         products: HashMap::new(),
@@ -480,14 +477,8 @@ impl Lowerer {
             }
             _ => val,
         };
-        self.hold(name, val);
-    }
-
-    /// `name` holds `val` in the innermost body.
-    fn hold(&mut self, name: Name, val: Val) {
-        self.bound += 1;
         if let Some(scope) = self.names.last_mut() {
-            scope.insert(name, (self.bound, val));
+            scope.insert(name, val);
         }
     }
 
@@ -516,12 +507,13 @@ impl Lowerer {
         }
     }
 
-    /// The value a name in scope holds, and its place in the order the names were bound.
+    /// The value a name in scope holds, and how many bodies deep it was bound.
     fn find(&self, name: Name) -> Option<(usize, &Val)> {
         self.names
             .iter()
+            .enumerate()
             .rev()
-            .find_map(|scope| scope.get(&name).map(|(place, val)| (*place, val)))
+            .find_map(|(depth, scope)| scope.get(&name).map(|val| (depth, val)))
     }
 
     /// The value `name` holds where it is read. A product held back for a reader that turned out not to fuse it

@@ -1543,7 +1543,9 @@ impl Lowerer {
                     ..step
                 });
             }
-            self.hold(name, Val::reg(fold, VTy::F32));
+            if let Some(scope) = self.names.last_mut() {
+                scope.insert(name, Val::reg(fold, VTy::F32));
+            }
             folds.push(fold);
         }
         let every_lane = Operand::Int(-1);

@@ -131,11 +131,9 @@ assembles without complaint and can give a right answer at one optimization leve
   where neither side can be negative (a grid value, a size, and their sums and products are not), and a 64-bit one
   branches to the 32-bit instruction when both operands fit, as cicc does.
 - **Addresses.** A flat index is split into its terms and its constant. Each term is scaled to bytes, widened and added
-  to the base in 64 bits; the constant is the address's offset. The terms are added in the order the kernel binds the
-  names they read, so what a loop does not move comes ahead of it. The name of a loop decides nothing: ptxas schedules
-  the loads of a kernel by this order, and one matrix product ran 20% slower under another. A term of a loop's axis
-  reads a 64-bit copy of the counter stepped beside it; in a loop marked for ptxas to keep, a multiple of the counter
-  stepped by the term's bytes. Addresses into shared memory are 32-bit.
+  to the base in 64 bits; the constant is the address's offset. A term of a loop's axis reads a 64-bit copy of the
+  counter stepped beside it; in a loop marked for ptxas to keep, a multiple of the counter stepped by the term's bytes.
+  Addresses into shared memory are 32-bit.
 - **Floats.** Every instruction that rounds carries `.rn`, so ptxas fuses nothing on its own, and every f32 instruction
   that takes it carries `.ftz` when the flush-to-zero decision is on. `fma` is written where the body says `fma`, and,
   with the fusion decision on, for an f32 product read once by an add, a subtract or an accumulate in its own body. A
