@@ -115,15 +115,17 @@ def _loading_once(body: Body) -> Body:
     """``body``, the statements of a cell one thread computes, with the loops that walk one range joined where that
     saves a load. The lift stands a store of a fold's round in a loop beside the fold, so that both spellings are
     offered one schedule; a schedule that shares neither loop out leaves both to the thread, which would load the row
-    twice. A loop the schedule does share out steps, and that body stays as the schedule wrote it."""
+    twice. Each value is computed once first: the copies a tile makes of a loop walk one range only when its end, loaded
+    by each copy, is one value. A loop the schedule does share out steps, and that body stays as the schedule wrote it."""
     if any(isinstance(stmt, Loop) and stmt.step is not None for stmt in body.iter()):
         return body
 
     def loads(body: Body) -> int:
-        return len(list(optimize_body(body).iter_of_type(Load)))
+        return len(list(body.iter_of_type(Load)))
 
-    joined = loops_shared(body)
-    return joined if joined != body and loads(joined) < loads(body) else body
+    once = optimize_body(body)
+    joined = loops_shared(once)
+    return joined if loads(optimize_body(joined)) < loads(once) else body
 
 
 def _in_shared_memory(match: Match, root: Node, kernel: KernelOp, tile: TileOp, scheduled: TileOp, ctx) -> tuple[KernelOp, Node]:
