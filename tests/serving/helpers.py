@@ -371,14 +371,29 @@ RUNNERS: dict[str, tuple] = {
     ),
 }
 
-#: The pins the regen records a runner's programs under, where the prior alone picks kernels that stall the lane: on
-#: these Gated DeltaNet shapes it keeps each program one kernel, which runs as one thread block and recomputes the
-#: chunk's triangular solve per output element. A bare ``PLACE=cut`` cuts each program's kernel at its root-most seam,
-#: once; the pieces take the prior's picks, and the golden's routing rows record those decisions.
-CUTS: dict[str, dict[str, str]] = {
-    runner_id: {"PLACE": "cut"}
-    for runner_id in ("qwen3_5.gdn.l2", "qwen3_5.gdn.l2.bf16", "qwen3_5.hybrid.f16", "qwen3_5.hybrid.f16.verify3")
-}
+#: The runners whose programs the regen cuts by rule (:func:`whole_cut`) instead of taking the compiler's own pick. On
+#: these Gated DeltaNet shapes that pick keeps a kernel which computes the steps of a chain again for every value that
+#: reads them: one thread block, and more work than a card finishes. Once the pick sees that work, this goes.
+CUT_WHOLE = frozenset({"qwen3_5.gdn.l2", "qwen3_5.gdn.l2.bf16", "qwen3_5.hybrid.f16", "qwen3_5.hybrid.f16.verify3"})
+
+
+def whole_cut(graph) -> dict[str, str]:
+    """The pins that take the full-projection cut, which the compiler offers itself, on every kernel ``graph`` lowers to
+    that has one: each repeated sum and each output a kernel of its own. The pieces take the compiler's own picks."""
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+    from emmy.compiler.pipeline.knob import axis_of
+    from emmy.compiler.pipeline.passes.tile._subroutine import full_projection_seams, kernel_seams
+
+    lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph)
+    pins = {}
+    for node in lifted.nodes.values():
+        if isinstance(node.op, TileOp):
+            tile = node.op.with_io(lifted, node)
+            # A seam that joins a value with an output is no seam of this cut.
+            seams = [seam for seam in kernel_seams(tile) if "cut" in seam.values and not (seam.target is not None and seam.outputs)]
+            pins.update({f"PLACE@{tile.name}/{axis_of(seam.spelling)}": "cut" for seam in full_projection_seams(tile, seams)})
+    return pins
 
 
 def gemma3_block_config():
