@@ -531921,6 +531921,32 @@
     "      acc__3 <- add(acc__3, acc__3__p) over _a1_ks",
     "    linear[a0, a2] = acc__3"
    ]},"inputs":["linear__partial"],"outputs":[["linear","f16",[512,64]]]}
+  ]},"formed":true},
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["linear__partial"],"nodes":[
+   {"id":"x0","op":"input","outputs":[["x0","f16",[512,3072]]]},
+   {"id":"x1","op":"input","outputs":[["x1","f16",[64,3072]]]},
+   {"id":"linear__partial","op":"loop","attrs":{"body":[
+    "for _a1_ks in 0..8:",
+    "  for a0 in 0..512:",
+    "    for a2 in 0..64:",
+    "      for a1 in _a1_ks * 384.._a1_ks * 384 + 384 of 3072 window(parent=a1 in 0..3072, partition=true):",
+    "        f16 in0__2__c1 = load x0[a0, a1]",
+    "        f16 in1__2__c2 = load x1[a2, a1]",
+    "        f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "        acc__3 <- add(acc__3, in0__3) over a1",
+    "      linear__partial[_a1_ks, a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["linear__partial","f32",[8,512,64]]]}
+  ]},"formed":true},
+  {"loop_ir":{"inputs":["linear__partial"],"outputs":["linear"],"nodes":[
+   {"id":"linear__partial","op":"input","outputs":[["linear__partial","f32",[8,512,64]]]},
+   {"id":"linear","op":"loop","attrs":{"body":[
+    "for a0 in 0..512:",
+    "  for a2 in 0..64:",
+    "    for _a1_ks in 0..8 window(parent=_a1_ks in 0..8, partition=true):",
+    "      f32 acc__3__p = load linear__partial[_a1_ks, a0, a2]",
+    "      acc__3 <- add(acc__3, acc__3__p) over _a1_ks",
+    "    linear[a0, a2] = acc__3"
+   ]},"inputs":["linear__partial"],"outputs":[["linear","f16",[512,64]]]}
   ]},"formed":true}
  ],
  "routing": [
@@ -532552,7 +532578,8 @@
   {"parent":454,"arm":{"REDUCE":"g8k"},"children":[1713,1714]},
   {"parent":480,"arm":{"REDUCE":"g4k"},"children":[1715,1716]},
   {"parent":464,"arm":{"REDUCE":"g4k"},"children":[1717,1718]},
-  {"parent":465,"arm":{"REDUCE":"g4k"},"children":[1719,1720]}
+  {"parent":465,"arm":{"REDUCE":"g4k"},"children":[1719,1720]},
+  {"parent":465,"arm":{"REDUCE":"g8k"},"children":[1721,1722]}
  ],
  "rows": [
   {"name":"matmul.square.512",
@@ -536874,7 +536901,7 @@
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"t512","REDUCE":"coop"},
    "measurements":{"emmy_us":1.4225175837054849,"reference_us":1.8088988726958632,"reference_backend":"same-input-greedy","tried":2}},
-  {"name":"k_c901399d975e.k_5254bf913e3c",
+  {"name":"k_c901399d975e.k_fa6dde3ea680",
    "kernel":1194,
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"w1x2","TILE":"mma_m16n8k16_f16_f32/f1x1/k8","REDUCE":"","STAGE":"d2/smem-async","RASTER":""}},
@@ -536882,11 +536909,11 @@
    "kernel":1196,
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"t32","REDUCE":"coop/v8"}},
-  {"name":"k_e37d525cb06d.k_462cc46da3d7",
+  {"name":"k_e37d525cb06d.k_a3834fa9dba2",
    "kernel":1199,
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"w1x2","TILE":"mma_m16n8k16_bf16_f32/f1x1/k8","REDUCE":"","STAGE":"d3/smem-async","RASTER":""}},
-  {"name":"k_c41eaa2ba2fb.k_141e9f6d7f15",
+  {"name":"k_c41eaa2ba2fb.k_62a3d90cb21b",
    "kernel":1202,
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"w1x2","TILE":"mma_m16n8k16_bf16_f32/f2x1/k8","REDUCE":"","STAGE":"d3/smem-tma","RASTER":""}},
@@ -536937,7 +536964,7 @@
    "bindings":{"num_tokens":512},
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"t32x4","REDUCE":"coop/v4"}},
-  {"name":"k_ff391e6709ef.k_346b54f2570b",
+  {"name":"k_ff391e6709ef.k_5a0c44244b6e",
    "kernel":1219,
    "bindings":{"num_tokens":512},
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
@@ -537769,7 +537796,7 @@
    "kernel":1199,
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"TF32_MMA":true,"F32_AS_BF16_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"w1x2","TILE":"mma_m16n8k16_bf16_f32/f1x1/k8","REDUCE":"","STAGE":"d2/smem","RASTER":""}},
-  {"name":"k_e37d525cb06d.k_462cc46da3d7",
+  {"name":"k_e37d525cb06d.k_d6d3a949cb3d",
    "kernel":1334,
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"TF32_MMA":true,"F32_AS_BF16_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"w1x2","TILE":"mma_m16n8k16_bf16_f32/f1x1/k8","REDUCE":"","STAGE":"d2/smem-async","RASTER":""},
@@ -537778,7 +537805,7 @@
    "kernel":1202,
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"TF32_MMA":true,"F32_AS_BF16_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"w1x4","TILE":"mma_m16n8k16_bf16_f32/f1x1/k8","REDUCE":"","STAGE":"d2/smem","RASTER":""}},
-  {"name":"k_c41eaa2ba2fb.k_141e9f6d7f15",
+  {"name":"k_c41eaa2ba2fb.k_222d48c51b4a",
    "kernel":1337,
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"TF32_MMA":true,"F32_AS_BF16_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"w1x2","TILE":"mma_m16n8k16_bf16_f32/f1x1/k8","REDUCE":"","STAGE":"d2/smem","RASTER":""},
@@ -537793,7 +537820,7 @@
    "bindings":{"num_tokens":512},
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"TF32_MMA":true,"F32_AS_BF16_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"t128","REDUCE":"coop"}},
-  {"name":"k_ff391e6709ef.k_346b54f2570b",
+  {"name":"k_ff391e6709ef.k_01e49c7da6ba",
    "kernel":1339,
    "bindings":{"num_tokens":512},
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"TF32_MMA":true,"F32_AS_BF16_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
@@ -538410,7 +538437,7 @@
    "bindings":{"num_tokens":512},
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"TF32_MMA":true,"F32_AS_BF16_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"w2x2","TILE":"mma_m16n8k16_f16_f32/f4x8/k4","REDUCE":"","STAGE":"d3/smem-tma","RASTER":""}},
-  {"name":"k_c901399d975e.k_5254bf913e3c",
+  {"name":"k_c901399d975e.k_eef83d580d44",
    "kernel":1458,
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"TF32_MMA":true,"F32_AS_BF16_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"w1x2","TILE":"mma_m16n8k16_f16_f32/f1x1/k8","REDUCE":"","STAGE":"d2/smem-async","RASTER":""},
@@ -538765,7 +538792,7 @@
    "kernel":1256,
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"TF32_MMA":true,"F32_AS_BF16_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"w2x4","TILE":"mma_m16n8k16_f16_f16/f2x4/k4","REDUCE":"","STAGE":"d3/smem-tma","RASTER":""}},
-  {"name":"k_c901399d975e.k_5254bf913e3c",
+  {"name":"k_c901399d975e.k_eef83d580d44",
    "kernel":1458,
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"TF32_MMA":true,"F32_AS_BF16_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"w1x2","TILE":"mma_m16n8k16_f16_f16/f1x1/k8","REDUCE":"","STAGE":"d2/smem-async","RASTER":""},
@@ -539226,12 +539253,12 @@
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"TF32_MMA":true,"F32_AS_BF16_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"t8","REDUCE":"coop/v4"},
    "measurements":{"emmy_us":0.7274808594956994,"reference_us":0.7022795616649091,"reference_backend":"same-input-greedy","tried":15}},
-  {"name":"target",
+  {"name":"k_558c485333a9",
    "kernel":1507,
    "pins":{"FAST_MATH":true},
    "knobs":{},
    "latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":1.892498810775578,"tcompile_us":5.454259009353032,"eager_us":18.428794254704872,"kernels":[1507,1607,1608]}}},
-  {"name":"target",
+  {"name":"k_79eead5adb80",
    "kernel":1510,
    "pins":{"FAST_MATH":true},
    "knobs":{},
@@ -539662,5 +539689,15 @@
    "kernel":1720,
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"TF32_MMA":true,"F32_AS_BF16_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
    "knobs":{"WORK":"","REDUCE":""},
-   "measurements":{"emmy_us":0.745521712815389,"reference_us":0.7460803317371756,"reference_backend":"same-input-greedy","tried":1}}
+   "measurements":{"emmy_us":0.745521712815389,"reference_us":0.7460803317371756,"reference_backend":"same-input-greedy","tried":1}},
+  {"name":"k_7b6bc559b93e.k_9dddc2152af6",
+   "kernel":1721,
+   "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"TF32_MMA":true,"F32_AS_BF16_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
+   "knobs":{"WORK":"w1x4","TILE":"mma_m16n8k16_f16_f32/f2x2/k4","REDUCE":"","STAGE":"d4/smem-tma","RASTER":""},
+   "measurements":{"emmy_us":3.1628799624741077,"reference_us":3.1197406351566315,"reference_backend":"same-input-greedy","tried":1}},
+  {"name":"k_7b6bc559b93e.k_fc320651b8c8",
+   "kernel":1722,
+   "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"TF32_MMA":true,"F32_AS_BF16_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
+   "knobs":{"WORK":"","REDUCE":""},
+   "measurements":{"emmy_us":0.850062700919807,"reference_us":0.8407123386859894,"reference_backend":"same-input-greedy","tried":1}}
  ]}
