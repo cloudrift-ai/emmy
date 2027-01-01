@@ -439,8 +439,8 @@ def _atom_refusal(
     return _split_store_refusal(tail, free, atom.shape, shapes)
 
 
-def _atom_families(tile: TileOp, target, node, tail: list, packed: tuple = (None, None)) -> tuple[str, ...]:
-    """Project every tensor-core atom allowed by static node and target facts."""
+def _atom_facts(tile: TileOp, node, tail: list) -> tuple:
+    """What :func:`_atom_refusal` asks of ``node``, whichever the atom."""
     from emmy.compiler.ir.tile.ops import edge_dtypes  # noqa: PLC0415 — tile.ops reads this package; module level would cycle
 
     a_edge = node.operands[0]
@@ -449,11 +449,15 @@ def _atom_families(tile: TileOp, target, node, tail: list, packed: tuple = (None
     a_step = gmem_axis_step(a_edge.as_slab().load, node.axis, tile.loaded) if a_is_load else None
     edges = (("a", a_edge), *(("b", edge) for _, edge in node.bilinear_channels()))
     stored = tuple((role, edge_dtypes(edge, tile.loaded)[0]) for role, edge in edges if edge.as_slab() is not None)
-    shapes = {**tile.inputs, **tile.outputs}
     # The axes the fragment's (m, n) land on, trailing last: the grid's, or the sweep's (:meth:`Sched.swept_pair`).
     landing = tile.grid_sched.swept_pair(node) if tile.grid_sched.swept(node) else tile.place.free
+    return dtype, a_step, a_is_load, stored, node.as_contraction().b_trans, tail, landing, {**tile.inputs, **tile.outputs}
 
-    facts = (dtype, a_step, a_is_load, stored, node.as_contraction().b_trans, tail, landing, shapes)
+
+def _atom_families(tile: TileOp, target, node, tail: list, packed: tuple = (None, None)) -> tuple[str, ...]:
+    """Project every tensor-core atom allowed by static node and target facts."""
+    facts = _atom_facts(tile, node, tail)
+    dtype = facts[0]
 
     def bindable(names: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(name for name in names if _atom_refusal(ATOM_REGISTRY[name], *facts) is None)
@@ -561,14 +565,15 @@ def _contraction_plans(tile: TileOp, target, node, facts: ContractionFacts, atom
     yield from _warp_plans(tile, target, node, facts, atoms)
 
 
-def _contraction_plan_refusal(node, facts: ContractionFacts, atoms: tuple[str, ...], plan: Tile) -> str | None:
+def _contraction_plan_refusal(tile: TileOp, node, facts: ContractionFacts, atoms: tuple[str, ...], plan: Tile) -> str | None:
     """Why one parsed contraction plan is not a value the catalog would have offered, or ``None``."""
     if not plan.is_warp:
         if _uniform_extras(node):
             return None if plan in _scalar_catalog() else "not a scalar tile of the catalog"
         return None if plan == Tile() else "this contraction takes no scalar register tile"
     if plan.atom.name not in atoms:
-        return f"atom {plan.atom.name} is not offered here (offered: {', '.join(atoms) or 'none'})"
+        why = _atom_refusal(plan.atom, *_atom_facts(tile, node, _fragment_projection(tile, node)[0] or []))
+        return f"atom {plan.atom.name} is not offered here (offered: {', '.join(atoms) or 'none'}){f': {why}' if why else ''}"
     if (why := _kstep_refusal(facts.k_axis, plan) or _wgmma_refusal(plan)) is not None:
         return why
     if not _warp_plan_ok(node, facts, plan):

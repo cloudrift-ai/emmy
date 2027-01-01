@@ -122,7 +122,7 @@ def _problem(monkeypatch, b_trans: bool = False):
 @pytest.mark.parametrize("b_trans", [False, True])
 def test_a_weight_stored_as_bytes_is_no_16_bit_operand_of_a_descriptor(b_trans: bool) -> None:
     """An FP8 weight beside a 16-bit activation is staged as its bytes, which the ``mma.sync`` fragment loads convert and a
-    descriptor reads as 16-bit values: every wgmma tile of such a product computed wrong values."""
+    descriptor reads as 16-bit values, twice as far as the slab goes: such a kernel ended in an illegal address on an H100."""
     target = Context.from_target((9, 0))
     wide, stored = (_matmul(b_trans, b_dtype=dtype) for dtype in ("bf16", "f8e4m3"))
     assert len(_family(classic._warp_atoms(wide, target, wide.op))) == 3
@@ -240,6 +240,16 @@ def test_env_pins_reach_the_wgmma_rules_and_a_legal_row_schedules(monkeypatch) -
     tile_op = next(node.op for node in out.nodes.values() if isinstance(node.op, TileOp))
     (placed,) = tile_op.materialization.tiles.values()
     assert placed.choice.atom.name == N128 and placed.choice.units == (4, 1)
+
+
+def test_a_pinned_tile_an_operand_cannot_feed_is_refused_with_the_reason(monkeypatch) -> None:
+    """The ``STAGE`` pin beside it fails first, and its message alone said nothing of the tile."""
+    graph = _graph(128, 256, 256)
+    graph.nodes["b"].output.dtype = F8E4M3
+    for knob, value in {"TILE": f"{N128}/f1x16/k4", "WORK": "w4x1", "REDUCE": "", "STAGE": "d2/smem-tma"}.items():
+        monkeypatch.setenv(f"EMMY_{knob}", value)
+    with pytest.raises(ValueError, match="a 1-byte operand stays a byte slab"):
+        Pipeline.build(TILE_PASSES).run(graph, ctx=Context.from_target((9, 0)))
 
 
 def _lit(n: int) -> Literal:
