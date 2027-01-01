@@ -157,7 +157,7 @@ Inductor compiles with
 `fullgraph=True, mode="max-autotune-no-cudagraphs"`; the harness captures each backend's calibrated batch into one
 graph before its event window, then submits one replay. Reference samples exclude the same dynamically extended
 warmup as Emmy. A backend whose capture fails has no time: the table and the JSON record give the reason in its place,
-and a record stores the other sides' times. Inductor output must match eager on the same inputs at `rtol=atol=1e-3`
+and a record stores the other sides' times. Inductor output must match eager on the same inputs
 before its latency is accepted. `run --strict` makes every requested backend, captured timing, exact pin, and direct
 Emmy-vs-eager proof authoritative. It changes what is checked and never what is timed: eager and `torch.compile` are
 timed with Torch's defaults, with `--strict` and without. `--strict-evidence` (`run`, `compile`, `serve`;
@@ -168,7 +168,10 @@ the FP64 reference; different encodings of signed zero therefore compare equal. 
 that serves as the correctness reference runs inside `backend/correctness.reference_precision`, which turns torch's
 reduced-precision GEMM
 reductions off: with them on, the FP16 GEMM at K = 15360 leaves one element in ten of its own output outside
-`rtol=atol=1e-3` of an FP64 product, and a kernel nearer the truth than eager failed `--strict` for eager's error.
+a thousandth of an FP64 product, and a kernel nearer the truth than eager failed `--strict` for eager's error.
+Strictly a value may lie a thousandth of itself plus a thousandth of its output's size (the root mean square, at most 1)
+from eager's. The second part follows the output: a fixed 0.001 passed errors of a tenth of the values where they lie
+around 0.01. The proof's `atol` names what each output was held to.
 Eager still rounds every intermediate to FP16, so a different summation order can land one element an FP16 step away
 from it, past the elementwise rule once a later residual add cancels most of the value. When that rule fails and the
 frontend graph can run, the proof evaluates the same graph in FP64 on the same inputs. An output then passes if its
@@ -180,8 +183,9 @@ A float output's format is the coarsest float format an op of its producing chai
 bf16 math gets a bf16 step. A layout op or a cast only moves values and rounds them only when it narrows them, so f32
 math on a bf16 input sliced and cast to f32 keeps the f32 step; graph inputs, constants and quantized values in the
 chain do not count. A wrong element beyond eager's own error and one step, a code two steps off, or a bias across the
-output still fails. Without an FP64 evaluation (a pinned row against the greedy program on the same inputs), a
-quantized output one code from the reference passes; a float output gets no such slack.
+output still fails. Without an FP64 evaluation (a pinned row against the greedy program on the same inputs, a module's
+own eager forward, a graph FP64 cannot run) nothing can weigh a failure, so the second part stays 0.001; and a
+quantized output one code from the reference passes, where a float output gets no such slack.
 A NaN in the reference judges nothing, also where the candidate holds one too: a strict verdict lists each output's cells
 compared and cells in all (`cells`), and one that found no error over a part of them is `partial`, which is no pass. An
 infinity is a value, as in a mask. A float output of one value in every cell is `partial` too: a kernel that ignores its

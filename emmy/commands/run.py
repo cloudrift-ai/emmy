@@ -1679,7 +1679,7 @@ async def _bench_golden_variants(
     One more integrity gate flags (never drops) each benched row when ``ref`` carries reference inputs and
     outputs: an output-correctness check. The default check compares against the greedy
     Emmy output with :func:`wrong_answer_flag`; ``strict_correctness`` compares every pinned
-    row directly against ``strict_reference`` under rtol=atol=1e-3 and records error statistics;
+    row directly against ``strict_reference`` (``correctness.strict_correctness_proof``) and records error statistics;
     ``computed_from`` (``computed_from_formats`` of the frontend program) sets each float output's
     rounding step there, since the compiled ``source`` no longer holds the values it is computed from.
     Flags render as a ``!`` marker in the table and ride the ``--json`` record."""
@@ -2519,8 +2519,8 @@ def _strict_benchmark_errors(
             return False
         if marked and within_mark(proof.get("beyond_strict")):
             return True
-        required = {"status": "pass", "reference": reference, "rtol": 1e-3, "atol": 1e-3}
-        if any(proof.get(key) != value for key, value in required.items()):
+        required = {"status": "pass", "reference": reference, "rtol": 1e-3}
+        if any(proof.get(key) != value for key, value in required.items()) or max(proof["atol"].values(), default=0) > 1e-3:
             return False
         return all(
             not isinstance(proof.get(metric), bool) and isinstance(proof.get(metric), int | float) and proof[metric] >= 0
