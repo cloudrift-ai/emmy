@@ -836,9 +836,12 @@ async def _bench_session(
 
 def _compiled_ahead(backend, programs) -> tuple:
     """The programs that compute what a benched kernel reads, compiled. They run once and nobody times them, so a small
-    draw picks the schedule of a kernel with no measurement, which strict evidence does not refuse here."""
+    draw picks the schedule of a kernel with no measurement, which strict evidence does not refuse here. A pinned decision
+    is one on the benched kernel: none reaches them, neither to change one unseen nor to be reported as unused."""
+    from emmy.compiler.pipeline.search.pins import unpinned_decisions  # noqa: PLC0415
+
     try:
-        with config.pool_draw_override(256), config.strict_evidence_override(False):
+        with unpinned_decisions(), config.pool_draw_override(256), config.strict_evidence_override(False):
             return tuple(backend.compile(program.copy()) for program in programs)
     except Exception as exc:
         raise CommandError(f"not benched: a kernel that computes what this one reads does not compile ({exc})", 1) from exc
