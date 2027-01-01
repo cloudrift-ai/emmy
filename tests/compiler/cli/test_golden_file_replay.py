@@ -393,6 +393,28 @@ def test_the_pieces_ahead_compute_every_buffer_a_piece_reads_from_them(case):
     assert reading
 
 
+def test_a_program_of_the_kernels_ahead_holds_no_buffer_that_nobody_takes():
+    """A kernel two steps ahead also stores a value for a kernel that is not ahead. The runtime loads no program with a
+    buffer that is neither read nor an output, so it goes out."""
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.ir.tensor.ir import ElementwiseOp
+    from emmy.compiler.pipeline.search.slice import producers_graph
+    from emmy.compiler.tensor import Tensor
+
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (4,)), node_id="x")
+    graph.add_node(ElementwiseOp("relu"), ["x"], outputs=(Tensor("first", (4,)), Tensor("second", (4,))), node_id="first")
+    graph.add_node(ElementwiseOp("relu"), ["first"], Tensor("middle", (4,)), node_id="middle")
+    graph.add_node(ElementwiseOp("add"), ["middle", "second"], Tensor("elsewhere", (4,)), node_id="elsewhere")
+    graph.add_node(ElementwiseOp("relu"), ["middle"], Tensor("benched", (4,)), node_id="benched")
+    graph.inputs, graph.outputs = ["x"], ["elsewhere", "benched"]
+
+    ahead = producers_graph(graph, "benched")
+
+    assert list(ahead.nodes) == ["x", "first", "middle"] and ahead.outputs == ["middle", "second"]
+
+
 def test_isolated_derived_piece_can_take_its_own_cut(tmp_path):
     """Replay's default fuse decision must not close the piece's tuning space."""
     from emmy.commands.compile import resolve_golden_arg
