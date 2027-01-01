@@ -858,8 +858,9 @@ def carried(
     one identity, or of one key, can build kernels of other work, and the time is of the kernel that ran. A row whose
     kernel does other work, or the same over another grid, that no
     longer realizes, or that the baseline holds no code for loses its time. A whole-target latency is kept when every
-    kernel it timed still stands and every measured row of those kernels kept its time; a kernel of it with no such row
-    decides by the restamp's own rule (re-keyed or not). The second value says why, for each row that lost its time, by its position.
+    kernel it timed still stands and every measured row of those kernels kept its time. A kernel of it with no such row
+    has to be as it was stored, unless a decision cuts it: then its pieces run and it does not. The second value says
+    why, for each row that lost its time, by its position.
     Writes nothing: the restamped file is compiled from a copy."""
     import tempfile  # noqa: PLC0415
 
@@ -888,6 +889,12 @@ def carried(
     for index in timed:
         ref = fresh.rows[index].kernel
         same_code[ref] = same_code.get(ref, True) and index not in lost
+    cut = {route.parent for route in fresh.routing}
+
+    def stands(was: int) -> bool:
+        ref = report.stored_as.get(was)
+        return ref is not None and same_code.get(ref, ref in cut or fresh.kernel(ref).loop_ir == document.kernel(was).loop_ir)
+
     rows = []
     for index, row in enumerate(fresh.rows):
         old = document.rows[report.sources[index]]
@@ -895,10 +902,9 @@ def carried(
             row = replace(row, measurements=None if index in lost else old.measurements)
         latencies = {}
         for card, latency in (old.latency or {}).items():
-            kernels = [report.stored_as.get(ref) for ref in latency.kernels]
             kept = (row.latency or {}).get(card)
-            if latency.kernels and None not in kernels and all(same_code.get(ref, kept is not None) for ref in kernels):
-                latencies[card] = replace(latency, kernels=tuple(dict.fromkeys(kernels)))
+            if latency.kernels and all(map(stands, latency.kernels)):
+                latencies[card] = replace(latency, kernels=tuple(dict.fromkeys(report.stored_as[ref] for ref in latency.kernels)))
             elif kept is not None and all(same_code.get(ref, True) for ref in kept.kernels):
                 latencies[card] = kept
         rows.append(replace(row, latency=latencies or None))

@@ -219,9 +219,10 @@ deadline poll is unchanged (a hung kernel inside a graph still never completes i
 iters run uncaptured, so the zero-elapsed degenerate-launch guard and the deadline probe real launches before
 calibration. The extended warmup uses the calibrated batches. A capture failure (`GraphCaptureError`; the runtime
 ends the capture before reporting, so the stream is clean) is caught in place: the bench warns,
-continues uncaptured, and reports it via `BenchmarkResult.captured` — comparison callers
-(`bench_lowered_vs_torch` / `bench_full_model_real`) pair that flag with their torch-side capture and
-re-run all-or-nothing so one table never mixes semantics. The perf writer persists the flag per `perf`
+continues uncaptured, and reports it via `BenchmarkResult.captured` and `capture_error`. A comparison
+(`bench_lowered_vs_torch` / `bench_full_model_real`) gives no time to a side that could not be captured, Emmy or
+torch: its entry is the reason (`compare.BackendFailure`), so one table never mixes semantics and no record stores
+host launches as a latency. The perf writer persists the flag per `perf`
 row (`SearchDB.record_perf`): captured measurements supersede wall-semantics ones for the same key
 regardless of median, never the reverse — old rows stay usable (replay, prior training) and upgrade
 in place as re-tunes measure them captured. See `tests/compiler/backend/test_graph_capture.py`.
@@ -241,15 +242,17 @@ therefore captures the calibrated batch of complete forwards into **one** CUDA g
 program order (`CompiledProgram.capture_program_graph`). Each measured window submits that graph once
 (`time_program_window`) and divides elapsed time by its batch size. Capture happens before the start event.
 Torch peers likewise capture a full batch and submit one replay per window; no host replay loop lies between
-either pair of events. Single-launch peers use the same batch size. Multi-launch Torch batches use the largest
-per-launch batch, while Emmy calibrates its whole-program batch from the sum of per-launch times. Reference
+either pair of events. Emmy calibrates its whole-program batch from the sum of per-launch times. A Torch forward
+that fills the calibrated window is captured alone; a shorter one takes Emmy's largest per-launch batch, at most ten
+windows long. That batch fits Emmy's shortest kernel, and as many forwards of a program of thousands of operations
+made a graph the card had no memory for. Reference
 samples use the same measured suffix as Emmy, excluding dynamically extended warmup. Reported as
 `BenchmarkResult.e2e_ms`/`e2e_min_ms`; `run --bench`'s comparison table prefers `e2e_min_ms` for the Emmy row and prints a
 `whole-program (e2e)` footer beside the per-launch `TOTAL`. Automatic — no flag: a single-launch program's
 solo window already IS the program time (a single-kernel golden's slice — fields stay `None`,
 nothing is measured twice), and multi-launch programs get it whenever capture holds (a program-graph capture
-failure warns and skips; a paired comparison then re-runs all backends uncaptured, while an Emmy-only bench
-keeps its per-kernel capture verdict. Uncaptured benches skip it too). The evidence pick still *ranks* rows on
+failure warns and skips: the whole program then has no time, and the kernels keep their captured ones.
+Uncaptured benches skip it too). The evidence pick still *ranks* rows on
 the per-kernel `time_ms` by design — per-kernel results key structurally and transfer across graphs, which an
 e2e scalar can't — so for multi-launch slices (split-K fixups) the e2e fields are measured-but-unread
 (~1 ms/iter); pricing those rows by slice-e2e instead is a possible future change.

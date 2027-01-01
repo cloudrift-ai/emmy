@@ -387,11 +387,11 @@ def test_record_latency_ignores_a_child_receipt_of_the_same_target():
     seen = {}
     receipt = SimpleNamespace(
         status="ok",
-        bench=object(),
+        bench=SimpleNamespace(capture_error=None),
         sample=PinnedRow(name="linear.layer0.abcdef123456", knobs={"WORK": "w1x1"}, pins={"FAST_MATH": True}),
     )
     args = SimpleNamespace(golden="working.json", realization="linear.layer0")
-    # The receipt's bench is no benchmark result: reading a timing off it would raise.
+    # The receipt's bench holds no time: reading one off it would raise.
     with mock.patch("emmy.compiler.pipeline.search.golden.record_latency", lambda *a, **kw: seen.update(kw)):
         run_mod._record_golden_latency(args, None, {"Emmy": 12.5, "Eager PyTorch": 30.0}, [receipt])
 
@@ -550,8 +550,9 @@ def test_record_requires_every_benched_row_to_be_unflagged(monkeypatch, caplog, 
 
     args = _parser().parse_args(["run", "--golden", "working.json", "--realization", "target", "--bench", record])
     selection = GoldenSelection(graph=Graph())
-    pinned = SimpleNamespace(status="ok", flags=flags if flagged_side == "pinned" else [])
-    isolated = SimpleNamespace(status="ok", flags=flags if flagged_side == "isolated" else [])
+    timed = BenchmarkResult(time_ms=1.0)
+    pinned = SimpleNamespace(status="ok", bench=timed, flags=flags if flagged_side == "pinned" else [])
+    isolated = SimpleNamespace(status="ok", bench=timed, flags=flags if flagged_side == "isolated" else [])
 
     def session(coro):
         coro.close()

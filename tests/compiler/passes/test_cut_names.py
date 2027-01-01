@@ -2,6 +2,7 @@
 holds it is written, so a stored decision is found by the pieces it minted."""
 
 from dataclasses import replace
+from itertools import combinations, permutations
 
 import pytest
 
@@ -121,6 +122,15 @@ def test_a_kernel_offers_one_set_of_names_however_it_is_written() -> None:
     names = {"x": "tokens", "w": "a_weight", "u": "b_weight", "y": "second", "z": "first"}
     renamed = _reads(_tile(_OTHER_ORDER, names))
     assert renamed == {key: tuple(sorted(names[name] for name in read)) for key, read in seams.items()}
+
+
+def test_a_decision_of_several_cuts_leaves_the_same_pieces_whatever_order_names_them() -> None:
+    """A decision is a set of cuts. A pin names them alphabetically, the compiler in the kernel's own order: a stored row
+    is read in the order of its kernel's statements, so the pieces may not follow the order of the names."""
+    tile = _tile(_KERNEL)
+    for cuts in (chosen for count in range(2, 6) for chosen in combinations(_reads(tile), count)):
+        pieces = {tuple(piece.name for piece in _cut(tile, *named)) for named in permutations(cuts)}
+        assert len(pieces) == 1, cuts
 
 
 def test_two_alike_values_have_one_name_and_a_number_by_what_the_key_calls_their_buffers() -> None:
