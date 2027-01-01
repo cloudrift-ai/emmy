@@ -353,6 +353,10 @@ trees. `Fork` (`fork.py`) is an interface with four members:
   once more to price or check it by identity when the DB holds a row or a failure. Nothing else comes back, so the
   redirect of the kernel's buffers onto its outputs rides the arm as data (`DeferredFork.output`), set at
   enumeration and applied to the match when the arm is spliced.
+  An offered arm the compiler refuses to build is left out with a warning that names the kernel, the arm and the reason
+  (`fork.ArmLeftOut`), and the compile goes on with the others; so is a stored decision that cannot be built. An arm a
+  pin took is the only one of its fork, so its refusal stops the compile, as it does where no arm is left. An offer that
+  cannot be built is a compiler fault, and the suite turns the warning into an error (`pyproject.toml`).
 
 A pick calls `expand()` only on the branches it descends into, so only the subtrees a resolve actually walks ever get
 built. `DeferredFork` is a leaf whose selected rewrite is materialized only when expanded — what the cut and split
