@@ -1430,6 +1430,14 @@ def test_unreproducible_pin_flag(monkeypatch):
     assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"TILE": "f2"}], placement_knobs=[]) is None
     assert unreproducible_pin_flag({"PLACE@s_0123456789ab": "fuse"}, [{"TILE": "f2"}], placement_knobs=[])
     assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"TILE": "f2"}], placement_knobs=[{"PLACE@s_0123456789ab": "cut"}])
+    # Beside a named cut it prohibits every other one, whichever way the cut is named.
+    for named in ("PLACE@s_0123456789ab", "PLACE@k_ba9876543210/s_0123456789ab"):
+        pins, taken = {"PLACE": "fuse", named: "cut"}, {"PLACE@s_0123456789ab": "cut"}
+        assert unreproducible_pin_flag(pins, [{}], placement_knobs=[taken], applied_place_pins={named: "cut"}) is None
+        other = unreproducible_pin_flag(
+            pins, [{}], placement_knobs=[taken, {"PLACE@s_ffffffffffff": "cut"}], applied_place_pins={named: "cut"}
+        )
+        assert other == "unreproducible pin: PLACE=fuse realized PLACE@s_ffffffffffff=cut"
     # A trace holding only another family's receipt (a layout decision) took no cut either.
     assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"TILE": "f2"}], placement_knobs=[{"LAYOUT@w": "source"}]) is None
     # A bare folded layout reads alike: a kernel with no layout to choose reads every weight as it is.
