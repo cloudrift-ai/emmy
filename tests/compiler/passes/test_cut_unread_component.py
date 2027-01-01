@@ -12,14 +12,18 @@ reader.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.stmt import Accum, Call, Load
+from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.stmt import Accum, Call, Load, parse_body
 from emmy.compiler.ir.tile import TileOp
+from emmy.compiler.pipeline.passes.tile._row import lift_kernel
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, join_pairs, realize
-from tests.compiler.helpers import case_target_tile
+from emmy.compiler.tensor import Tensor
 
 
 def _loaded(tile: TileOp) -> set[str]:
@@ -48,9 +52,52 @@ def _unread(fragment: Graph, node: Node) -> list[str]:
     return sorted(written - read - set(node.buffer_names()) - set(fragment.outputs))
 
 
-#: The width-4 Gated DeltaNet prologue of the float16 hybrid the vLLM GDN test serves. Its qkv projection is one
-#: reduction every reader calls; the RMS norm it folds, and the row statistic under the norm, are seams of their own.
-_GDN_CONV = "fused/gdn-conv-cut-inside-contraction_xfail_realized.json"
+def _normed(at: str, name: str) -> str:
+    """One cell of ``x`` over the RMS of its row, in names of ``name``: what three places of the kernel compute."""
+    return f"""
+        for {name}a in 0..8:
+            f32 {name}x = load x[i, {name}a]
+            {name}q = {name}x * {name}x
+            {name}s <- add({name}s, {name}q) over {name}a
+        {name}r = rsqrt({name}s)
+        f32 {name}c = load x[i, {at}]
+        {name} = {name}c * {name}r"""
+
+
+def _projected(name: str) -> str:
+    """The product of the normalized row ``i`` and column ``j`` of ``w``."""
+    inner = _normed(f"{name}k", f"{name}n").replace("\n", "\n    ")
+    return f"""
+        for {name}k in 0..8:{inner}
+            f32 {name}w = load w[{name}k, j]
+            {name}p = {name}n * {name}w
+            {name} <- add({name}, {name}p) over {name}k"""
+
+
+#: The front of a Gated DeltaNet layer, cut down: the normalized input is stored, and its projection is read twice, by
+#: a kernel's output of its own and under a weight. The projection folds the RMS norm, which folds the row statistic.
+_FRONT = f"""
+for i in 0..4:
+    for k in 0..8:{_normed("k", "n")}
+        normed[i, k] = n
+for i in 0..4:
+    for j in 0..6:{_projected("s")}
+        e = exp(s)
+        gate[i, j] = e
+for i in 0..4:
+    for j in 0..6:{_projected("t")}
+        f32 h = load history[i, j]
+        o = t * h
+        out[i, j] = o
+"""
+_SHAPES = {"x": (4, 8), "w": (8, 6), "history": (4, 6), "normed": (4, 8), "gate": (4, 6), "out": (4, 6)}
+
+
+def _front() -> TileOp:
+    kernel = LoopOp(body=parse_body(_FRONT))
+    held = {side: {name: Tensor(name, _SHAPES[name], "f32") for name in getattr(kernel, side)} for side in ("inputs", "outputs")}
+    kernel = replace(kernel, **held)
+    return replace(lift_kernel(kernel), loop=kernel, inputs=dict(kernel.inputs), outputs=dict(kernel.outputs))
 
 
 def _called(seam, seams) -> list:
@@ -63,14 +110,14 @@ def test_a_seam_inside_a_cut_reduction_leaves_no_unread_piece(variant) -> None:
     """The projection is cut with the norm it folds, and with a third seam: the row statistic the norm calls, or an
     output region joined with the projection. Each workspace is loaded by the piece of the seam that called it, and
     the joined piece stores the region's output beside the projection's workspace."""
-    tile = case_target_tile(_GDN_CONV)
+    tile = _front()
     seams = cuttable_seams(tile)
     (projection,) = (
         seam
         for seam in seams
         if seam.target is not None
         and isinstance(seam.target.body.definitions[seam.target.result], Accum)
-        and "linear_wt" in seam.target.buffers
+        and "w" in seam.target.buffers
         and "history" not in seam.target.buffers
     )
     (normed,) = _called(projection, seams)

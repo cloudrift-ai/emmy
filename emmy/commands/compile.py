@@ -459,21 +459,28 @@ def _route_pins(document, ref: int, preferred=()) -> dict[str, str]:
     the compile meets. A kernel two recorded routes mint takes its path through the ``preferred`` routes first."""
     route = {}
     for decision in document.path_to(ref, preferred):
-        parent = document.kernel(decision.parent).name
-        for key, value in decision.arm.items():
-            family, _, site = str(key).partition("@")
-            if family == "PLACE":
-                key = f"PLACE@{parent}" + (f"/{site}" if site else "")
-            elif family == "REDUCE":
-                key = f"REDUCE@{parent}"
-            route[str(key)] = str(value)
+        route |= kernel_pins(document.kernel(decision.parent).name, decision.arm)
     return route
+
+
+def kernel_pins(kernel: str, arm: dict) -> dict[str, str]:
+    """A kernel-set decision's knobs as pins on the kernel named ``kernel``, which it was taken on."""
+    pins = {}
+    for key, value in arm.items():
+        family, _, site = str(key).partition("@")
+        if family == "PLACE":
+            key = f"PLACE@{kernel}" + (f"/{site}" if site else "")
+        elif family == "REDUCE":
+            key = f"REDUCE@{kernel}"
+        pins[str(key)] = str(value)
+    return pins
 
 
 def golden_row(document, row) -> PinnedRow:
     """A golden row as the pinned row ``run`` benches and reports: its route is the kernel-set decisions that mint
     its kernel and hold it whole (``pins.held_whole``), its shape the kernel's structural signature. A piece of a split
-    is split no further, so its route is the decisions that mint it alone."""
+    is split no further, so its route is the decisions that mint it alone. A target's row with neither a schedule nor a
+    measurement names the target, whose kernel set is the evidence's to say: it holds nothing."""
     from emmy.compiler.pipeline.knob import family_of  # noqa: PLC0415
     from emmy.compiler.pipeline.search.dataset import ShapeKey  # noqa: PLC0415
     from emmy.compiler.pipeline.search.features import stamps  # noqa: PLC0415
@@ -481,7 +488,8 @@ def golden_row(document, row) -> PinnedRow:
 
     path, kernel = document.path_to(row.kernel), document.kernel(row.kernel).op(row.bindings)
     route = _route_pins(document, row.kernel)
-    if row.knobs is not None and not any(family_of(key) == "REDUCE" for key in (path[-1].arm if path else ())):
+    scheduled = row.knobs or row.measured or (path and row.knobs is not None)
+    if scheduled and not any(family_of(key) == "REDUCE" for key in (path[-1].arm if path else ())):
         # A route's pins name the kernels they cut, and a bare fuse beside them would deny those cuts.
         route |= {key: value for key, value in held_whole(document, row, kernel).items() if not path or key != "PLACE"}
     return PinnedRow(

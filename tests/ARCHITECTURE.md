@@ -66,9 +66,10 @@ machine-local tune DB a cold pick resolves through. Strict evidence keeps the go
 row decides raises `EvidenceError` naming the kernel, so a stale or partial golden fails loudly instead of quietly
 restoring the search. Regenerate with `python -m tests.serving.regen` when a shape changes or a new one joins a table.
 The plugin's Gated DeltaNet engine tests serve a float16 hybrid that `RUNNERS` holds at their widths, so their engines
-compile from the golden strictly too. On those shapes the prior alone keeps each GDN program one kernel that runs as a
-single thread block, so the regen captures and completes them under the cut pins `CUTS` names, and the golden's
-routing rows record the cuts. Those shapes make the regen slow (hours of compiles at one worker), so its two halves
+compile from the golden strictly too. On those shapes the compiler's own pick is not used: it keeps a kernel of one
+thread block that computes the steps of a chain again for every value that reads them, more work than a card finishes.
+The regen takes the full-projection cut on each of their kernels instead (`helpers.whole_cut`), and the golden's
+routing rows record it. Those shapes make the regen slow (hours of compiles at one worker), so its two halves
 also run apart: `--capture PATH` needs the card, `--complete PATH` runs GPU-free. Native generation's tiny GDN tests
 compile the same GDN programs, so they take the lane's golden as evidence beside the prior
 (`evidence_scope(strict=False)`).
@@ -269,12 +270,13 @@ limit; a worker now holds 0.5 GB after collection and loads a golden when one of
 A worker also keeps nothing from one test to the next that the next test does not need, because it never gives back
 the heap it once used: what a cache freed at the end of the run is still the worker's. The gate builds a golden's
 pools on a forked process that sends back only the pools (40 MB for the RTX 5090's placement pools, where the build
-left 1 GB in the process that ran it). And the root `conftest.py` empties the compiler's process-wide memos after every
-test: the body memos (`emmy_ir.clear_memos`, which also drops the statement wrappers only they kept alive), the pieces
-a cut lifted and the featurizer's schedule geometry. A test meets its own bodies again, the next test seldom does.
-Kept, they filled to their bounds in every worker of a CI run. It then asks glibc to give the freed heap back
-(`malloc_trim`, 2 ms), which glibc does only when asked. Restamping thirty programs of a golden takes the same time
-either way, and ends at 0.35 GB with both after each and 0.8 GB with neither.
+left 1 GB in the process that ran it). And the root `conftest.py` empties the compiler's process-wide memos after
+every test (`ranking.forget_kernels`, which an export worker calls after each pool too): the body memos
+(`emmy_ir.clear_memos`, which also drops the statement wrappers only they kept alive), the pieces a cut lifted and the
+featurizer's schedule geometry. A test meets its own bodies again, the next test seldom does. Kept, they filled to
+their bounds in every worker of a CI run. It then asks glibc to give the freed heap back (`malloc_trim`, 2 ms), which
+glibc does only when asked. Restamping thirty programs of a golden takes the same time either way, and ends at 0.35 GB
+with both after each and 0.8 GB with neither.
 
 Routing every CUDA test onto one chain is what makes a faulting kernel expensive: an illegal or misaligned access
 leaves the context in a STICKY error state that no in-process caller can clear, so every later CUDA call in that

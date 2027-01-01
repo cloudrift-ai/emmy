@@ -274,12 +274,12 @@ resulting working file is measured and verified by `run --golden PATH [--realiza
 the twins join an existing working golden and its rows stay: a kernel the file already holds is kept once, so a
 serving config that adds widths adds only the new kernels.
 
-`emmy golden list [PATH…]` prints every measured row — its kernel's time and reference, the schedules tried, the
-whole row's time beside `torch.compile` where a record run timed it, the note — sorted by that ratio, filterable, and as
-JSON. A directory argument is searched for golden files, so the realization corpus lists the same way. `--missing`
-lists what a record run on the file's card must measure instead — each proposal row, and each target with no
-`torch.compile` time — named by the realization to run; the nightly golden fill reads it. It reads and
-judges nothing; the nightly refresh posts its counts.
+`emmy golden list [PATH…]` prints every measured row — its kernel's time and reference, the schedules tried, the whole
+row's time beside `torch.compile` where a record run timed it, its mark where that run did not pass strict, the note —
+sorted by that ratio, filterable, and as JSON. A directory argument is searched for golden files, so the realization
+corpus lists the same way. `--missing` lists what a record run on the file's card must measure instead — each proposal
+row, and each target with no `torch.compile` time — named by the realization to run; the nightly golden fill reads it.
+It reads and judges nothing; the nightly refresh posts its counts.
 
 `emmy golden check [PATH…]` says what a restamp onto the fresh lowering of a golden's own programs would change (a
 re-keyed kernel counts even when the file would not change: the compile then meets an identity the rows are not keyed
@@ -289,7 +289,9 @@ a kernel that kept its identity keeps its rows' measurements, a re-keyed kernel 
 proposals, a kernel or decision the fresh lowering no longer takes is dropped with its rows, the fresh kernels that
 write a split kernel's outputs, or all of a program's that no stored kernel stands in, are added with no row).
 A whole-target timing
-names the kernel set it timed and is cleared when one of those kernels is re-keyed or dropped. Both default to every
+names the kernel set it timed and is cleared when one of those kernels is re-keyed or dropped.
+A kernel no program of the file leads to is never lowered again, so a restamp keeps it; the check says how many there
+are, with the decisions and the measured rows on them. Both default to every
 repository golden, neither needs a card, and the `refresh-golden` skill is the flow around them. The command never
 deletes a file: one no row survives in is left alone and reported. `restamp --ptx-baseline DIR [--jobs N]` decides
 every time by the code in place of the identity: each row of the restamped file is compiled under its own schedule
@@ -297,7 +299,8 @@ and compared with the PTX `golden realize --ptx DIR` wrote for it before the cha
 measurement, whether or not the kernel was re-keyed; changed bytes, or a row that no longer realizes, lose it, and
 the command names each such row. A row the baseline holds no PTX for stays as the plain restamp left it. A
 whole-target timing is kept when every kernel it timed still stands and every measured row of those kernels kept its
-code. Every command that reads a golden by path loads it
+code; a kernel of it with no measured row has to be as it was stored, unless a decision cuts it, so that it never runs.
+Every command that reads a golden by path loads it
 through `GoldenFile.load`, which validates a repository golden strictly and anything else as a working file.
 
 `emmy candidates {build,check,restamp,realize}` maintains the candidate files (GLOSSARY, "Candidate file"; the module
@@ -434,7 +437,17 @@ price. A cut route no golden stores is therefore recorded with no pinned decisio
 `--record-greedy`. A `--record-greedy` run benches no proposal (a row with no schedule and no measurement, such as a
 trace inventory's seed) as a pinned comparison: beside the pick it would compile the arm its route spells (on a
 whole-target row, the fused kernel) with nothing measured to schedule it, and strict evidence refuses that.
-Both recording modes refuse any integrity flag on a pinned comparison or the greedy isolated re-bench, a rejected
+A `--strict` record keeps the whole-target time of a pick that fails the strict check in two cases, with a mark that
+says how far beyond it the run was (`Latency.beyond_strict`; `correctness.BEYOND_STRICT` holds the bounds, the one
+place). The first is fast math: the mean and the largest error against the FP64 values are each within 1.5 times
+eager's, and the same cuts compiled without fast math, each kernel's schedule open, pass the strict check on the same
+inputs in the same run (`_exact_version`, one more pinned row). The second is inner 4-bit codes: every output passes
+and at most 1% of the values of any quantize node lie more than one code from eager's; nothing is compiled again. A
+mark does not say the answer is as good as eager's, only how far off it is. Every other failure is refused with the
+measured distance and the exact version's verdict in the message, and a strict run that records nothing refuses all of
+them. In a marked run a pinned row that fails within the same bounds refuses nothing, but it is no evidence, and its
+own time is not stored as the target's.
+Both recording modes refuse any other integrity flag on a pinned comparison or the greedy isolated re-bench, a rejected
 strict answer, or an unrealized env pin (`record_refusal`). The run reports the reason and exits nonzero before writing
 golden rows, target latency, or bench evidence; its diagnostic JSON is preserved. Under `EMMY_KNOBS` the recorded pick
 is the pin, so an unrealized pin would file the planner's own schedule under the pin's name and lane.

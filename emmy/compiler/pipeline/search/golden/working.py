@@ -169,7 +169,7 @@ def _refuse_repository(path: Path) -> None:
         raise ValueError(f"refusing to write measurements into a canonical repository golden: {path}")
 
 
-def record_latency(path, name: str, *, hardware_id: str, emmy_us: float, tcompile_us=None, eager_us=None, knobs=None, pins=None) -> None:
+def record_latency(path, name: str, *, hardware_id: str, latency: Latency, knobs=None, pins=None) -> None:
     """Write one card's measured latencies into the row ``name`` (narrowed by ``knobs`` / ``pins`` when given, which
     must select exactly one). The block is keyed by ``Context.hardware_id``, which separates same-die SKUs a card
     name does not; each torch number is omitted rather than faked when the run did not time it. The kernel set the
@@ -193,16 +193,13 @@ def record_latency(path, name: str, *, hardware_id: str, emmy_us: float, tcompil
             raise ValueError(f"{destination} resolves {name!r} to {len(matches)} latency rows; exact knobs and pins must select one")
         row = document.rows[matches[0]]
         path_to = document.path_to(row.kernel)
-        timed = Latency(emmy_us=emmy_us, tcompile_us=tcompile_us, eager_us=eager_us)
-        document.rows[matches[0]] = _timed(row, hardware_id, timed, document.kernel_set(path_to[0].parent if path_to else row.kernel))
+        document.rows[matches[0]] = _timed(row, hardware_id, latency, document.kernel_set(path_to[0].parent if path_to else row.kernel))
 
 
 def _timed(row: Row, hardware_id: str, latency: Latency, kernels: tuple[str, ...]) -> Row:
     """``row`` with ``latency`` as its timings on the card ``hardware_id``, naming ``kernels`` as the set it timed; a
     torch number the run did not take stays out of the block rather than being faked."""
-    torch_us = {name: float(us) for name, us in (("tcompile_us", latency.tcompile_us), ("eager_us", latency.eager_us)) if us}
-    block = Latency(emmy_us=float(latency.emmy_us), kernels=kernels, **torch_us)
-    return replace(row, latency={**(row.latency or {}), hardware_id: block})
+    return replace(row, latency={**(row.latency or {}), hardware_id: replace(latency, kernels=kernels)})
 
 
 def _refuse_unreplayable(document: GoldenFile, routes: list[RoutingRow]) -> None:
