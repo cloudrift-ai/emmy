@@ -434,7 +434,7 @@ _WGMMA_PART_STEPS = 2
 
 
 def _in_parts(atom) -> bool:
-    """Whether ``atom`` sums one chunk at a time — selects the chunked promote scheme above."""
+    """Whether ``atom`` sums a part of K at a time — selects the chunked promote scheme above."""
     return isinstance(atom, AtomKind) and atom.sums_in_parts
 
 
@@ -448,7 +448,7 @@ def _mma_c_base(atom, i: int, j: int) -> str:
 def _promotes(atom, m_reg: int, n_reg: int, n_folds: int, frag_ns: str = "") -> list[Statement]:
     """One promote per C cell × fold channel — the chunk's fold into the f32 shadows (also the FINAL fold: the
     shadows carry the full sum only after it runs). Packed halves convert and are zeroed
-    (:class:`FragmentPromote`); partials of floats are added as they are, and the next chunk's first product
+    (:class:`FragmentPromote`); partials of floats are added as they are, and the next part's first product
     overwrites them (:func:`_wgmma_drain`)."""
     cells = [
         (_fold_frag(f"{frag_ns}_c{i}_{j}", f), _fold_frag(f"{frag_ns}_ch{i}_{j}", f))
@@ -679,7 +679,8 @@ def _wgmma_drain(*, operands, slot, mn, atom, bk_elems: int, frag_ns: str, n_fol
     """The warp-group drain — the ``wgmma`` leaf reading ring ``slot``. Both operands stay in
     shared memory: each step of the atom's K builds one matrix descriptor per operand and issues one
     ``wgmma.mma_async`` per group of ``cells_per_instruction`` accumulator cells along N, and the
-    chunk closes with a commit and a wait so the slot can be released. The four warps of a group
+    chunk closes with a commit and a wait so the slot can be released. An atom that sums in parts does the same
+    after each part, and adds it to the totals. The four warps of a group
     emit the same descriptors (the row block ``64·(warp/4)`` of the slot); the hardware hands warp
     ``i`` rows ``16i..16i+15`` of it, which is exactly the m16n8 row the epilogue expects at ``f1``.
 
@@ -711,8 +712,8 @@ def _wgmma_drain(*, operands, slot, mn, atom, bk_elems: int, frag_ns: str, n_fol
     grp_row = BinaryExpression("*", BinaryExpression("/", Var(m.unit), Literal(4, "int")), Literal(64, "int"))
     a_cols = bk_elems + getattr(a_op, "pad_cols", 0)
     stmts: list[Statement] = [WgmmaFence()]
-    period = _WGMMA_PART_STEPS if _in_parts(atom) else n_steps  # the steps one sum of the unit spans
-    promotes = _promotes(atom, 1, n.reg, n_folds, frag_ns) if _in_parts(atom) else []
+    # The steps one sum of the unit spans, and what ends it.
+    period, promotes = (_WGMMA_PART_STEPS, _promotes(atom, 1, n.reg, n_folds, frag_ns)) if _in_parts(atom) else (n_steps, [])
     for step in range(n_steps):
         if step and step % period == 0:
             stmts += [WgmmaCommit(), WgmmaWait(0), *promotes, WgmmaFence()]
