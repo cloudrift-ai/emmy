@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from emmy import config
-from emmy.commands.compile import CommandError, GoldenSelection, PinnedRow, add_golden_arg
+from emmy.commands.compile import CommandError, GoldenSelection, PinnedRow, add_golden_arg, kernel_pins
 from emmy.commands.ncu import run_ncu_profile
 from emmy.compiler.backend.correctness import (
     REFERENCE_SELF_DISAGREES,
@@ -34,7 +34,9 @@ from emmy.compiler.backend.correctness import (
     quantized_twin,
     reference_precision,
     resolve_reference_disagreement,
+    spell_beyond_strict,
     strict_correctness_proof,
+    within_mark,
     wrong_answer_flag,
 )
 from emmy.compiler.backend.cuda.compare import bench_lowered_vs_torch, collect_sym_env, resolve_backends
@@ -667,7 +669,8 @@ def _handle_run_once(args, *, pins=None, explicit=True, document=None, on_compil
 class _Session:
     """What one ``--bench`` session measured: the greedy comparison beside torch (``results``, ``bench``), the greedy
     graph's isolated re-bench and the pinned rows. ``greedy_fail`` says why the greedy row has no timing,
-    ``reference_error`` why no pinned row could be benched at all."""
+    ``reference_error`` why no pinned row could be benched at all. ``beyond_strict`` is the mark a record keeps the
+    pick's time with, where the pick failed the strict check by fast math or inner 4-bit codes alone."""
 
     results: dict | None = None
     bench: object = None
@@ -675,6 +678,7 @@ class _Session:
     torch_available: bool = False
     accuracy_error: str | None = None
     correctness: dict | None = None
+    beyond_strict: dict | None = None
     greedy_fail: str | None = None
     greedy_reference_us: float | None = None
     sym_env: dict | None = None
@@ -706,6 +710,7 @@ async def _bench_session(
     sym_env=None,
     ahead=(),
     keep_worker=False,
+    exact=None,
 ) -> _Session:
     """One ``--bench`` session, every GPU touch a job on the backend's one persistent SIGKILL-able worker: the parent
     launches no kernel. A hung kernel dies with the child, its row is reported ``bench_fail``, and the next job starts
@@ -729,11 +734,13 @@ async def _bench_session(
     ``measure_greedy`` benches the isolated row with no pinned row to compare, for a record. ``ahead`` are the programs
     that compute what ``graph`` reads, where it is one kernel of a program: every row of the session runs on their
     outputs, and none runs where one of them does not compile, fails or hangs. ``keep_worker`` leaves the
-    worker to the session this one runs inside (a kernel's tune inside its program's)."""
+    worker to the session this one runs inside (a kernel's tune inside its program's). ``exact`` is the greedy pick's
+    exact version (:func:`_exact_version`), benched only where the pick fails the strict check."""
     strict = bool(getattr(args, "strict_correctness", False))
     rows = list(rows) if source is not None else []
     tune = getattr(args, "tune", None) if source is not None else None
     results = bench = accuracy_error = correctness = ab_ref = greedy_fail = reference_us = reference_error = isolated = benched = None
+    beyond = None
     torch_available = captured = same_input_reference = False
     ahead = _compiled_ahead(backend, ahead)
     try:
@@ -749,7 +756,7 @@ async def _bench_session(
                 iters=args.iters,
                 seed=args.seed,
                 accuracy=accuracy,
-                want_ref=source is not None and bool(same_input_greedy or rows or measure_greedy or tune),
+                want_ref=source is not None and bool(same_input_greedy or rows or measure_greedy or tune or exact),
                 strict_accuracy=strict and not same_input_greedy,
             )
         except RuntimeError as exc:
@@ -768,6 +775,46 @@ async def _bench_session(
                 greedy_fail = f"greedy timing failed after reference execution: {resp['greedy_error']}"
                 _record_greedy_failure(args, backend, graph, resp["greedy_error"])
         ref_key = uuid.uuid4().hex if ab_ref is not None else None
+
+        async def pinned(rows, unverified=None):
+            return await _bench_golden_variants(
+                backend,
+                source,
+                rows,
+                passes=passes,
+                warmup=args.warmup,
+                iters=args.iters,
+                ref=ab_ref,
+                ref_key=ref_key,
+                strict_correctness=strict and ab_ref is not None,
+                strict_reference="same-input-greedy" if same_input_greedy else "eager",
+                quantize=quantize,
+                unverified=unverified,
+                ref_knobs=_cuda_knob_dicts(graph),
+                computed_from=computed_from,
+            )
+
+        distance = (correctness or {}).get("beyond_strict")
+        if strict and accuracy_error is not None and greedy_fail is None and distance is not None:
+            refused = None
+            if not within_mark(distance):
+                refused = "too far for a record to keep the time with a mark"
+            elif not _records_latency(args):
+                refused = "a record keeps the time with this mark" + (
+                    "" if "codes" in distance else " where the same cuts pass without fast math"
+                )
+            elif "codes" not in distance and exact is None:
+                refused = "the compile has no fast math to be the reason"
+            elif "codes" not in distance:
+                with config.strict_evidence_override(False):  # a check, not a pick: it may run a schedule nothing measured
+                    (row,) = await pinned([exact])
+                if row.flags or row.correctness is None:
+                    refused = f"the same cuts without fast math: {'; '.join(row.flags) or 'not checked'}"
+            if refused is None:
+                logger.warning("%s; recorded with the mark: %s", accuracy_error, spell_beyond_strict(distance))
+                beyond, accuracy_error = distance, None
+            else:
+                accuracy_error = f"{accuracy_error} ({spell_beyond_strict(distance)}; {refused})"
         accurate = accuracy_error is None or not (accuracy_fatal or (strict and not same_input_greedy))
 
         async def isolated_greedy():
@@ -792,22 +839,7 @@ async def _bench_session(
                         logger.error("%s — untimed greedy is ineligible; pinned rows still bench", greedy_fail)
                 else:
                     isolated = await isolated_greedy()
-                benched = await _bench_golden_variants(
-                    backend,
-                    source,
-                    rows,
-                    passes=passes,
-                    warmup=args.warmup,
-                    iters=args.iters,
-                    ref=ab_ref,
-                    ref_key=ref_key,
-                    strict_correctness=strict and ab_ref is not None,
-                    strict_reference="same-input-greedy" if same_input_greedy else "eager",
-                    quantize=quantize,
-                    unverified=unverified,
-                    ref_knobs=_cuda_knob_dicts(graph),
-                    computed_from=computed_from,
-                )
+                benched = await pinned(rows, unverified)
         elif measure_greedy and source is not None and greedy_fail is None and (same_input_greedy or accuracy_error is None):
             isolated = await isolated_greedy()
         if tune and greedy_fail is None and (accuracy_error is None or not accuracy_fatal):
@@ -829,6 +861,7 @@ async def _bench_session(
         sym_env=sym_env,
         same_input_reference=same_input_reference,
         reference_error=reference_error,
+        beyond_strict=beyond,
         isolated=isolated,
         rows=benched,
     )
@@ -899,6 +932,7 @@ def _report(
             golden_rows=golden_rows,
             frontend_runnable=frontend_runnable,
             same_input_reference=session.same_input_reference,
+            marked=session.beyond_strict is not None,
         )
     if getattr(args, "json", None):
         _write_ab_json(
@@ -918,11 +952,11 @@ def _report(
         )
     if getattr(args, "record", False) or getattr(args, "record_greedy", False):
         # Missing inventory rows are not rejected answers: a fresh recording may create them.
-        refusal = "; ".join(strict_errors or []) or record_refusal(
+        rejected = [*(strict_errors or []), *([session.accuracy_error] if strict and session.accuracy_error else [])]
+        refusal = "; ".join(rejected) or record_refusal(
             _cuda_knob_dicts(graph),
-            session.accuracy_error if strict else None,
             _cuda_kernel_names(graph),
-            benches=[isolated, *(rows or [])],
+            benches=[isolated, *(row for row in rows or [] if not (session.beyond_strict and _within_mark(row)))],
         )
         # A kernel launched from the host holds its launch gap. The bench beside torch is every recorded row's reference.
         timed = [side for side in (bench, *(row.bench for row in (isolated, *(rows or [])) if row is not None)) if side is not None]
@@ -930,9 +964,9 @@ def _report(
         if refusal is not None:
             raise CommandError(f"not recording {args.realization} — {refusal}", 1)
     if getattr(args, "record", False):
-        _record_golden_latency(args, graph, results or {}, rows)
+        _record_golden_latency(args, graph, results or {}, rows, session.beyond_strict)
     if getattr(args, "record_greedy", False):
-        _record_greedy_pick(args, graph, bench, isolated, decisions, results or {})
+        _record_greedy_pick(args, graph, bench, isolated, decisions, results or {}, session.beyond_strict)
     for error in strict_errors or []:
         logger.error("strict: %s", error)
     if decisions is not None:
@@ -947,7 +981,7 @@ def _report(
     return int(bool((strict and session.accuracy_error is not None) or strict_errors or failed))
 
 
-def _record_golden_latency(args, graph, results: dict, golden_benches) -> None:
+def _record_golden_latency(args, graph, results: dict, golden_benches, beyond_strict=None) -> None:
     """Write this card's emmy / torch.compile timings back into the benched working golden.
 
     The timings are one round's: the greedy pick ``graph``, timed in turn with torch. A pinned row of the target's root
@@ -957,7 +991,8 @@ def _record_golden_latency(args, graph, results: dict, golden_benches) -> None:
     store a timing for a different kernel than the one the file describes. A piece's row benches
     under the decisions that mint its kernel, with its schedule replayed on every kernel of the
     target: a kernel set no deploy builds, so it times nothing the target deploys, and the greedy
-    pick's whole time is recorded instead.
+    pick's whole time is recorded instead. ``beyond_strict`` is the mark of the pick's time, where it has one; a
+    pinned row that fails the strict check has no exact version beside it, so its own time is refused.
     """
     from emmy.compiler.context import Context  # noqa: PLC0415
     from emmy.compiler.pipeline.search.golden import record_latency, regime_live  # noqa: PLC0415
@@ -983,30 +1018,30 @@ def _record_golden_latency(args, graph, results: dict, golden_benches) -> None:
     in_turn = results.get("Emmy")
     picked = [gb for gb in measured if _cuda_sources(gb.graph) == _cuda_sources(graph)] if isinstance(in_turn, float | int) else []
     measured = (picked or measured)[:1]
-    emmy_us = measured[0].bench.total_us if measured and not picked else in_turn
-    tcompile_us, eager_us = _torch_timings(results)
-    if not emmy_us:
+    own = measured[0] if measured and not picked else None
+    if own is not None and own.flags:
+        raise CommandError(f"not recording {args.realization} — its row's own time: {'; '.join(own.flags)}", 1)
+    latency = _seed_latency({**results, "Emmy": own.bench.total_us} if own else results, None if own else beyond_strict)
+    if latency is None:
         raise CommandError(f"--record measured no Emmy timing for {args.realization}")
-    if not tcompile_us:
+    if not latency.tcompile_us:
         # Not fatal: the ratchet is `emmy_us`, and some targets have no torch twin to compile.
         logger.warning("--record: no torch.compile timing for %s; storing the timings it has", args.realization)
     record_latency(
         args.golden,
         args.realization,
         hardware_id=Context.probe().hardware_id(),
-        emmy_us=emmy_us,
-        tcompile_us=tcompile_us,
-        eager_us=eager_us,
+        latency=latency,
         knobs=measured[0].sample.knobs if measured else None,
         pins=measured[0].sample.pins if measured else None,
     )
     logger.info(
         "recorded %s: emmy %.2f us (%s)%s%s",
         args.realization,
-        emmy_us,
-        "greedy pick" if picked or not measured else "pinned row, timed alone",
-        f", torch.compile {tcompile_us:.2f} us" if tcompile_us else "",
-        f", eager {eager_us:.2f} us" if eager_us else "",
+        latency.emmy_us,
+        "greedy pick" if own is None else "pinned row, timed alone",
+        f", torch.compile {latency.tcompile_us:.2f} us" if latency.tcompile_us else "",
+        f", eager {latency.eager_us:.2f} us" if latency.eager_us else "",
     )
 
 
@@ -1016,19 +1051,20 @@ def _torch_timings(results: dict) -> tuple[float | None, float | None]:
     return tuple(us if isinstance(us, float | int) else None for us in (results.get("torch.compile"), results.get("Eager PyTorch")))
 
 
-def _seed_latency(results: dict):
+def _seed_latency(results: dict, beyond_strict=None):
     """The whole pick's timings for a record's seed row: Emmy's time beside whatever torch timed, so a target no Torch
-    twin times still replaces the latency an earlier pick left on the row. ``None`` when Emmy itself has no time."""
+    twin times still replaces the latency an earlier pick left on the row, and its mark where the pick did not pass the
+    strict check. ``None`` when Emmy itself has no time."""
     from emmy.compiler.pipeline.search.golden import Latency  # noqa: PLC0415
 
     emmy_us = results.get("Emmy")
     if not isinstance(emmy_us, float | int):
         return None
     tcompile_us, eager_us = _torch_timings(results)
-    return Latency(emmy_us=emmy_us, tcompile_us=tcompile_us, eager_us=eager_us)
+    return Latency(emmy_us=emmy_us, tcompile_us=tcompile_us, eager_us=eager_us, beyond_strict=beyond_strict)
 
 
-def _record_greedy_pick(args, graph, bench, greedy_iso, taken, results: dict) -> None:
+def _record_greedy_pick(args, graph, bench, greedy_iso, taken, results: dict, beyond_strict=None) -> None:
     """Write the greedy pick's kernel set back into the benched working golden as the DB holds it: each kernel-set
     decision the compile took (``taken``, as the splice watcher reports them) a routing row with the kernels it
     names, and each kernel the compile produced a measured row at its isolated launch timing — the pinned-comparable
@@ -1058,7 +1094,7 @@ def _record_greedy_pick(args, graph, bench, greedy_iso, taken, results: dict) ->
     decisions = distinct_decisions(taken)
     latency = None
     if not getattr(args, "kernel", None):  # An isolated piece's timing is not its containing target's latency.
-        timings = _seed_latency(results)
+        timings = _seed_latency(results, beyond_strict)
         if timings is None:
             logger.warning("--record-greedy: no Emmy timing for %s; the seed row keeps no latency", args.realization)
         else:
@@ -1470,15 +1506,11 @@ def env_pin_refusal(
     )
 
 
-def record_refusal(
-    kernel_knobs: list[dict], accuracy_error: str | None, kernel_names: list[str] | None = None, *, benches=()
-) -> str | None:
-    """A flagged comparison, rejected answer, or unrealized env pin cannot become recorded evidence."""
+def record_refusal(kernel_knobs: list[dict], kernel_names: list[str] | None = None, *, benches=()) -> str | None:
+    """A flagged comparison or unrealized env pin cannot become recorded evidence."""
     flags = [flag for row in benches if row is not None for flag in row.flags or []]
     if flags:
         return "; ".join(flags)
-    if accuracy_error is not None:
-        return f"it failed the strict accuracy check: {accuracy_error}"
     return env_pin_refusal(kernel_knobs, kernel_names=kernel_names)
 
 
@@ -2299,7 +2331,8 @@ def _write_ab_json(
         "pinned": pinned,
     }
     if strict_errors is not None:
-        payload["strict"] = {"status": "fail" if strict_errors else "pass", "errors": list(strict_errors)}
+        marked = correctness is not None and correctness["status"] != "pass"
+        payload["strict"] = {"status": "fail" if strict_errors else "marked" if marked else "pass", "errors": list(strict_errors)}
     out = Path(args.json)
     out.write_text(_json.dumps(payload, indent=2, default=str))
     print(f"A/B record → {out}")
@@ -2438,6 +2471,31 @@ def pinned_reference_refusal(*, ab_ref, torch_twin: bool, greedy_fail: str | Non
     return None
 
 
+def _within_mark(row) -> bool:
+    """Whether a pinned row failed the strict check within the bound of a mark, and nothing else. In a marked session its
+    failure refuses nothing; its flag still keeps its times out of the tune DB."""
+    return len(row.flags) == 1 and row.correctness is not None and within_mark(row.correctness.get("beyond_strict"))
+
+
+def _records_latency(args) -> bool:
+    """Whether the run writes a whole-target latency, which can carry a mark: any record but a kernel's alone."""
+    return bool(getattr(args, "record", False) or (getattr(args, "record_greedy", False) and not getattr(args, "kernel", None)))
+
+
+def _exact_version(taken, route: dict) -> PinnedRow | None:
+    """The program of a greedy compile without fast math, as a pinned row: the kernel-set decisions it took
+    (``taken``, beside the ``route`` pinned on it), every other kernel whole, each kernel's schedule open. ``None``
+    where the compile had no fast math."""
+    from emmy.compiler.pipeline.search.inventory import distinct_decisions  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.space import precision_pins  # noqa: PLC0415
+
+    exact = precision_pins({})
+    if precision_pins() == exact:
+        return None
+    cuts = {key: value for parent, arm, _ in distinct_decisions(taken) for key, value in kernel_pins(parent.name, arm).items()}
+    return PinnedRow(name="exact version", pins=exact, route={**route, "PLACE": "fuse", **cuts})
+
+
 def _strict_benchmark_errors(
     args,
     results,
@@ -2449,14 +2507,18 @@ def _strict_benchmark_errors(
     golden_rows=0,
     frontend_runnable=True,
     same_input_reference=False,
+    marked=False,
 ) -> list[str]:
-    """Return every strict verification failure in one ordinary run result."""
+    """Return every strict verification failure in one ordinary run result. In a ``marked`` session (the pick's time is
+    kept with a mark) a failed proof within the bound of a mark is none."""
 
     reference = "same-input-greedy" if not frontend_runnable and same_input_reference else "eager"
 
     def valid_proof(proof) -> bool:
         if not isinstance(proof, dict):
             return False
+        if marked and within_mark(proof.get("beyond_strict")):
+            return True
         required = {"status": "pass", "reference": reference, "rtol": 1e-3, "atol": 1e-3}
         if any(proof.get(key) != value for key, value in required.items()):
             return False
@@ -2492,7 +2554,7 @@ def _strict_benchmark_errors(
         errors.append(f"expected {len(args.ab or [])} exact --ab row(s), got {benched_ab}")
     for row in pinned_rows:
         label = row.sample.name
-        if row.status != "ok" or row.flags:
+        if row.status != "ok" or (row.flags and not (marked and _within_mark(row))):
             errors.append(f"{label} failed exact-pin integrity: status={row.status}, flags={list(row.flags)}")
             continue
         kernels = list(_launch_order_cuda_nodes(row.graph)) if row.graph is not None else []
@@ -2623,6 +2685,11 @@ def _handle_run_ir(args, CudaBackend, CompilerDump, selection: GoldenSelection |
     # Golden write-back and default bench-to-DB evidence both need isolated per-kernel timings,
     # including a fresh file walk with no measured row to compare as a pinned schedule.
     measure_greedy = bool(getattr(args, "record_greedy", False) or (embedded is not None and _records_evidence(args)))
+    exact = (
+        _exact_version(taken, route)
+        if strict_correctness and _records_latency(args) and frontend is not None and embedded is not None
+        else None
+    )
     # Pinned rows compile under the golden scope the greedy row did — the file named, not the card's whole corpus.
     with evidence_scope(scope):
         session = asyncio.run(
@@ -2643,6 +2710,7 @@ def _handle_run_ir(args, CudaBackend, CompilerDump, selection: GoldenSelection |
                 computed_from=computed_from_formats(frontend) if frontend is not None else None,
                 sym_env=collect_sym_env(([frontend] if frontend is not None else []) + [graph]),
                 ahead=ahead,
+                exact=exact,
             )
         )
     if embedded is not None and tail and not rows and session.greedy_fail is None and not measure_greedy:
