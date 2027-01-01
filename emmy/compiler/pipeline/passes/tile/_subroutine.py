@@ -939,10 +939,12 @@ def _resolved(tile: TileOp, seams: tuple[Seam, ...], decision: dict[str, str]):
         )
     )
     regions = {seam.spelling: seam for seam in region_seams(tile, targets)} if targets else {}
+    # A decision is a set of its keys: the pieces follow the kernel's order of its seams, whatever order the keys came in.
+    order = {key: at for at, key in enumerate((*named, *(key for key in regions if key not in named)))}
     cut: list[Seam] = []
     joins: list[tuple[Seam, Seam]] = []
     kept: list[Seam] = []
-    for key, value in decision.items():
+    for key, value in sorted(decision.items(), key=lambda item: order.get(item[0], len(order))):
         seam = regions.get(key, named.get(key))
         if seam is None or value not in seam.values:
             return None
