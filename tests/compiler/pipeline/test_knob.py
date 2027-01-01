@@ -535,8 +535,7 @@ def test_display_renders_keys_as_stored():
 
 
 def test_multinode_flash_keys_apart_and_pools_per_node():
-    """Two contraction sites remain distinct and their geometry features sum-pool per node. The threads are the one
-    block's, which runs both."""
+    """Two contraction sites remain distinct and their geometry features sum-pool per node."""
     from emmy.compiler.pipeline.search.features import _schedule_node_features, node_slices
 
     qk_tile = "mma_m16n8k16_f16_f32/f2x2/k2"  # over the shared w4x1 inventory: 128 threads
@@ -559,8 +558,7 @@ def test_multinode_flash_keys_apart_and_pools_per_node():
     qk = _schedule_node_features(slices[0])
     pv = _schedule_node_features(slices[1])
     feats = knob_features(knobs)
-    assert feats["D_cells"] == qk["D_cells"] + pv["D_cells"] == 8.0
-    assert feats["D_threads"] == qk["D_threads"] == pv["D_threads"] == 128.0
+    assert feats["D_threads"] == qk["D_threads"] + pv["D_threads"] == 256.0
     assert feats["MMA_tier"] == 2.0  # both nodes are warp-tier → pooled tier count
 
 
@@ -686,7 +684,7 @@ def test_knob_features_geometry_memo_is_invisible():
     rows = [
         {"TILE": "f2x4", "WORK": "t32x8"},
         {"TILE": "f2x4", "WORK": "t32x8", "S_ext_free_prod": 2048.0, "H_sm_count": 128.0},
-        {"TILE": "f2x4", "WORK": "t32x8", "S_ext_free_prod": 2048.0, "H_sm_count": 84.0},
+        {"TILE": "f2x4", "WORK": "t32x8", "S_masked_m": 1.0, "S_ext_free_prod": 2048.0, "H_sm_count": 84.0},
         {"TILE": "mma_m16n8k16_f16_f32/f2x2/k2", "WORK": "w2x2", "S_ext_free_prod": 2048.0 * 2048.0, "H_sm_count": 128.0},
         {"TILE": "mma_m16n8k16_f16_f32/f1x1", "REDUCE": "coop", "STAGE": "d2/smem-async", "WORK": "w4x2"},
         {"STAGE": "d3/smem-tma"},

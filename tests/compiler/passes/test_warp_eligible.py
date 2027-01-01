@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import math
 
+import pytest
+
 from emmy.compiler import dtype as _dt
 from emmy.compiler.context import Context
 from emmy.compiler.graph import Graph, Tensor
@@ -148,25 +150,39 @@ def test_the_block_count_of_a_row_is_the_launchs() -> None:
         assert math.prod(math.prod(side) for side in kernel.grid) == blocks == round(2 ** columns["D_log2_ctas"])
 
 
-def test_a_kernel_has_one_launch_however_many_sums_it_holds() -> None:
-    """A normalized row times a matrix: one tiled product, and two places of the same sum with no tile. The sums run in
-    the blocks of the product, so the kernel has the product's blocks and threads, as its launch does. Counted once for
-    each place, a sum had a block for every output cell, and the three counts were multiplied."""
+@pytest.mark.parametrize(
+    "value, row, launch",
+    [
+        (
+            "(x / (x * x).sum(-1, keepdim=True)) @ a",
+            {"WORK": "w2x2", "TILE": "mma_m16n8k16_f16_f32/f2x2/k4", "STAGE": "d1/smem"},
+            (32, 128),
+        ),
+        ("x @ a", {"WORK": "", "TILE": "f2x2"}, (64, 256)),
+        ("x @ a", {"WORK": "t16x8", "TILE": "f2x4", "STAGE": "d1/smem"}, (64, 128)),
+        ("x.sum(0)", {"WORK": "t32", "REDUCE": "coop-t/v4"}, (2, 32)),
+        ("x.sum(1)", {"WORK": "t4x32", "REDUCE": "coop/v2"}, (8, 128)),
+        ("x.sum(1)", {"WORK": "", "REDUCE": "r2"}, (1, 256)),
+    ],
+    ids=["a tile beside two sums", "no threads named", "a scalar tile", "a transposed sum", "packed cells", "no tile"],
+)
+def test_the_columns_of_a_row_are_its_launchs(value: str, row: dict, launch: tuple[int, int]) -> None:
+    """The blocks and the threads of a schedule row are those the kernel is launched with. The first is a normalized row
+    times a matrix: two places of the same sum have no tile and run in the blocks of the tiled product. Counted once
+    for each place, a sum had a block for every output cell, and the three counts were multiplied."""
     from emmy.commands.trace import graph_from_code
     from emmy.compiler.pipeline.search.autotune import kernel_set
 
     matrix = "torch.randn(256, 256, dtype=torch.float16)"
     code = (
-        "import torch, torch.nn as nn\nclass M(nn.Module):\n    def forward(self, x, a):\n"
-        f"        return (x / (x * x).sum(-1, keepdim=True)) @ a\nM()({matrix}, {matrix})"
+        f"import torch, torch.nn as nn\nclass M(nn.Module):\n    def forward(self, x, a):\n        return {value}\nM()({matrix}, {matrix})"
     )
     ctx = Context.from_target((9, 0), gpu_name="NVIDIA H100 80GB")
-    row = {"WORK": "w2x2", "RASTER": "", "TILE": "mma_m16n8k16_f16_f32/f2x2/k4", "STAGE": "d1/smem"}
-    row |= {"REDUCE@inner": "", "REDUCE@inner.1/map.2/map.1/reduce": ""}
+    row = {"RASTER": "", **row}
     with pinned_knobs({"PLACE": "fuse", **row}):
-        ((tiled, _),) = kernel_set(graph_from_code(code)[0], ctx).kernels
+        ((scheduled, _),) = kernel_set(graph_from_code(code)[0], ctx).kernels
         compiled = Pipeline.build(CUDA_PASSES).run(graph_from_code(code)[0], ctx=ctx)
     (kernel,) = [node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
-    columns = Featurizer.of(ctx).features(tiled, row)
-    assert math.prod(math.prod(side) for side in kernel.grid) == 32 == round(2 ** columns["D_log2_ctas"])
-    assert math.prod(math.prod(side) for side in kernel.block) == 128 == columns["D_threads"]
+    assert tuple(math.prod(math.prod(side) for side in sides) for sides in (kernel.grid, kernel.block)) == launch
+    columns = Featurizer.of(ctx).features(scheduled, row)
+    assert (round(2 ** columns["D_log2_ctas"]), columns["D_threads"]) == launch
