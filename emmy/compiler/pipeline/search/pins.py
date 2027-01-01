@@ -74,9 +74,9 @@ def spelled_arm(fp, row) -> tuple[object, dict[str, str]] | None:
     At a placement fork the row's ``PLACE`` keys are one decision of the kernel: the ballot's arm of the same
     decision where the ballot holds one, else the arm that takes it (:func:`~emmy.compiler.pipeline.passes.tile.
     _subroutine.arm`), and nothing where a key names no seam of this kernel — a stale spelling, or another kernel's
-    seam — or where a pin took another decision, so the ballot is that one arm. A row that cuts and keeps nothing, a
+    seam — or where a pin took another decision, so the ballot is that one arm. A row that cuts nothing, a
     schedule row with no ``PLACE`` key among them, says the kernel it decorates ran fused. A decision the kernel cannot
-    take, a value kept beside a cut that changed what it reads, decides nothing either. At a split fork it spells the
+    take decides nothing either. At a split fork it spells the
     offered plan whose cross-CTA half equals its ``REDUCE`` value's, and the unsplit arm when that value carries no such
     half or the row carries no ``REDUCE`` at all — a schedule row measured the kernel whole. One reading for every
     consumer: the deploy's evidence pick reads every measured row of the kernel through it, and the golden replay
@@ -107,7 +107,7 @@ def spelled_arm(fp, row) -> tuple[object, dict[str, str]] | None:
         if built is None:
             return None
         try:
-            built.expand()  # a value kept beside a cut is kept by the piece that holds it, where one still does
+            built.expand()  # a cut that cannot be built, as one whose value has no known type, decides nothing
         except (ValueError, NotSupported):
             return None
         return built, dict(built.knobs)
@@ -314,7 +314,7 @@ def note_place_key(key: str) -> None:
 
 def decided(arm: dict[str, str]) -> tuple[tuple[str, str], ...]:
     """The seams a kernel-set arm decides, each with its value: every ``PLACE`` key whose value is not ``fuse``, in
-    key order. A cut and a keep are each a decision; the fuse arm decides none."""
+    key order. The fuse arm decides none."""
     return tuple(sorted((key, value) for key, value in arm.items() if family_of(key) == "PLACE" and value != "fuse"))
 
 

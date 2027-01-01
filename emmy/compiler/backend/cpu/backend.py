@@ -109,18 +109,17 @@ def _placed(fork):
 
 
 def placement(graph: Graph, tile: TileOp) -> dict[str, str]:
-    """The CPU's decision on ``tile``, a kernel of ``graph``, at its seams (:func:`kernel_seams`). Every seam a cut
-    takes is cut, none joined, but a subroutine that reads constants alone, a weight's decode, which stays inside its
-    consumer, so the weight streams once at its stored width. A value the kernel could keep stays computed where it
-    is read. A kernel that runs no state of its own and stores several output regions is cut at them alone, each
-    piece deciding its own subroutines at its own fork: a cut holds the subroutines of one content in one piece, so
-    cut beside the regions that store them they would leave the kernel as it was, to be cut again. A kernel that
-    runs states is cut at every seam, since a cut at its regions alone leaves a piece the state's port under the
-    parent's name, which the CPU does not build."""
-    from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams  # noqa: PLC0415
+    """The CPU's decision on ``tile``, a kernel of ``graph``, at its seams (:func:`cuttable_seams`). Every seam
+    is cut, none joined, but a subroutine that reads constants alone, a weight's decode, which stays inside its
+    consumer, so the weight streams once at its stored width. A kernel that runs no state of its own and stores several
+    output regions is cut at them alone, each piece deciding its own subroutines at its own fork: a cut holds the
+    subroutines of one content in one piece, so cut beside the regions that store them they would leave the kernel as it
+    was, to be cut again. A kernel that runs states is cut at every seam, since a cut at its regions alone leaves a piece
+    the state's port under the parent's name, which the CPU does not build."""
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams  # noqa: PLC0415
 
     constants = {nid for nid, node in graph.nodes.items() if isinstance(node.op, ConstantOp)}
-    cut = [seam for seam in kernel_seams(tile) if "cut" in seam.values and not (seam.target is not None and seam.outputs)]
+    cut = cuttable_seams(tile)
     regions = [seam for seam in cut if seam.target is None] if not tile.own_buffers else []
     return {seam.spelling: "cut" for seam in (regions or cut) if seam.target is None or not set(seam.target.buffers) <= constants}
 
