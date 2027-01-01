@@ -159,12 +159,10 @@ graph before its event window, then submits one replay. Reference samples exclud
 warmup as Emmy. A capture failure at any batch size re-runs every backend uncaptured. Inductor output must match eager
 on the same inputs at `rtol=atol=1e-3` before its latency is accepted. `run --strict` makes every requested backend,
 captured timing, exact pin, and direct
-Emmy-vs-eager proof authoritative. Strict comparisons disable Torch's FP16/BF16 reduced-precision reductions for
-both correctness and timing; otherwise a shape-dependent cuBLAS algorithm can round intermediate sums and reject
-a kernel that accumulates at full width. The worker restores the prior precision and split-K settings after each
-job, including failures. `--strict-evidence` (`run`, `compile`, `serve`; `EMMY_STRICT_EVIDENCE`) is the
-deploy-side strictness: a fork no measured row decides raises `EvidenceError` naming the kernel instead of deploying
-a prediction. BF16 inputs and constants bind through the compiler's raw `uint16` carrier. BF16, packed FP4 and FP8
+Emmy-vs-eager proof authoritative. It changes what is checked and never what is timed: eager and `torch.compile` are
+timed with Torch's defaults, with `--strict` and without. `--strict-evidence` (`run`, `compile`, `serve`;
+`EMMY_STRICT_EVIDENCE`) is the deploy-side strictness: a fork no measured row decides raises `EvidenceError` naming the
+kernel instead of deploying a prediction. BF16 inputs and constants bind through the compiler's raw `uint16` carrier. BF16, packed FP4 and FP8
 output carriers are decoded to numeric values on both sides of every command-layer correctness check, including
 the FP64 reference; different encodings of signed zero therefore compare equal. The eager forward
 that serves as the correctness reference runs inside `backend/correctness.reference_precision`, which turns torch's
