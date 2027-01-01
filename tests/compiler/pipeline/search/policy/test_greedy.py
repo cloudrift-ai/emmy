@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from importlib import import_module
+from itertools import product
 from types import SimpleNamespace
 
 import pytest
@@ -334,21 +335,23 @@ class _CountingPrior(_BarePrior):
 
 
 def test_a_large_pool_is_searched_near_the_best_drawn_rows(monkeypatch) -> None:
-    """Whatever the draw, the search ends on the model's best row, though it scores a part of the pool: here two knobs
-    agree at the best, so no better row is one knob away from most rows, and the last one is free of them."""
+    """Whatever the draw, the search ends on the model's best row, though it scores a part of the pool: here the threads
+    and both tiles agree at the best, so no better row is two knobs away from most rows, and the last one is free of
+    them."""
     monkeypatch.setenv("EMMY_POOL_DRAW", "16")
     monkeypatch.setattr(greedy, "Featurizer", SimpleNamespace(of=lambda _: SimpleNamespace(features=lambda _, knobs: knobs)))
-    rows = [{"TILE": str(t), "STAGE": str(s), "RASTER": str(r)} for t in range(24) for s in range(24) for r in range(24)]
+    names = ("WORK", "TILE", "TILE@map.2", "RASTER")
+    rows = [dict(zip(names, map(str, values), strict=True)) for values in product(range(12), range(12), range(12), range(8))]
 
     def score(row):
-        tile, stage, raster = (int(row[name]) for name in ("TILE", "STAGE", "RASTER"))
-        return 10 * abs(tile - stage) + abs(tile - 17) + 3 * abs(raster - 5)
+        work, first, second, raster = (int(row[name]) for name in names)
+        return 10 * (abs(work - first) + abs(work - second)) + abs(work - 7) + 3 * abs(raster - 5)
 
     for pool in range(8):
         point, prior = _point(rows), _CountingPrior(score)
         point.options = [_BoundedFork(inner=point.options[0], pool_id=f"pool-{pool}")]
         _, knobs, price, _ = _stream_tiers(point, prior, None, None)
-        assert (knobs, price) == ({"TILE": "17", "STAGE": "17", "RASTER": "5"}, 0)
+        assert (knobs, price) == (dict(zip(names, "7775", strict=True)), 0)
         assert prior.scored < len(rows) / 2
 
 
