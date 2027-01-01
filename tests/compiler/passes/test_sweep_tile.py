@@ -344,7 +344,8 @@ _NO_FILL = pytest.mark.xfail(strict=True, reason="the state's product is read di
 def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, kind: str, stages: tuple[str, ...]) -> None:
     """The products over the sweep take a tile inside the steps, beside the state's products on the scalar tier: one
     product, one walked over two blocks, two products, two sharing an operand, two heads in a block whose sweep
-    the threads share out, and a product whose column the program reads in groups, as two digit loops. And products
+    the threads share out, and a product whose column the program reads in groups, as two digit loops. A scalar tile is
+    pinned at one product: a region of stores is offered one, and a pin no row has leaves a kernel with no tile. And products
     fed by a ring of two slots, each site the first of ``stages`` it is offered: a cp.async ring beside the state's
     two-slot fill, the two in rounds back to back that refill their slots at once, and one slot of TMA."""
     ctx = Context.probe()
@@ -352,7 +353,7 @@ def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, ki
     if kind == "mma":
         tiles = _mma_tiles(keep, node, piece, ctx, work)
     else:
-        tiles = {classic_node_key(piece, "TILE", site): "f2x2" for site in _swept_sites(piece)}
+        tiles = {classic_node_key(piece, "TILE", _swept_sites(piece)[0]): "f2x2"}
     assert tiles
     if stages:
         offered = _offered_stages(keep, node, piece, ctx, tiles, work)
@@ -375,8 +376,8 @@ def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, ki
         assert len(frags) == sum(key.startswith("TILE") for key in tiles), frags
     else:
         units = {stmt.name for stmt in bound.body.iter() if isinstance(stmt, Let)}
-        mns = [piece.grid_sched.mn_of(piece.sites[site].node) for site in _swept_sites(piece)]
-        assert all({f"{axis.name}_u" for axis in mn} & units for mn in mns)
+        mn = piece.grid_sched.mn_of(piece.sites[_swept_sites(piece)[0]].node)
+        assert {f"{axis.name}_u" for axis in mn} & units, "the kernel holds no tile: the schedule offers no row with the one pinned"
     with torch.no_grad():
         outs = module.cuda()(*(tensor.cuda() for tensor in example))
     eager = [out.double().cpu() for out in (outs if isinstance(outs, tuple) else (outs,))]
