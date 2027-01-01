@@ -323,7 +323,7 @@ def test_the_sum_of_an_fp8_cell_ends_with_its_chunk() -> None:
             swizzles=("B128", "B128"),
             b_trans=True,
         )
-        drain = _wgmma_drain(operands=ops, slot=None, mn=mn, atom=atom, bk_elems=4 * atom.atom_k, frag_ns="", n_folds=1)
+        drain = _wgmma_drain(operands=ops, slot=Var("_s"), mn=mn, atom=atom, bk_elems=4 * atom.atom_k, frag_ns="", n_folds=1)
         cells = [stmt for stmt in drain if isinstance(stmt, WgmmaMma)]
         assert [cell.scale_d for cell in cells] == [0 if parts else 1, 1, 1, 1]
         added = drain[next(at for at, stmt in enumerate(drain) if isinstance(stmt, WgmmaWait)) + 1 :]
