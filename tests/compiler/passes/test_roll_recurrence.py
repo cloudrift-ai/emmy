@@ -1469,8 +1469,9 @@ _HELD = {
 
 
 def _held_pins(case: str) -> dict:
-    """Each buffer of the kernel's own in shared memory, at a sweep width."""
-    pins = {"FAST_MATH": False, "WORK": "t32", **(_heads_apart() if case == "grouped" else {})}
+    """Each buffer of the kernel's own in shared memory, at a sweep width, and no product on a tile: with one, a block
+    may not own every buffer, which only the lowered kernel shows."""
+    pins = {"FAST_MATH": False, "WORK": "t32", "TILE": "", **(_heads_apart() if case == "grouped" else {})}
     return {**pins, **state_pins(graph_from_code(_HELD[case][0])[0], {"STAGE": "d1/smem"}, pins=pins)}
 
 
@@ -1484,15 +1485,6 @@ def _held(kernel: KernelOp) -> set[str]:
     return held
 
 
-@pytest.mark.known_gap(
-    "gated",
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chunks-copied): the chunks are one value now, but every schedule the pick tries has a tile "
-        "the binder refuses, since it and another output of its loop both touch the state out of order, so the kernel "
-        "has no code; main lowers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize("case", list(_HELD))
@@ -1507,15 +1499,6 @@ def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_
     assert len(_held(kernel)) == buffers and (steps.grid[0], steps.block[0]) == ((2,), (32,)), "a block a head"
 
 
-@pytest.mark.known_gap(
-    "gated",
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chunks-copied): the chunks are one value now, but every schedule the pick tries has a tile "
-        "the binder refuses, since it and another output of its loop both touch the state out of order, so the kernel "
-        "has no code; main lowers it"
-    ),
-)
 @pytest.mark.parametrize("case", [*_HELD, "every value kept"])
 def test_a_buffer_held_in_shared_memory_is_no_buffer_the_launch_owns(case: str) -> None:
     """Compiled for the card, which needs no card: the kernel that runs the steps itself holds each buffer of its own
