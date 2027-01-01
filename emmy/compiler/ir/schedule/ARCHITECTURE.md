@@ -170,9 +170,11 @@ as many blocks as there are passes. For each number of passes the narrowest bloc
 least work, and such a width is offered where no wider one leaves it less: 176 columns for a 512 x 8192 output on 188
 SMs, in blocks of 128 rows, and none on 128 SMs, where 256 fill the card. A width is a whole number of loads: one
 shared-memory load fills two register columns (`COLUMNS_PER_LOAD`), so an odd count pays for a column it does not
-compute, and a `wgmma` tile grows by its instruction. The rule reads the output's sizes (a symbolic one at its hint)
-and the card's SM count, so another card or another size is offered other widths. A row may name any width the fragment
-budgets hold.
+compute, and a `wgmma` tile grows by its instruction. The `wgmma` instructions of 96, 160 and 224 columns are offered
+at those widths alone, where one fits: 96 for a 512 x 3072 output on the H100's 132 SMs. They do not read a B with N
+along its rows, a stack of swizzle atoms of 64 columns (`_wgmma_width_refusal`). The rule reads the output's sizes (a
+symbolic one at its hint) and the card's SM count, so another card or another size is offered other widths. A row may
+name any width the fragment budgets hold.
 
 A 1-byte scalar A (either FP8 format, `u8`, `bool`) paired with a 16-bit B rides the shared-memory compute fill. The
 fill stages its bytes as they are stored, and the `mma.sync` fragment loads convert each one to the atom's 16-bit type,
