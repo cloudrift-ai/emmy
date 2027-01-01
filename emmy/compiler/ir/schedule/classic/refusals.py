@@ -507,7 +507,7 @@ def _atom_policy_ok(atom: AtomKind, problem: ClassicProblem) -> bool:
 
 
 def _warp_plan_ok(node, facts: ContractionFacts, plan: Tile) -> bool:
-    if any(why is not None for why in (_kstep_refusal(facts.k_axis, plan), _wgmma_refusal(plan), _wgmma_width_refusal(node, plan))):
+    if (_kstep_refusal(facts.k_axis, plan) or _wgmma_refusal(plan) or _wgmma_width_refusal(node, plan)) is not None:
         return False
     chunk = plan.atom.atom_k * plan.bk
     return not node.chunked() or (chunk >= plan.atom.atom_n and chunk % plan.atom.atom_n == 0)
