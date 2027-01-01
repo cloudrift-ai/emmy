@@ -78,7 +78,7 @@ def register_fit_command(subparsers) -> None:
     parser.set_defaults(func=handle_fit)
 
 
-def _trainer(args, names: list[str]):
+def _trainer(args, names: list[str], fits: int):
     """The trainer and its recorded hyperparameters. ONE trainer serves both the shippable model and every fold: a
     tree ensemble has no warm start, so a fold model cannot inherit anything from the held-out golden."""
     trainer = fit_catboost.CatBoostTrainer(
@@ -89,6 +89,7 @@ def _trainer(args, names: list[str]):
         negatives=args.negatives,
         rounds=args.rounds,
         random_state=args.seed,
+        fits=fits,
     )
     params = {
         "iterations": args.iterations,
@@ -96,6 +97,7 @@ def _trainer(args, names: list[str]):
         "learning_rate": args.learning_rate,
         "negatives": args.negatives,
         "rounds": args.rounds,
+        "fits": fits,
         "objective": "QuerySoftMax",
     }
     return trainer, params
@@ -164,7 +166,7 @@ def _fit(args, dataset: Dataset, out_dir: Path) -> None:
         len(skipped),
     )
 
-    trainer, trainer_params = _trainer(args, names)
+    trainer, trainer_params = _trainer(args, names, fit_catboost.PLACEMENT_FITS if space == "placement" else 1)
     header = {
         # The rows the pools were read from: two fits are comparable only when they were computed over the
         # same golden files, and a file's digest in the source name is what says so.
