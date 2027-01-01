@@ -1,5 +1,5 @@
 {"compute_cap": [9, 0],
- "note": "A long sum of an FP8 product on the Hopper warp-group tier: 8,192 positive products an output. The unit keeps about 14 bits of its running sum and cuts toward zero, so a sum it carried through the whole contraction came out 6% small at 4,096 terms and 9% at 5,120 on an H100. The lowering ends the unit's sum after each chunk of 128 and adds it in f32.",
+ "note": "A long sum of an FP8 product on the Hopper warp-group tier: 8,192 positive products an output. The unit keeps about 14 bits of its running sum and cuts toward zero, so a sum it carried through the whole contraction came out 6% small at 4,096 terms and 9% at 5,120 on an H100. The lowering ends the unit's sum after 64 terms and adds it in f32.",
  "programs": [
   {"inputs":["x_bits","w_bits"],"outputs":["o"],"nodes":[
    {"id":"x_bits","op":"input","outputs":[["x_bits","f8e4m3",[128,8192]]]},

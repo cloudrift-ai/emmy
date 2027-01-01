@@ -146,7 +146,7 @@ class AtomKind:
 
     @property
     def sums_in_parts(self) -> bool:
-        """Whether the unit's own sum is too short for a whole contraction, so the lowering ends it after each chunk
+        """Whether the unit's own sum is too short for a whole contraction, so the lowering ends it after a few steps
         of K and adds it to an f32 accumulator beside it: a sum kept in f16, and the FP8 ``wgmma``, which writes f32
         registers and keeps about 14 bits (DeepSeek-V3 technical report, section 3.3.2; a sum of 5,120 positive
         products came out 8.6% small on an H100)."""

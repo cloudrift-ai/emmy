@@ -428,6 +428,9 @@ def _fold_frag(base: str, fold: int) -> str:
 # is untouched). Staged rows promote once per bk chunk (the chunk IS the cadence); the gmem-direct
 # K-loop promotes every ``_F16ACC_STEPS`` atom-K steps plus a final fold after the loop.
 _F16ACC_STEPS = 4  # gmem-direct promote cadence: atom-K steps per f16 chunk (64 K-elems at k16)
+# The FP8 ``wgmma`` promotes twice a chunk, every 64 terms: the longest sum no output of which missed the strict check
+# on an H100 (16.8 million outputs over 5,120 terms: 1,380 missed it at 128 and 68,467 at 256).
+_WGMMA_PART_STEPS = 2
 
 
 def _in_parts(atom) -> bool:
@@ -708,7 +711,11 @@ def _wgmma_drain(*, operands, slot, mn, atom, bk_elems: int, frag_ns: str, n_fol
     grp_row = BinaryExpression("*", BinaryExpression("/", Var(m.unit), Literal(4, "int")), Literal(64, "int"))
     a_cols = bk_elems + getattr(a_op, "pad_cols", 0)
     stmts: list[Statement] = [WgmmaFence()]
+    period = _WGMMA_PART_STEPS if _in_parts(atom) else n_steps  # the steps one sum of the unit spans
+    promotes = _promotes(atom, 1, n.reg, n_folds, frag_ns) if _in_parts(atom) else []
     for step in range(n_steps):
+        if step and step % period == 0:
+            stmts += [WgmmaCommit(), WgmmaWait(0), *promotes, WgmmaFence()]
         kcol = Literal(step * atom_k, "int")
         a_desc = f"{frag_ns}_da{step}"
         stmts.append(
@@ -745,13 +752,13 @@ def _wgmma_drain(*, operands, slot, mn, atom, bk_elems: int, frag_ns: str, n_fol
                         b_desc=b_desc,
                         shape=atom.ptx_shape,
                         ab_dtype=atom.ab_dtype,
-                        scale_d=0 if step == 0 and _in_parts(atom) else 1,
+                        scale_d=0 if promotes and step % period == 0 else 1,
                         trans_a=0,
                         trans_b=0 if trans else 1,
                     )
                 )
     stmts += [WgmmaCommit(), WgmmaWait(0)] if wait else [WgmmaCommit()]
-    return [*stmts, *_promotes(atom, 1, n.reg, n_folds, frag_ns)] if _in_parts(atom) else stmts
+    return [*stmts, *promotes]
 
 
 def _min(a: Expression, b: Expression) -> Expression:

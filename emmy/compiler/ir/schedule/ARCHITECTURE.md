@@ -337,9 +337,10 @@ exceed the per-thread register envelope its CTA size leaves — ptxas would refu
 
 The FP8 `wgmma` cell folds 32 elements of K, the same 32 bytes, and its instruction has no transpose bit, so
 `_atom_refusal` offers it only where B is stored along K. Its unit keeps about 14 bits of a running sum and cuts toward
-zero, whatever register it writes (`AtomKind.sums_in_parts`), so its sum ends with each chunk of 128 and is added to an
-f32 accumulator beside it, as the f16-accumulate cell's is. That takes twice the accumulator registers, and no group
-stays in flight across a chunk (`STAGE` `/p2` is not offered).
+zero, whatever register it writes (`AtomKind.sums_in_parts`), so its sum ends every 64 terms, twice a chunk, and is
+added to an f32 accumulator beside it, as the f16-accumulate cell's is once a chunk. On an H100, 64 is the longest sum
+that kept every output of a 5,120-term product within the strict check. That takes twice the accumulator registers, and
+no group stays in flight across a chunk (`STAGE` `/p2` is not offered).
 
 `stage_moves` offers the `STAGE` product of transport, ring depth and register depth. A node's stage filter keeps the
 8-deep ring to `wgmma` tiles, the only ones it has paid on; elsewhere it would only multiply the candidates every
