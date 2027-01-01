@@ -1190,7 +1190,7 @@ def realize_split(match: Match, root: Node, cta: int, finalize: str) -> Graph:
         return _add_projection_pieces(match, result, projection_pieces, free, shapes)
 
     # Deferred finalize: write every raw component to ``ws[(comp,) ksplit, *cell]``. The workspace
-    # shape MUST match the rank of the index the writes/loads use — ``render_index`` refuses
+    # shape MUST match the rank of the index the writes/loads use — ``address.flat_index`` refuses
     # any other. ``ws_cell``
     # is the FREE-axis vars (the partial has no original ``Write`` to copy), so size the workspace
     # by the free extents, not ``out.shape`` (whose extent-1 batch dims the grid never carries). A

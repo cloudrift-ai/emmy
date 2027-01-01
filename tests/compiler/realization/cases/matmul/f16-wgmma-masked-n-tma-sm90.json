@@ -1,0 +1,31 @@
+{"compute_cap": [9, 0],
+ "note": "A product whose last tile ends past the last column, on the Hopper warp-group tier, with its weight stored along N: 272 columns in tiles of 256. The slab stacks its 64-column swizzle atoms, each a box of its own, so of the second tile's boxes one ends past the weight's row and three start past it. Every such stage was refused, though the copy engine writes zeros there and the store masks those columns.",
+ "programs": [
+  {"inputs":["x0","x1"],"outputs":["matmul"],"nodes":[
+   {"id":"x0","op":"input","outputs":[["x0","f16",[128,256]]]},
+   {"id":"x1","op":"input","outputs":[["x1","f16",[256,272]]]},
+   {"id":"matmul","op":"torch.matmul","inputs":["x0","x1"],"outputs":[["matmul","f16",[128,272]]]}
+  ]}
+ ],
+ "kernels": [
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["matmul"],"nodes":[
+   {"id":"x0","op":"input","outputs":[["x0","f16",[128,256]]]},
+   {"id":"x1","op":"input","outputs":[["x1","f16",[256,272]]]},
+   {"id":"matmul","op":"loop","attrs":{"body":[
+    "for a0 in 0..128:",
+    "  for a2 in 0..272:",
+    "    for a1 in 0..256:",
+    "      f16 in0__2__c1 = load x0[a0, a1]",
+    "      f16 in1__2__c2 = load x1[a1, a2]",
+    "      f32 in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    matmul[a0, a2] = acc__3"
+   ]},"inputs":["x0","x1"],"outputs":[["matmul","f16",[128,272]]]}
+  ]},"formed":true,"traced":0,"origins":["matmul"]}
+ ],
+ "rows": [
+  {"name":"k_matmul",
+   "kernel":0,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"WORK":"w4x1","TILE":"wgmma_m64n128k16_f16_f32/f1x32/k4","REDUCE":"","STAGE":"d2/smem-tma","RASTER":""}}
+ ]}

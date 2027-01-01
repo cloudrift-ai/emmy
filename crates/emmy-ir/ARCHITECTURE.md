@@ -199,9 +199,10 @@ index with no number beside its terms has the number zero. The step is that body
 and a call of the k-th link a call at step k.
 
 The ends of a run are often written another way: the first row of a triangle is one cell and has no loop. Such a link
-belongs to the run where the step at its place is the same kernel, told by the key. A first step that reads a buffer
-where the others read the state starts the recurrence from that buffer. So a chain starts at the same link whatever
-its ends look like.
+belongs to the run where the step at its place is the same kernel, told by the key. The key does not tell which cells
+a kernel reads, and a load runs where a test throws its value away too, so the step is taken there only if it reads no
+cell outside those its neighbour or the link itself reads. A first step that reads a buffer where the others read the
+state starts the recurrence from that buffer. So a chain starts at the same link whatever its ends look like.
 
 A run inside the step of another is rolled first. The recurrences it leaves, one in each outer step, are then merged
 into one with the outer step among its cells, and the outer steps are one body again. A value a step computes beside
@@ -236,7 +237,7 @@ it is first met in: a process holds one object for one content, and the names of
 later kernel follow what the process lowered before. One content at two expected sizes of a symbolic axis is two
 objects, for the same reason: a kernel reads its features, and the sizes its rows are stored at, off the axes. Two
 subroutines that are one value over the same cells, as a value of a recurrence's step and the same value behind the
-steps, are one (`normalize/twins.rs`): the text of the value written out, its parameters named in the order it reads
+steps, are one (`normalize/one_value.rs`): the text of the value written out, its parameters named in the order it reads
 them, says so. A value over some of the cells of another one stays a cut of its own. `loops_in_their_digits` returns the
 body as it is. None of them is a step of the body a kernel is written as, and no identity reads one.
 

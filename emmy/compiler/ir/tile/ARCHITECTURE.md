@@ -159,7 +159,7 @@ a matrix is its rows and its columns by then, and a sum of a row leaves the colu
 sum its neighbour needs once: the sums of two norms with other rows and one count of columns are computed again for each
 column, when the loop over the columns moves outside both. The cut reads the kernel as it was, so it offers each sum,
 and each piece computes it once. A kernel with a recurrence joins its nests once its states are buffers
-(`assembly._over_shared_loops`). Reductions that share a loop and have nothing in common come apart again as terms. The
+(`assembly.over_shared_loops`). Reductions that share a loop and have nothing in common come apart again as terms. The
 term holds no call. A fold over several loops is first the fold over the flat coordinate of their product
 (`one_loop_a_fold`), so a `Fold` that reduces has one axis. And a store of a fold's loop that reads no running state is
 a map over that loop, which the lift reads as a loop beside the fold (`stores_beside_folds`): the exact identity does
@@ -247,7 +247,7 @@ the placement fork; a Loop IR fusion or emission workaround sees one kernel at a
 construction. Copies that differ in captured axis names cannot share an object and stay with value clustering; copies
 that differ in exposed result names stay distinct because unifying them would rename their consumers. A copy that a
 term computes inside its own lift has no edge at all: value clustering finds it by the same value forms, and a cut of
-the value replaces those statements with a read of its workspace (`_inline_copies`).
+the value replaces those statements with a read of its workspace.
 
 The kernel's SHARED output sweep — an axis on every store's sweep path — is promoted into the Tile's free-axis
 placement on either of two grounds, and both answer one question: what would the grid replicate. A nested contraction

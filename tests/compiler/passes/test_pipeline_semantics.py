@@ -28,7 +28,7 @@ from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.knob import family_value
 from emmy.compiler.pipeline.passes.tile._fromloop import running_sums
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import compile_with_kernels, statements
+from tests.compiler.helpers import compile_with_kernels, reduce_axis_names, statements
 
 _backend = NumpyBackend()
 rng = np.random.default_rng(0)
@@ -228,7 +228,7 @@ def test_scan_after_pointwise_keeps_the_write_inside_its_reduce_loop():
     (running,) = recurrences(fused.op.body)
     assert running.buffers == ("x",), "the pointwise producer is a value of the step"
     scan = LoopOp(body=running_sums(fused.op.body)[0])
-    reduce_loop = next(loop for loop in scan.body.iter() if getattr(loop, "axis", None) and loop.axis.name in scan.reduce_axis_names)
+    reduce_loop = next(loop for loop in scan.body.iter() if getattr(loop, "axis", None) and loop.axis.name in reduce_axis_names(scan.body))
     assert any(isinstance(stmt, Accum) for stmt in reduce_loop.body)
     assert any(isinstance(stmt, Write) for stmt in reduce_loop.body)
     _assert_pipeline_preserves_semantics(make_graph, {"x": np.arange(8, dtype=np.float32).reshape(2, 4)}, rtol=0, atol=0)

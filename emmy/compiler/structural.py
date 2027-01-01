@@ -57,26 +57,6 @@ class Structural(Protocol):
         return digest(form(self))
 
 
-def instance_memo(obj, slot: str) -> dict:
-    """The named per-instance memo table riding an IMMUTABLE object: a derived read caches on the
-    term it derives from (the table is created on first use via ``object.__setattr__``, so frozen
-    dataclasses take it), and the owner's ``__getstate__`` strips it so no cache — an id-keyed one
-    especially — crosses a process boundary. A memo holds ONLY values derivable from the object;
-    never decisions, never mutable policy.
-
-    DEPRECATED, and closed to new callers. The undeclared attribute this stashes into is what
-    STYLE.md's "Derived values are first-class members" rule forbids: it is invisible to readers of
-    the class, dodges the pickling rules, and smears one type's functionality across whichever
-    module caches for it. A derived read belongs on the type that owns it — a ``cached_property``
-    returning the whole keyed family, a ``cached_method`` for one keyed by an argument, or a field
-    computed in ``__post_init__``. The remaining caller (the path spelling tables) is to be converted."""
-    table = obj.__dict__.get(slot)
-    if table is None:
-        table = {}
-        object.__setattr__(obj, slot, table)
-    return table
-
-
 def form(value: object) -> object:
     """The STRUCTURAL rendering of ``value`` — a nested ``(class name, *fields)`` tuple.
 

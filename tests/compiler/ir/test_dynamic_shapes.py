@@ -20,7 +20,8 @@ from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, ReduceOp
 from emmy.compiler.pipeline import Pipeline
-from tests.compiler.helpers import qwen3_embedding_config, qwen3_embedding_model, requires_cuda
+from emmy.compiler.pipeline.search.pins import pinned_knobs
+from tests.compiler.helpers import F32_PRODUCTS, qwen3_embedding_config, qwen3_embedding_model, requires_cuda
 
 
 def _seq_len_dim(*, min: int = 5, max: int = 4096):
@@ -321,7 +322,6 @@ def test_cuda_symbolic_linear_traced_and_run():
 
 
 @requires_cuda
-@pytest.mark.skip(reason="Qwen dynamic accuracy is blocked by eager interface-group products in Tile scheduling")
 def test_qwen_whole_model_dynamic_compiles_and_matches_eager():
     """1-layer random-weight Qwen3 trunk, dynamic seq_len: compile once, run at
     the trace size AND two other seq_lens (via ``CompiledProgram.rebind``),
@@ -353,7 +353,8 @@ def test_qwen_whole_model_dynamic_compiles_and_matches_eager():
         (torch.zeros((1, hint), dtype=torch.long), build_causal_mask(hint, dtype), torch.arange(hint).unsqueeze(0)),
         dynamic_shapes={"input_ids": {1: seq_dim}, "attention_mask": {2: seq_dim, 3: seq_dim}, "position_ids": {1: seq_dim}},
     )
-    compiled = CudaBackend().compile(graph)
+    with pinned_knobs(F32_PRODUCTS):  # the numbers below are held to f32
+        compiled = CudaBackend().compile(graph)
 
     sources: dict[str, np.ndarray] = {}
     for path, t in wrapper.named_parameters(remove_duplicate=False):
@@ -520,7 +521,6 @@ def test_qwen_batched_dynamic_matches_eager_b32():
 
 
 @requires_cuda
-@pytest.mark.skip(reason="Qwen dynamic accuracy is blocked by eager interface-group products in Tile scheduling")
 def test_qwen_layer_dynamic_compiles_and_matches_eager():
     """Single decoder layer (random-weight Qwen3 trunk) traced through
     ``build_layer_wrapper`` with dynamic seq_len — the per-layer
@@ -912,7 +912,6 @@ def test_run_each_lets_a_queued_run_read_its_own_runtime_constant():
 
 
 @requires_cuda
-@pytest.mark.skip(reason="Qwen dynamic accuracy is blocked by eager interface-group products in Tile scheduling")
 def test_qwen_whole_model_capture_replay_cache_matches_eager():
     """1-layer random-weight Qwen3 trunk through the captured-graph serving path:
     build once at capacity, serve several seq_lens via the per-S graph cache
@@ -939,7 +938,8 @@ def test_qwen_whole_model_capture_replay_cache_matches_eager():
         (torch.zeros((1, hint), dtype=torch.long), build_causal_mask(hint, dtype), torch.arange(hint).unsqueeze(0)),
         dynamic_shapes={"input_ids": {1: seq_dim}, "attention_mask": {2: seq_dim, 3: seq_dim}, "position_ids": {1: seq_dim}},
     )
-    compiled = CudaBackend().compile(graph)
+    with pinned_knobs(F32_PRODUCTS):  # the numbers below are held to f32
+        compiled = CudaBackend().compile(graph)
 
     sources: dict[str, np.ndarray] = {}
     for path, t in wrapper.named_parameters(remove_duplicate=False):

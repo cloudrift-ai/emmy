@@ -10,6 +10,7 @@ for ordinary fusion.
 
 from __future__ import annotations
 
+import itertools
 import random
 from dataclasses import replace
 from importlib import import_module
@@ -24,7 +25,7 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
-from emmy.compiler.ir.expression import Literal, Var
+from emmy.compiler.ir.expression import Literal, SimplifyCtx, Var
 from emmy.compiler.ir.kernel import KernelOp, Smem, Sync
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions, own_steps, stored_in_place
@@ -1884,6 +1885,42 @@ def test_the_traced_chunk_rule_is_the_body_written_by_hand(chunk: int, tokens: i
     (output,) = rolled.outputs
     hand = parse_body(by_hand(chunk, tokens // chunk)).rename_buffers({"out": output})
     assert key(rolled.body) == key(hand)
+
+
+@pytest.mark.parametrize(("plain", "row"), [(0, -1), (1, -2), (6, 2)], ids=["every row", "no first row", "no last row"])
+def test_no_step_of_a_rolled_chain_loads_a_row_outside_its_buffer(plain: int, row: int) -> None:
+    """Every step adds a row of ``X`` for one cell, but the step ``plain``, which has no such load. Taken as the common
+    step it would load the row ahead of the buffer or the row behind it, for a cell that is not there: the value would be
+    right and the load would not. The kernel's code loads every row inside the buffer at every step."""
+    links = ["sub s0(i in 0..16) -> v:\n  v = load B[i]\n"]
+    for at in range(1, 7):
+        before = f"s{at - 1}[{'B' if at - 1 in (0, plain) and at - 1 < 2 else 'B, X'}]"
+        added = f"  x = load X[{at + row}, i]\n  p = select:\n    x when i == {at + row if row < 1 else at + row + 8}\n    z when true\n"
+        links.append(
+            f"sub s{at}(i in 0..16) -> v:\n  a = call {before}(i)\n  b = call {before}(15 - i)\n  u = a + b\n  let f32 z = 0.0\n"
+            + ("  v = u + z\n" if at == plain else added + "  v = u + p\n")
+        )
+    rows = max(at + row for at in range(1, 7) if at != plain) + 1
+    graph = Graph()
+    for name, shape in (("B", (16,)), ("X", (rows, 16))):
+        graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
+    kernel = LoopOp(body=parse_body("".join(links) + "for i in 0..16:\n  y = call s6[B, X](i)\n  O[i] = y\n"))
+    graph.add_node(kernel, ["B", "X"], Tensor("O", (16,), "f32"), node_id="O")
+    graph.inputs, graph.outputs = ["B", "X"], ["O"]
+
+    (rolled,) = _recurrences(kernel.body)
+    assert rolled.axes[0].extent.as_static() >= 5, "the other steps are one recurrence"
+    _, kernels = compile_with_kernels(graph, ctx=Context.from_target((9, 0)))
+    steps = {loop.axis.name: range(loop.axis.extent.as_static()) for code in kernels.values() for loop in statements(code, Loop)}
+    loads = [load for code in kernels.values() for load in statements(code, Load) if load.input == "X"]
+    assert loads
+    for load in loads:
+        (index,) = load.index
+        at = [name for name in index.free_vars() if name in steps]
+        for trips in itertools.product(*(steps[name] for name in at)):
+            place = index.substitute({name: Literal(trip, "int") for name, trip in zip(at, trips, strict=True)})
+            held = place.substitute(dict.fromkeys(place.free_vars(), Literal(0, "int"))).simplify(SimplifyCtx())
+            assert 0 <= held.value < 16 * rows, f"{index} at {dict(zip(at, trips, strict=True))}"
 
 
 def test_the_rolled_kernel_lowers_to_one_launch_per_step() -> None:
