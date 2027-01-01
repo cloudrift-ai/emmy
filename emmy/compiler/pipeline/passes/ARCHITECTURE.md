@@ -107,7 +107,7 @@ the slot two steps back. It needs one where, besides, no load of a step reads a 
 included: threads that run the same round twice then store the same values over what no one reads again. The step stores
 the cells it changes and copies none. A forward substitution is one: step `k` stores row `k + 1` and reads the rows up
 to `k`. A step that reads a neighbour's cell of the same step keeps two. Nothing chooses the slots: it is no knob. Such
-a buffer, and a value the kernel keeps, is one of the kernel's own buffers (`TileOp.own_buffers`): the node owns it as a
+a buffer is one of the kernel's own buffers (`TileOp.own_buffers`): the node owns it as a
 port and its launch keeps it live. The nests such a kernel holds share every loop they may (`loops_shared`, once each
 stands behind the stores it reads). A nest that walks a state shares its outermost loops in its own order, the steps
 among them. Every grid axis of the kernel is bound around the whole term: a round of it holds every nest, in order. A
@@ -295,22 +295,19 @@ is the root of a kernel of its own. It is not every seam cut: a seam it leaves f
 projection needs moved. `arm` realizes it as it realizes any decision of several seams, called with its seams. A joined
 pair is one seam, one key, so its arm is a single-seam arm like any other.
 
-`kernel_seams` is the one list of a kernel's seams, each with the values its key takes, by one rule: a seam takes `cut`
-where a piece can compute its value ahead of the readers, and `keep` where no piece can and the kernel can store the
-value once for them. A subroutine, an output region and a joined pair take `fuse` and `cut`; a value of a step, and in a
-kernel that runs its recurrences itself a value that reads one, take `fuse` and `keep`. A value that calls a recurrence
-is a seam like any other: its piece is a launch of its own that runs what it reads, the recurrence included (a head's
-RMS factor over a decay's last state, which a loop over the head's groups computes again for each group). Where the
-kernel can also keep it, it takes all three. A decision is a map of
-seams to values, and `arm` realizes any one of them: it cuts what the decision cuts, then the piece that holds a kept
-value keeps it. The unpinned fork offers the fused kernel, one arm per seam and value, and the full-projection cut, in
+`kernel_seams` is the one list of a kernel's seams: each value a piece can compute ahead of the readers, each output
+region, and each joined pair. A value that calls a recurrence is a seam like any other: its piece is a launch of its own
+that runs what it reads, the recurrence included (a head's RMS factor over a decay's last state, which a loop over the
+head's groups computes again for each group). A value of a step is none: it reads its recurrence a step back, so no
+piece computes it ahead, and the kernel computes it where it is read. A decision is a set of seams to cut, and `arm`
+realizes any one of them. The unpinned fork offers the fused kernel, one arm per seam, and the full-projection cut, in
 the order `kernel_seams` lists them. Any other decision is no arm of the ballot: a pin, a recorded route or the policy
 asks `arm` for it, and nothing registers it anywhere. A measured one is still picked with no pin: its routing row and
 its pieces' rows price it at the fork (`_route_candidates`). A pin leaves its own arm alone on the ballot, and no
 measured decision joins it. A cut leaves only pieces, each a new kernel of its own name, which the pins that name its
 parent's seams never address. A bare `PLACE=fuse` reads on every kernel, the pieces among them: beside named cuts it
-means those cuts and no other. `cut` and `keep` name their seam, so a bare `PLACE=cut` or `PLACE=keep`, and a kernel pin
-`PLACE@k_<hash>=cut` with no seam, are refused by name.
+means those cuts and no other. `cut` names its seam, so a bare `PLACE=cut`, and a kernel pin `PLACE@k_<hash>=cut` with no
+seam, are refused by name.
 Unpinned recursive placement converges in practice — pieces collapse onto shared identities as the kernel shrinks —
 rather than being cut off by any count or depth guard.
 Scoped `PLACE@<seam>=cut` pins are authoritative and COMPOSE: every pin that names a seam of one kernel joins a single
@@ -323,18 +320,6 @@ workspaces are then spliced into one kernel by the ordinary fusion splicer. The 
 preserving the selected workspace edge. The fused producer re-enters the cut pass, where an output region can separate
 it again. Input argument order and prior cross-CTA split receipts survive. Packed storage retains its required
 boundary.
-A value no kernel of its own can compute ahead of the steps it reads has one arm beside fuse, `keep` (`realize_kept`): a value of a step, and, in a kernel that runs its recurrences itself, a value that reads one. One
-kernel replaces the parent, with the value stored once (a value of a step once a step) in a buffer of its own and
-every reader loading it; values kept together are stored in the order they call each other, ahead of what reads them.
-The buffer holds the value over its box, each load and each read of a recurrence clamped inside, as a piece does.
-Where `keep` is legal is read off the kernel, not tried (`_can_keep`): the buffer has a type, a value of a step is
-stored at a step the body holds (`stepped_at`), and one block owns each cell of the buffer with every reader of it —
-each grid loop a call of the value reads, every call takes bare at one parameter. The kernel `keep` leaves has its
-placement decided: no cut of a kernel that loads what it stores is offered. One decision may keep a value beside a cut;
-a cut of what the value reads changes the value, so no piece holds it and the decision is refused. What a cut value may
-read is nothing kept (`reads_kept`): a kept buffer is the kernel's own, which no other kernel reads, so a decision that
-keeps a value and cuts one that reads it names nothing. `arm` builds no arm for it and a pin of it is refused with that
-reason.
 Every cut piece, split partial and finalize is a kernel of its own name, `k_` and the first 12 hex digits
 of its exact identity (`pipeline/ARCHITECTURE.md`), and a KERNEL pin `FAMILY@k_<hash>` names every kernel of that
 name, matched by equality (`knob.kernel_pin`, `knob.pinned_kernel`). A `PLACE` kernel pin may name a seam of that
@@ -428,9 +413,9 @@ from the identity on the rows it wrote, so the steps compose as those rows (`til
 every depth, and no piece carries a state. Which cells a step changes, and which loads still find the seed, is asked of
 the step (`state_step`), never read off how its choice is written. Both read the step and nothing else, both spell the
 arm `g<n>k<p>` on the state's site, and evidence decides between the arm and the walk whole. A `REDUCE` pin that asks
-for a split where the step is neither raises why, or what the step does not say (`NotTold`). A kernel that keeps a value
-offers neither: a part of its steps would load the kept value from a buffer that only the whole kernel stores, and what
-stands there may be computed from the state, which the load does not show.
+for a split where the step is neither raises why, or what the step does not say (`NotTold`). A kernel that loads another buffer it stores
+itself offers neither: a part of its steps would load what only the whole kernel stores, and what stands there may be
+computed from the state, which the load does not show.
 
 **A one-option fork is still a fork.** Every pass returns its decision as a fork even when nothing competes — the
 lone unsplit arm, a pinned `PLACE` fuse, a fully forced schedule walk — and the engine records a one-option fork as

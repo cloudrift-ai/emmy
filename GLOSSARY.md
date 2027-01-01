@@ -104,10 +104,7 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   stores the subroutine's value in a workspace that every call then loads. A seam is spelled by the key of its value,
   `PLACE@v_<12 hex>`, taken as the kernel that stores it, so it moves with no spelling of the kernel; a value with no
   key by its subroutine's name, `PLACE@s_<12 hex>`. An output region is the other kind (see Output-owning cut). A value
-  no piece can compute ahead of the steps it reads — a value of a step, or a value that reads a recurrence the kernel
-  runs itself — is a seam with one arm, `keep`: the kernel itself computes it once (a value of a step once a step) into
-  a buffer of its own, which every reader loads. It is offered where one block owns each cell of that buffer with every
-  reader of it.
+  of a step is no seam: it reads its recurrence a step back, so no piece computes it ahead.
 - **Piece** — A kernel a kernel-set decision leaves in place of the kernel it was taken on: a cut's piece computes a
   seam's value or an output region, a split's a partial or its finalize. Each is a brand-new kernel (see Structural
   fork), with its own name and its own forks.
@@ -208,9 +205,7 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   it calls it at a step. Its steps are ordered and its step is any computation, so it has no op. A **value of a step**
   is a subroutine that reads the recurrence a step back and has no seed: the step calls it, and a call from outside
   the step names the recurrence (`call v[...](...) recur S[...]`). It is what a step computes beside its state that
-  the rest of the kernel reads. No cut takes it: the cut reads the kernel with it computed where it is read. The
-  kernel may keep it instead
-  (`PLACE@s_<12 hex>=keep`, see Seam). A recurrence's storing kernel stores the state into a buffer
+  the rest of the kernel reads. No cut takes it: the cut reads the kernel with it computed where it is read. A recurrence's storing kernel stores the state into a buffer
   whose first coordinate is the step, outside the loops over its cells, and reads that buffer one step back. In Tile IR
   every kernel runs its states' steps itself: the steps a loop of its term, the state one of its own buffers, whose
   first slot holds the seed. Where that loop is outermost and reads the state one step back, the schedule may launch
@@ -226,7 +221,7 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   row's diagonal. Its split composes the steps as the rows they wrote, one step a part to every depth
   (`g<steps>k<depth>`): no probe, no prefix, and no kernel that carries a state.
 - **Own buffer** — A buffer a kernel stores and loads again, which no other kernel reads (`TileOp.own_buffers`): a
-  state it carries from launch to launch, a state whose steps it runs itself, or a value it keeps.
+  state it carries from launch to launch, or a state whose steps it runs itself.
 - **Componentwise / twisted combine** — The two shapes a stored fold combine takes: one independent ⊕ per state (a
   planar fold — sum, max — built by `Lambda.componentwise` and read back by `Lambda.components`), or a componentwise
   monoid conjugated by a bijection (a twist) such as the exp/LSE family behind online softmax, stated by a twist
