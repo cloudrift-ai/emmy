@@ -1300,16 +1300,15 @@ def test_native_fp4_runtime_rows_reuse_one_compilation(k):
                 {
                     f"{prefix}w_bits": bits,
                     f"{prefix}w_scale_bits": scales,
-                    f"{prefix}w_scale_2": np.array([[0.125]], np.float32),
                 }
             )
             codes = np.stack([bits & 15, bits >> 4], axis=-1).reshape(count, k)
             exponent = ((scales >> 3) & 15).astype(np.int32) - 7
             scale = np.ldexp(1 + (scales & 7).astype(np.float64) / 8, exponent)
-            decoded[prefix] = values[codes] * np.repeat(scale, 16, axis=1) * 0.125
+            decoded[prefix] = values[codes] * np.repeat(scale, 16, axis=1)
         actual = backend.run(compiled, input_data=feed)[0].outputs["y"]
         assert actual.shape == (rows, n) and np.count_nonzero(actual) > actual.size * 0.95
-        np.testing.assert_allclose(actual, decoded["a_"] @ decoded[""].T, rtol=1e-3, atol=1e-3)
+        np.testing.assert_allclose(actual / PACKED_UNIT**2, decoded["a_"] @ decoded[""].T, rtol=1e-3, atol=1e-3)
 
 
 @pytest.mark.parametrize("make", [_pair_node, _fused_pair_node], ids=["one-channel", "two-channel"])
@@ -1456,13 +1455,12 @@ def test_native_fp4_unit_n_matches_decoded_numpy(rows, k):
     for prefix, count in (("a_", rows), ("", 1)):
         feed[f"{prefix}w_bits"] = rng.integers(0, 256, (count, k // 2), dtype=np.uint8)
         feed[f"{prefix}w_scale_bits"] = rng.choice(np.array([33, 35, 39, 41, 43, 47], np.uint8), (count, k // 16))
-        feed[f"{prefix}w_scale_2"] = np.array([[0.125]], np.float32)
 
     def decode(bits, scales):
         codes = np.stack([bits & 15, bits >> 4], axis=-1).reshape(len(bits), k)
         exponent = ((scales >> 3) & 15).astype(np.int32) - 7
         scale = np.ldexp(1 + (scales & 7).astype(np.float64) / 8, exponent)
-        return values[codes] * np.repeat(scale, 16, axis=1) * 0.125
+        return values[codes] * np.repeat(scale, 16, axis=1)
 
     activation = decode(feed["w_bits"], feed["w_scale_bits"])[0]
     expected = np.empty(rows, np.float64)
@@ -1476,4 +1474,4 @@ def test_native_fp4_unit_n_matches_decoded_numpy(rows, k):
     assert _is_block_scaled(kernels)
     actual = result.outputs["y"].reshape(-1)
     assert np.count_nonzero(actual) > rows * 0.95
-    np.testing.assert_allclose(actual, expected, rtol=1e-3, atol=1e-3)
+    np.testing.assert_allclose(actual / PACKED_UNIT**2, expected, rtol=1e-3, atol=1e-3)
