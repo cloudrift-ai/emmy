@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::roll::{Shape, Taken, fresh, shape, strides, value_key};
+use super::roll::{Shape, Taken, fresh, reads_cells_there_are, shape, strides, value_key};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Seed, Subroutine};
 use crate::elementwise::Operation;
@@ -257,8 +257,9 @@ fn is_the_first(sub: &Arc<Subroutine>, one: &Taken, first: &Arc<Subroutine>, own
     };
     one.at(0, &started).is_some_and(|at_nought| {
         text(sub, &at_nought).is_some_and(|asked| text(first, own) == Some(asked))
-            || value_key(sub, at_nought)
-                .is_some_and(|asked| value_key(first, own.clone()) == Some(asked))
+            || reads_cells_there_are(&at_nought, &[&one.written, own], &sub.axes)
+                && value_key(sub, at_nought)
+                    .is_some_and(|asked| value_key(first, own.clone()) == Some(asked))
     })
 }
 
@@ -321,5 +322,33 @@ mod tests {
             let kept = stacked(rows, "true");
             assert!(kept.contains("select"), "{rows:?} {kept}");
         }
+    }
+
+    /// A first copy with no load is by its key the others' value at the row minus one, whose test no cell passes. That value would
+    /// load the row all the same, so the choice stays.
+    #[test]
+    fn a_first_copy_where_the_others_read_outside_a_buffer_stays_apart() {
+        let given = {
+            let copies = [0, 1, 2, 3].map(|at: i64| {
+                let row = at - 1;
+                let own = format!("    f32 y{at} = load Y[{at}, r]\n    f32 w{at} = exp(y{at})\n    let f32 z{at} = 0.0\n");
+                let read = match at {
+                    0 => String::new(),
+                    _ => format!("    f32 x{at} = load X[{row}, r]\n    p{at} = select:\n      x{at} when r == {row}\n      z{at} when true\n"),
+                };
+                let added = if at == 0 { "z0".to_string() } else { format!("p{at}") };
+                format!("{own}{read}    f32 v{at} = w{at} + {added}\n")
+            });
+            let given = format!(
+                "for c in 0..4:\n  for r in 0..16:\n{}    o = select:\n      v0 when c == 0\n      v1 when c == 1\n      \
+                 v2 when c == 2\n      v3 when true\n    O[c, r] = o\n",
+                copies.concat()
+            );
+            text(&normalize_body(&body(&given)).unwrap())
+        };
+        assert!(
+            given.contains("when c == 0") && !given.contains("X[c - 1"),
+            "{given}"
+        );
     }
 }
