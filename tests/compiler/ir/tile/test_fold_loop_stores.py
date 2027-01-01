@@ -667,3 +667,30 @@ def test_a_running_sum_beside_a_store_stays_a_recurrence() -> None:
         io["outputs"] = {n: Tensor(n, s) for n, s in outputs.items() if f"{n}[" in text}
         tile = lift_loop_op(LoopOp(body=body, **io), body=body)
         assert (not tile.own_buffers, bool(_observers(tile)), bool(running_sums(body)[1])) == (scan, scan, scan)
+
+
+def test_a_value_is_stored_along_the_axis_another_output_sums_over() -> None:
+    """One output repeats a value along an axis the value does not read, the other is a maximum over that axis: the
+    store has a loop of its own beside the reduction's, and the kernel stores what its body says."""
+    body = parse_body(
+        """
+        for a in 0..2:
+          for b in 0..4:
+            for d in 0..8:
+              f32 x = load X[a, b]
+              A[a, b, d] = x
+        for a in 0..2:
+          for b in 0..4:
+            for d in 0..8:
+              f32 y = load Y[a, b, d]
+              m <- maximum(m, y) over d
+            B[a, b] = m
+        """
+    )
+    inputs, outputs = {"X": (2, 4), "Y": (2, 4, 8)}, {"A": (2, 4, 8), "B": (2, 4)}
+    kernel = LoopOp(body=_tile(one_kernel(body, inputs, outputs)).loop_body)
+    rng = np.random.default_rng(0)
+    data = {name: rng.standard_normal(shape).astype(np.float32) for name, shape in inputs.items()}
+    got = dict(zip(kernel.outputs, execute_loop_op_cpp(kernel, data, outputs), strict=True))
+    np.testing.assert_array_equal(got["A"], np.broadcast_to(data["X"][..., None], (2, 4, 8)))
+    np.testing.assert_array_equal(got["B"], data["Y"].max(axis=2))
