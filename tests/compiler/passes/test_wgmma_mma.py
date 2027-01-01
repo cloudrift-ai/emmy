@@ -1,14 +1,14 @@
 """Target selection and schedule legality for the Hopper ``wgmma`` warp-group family.
 
-The ``wgmma_m64n<N>k16_{f16,bf16}_f32`` and ``wgmma_m64n<N>k32_e4m3_f32`` atoms are the 16x8 warp cell, 32 bytes
-of K deep, whose PTX instruction four M-adjacent warps issue together, so the accumulator, epilogue and P→A repack keep the mma.sync lane
-maps and only the schedule carries the group: a ``w<4k>x1`` warp grid, one fragment row of whole
-instructions (``f1x<C>``, ``C`` a multiple of ``N/8``), a K chunk of one 128-byte swizzle row (``k4``)
-and every operand staged in shared memory. Each rule drops an unpinned row silently and refuses a
-pinned one with its own message. An N-contiguous B stages ATOM-MAJOR — its 128-byte swizzle atoms
-stacked along the slab rows, one TMA box per atom — which is the descriptor's MN-major canonical
-layout at any tile width. sm_90 only. No GPU: the atom registry, the classic domains, and the
-staged operand geometry the lowering builds.
+The ``wgmma_m64n<N>k16_{f16,bf16}_f32`` and ``wgmma_m64n<N>k32_e4m3_f32`` atoms are the 16x8 warp cell, 32
+bytes of K deep, whose PTX instruction four M-adjacent warps issue together, so the accumulator, epilogue and
+P→A repack keep the mma.sync lane maps and only the schedule carries the group: a ``w<4k>x1`` warp grid, one
+fragment row of whole instructions (``f1x<C>``, ``C`` a multiple of ``N/8``), a K chunk of one 128-byte
+swizzle row (``k4``) and every operand staged in shared memory. Each rule drops an unpinned row silently and
+refuses a pinned one with its own message. An N-contiguous B stages ATOM-MAJOR — its 128-byte swizzle atoms
+stacked along the slab rows, one TMA box per atom — which is the descriptor's MN-major canonical layout at any
+tile width. sm_90 only. No GPU: the atom registry, the classic domains, and the staged operand geometry the
+lowering builds.
 """
 
 from __future__ import annotations

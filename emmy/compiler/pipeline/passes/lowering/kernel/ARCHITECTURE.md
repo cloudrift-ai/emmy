@@ -596,29 +596,30 @@ the head of every chunk from the chunk's base K, one warp per row, before the ce
 group's value only when the chunk sits inside one group, so `resolve_fill_stage` refuses a chunk that does not tile
 the block.
 
-**Staged fp8 (1-byte) operand slabs.** A storage-dtype (fp8) operand stages as a RAW BYTE slab — each `Operand`
-sized at its OWN element width (the mixed-dtype seam the scalar tier already had), the cp.async fill running 16 B
-16-element chunks. ldmatrix is b16-only below sm_100a, so the drain is a **cooperative byte gather** instead
-(a staged `FragmentLoad`): the gmem fragment loaders' lane→element map pointed at the slab — under a 16-bit
-atom (W8A16, the fp8-B mul-hoist form) converting per element, with the transposed-B slab's contiguous (k, k+1)
-pair loading as ONE fp8x2 and converting with one hardware `cvt.rn.f16x2.e4m3x2` (`emmy_mma_load_b_smem_trans_f8_f16`);
-under the fp8 k32 atoms (W8A8) repacking raw bytes, contiguous-K lanes as single u32 loads (`_smem_b8v`). Staged is
-BIT-identical to gmem-direct (same converts, same K order). Byte slabs are NONE-swizzle by construction (the
-ldmatrix XOR is b16-indexed); the cp.async byte slab instead pads each row by `_stage.BYTE_SLAB_PAD` (16 B — keeps
-every chunk 16 B-aligned and takes the drain from 4-way bank conflicts to ≤ 2-way per the lane→bank oracle), and a
-TMA byte slab (the U8 `CUtensorMap`) deposits dense and eats the measured conflicts. The FP8 `wgmma` cell loads no
-fragment: its descriptor reads 128-byte swizzle rows, so its byte slabs take B128 on either transport and no pad, as a
-slab of halves does. Legality (`resolve_warp_stage`'s byte arm): 16-divisible inner spans (and, canonical-B, a
+**Staged fp8 (1-byte) operand slabs.** A storage-dtype (fp8) operand stages as a RAW BYTE slab — each `Operand` sized at
+its OWN element width (the mixed-dtype seam the scalar tier already had), the cp.async fill running 16 B 16-element
+chunks. ldmatrix is b16-only below sm_100a, so the drain is a **cooperative byte gather** instead (a staged
+`FragmentLoad`): the gmem fragment loaders' lane→element map pointed at the slab — under a 16-bit atom (W8A16, the fp8-B
+mul-hoist form) converting per element, with the transposed-B slab's contiguous (k, k+1) pair loading as ONE fp8x2 and
+converting with one hardware `cvt.rn.f16x2.e4m3x2` (`emmy_mma_load_b_smem_trans_f8_f16`); under the fp8 k32 atoms (W8A8)
+repacking raw bytes, contiguous-K lanes as single u32 loads (`_smem_b8v`). Staged is BIT-identical to gmem-direct (same
+converts, same K order). Byte slabs are NONE-swizzle by construction (the ldmatrix XOR is b16-indexed); the cp.async
+byte slab instead pads each row by `_stage.BYTE_SLAB_PAD` (16 B — keeps every chunk 16 B-aligned and takes the drain
+from 4-way bank conflicts to ≤ 2-way per the lane→bank oracle), and a TMA byte slab (the U8 `CUtensorMap`) deposits
+dense and eats the measured conflicts. The FP8 `wgmma` cell loads no fragment: its descriptor reads 128-byte swizzle
+rows, so its byte slabs take B128 on either transport and no pad, as a slab of halves does. It ends the unit's sum every
+`_WGMMA_PART_STEPS` steps of K and adds it to the f32 fragments, the promote of the f16-accumulate cell (the schedule
+`ARCHITECTURE.md` says why). Legality (`resolve_warp_stage`'s byte arm): 16-divisible inner spans (and, canonical-B, a
 16-divisible gmem row stride N); the multi-channel sync compute-fill and the scalar resolver still decline 1-byte
 elements. The chunk tier stages an FP8 key-value cache the same way, its key and its value both, on cp.async only
 (`chunk_slab_dtype`): an f16 cell converts the key's (k, k+1) pairs with one fp8x2 convert, and a bf16 cell's key and
 every K-major value element convert one by one. A warp-group score cannot read that key, since its descriptor converts
 nothing (`_wgmma_slab_refusal`). Like every vector copy a stage makes, each 16 B copy must start on its own width in
 gmem (`vector_copies_aligned`, the schedule `ARCHITECTURE.md`), so a key or value sliced one byte into a padded row
-reads gmem-direct. Read gmem-direct, the cache cost one byte load per element — about 1,150 loads
-a thread per 64-key chunk at head width 256, each holding a register until it converts — and every attention fold sat
-at 255 registers with spills. Staged, the 27B one-row decode piece at 131,072 cached tokens runs 431 us against 845 on
-an RTX 4080, about 87% of the card's bandwidth.
+reads gmem-direct. Read gmem-direct, the cache cost one byte load per element — about 1,150 loads a thread per 64-key
+chunk at head width 256, each holding a register until it converts — and every attention fold sat at 255 registers with
+spills. Staged, the 27B one-row decode piece at 131,072 cached tokens runs 431 us against 845 on an RTX 4080, about 87%
+of the card's bandwidth.
 
 **A stored operand of another dtype (the converting fill).** A copy transport moves bytes, so a stored operand that
 holds another dtype than its slab's rides the compute fill as a computed one does: the fill evaluates its load cell
