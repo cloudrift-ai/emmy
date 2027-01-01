@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import gc
 import logging
+import math
 import time
 
 from emmy import config
@@ -25,6 +26,7 @@ from emmy.compiler.backend.correctness import (
     to_cuda_kwargs,
     to_cuda_tensor,
 )
+from emmy.compiler.backend.gpu_lock import torch_gpu_lock
 from emmy.compiler.loader.binder import flatten_tensors
 from emmy.compiler.loader.synthesize import scale_input_leaves
 
@@ -334,7 +336,6 @@ async def bench_lowered_vs_torch(
     warmup,
     iters,
     bench_backends,
-    capture_graphs=True,
     ref_out=None,
     ref_us_out=None,
     sym_env_out=None,
@@ -354,19 +355,15 @@ async def bench_lowered_vs_torch(
     when ``do_bench``, the selected backends are timed — interleaved when a torch ref
     exists, else emmy-only, both with the requested ``warmup``/``iters``.
 
-    ``capture_graphs`` (default on — this function's callers are the per-kernel
-    reproducer paths, where the torch side replays the frontend graph op-by-op and
-    would otherwise be dispatch-bound) wraps every timed backend in a CUDA graph so
-    the event windows measure pure GPU time. All-or-nothing: if any torch backend
-    or the emmy launch loop fails to capture, the whole bench retries
-    uncaptured (warning logged) so one table never mixes timing semantics. The
-    accuracy check always runs uncaptured, before any capture.
+    Every timed backend is the replay of a CUDA graph, so the event windows measure pure GPU time; one that cannot be
+    captured has its reason where its latency would stand (:func:`_bench_interleaved`). The accuracy check runs
+    uncaptured, before any capture.
 
     Returns ``(results, bench, torch_available, captured, accuracy_error)``: ``results``
     is the ``{backend: latency_us}`` dict (``None`` when ``do_bench`` is False), ``bench``
     the emmy ``BenchmarkResult`` (``None`` when ``do_bench`` is False),
     ``torch_available`` whether an eager/torch.compile reference was built, ``captured``
-    whether the timings came from graph-captured (pure-GPU) windows, and
+    whether Emmy's timing came from graph-captured (pure-GPU) windows, and
     ``accuracy_error`` the accuracy verdict or reference exception (``None`` = passed or no frontend;
     also logged here — returned so a worker-side run can ship it back to the parent, whose
     child logs are invisible). With ``return_reference``, appends the strict correctness
@@ -521,32 +518,33 @@ async def bench_lowered_vs_torch(
     # Build the torch reference from the frontend snapshot, fed the same inputs.
     torch_fn = torch_inputs = accuracy_error = correctness = reference = None
     if frontend is not None:
-        try:
-            torch_fn, torch_inputs = torch_ref.build_callable(frontend, input_tensors)
-            exact = None
-            if strict_accuracy:
-                correctness, eager_values, exact_values = strict_eager_proof(
-                    frontend, input_tensors, result_outputs, lowered, result.taps if quantized else {}
-                )
-                if correctness["status"] != "pass":
-                    accuracy_error = f"strict eager correctness failed: {correctness.get('error', 'tolerance exceeded')}"
-                if ref_out is not None or return_reference:
-                    exact = exact_values()  # the pinned rows weigh their own strict failures against it
-            else:
-                with torch.no_grad(), reference_precision():
-                    eager_values = eager_outputs_by_name(result_outputs, torch_fn(*torch_inputs), lowered)
-                accuracy_error = check_accuracy(result_outputs, eager_values)
-            reference = (input_data, eager_values) if exact is None else (input_data, eager_values, exact)
-            if ref_out is not None:
-                ref_out.append(reference)
-            if accuracy_error is not None:
-                qualifier = "fatal when strict correctness is requested" if strict_accuracy else "non-fatal (random-input reproducer)"
-                logger.warning("%s — %s; benching anyway", accuracy_error, qualifier)
-        except Exception as exc:  # noqa: BLE001 — torch ref is best-effort
-            reference_kind = "strict eager correctness" if strict_accuracy else "torch reference"
-            accuracy_error = f"{reference_kind} unavailable: {type(exc).__name__}: {exc}"
-            logger.warning("%s — skipping vs-torch comparison", accuracy_error)
-            torch_fn = None
+        with torch_gpu_lock():
+            try:
+                torch_fn, torch_inputs = torch_ref.build_callable(frontend, input_tensors)
+                exact = None
+                if strict_accuracy:
+                    correctness, eager_values, exact_values = strict_eager_proof(
+                        frontend, input_tensors, result_outputs, lowered, result.taps if quantized else {}
+                    )
+                    if correctness["status"] != "pass":
+                        accuracy_error = f"strict eager correctness failed: {correctness.get('error', 'tolerance exceeded')}"
+                    if ref_out is not None or return_reference:
+                        exact = exact_values()  # the pinned rows weigh their own strict failures against it
+                else:
+                    with torch.no_grad(), reference_precision():
+                        eager_values = eager_outputs_by_name(result_outputs, torch_fn(*torch_inputs), lowered)
+                    accuracy_error = check_accuracy(result_outputs, eager_values)
+                reference = (input_data, eager_values) if exact is None else (input_data, eager_values, exact)
+                if ref_out is not None:
+                    ref_out.append(reference)
+                if accuracy_error is not None:
+                    qualifier = "fatal when strict correctness is requested" if strict_accuracy else "non-fatal (random-input reproducer)"
+                    logger.warning("%s — %s; benching anyway", accuracy_error, qualifier)
+            except Exception as exc:  # noqa: BLE001 — torch ref is best-effort
+                reference_kind = "strict eager correctness" if strict_accuracy else "torch reference"
+                accuracy_error = f"{reference_kind} unavailable: {type(exc).__name__}: {exc}"
+                logger.warning("%s — skipping vs-torch comparison", accuracy_error)
+                torch_fn = None
 
     if strict_accuracy and frontend is None:
         accuracy_error = "strict eager correctness unavailable: frontend IR is not runnable"
@@ -563,23 +561,9 @@ async def bench_lowered_vs_torch(
         torch_fn, torch_inputs = torch_ref.build_callable(frontend, input_tensors, validate=False)
 
         async def timed(torch_fns):
-            if capture_graphs:
-                return await _bench_interleaved_captured(
-                    torch_fn, torch_inputs, {}, backend, lowered, warmup, iters, torch_fns=torch_fns, input_data=input_data
-                )
-            results, bench = await _bench_interleaved(
-                torch_fn,
-                torch_inputs,
-                {},
-                backend,
-                lowered,
-                warmup,
-                iters,
-                torch_fns=torch_fns,
-                capture_graphs=False,
-                input_data=input_data,
+            return await _bench_interleaved(
+                torch_fn, torch_inputs, {}, backend, lowered, warmup, iters, torch_fns=torch_fns, input_data=input_data
             )
-            return results, bench, False
 
         # A quantized twin's codes are what two correct evaluations land one apart on, so torch.compile is timed
         # unchecked, like Emmy's row; and its quantize can trip a device-side assert that poisons the context, so it
@@ -589,8 +573,8 @@ async def bench_lowered_vs_torch(
         results, bench, captured = await timed(torch_fns)
         if deferred:
             try:
+                # A device-side assert in the twin surfaces in this call, as torch.compile's failure.
                 torch_fns = _build_torch_fns(torch_fn, torch_inputs, {}, warmup, backends={"tcompile"}, check=False)
-                torch.cuda.synchronize()  # a device-side assert in the twin surfaces here, as torch.compile's failure
                 compiled = torch_fns["torch.compile"]
                 results["torch.compile"] = (
                     compiled if isinstance(compiled, BackendFailure) else (await timed(torch_fns))[0]["torch.compile"]
@@ -599,18 +583,15 @@ async def bench_lowered_vs_torch(
                 results["torch.compile"] = BackendFailure(f"{type(exc).__name__}: {exc}")
         base = (results, bench, True, captured, accuracy_error)
         return (*base, correctness, reference) if return_reference else base
-    # Emmy-only: a capture failure falls back inside ``benchmark_program``
-    # (warned + reported via ``bench.captured``) — nothing to de-mix.
-    bench = await backend.benchmark_async(lowered, warmup=warmup, num_iters=iters, capture_graphs=capture_graphs, input_data=input_data)
-    base = ({"Emmy": bench.time_ms * 1000}, bench, False, bench.captured, accuracy_error)
+    bench = await backend.benchmark_async(lowered, warmup=warmup, num_iters=iters, input_data=input_data)
+    base = ({"Emmy": _captured_time(bench, bench.time_ms * 1000)}, bench, False, bench.capture_error is None, accuracy_error)
     return (*base, correctness, reference) if return_reference else base
 
 
 async def bench_full_model_real(module, args_t, kwargs, lowered, backend, *, warmup, iters, bench_backends, input_data=None):
     """End-to-end full-model bench against the **real torch module** — eager /
-    ``torch.compile`` / Emmy — using the all-or-nothing CUDA-graph-captured
-    interleaved bench (real modules occasionally resist capture; those fall back
-    to uncaptured wall timing, flagged in ``captured``). The module + its
+    ``torch.compile`` / Emmy — using the CUDA-graph-captured interleaved bench
+    (:func:`_bench_interleaved`; a module that resists capture gets no time). The module + its
     trace-time inputs come from ``load_or_trace``'s bundle; for a symbolic
     graph the torch closures run on hint-tiled inputs (``_hint_sized_inputs``)
     so both sides bench the hint shape. ``input_data`` (the module's own inputs bound to the
@@ -638,7 +619,7 @@ async def bench_full_model_real(module, args_t, kwargs, lowered, backend, *, war
         torch.cuda.synchronize()
         torch.cuda.empty_cache()
         _reset_persisting_l2_cache()
-    return await _bench_interleaved_captured(
+    return await _bench_interleaved(
         cuda_module, cuda_args, cuda_kwargs, backend, lowered, warmup, iters, torch_fns=torch_fns, input_data=input_data
     )
 
@@ -759,14 +740,19 @@ def resolve_backends(cli_value: str | None) -> set[str]:
 
 
 class BackendFailure(str):
-    """A requested torch backend that could not be built, in the closure dict and then in the
-    results dict under its name, where its message stands where its latency would."""
+    """A backend that could not be built, or whose CUDA graph could not be captured: in the closure dict and then in
+    the results dict under its name, where its message stands where its latency would."""
 
 
+#: How the message of a side that could not be captured begins.
+CAPTURE_FAILED = "no time, its CUDA graph capture failed"
+
+
+@torch_gpu_lock()
 def _build_torch_fns(module, args, kwargs, warmup, *, backends: set[str], check: bool = True):
     """Pre-build the per-backend ``torch_fns`` dict, including the
     ``torch.compile`` JIT step when requested: the JIT (mostly Inductor CPU work plus a few warmup launches)
-    runs here, before the measurement iterations.
+    runs here, before the measurement iterations. The GPU lock is held throughout.
 
     ``check`` holds the compiled output to eager on the dtype-scaled verdict; a quantized twin
     (:func:`quantized_twin`) is timed without it, as Emmy's row is.
@@ -839,53 +825,7 @@ def _capture_torch_fn(fn, batch_size=1):
     return g.replay
 
 
-def _capture_torch_fns(torch_fns: dict, batch_size=1) -> dict | None:
-    """Capture every backend closure into a CUDA graph; ``None`` if ANY fails.
-
-    All-or-nothing by design: a comparison table must not mix captured
-    (pure-GPU) and uncaptured (dispatch-inclusive) timings, so a single
-    backend resisting capture (e.g. torch.compile guard machinery) falls the
-    whole invocation back to uncaptured timing."""
-    captured: dict = {}
-    for name, fn in torch_fns.items():
-        if isinstance(fn, BackendFailure):
-            captured[name] = fn
-            continue
-        try:
-            captured[name] = _capture_torch_fn(fn, batch_size)
-        except Exception as exc:  # noqa: BLE001 — capture is best-effort, fallback covers
-            logger.warning("CUDA graph capture failed for %s (%s) — benching all backends uncaptured", name, exc)
-            return None
-    return captured
-
-
-async def _bench_interleaved_captured(module, args, kwargs, backend, lowered, warmup, iters, *, torch_fns, input_data=None):
-    """All-or-nothing CUDA-graph-captured interleaved bench.
-
-    A capture failure at any batch size re-runs every backend uncaptured. Other benchmark
-    failures propagate. Returns ``(results, bench, captured)`` on the same live inputs."""
-    from emmy.compiler.backend.cuda.program import GraphCaptureError
-
-    try:
-        results, bench = await _bench_interleaved(
-            module, args, kwargs, backend, lowered, warmup, iters, torch_fns=torch_fns, capture_graphs=True, input_data=input_data
-        )
-        if not torch_fns:
-            return results, bench, bench.captured  # cold Emmy-only timing deliberately has no whole-program window
-        if bench.captured and (bench.num_launches <= 1 or bench.e2e_ms is not None):
-            return results, bench, True
-    except GraphCaptureError:
-        pass
-    logger.warning("CUDA graph capture failed — re-benching all backends uncaptured")
-    results, bench = await _bench_interleaved(
-        module, args, kwargs, backend, lowered, warmup, iters, torch_fns=torch_fns, capture_graphs=False, input_data=input_data
-    )
-    return results, bench, False
-
-
-async def _bench_interleaved(
-    module, args, kwargs, backend, compiled_graph, warmup, iters, *, torch_fns, capture_graphs=False, input_data=None
-):
+async def _bench_interleaved(module, args, kwargs, backend, compiled_graph, warmup, iters, *, torch_fns, input_data=None):
     """Time the selected backends by alternating one iter of each per
     loop step. All backends see the same warm GPU state across the
     measurement window — same clocks, same caches, same thermal drift
@@ -905,8 +845,15 @@ async def _bench_interleaved(
     ``torch_fns`` is the pre-built backend closure dict from
     :func:`_build_torch_fns`, built before this measurement loop so the ``torch.compile`` JIT stays out of it.
 
-    ``capture_graphs`` captures each calibrated batch before its first event window on both
-    sides. :func:`_bench_interleaved_captured` owns the all-or-nothing fallback.
+    Every side is timed as the replay of one CUDA graph, captured before its first event window. A side whose capture
+    fails gets no time: launched from the host, a forward of many operations reads up to several times its GPU time,
+    and no number beside it would say so. Its entry holds the reason instead (:class:`BackendFailure`), and the sides
+    that were captured keep theirs. Returns ``(results, bench, captured)``, ``captured`` whether Emmy's side was.
+
+    ``batch_size``, the largest of Emmy's per-launch batches, fits Emmy's shortest kernel, and as many forwards of a
+    program of thousands of operations made a graph the card had no memory for. So a forward that fills the calibrated
+    window by itself is captured alone, and a shorter one at most ten windows long: the time it is measured by holds
+    the launch of its graph too, which a short forward has to outweigh.
 
     ``input_data`` binds the emmy program to the same values the torch closures read. Without
     it emmy times a synthetic fill while torch times real inputs, and a kernel whose cost
@@ -914,43 +861,54 @@ async def _bench_interleaved(
     """
     import torch
 
-    from emmy.compiler.backend.cuda.program import GraphCaptureError
+    from emmy.compiler.backend.cuda.program import _BATCH_TARGET_MS
 
-    # Each entry: (start_event, stop_event, batch_size_used). The callback supplies the largest
-    # per-launch batch; whole-program Emmy windows calibrate their batch from the summed latency.
-    # Each captured window submits one graph, with elapsed time normalized by its own batch size.
     failed = {name: fn for name, fn in torch_fns.items() if isinstance(fn, BackendFailure)}
     torch_fns = {name: fn for name, fn in torch_fns.items() if name not in failed}
+    # Each entry: (start_event, stop_event, batch), elapsed time normalized by the window's own batch.
     torch_events: dict[str, list[tuple[torch.cuda.Event, torch.cuda.Event, int]]] = {name: [] for name in torch_fns}
-    captures = {}
+    graphs: dict[str, tuple[int, object]] = {}  # each backend's batch and the replay of its graph
+    asked = None
+
+    def capture(name: str, batch_size: int) -> None:
+        batch = batch_size
+        if torch_events[name] and batch_size > 1:
+            torch.cuda.synchronize()
+            start, stop, before = torch_events[name][-1]
+            forward_ms = start.elapsed_time(stop) / before
+            batch = 1 if forward_ms >= _BATCH_TARGET_MS else min(batch_size, math.ceil(10 * _BATCH_TARGET_MS / max(forward_ms, 1e-6)))
+        if name in graphs and graphs[name][0] == batch:
+            return
+        graphs.pop(name, None)  # its memory goes before the next graph takes its own
+        try:
+            graphs[name] = (batch, _capture_torch_fn(torch_fns[name], batch))
+        except Exception as exc:  # noqa: BLE001 — a backend that resists capture loses its time, not the bench
+            failed[name] = BackendFailure(f"{CAPTURE_FAILED} ({batch} forwards): {type(exc).__name__}: {exc}")
+            logger.warning("%s: %s", name, failed[name])
 
     def on_iter(batch_size: int = 1) -> None:
-        if capture_graphs and batch_size not in captures:
-            captures[batch_size] = _capture_torch_fns(torch_fns, batch_size)
-            if captures[batch_size] is None:
-                raise GraphCaptureError("torch batch capture failed")
-        for name, fn in torch_fns.items():
+        nonlocal asked
+        if batch_size != asked:
+            asked = batch_size
+            for name in torch_fns:
+                if name not in failed:
+                    capture(name, batch_size)
+        for name, (batch, replay) in graphs.items():
             start = torch.cuda.Event(enable_timing=True)
             stop = torch.cuda.Event(enable_timing=True)
             with torch.no_grad():
                 start.record()
-                if capture_graphs:
-                    captures[batch_size][name]()
-                else:
-                    for _ in range(batch_size):
-                        fn()
+                replay()
                 stop.record()
-            torch_events[name].append((start, stop, batch_size))
+            torch_events[name].append((start, stop, batch))
 
-    bench = await backend.benchmark_async(
-        compiled_graph, warmup=warmup, num_iters=iters, on_iter=on_iter, capture_graphs=capture_graphs, input_data=input_data
-    )
+    bench = await backend.benchmark_async(compiled_graph, warmup=warmup, num_iters=iters, on_iter=on_iter, input_data=input_data)
     torch.cuda.synchronize()
 
     results: dict[str, float] = {}
     measured_count = len(bench.per_launch[0].samples or ()) if bench.per_launch else 0
-    for name, evt in torch_events.items():
-        measured = evt[-measured_count:] if measured_count else []
+    for name in graphs:
+        measured = torch_events[name][-measured_count:] if measured_count else []
         if measured:
             # ``elapsed_time`` is in ms across the whole batch; divide
             # by the batch size and multiply by 1000 to get per-call us.
@@ -961,8 +919,12 @@ async def _bench_interleaved(
             results[name] = min(per_iter_us)
     # Whole-program (e2e) time when available — windows around replays of one
     # all-launches CUDA graph, the same semantics the captured torch closures
-    # above get. The fallback sums per-launch solo windows, which is not an
-    # end-to-end number (no cross-kernel cache effects).
-    results["Emmy"] = bench.total_us
+    # above get.
+    results["Emmy"] = _captured_time(bench, bench.total_us)
     results.update(failed)
-    return results, bench
+    return results, bench, bench.capture_error is None
+
+
+def _captured_time(bench, us: float) -> float | BackendFailure:
+    """Emmy's own ``us``, or why it has none: a capture that failed left host launches in it."""
+    return us if bench.capture_error is None else BackendFailure(f"{CAPTURE_FAILED}: {bench.capture_error}")

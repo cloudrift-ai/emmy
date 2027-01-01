@@ -69,7 +69,7 @@ from typing import TYPE_CHECKING
 
 from emmy import config
 from emmy.compiler.graph import Graph
-from emmy.compiler.pipeline.fork import iter_leaves, leaf_for, leaf_knobs, parallel_descent_rows, parallel_expand
+from emmy.compiler.pipeline.fork import DeferredFork, iter_leaves, leaf_for, leaf_knobs, parallel_descent_rows, parallel_expand
 from emmy.compiler.pipeline.knob import schedule_pin_fingerprint
 from emmy.compiler.pipeline.search.features import Featurizer, kernel_pieces
 from emmy.compiler.wire import kernel_bindings, kernel_identity, kernel_tile
@@ -203,7 +203,12 @@ def kernel_set_ranking(fp: ForkPoint, prior, failed: set[str]) -> list:
         return leaves  # a pin, or legality, left one arm: nothing to rank
     root = fp.root_op.with_io(fp.match.graph, fp.match.root)
     # The exact identity of every piece of every arm is computed only to be looked up among the failed.
-    parallel_expand([o for o in leaves if _is_structural_option(o)], workers=config.workers(), identities=bool(failed))
+    cuts = [o for o in leaves if _is_structural_option(o)]
+    built = parallel_expand(cuts, workers=config.workers(), identities=bool(failed), kernel=root.name)
+    # An arm that cannot be built is no candidate. Where none is left the first is taken, and stops the compile.
+    leaves = [o for o in leaves if not _is_structural_option(o) or any(o is arm for arm in built)] or leaves[:1]
+    if len(leaves) == 1:
+        return leaves
     pieces = [_leaf_graph(o) if _is_structural_option(o) else root for o in leaves]
     live = list(range(len(leaves)))
     if failed:
@@ -486,8 +491,8 @@ def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
                 splices.append(splice)
             else:
                 note_reads((left,))
-        parallel_expand(splices, workers=config.workers())
-        priced = [(splice, *found) for splice in splices if (found := _pieces_price(splice, fp.ctx, db)) is not None]
+        built = parallel_expand(splices, workers=config.workers(), kernel=root.name)
+        priced = [(splice, *found) for splice in built if (found := _pieces_price(splice, fp.ctx, db)) is not None]
         out.extend((splice, us) for splice, us, in_order in priced if in_order)
         # A cut of one of two alike values leaves the kernel a cut of the other leaves, in another order: one price for
         # both, and no row of it is read there. So the cut whose pieces were measured stands alone.
@@ -521,6 +526,8 @@ def _layout_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
     out = []
     for option in fp.options:
         structural = _is_structural_option(option)
+        if structural and not parallel_expand([option], kernel=fp.root_op.name):
+            continue
         graph = _leaf_graph(option) if structural else single_node_graph(fp.match.graph, fp.node_id)
         nodes = [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]
         if len(nodes) != 1:
@@ -840,18 +847,21 @@ def greedy_decide(
 
     def kernel_set(fp: ForkPoint, domain: tuple) -> object:
         """A kernel-set fork: every measured row of this kernel spells one offered arm, and the fastest measured
-        arm wins (a tie breaks by the arm's content, never by emission order); otherwise the arms are ranked by
+        arm that can be built wins (a tie breaks by the arm's content, never by emission order); otherwise the arms are ranked by
         what they are, which strict evidence refuses."""
         from emmy.compiler.pipeline.knob import canonical_row_key  # noqa: PLC0415
 
+        def buildable(arm) -> bool:
+            return not isinstance(arm, DeferredFork) or bool(parallel_expand([arm], kernel=fp.root_op.name))
+
         measured = _layout_candidates(fp, db) if domain == ("LAYOUT",) else _route_candidates(fp, db)
-        if measured:
-            chosen, us = min(measured, key=lambda candidate: (candidate[1], canonical_row_key(leaf_knobs(candidate[0]))))
-            fp.score = us
-            return chosen
+        for chosen, us in sorted(measured, key=lambda candidate: (candidate[1], canonical_row_key(leaf_knobs(candidate[0])))):
+            if buildable(chosen):
+                fp.score = us
+                return chosen
         if len(fp.options) > 1:
             _require_evidence(fp, "no measured row spells a kernel-set arm")
-        if (steps := recurrence_unmeasured(fp)) is not None:
+        if (steps := recurrence_unmeasured(fp)) is not None and buildable(steps):
             return steps
         return kernel_set_ranking(fp, placement if fp.ctx.backend_name == "cuda" else None, failed(fp))[0]
 

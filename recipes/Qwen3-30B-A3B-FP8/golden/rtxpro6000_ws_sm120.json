@@ -1671,34 +1671,34 @@
     "    view_5[a0, a2] = acc__41"
    ]},"inputs":["view_3__place_679377cb28_0","view_3__place_07d5c7e4ca_0","p_q_norm_weight","p_k_norm_weight","p_k_proj_weight_bits","p_k_proj_weight_scale","p_v_proj_weight_bits","p_v_proj_weight_scale"],"outputs":[["view_3","bf16",[16,4096]],["view_4","bf16",[16,512]],["view_5","bf16",[16,512]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["view_3__place_679377cb28_0","view_3__place_07d5c7e4ca_0","p_k_proj_weight_bits","p_k_proj_weight_scale"],"outputs":["view_3__place_a93b98c8dc_0","view_3__place_0f8def3b2a_0"],"nodes":[
+  {"loop_ir":{"inputs":["view_3__place_f30f3134aa_0","view_3__place_f276414b0e_0","p_k_proj_weight_bits","p_k_proj_weight_scale"],"outputs":["view_3__place_e79630936e_0","view_3__place_87a5bdabbf_0"],"nodes":[
    {"id":"p_k_proj_weight_bits","op":"input","outputs":[["p_k_proj_weight_bits","f8e4m3",[512,2048]]]},
    {"id":"p_k_proj_weight_scale","op":"input","outputs":[["p_k_proj_weight_scale","f32",[4,1,16,1]]]},
-   {"id":"view_3__place_07d5c7e4ca_0","op":"input","outputs":[["view_3__place_07d5c7e4ca_0","bf16",[16,2048]]]},
-   {"id":"view_3__place_679377cb28_0","op":"input","outputs":[["view_3__place_679377cb28_0","bf16",[16,32,128]]]},
-   {"id":"view_3__place_a93b98c8dc_0","op":"loop","attrs":{"body":[
+   {"id":"view_3__place_f276414b0e_0","op":"input","outputs":[["view_3__place_f276414b0e_0","bf16",[16,2048]]]},
+   {"id":"view_3__place_f30f3134aa_0","op":"input","outputs":[["view_3__place_f30f3134aa_0","bf16",[16,32,128]]]},
+   {"id":"view_3__place_e79630936e_0","op":"loop","attrs":{"body":[
+    "for p0 in 0..16:",
+    "  for p1 in 0..32:",
+    "    for v0__c4 in 0..128:",
+    "      bf16 v1__c1 = load view_3__place_f30f3134aa_0[p0, p1, v0__c4]",
+    "      v2__c2 = v1__c1",
+    "      v3__c3 = v2__c2 * v2__c2",
+    "      view_3__place_e79630936e_0__value <- add(view_3__place_e79630936e_0__value, v3__c3) over v0__c4",
+    "    view_3__place_e79630936e_0[p0, p1] = view_3__place_e79630936e_0__value",
     "for p0 in 0..16:",
     "  for p1 in 0..4:",
     "    for p2 in 0..128:",
-    "      for a1__c69__c30__c5 in 0..2048:",
-    "        bf16 in0__37__c70__c26__c1 = load view_3__place_07d5c7e4ca_0[p0, a1__c69__c30__c5]",
-    "        f8e4m3 in0__10__c90__c6 = load p_k_proj_weight_bits[128 * p1 + p2, a1__c69__c30__c5]",
-    "        bf16 in0__13__c88__c7 = from_f8e4m3(in0__10__c90__c6)",
-    "        f32 in1__13__c89__c8 = load p_k_proj_weight_scale[p1, 0, a1__c69__c30__c5 / 128, 0]",
-    "        bf16 in1__37__c71__c27__c2 = in0__13__c88__c7 * in1__13__c89__c8",
-    "        in0__38__c68__c28__c3 = in0__37__c70__c26__c1 * in1__37__c71__c27__c2",
-    "        in0__58__c67__c29__c4 <- add(in0__58__c67__c29__c4, in0__38__c68__c28__c3) over a1__c69__c30__c5",
-    "      bf16 view_3__place_a93b98c8dc_0__value = in0__58__c67__c29__c4",
-    "      view_3__place_a93b98c8dc_0[p0, p1, p2] = view_3__place_a93b98c8dc_0__value",
-    "for p0 in 0..16:",
-    "  for p1 in 0..32:",
-    "    for a2__c35__c17__c9__c12 in 0..128:",
-    "      bf16 in0__46__c38__c14__c6__c9 = load view_3__place_679377cb28_0[p0, p1, a2__c35__c17__c9__c12]",
-    "      in0__48__c36__c15__c7__c10 = in0__46__c38__c14__c6__c9",
-    "      in0__49__c34__c16__c8__c11 = in0__48__c36__c15__c7__c10 * in0__48__c36__c15__c7__c10",
-    "      view_3__place_0f8def3b2a_0__value <- add(view_3__place_0f8def3b2a_0__value, in0__49__c34__c16__c8__c11) over a2__c35__c17__c9__c12",
-    "    view_3__place_0f8def3b2a_0[p0, p1] = view_3__place_0f8def3b2a_0__value"
-   ]},"inputs":["view_3__place_679377cb28_0","view_3__place_07d5c7e4ca_0","p_k_proj_weight_bits","p_k_proj_weight_scale"],"outputs":[["view_3__place_a93b98c8dc_0","bf16",[16,4,128]],["view_3__place_0f8def3b2a_0","f32",[16,32]]]}
+    "      for v0__c9 in 0..2048:",
+    "        bf16 v1__c5 = load view_3__place_f276414b0e_0[p0, v0__c9]",
+    "        f8e4m3 v0__c10 = load p_k_proj_weight_bits[128 * p1 + p2, v0__c9]",
+    "        bf16 v1__c11 = from_f8e4m3(v0__c10)",
+    "        f32 v2__c12 = load p_k_proj_weight_scale[p1, 0, v0__c9 / 128, 0]",
+    "        bf16 v2__c6 = v1__c11 * v2__c12",
+    "        v3__c7 = v1__c5 * v2__c6",
+    "        v4__c8 <- add(v4__c8, v3__c7) over v0__c9",
+    "      bf16 view_3__place_87a5bdabbf_0__value = v4__c8",
+    "      view_3__place_87a5bdabbf_0[p0, p1, p2] = view_3__place_87a5bdabbf_0__value"
+   ]},"inputs":["view_3__place_f30f3134aa_0","view_3__place_f276414b0e_0","p_k_proj_weight_bits","p_k_proj_weight_scale"],"outputs":[["view_3__place_e79630936e_0","f32",[16,32]],["view_3__place_87a5bdabbf_0","bf16",[16,4,128]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["view_3__place_a93b98c8dc_0"],"outputs":["view_3__place_f28b833c65_0"],"nodes":[
    {"id":"view_3__place_a93b98c8dc_0","op":"input","outputs":[["view_3__place_a93b98c8dc_0","bf16",[16,4,128]]]},

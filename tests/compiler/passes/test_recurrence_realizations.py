@@ -60,15 +60,6 @@ def test_a_recurrence_launched_once_a_step_matches_eager_on_the_gpu(case: str) -
     _matches_eager(graph, module, compiled, inputs)
 
 
-@pytest.mark.known_gap(
-    "four chunks",
-    raises=TypeError,
-    reason=(
-        "known gap (#1710, chunks-copied): the chunks are one value now and the kernel compiles in 45 s, but the "
-        "schedule that is picked has a tile the binder refuses, since it and another output of its loop both touch "
-        "the state out of order, so the kernel has no code"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize("case", list(_CASES))

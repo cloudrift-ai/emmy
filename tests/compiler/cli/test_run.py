@@ -2895,8 +2895,8 @@ def test_write_ab_json_greedy_isolated_block(tmp_path):
     rec = json.loads((tmp_path / "ab.json").read_text())
     assert rec["backends"]["Eager PyTorch"] == {
         "latency_us": 100.0,
-        "captured": False,
-        "timing_semantics": "uncaptured_forward",
+        "captured": True,
+        "timing_semantics": "captured_whole_forward",
         "speedup_vs_eager": 1.0,
     }
     assert rec["backends"]["torch.compile"]["speedup_vs_eager"] == 2.0

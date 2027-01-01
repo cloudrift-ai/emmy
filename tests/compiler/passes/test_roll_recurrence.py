@@ -10,6 +10,7 @@ for ordinary fusion.
 
 from __future__ import annotations
 
+import itertools
 import random
 from dataclasses import replace
 from importlib import import_module
@@ -24,14 +25,14 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
-from emmy.compiler.ir.expression import Literal, Var
+from emmy.compiler.ir.expression import Literal, SimplifyCtx, Var
 from emmy.compiler.ir.kernel import KernelOp, Smem, Sync
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions, own_steps, stored_in_place
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.stmt import Body, Call, Load, Loop, Write, normalize_body, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Pipeline
+from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, LoweringError, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.passes.tile._row import one_step
 from emmy.compiler.pipeline.passes.tile._split import state_ports
@@ -1502,10 +1503,29 @@ _HELD = {
 }
 
 
-def _held_pins(case: str) -> dict:
-    """Each buffer of the kernel's own in shared memory, at a sweep width."""
-    pins = {"FAST_MATH": False, "WORK": "t32", **(_heads_apart() if case == "grouped" else {})}
+def _held_pins(case: str, tiled: bool = False) -> dict:
+    """Each buffer of the kernel's own in shared memory, at a sweep width, and no product on a tile. Beside some tiles a
+    block does not own every buffer. Only the lowered kernel shows that, so the row is offered and the materializer
+    refuses it; a compile then takes the next row, and a test that resolves the forks once has no kernel. With
+    ``tiled`` the tiles are the pick's."""
+    pins = {"FAST_MATH": False, "WORK": "t32", **({} if tiled else {"TILE": ""}), **(_heads_apart() if case == "grouped" else {})}
     return {**pins, **state_pins(graph_from_code(_HELD[case][0])[0], {"STAGE": "d1/smem"}, pins=pins)}
+
+
+def test_a_compile_passes_a_tile_beside_which_a_block_owns_no_state() -> None:
+    """A tile on one product of the gated kernel leaves a block without the states the row keeps in shared memory, and
+    that row has no kernel. A compile that may choose the tile builds the kernel all the same."""
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    code, _, buffers = _HELD["gated"]
+    pins, ctx = {**_held_pins("gated", tiled=True), "PLACE": "fuse"}, Context.from_target((12, 0))
+    refused = {"TILE@map.5/map.2/inner": "f1", "STAGE@map.5/map.2/inner": "d1/smem", "TILE@map.5/map.3/inner": ""}
+    with pinned_knobs({**pins, **refused}), pytest.raises(LoweringError, match="does not own the buffers"):
+        Pipeline.build(CUDA_PASSES).run(graph_from_code(code)[0], ctx=ctx)
+    with pinned_knobs(pins):
+        compiled = Pipeline.build(CUDA_PASSES).run(graph_from_code(code)[0], ctx=ctx)
+    (kernel,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
+    assert len(_scheduled(kernel).own_buffers) == buffers and kernel.own_buffers == (), "every state in shared memory"
 
 
 def _held(kernel: KernelOp) -> set[str]:
@@ -1518,15 +1538,6 @@ def _held(kernel: KernelOp) -> set[str]:
     return held
 
 
-@pytest.mark.known_gap(
-    "gated",
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chunks-copied): the chunks are one value now, but every schedule the pick tries has a tile "
-        "the binder refuses, since it and another output of its loop both touch the state out of order, so the kernel "
-        "has no code; main lowers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize("case", list(_HELD))
@@ -1541,15 +1552,6 @@ def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_
     assert len(_held(kernel)) == buffers and (steps.grid[0], steps.block[0]) == ((2,), (32,)), "a block a head"
 
 
-@pytest.mark.known_gap(
-    "gated",
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chunks-copied): the chunks are one value now, but every schedule the pick tries has a tile "
-        "the binder refuses, since it and another output of its loop both touch the state out of order, so the kernel "
-        "has no code; main lowers it"
-    ),
-)
 @pytest.mark.parametrize("case", [*_HELD, "every value kept"])
 def test_a_buffer_held_in_shared_memory_is_no_buffer_the_launch_owns(case: str) -> None:
     """Compiled for the card, which needs no card: the kernel that runs the steps itself holds each buffer of its own
@@ -1884,6 +1886,42 @@ def test_the_traced_chunk_rule_is_the_body_written_by_hand(chunk: int, tokens: i
     (output,) = rolled.outputs
     hand = parse_body(by_hand(chunk, tokens // chunk)).rename_buffers({"out": output})
     assert key(rolled.body) == key(hand)
+
+
+@pytest.mark.parametrize(("plain", "row"), [(0, -1), (1, -2), (6, 2)], ids=["every row", "no first row", "no last row"])
+def test_no_step_of_a_rolled_chain_loads_a_row_outside_its_buffer(plain: int, row: int) -> None:
+    """Every step adds a row of ``X`` for one cell, but the step ``plain``, which has no such load. Taken as the common
+    step it would load the row ahead of the buffer or the row behind it, for a cell that is not there: the value would be
+    right and the load would not. The kernel's code loads every row inside the buffer at every step."""
+    links = ["sub s0(i in 0..16) -> v:\n  v = load B[i]\n"]
+    for at in range(1, 7):
+        before = f"s{at - 1}[{'B' if at - 1 in (0, plain) and at - 1 < 2 else 'B, X'}]"
+        added = f"  x = load X[{at + row}, i]\n  p = select:\n    x when i == {at + row if row < 1 else at + row + 8}\n    z when true\n"
+        links.append(
+            f"sub s{at}(i in 0..16) -> v:\n  a = call {before}(i)\n  b = call {before}(15 - i)\n  u = a + b\n  let f32 z = 0.0\n"
+            + ("  v = u + z\n" if at == plain else added + "  v = u + p\n")
+        )
+    rows = max(at + row for at in range(1, 7) if at != plain) + 1
+    graph = Graph()
+    for name, shape in (("B", (16,)), ("X", (rows, 16))):
+        graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
+    kernel = LoopOp(body=parse_body("".join(links) + "for i in 0..16:\n  y = call s6[B, X](i)\n  O[i] = y\n"))
+    graph.add_node(kernel, ["B", "X"], Tensor("O", (16,), "f32"), node_id="O")
+    graph.inputs, graph.outputs = ["B", "X"], ["O"]
+
+    (rolled,) = _recurrences(kernel.body)
+    assert rolled.axes[0].extent.as_static() >= 5, "the other steps are one recurrence"
+    _, kernels = compile_with_kernels(graph, ctx=Context.from_target((9, 0)))
+    steps = {loop.axis.name: range(loop.axis.extent.as_static()) for code in kernels.values() for loop in statements(code, Loop)}
+    loads = [load for code in kernels.values() for load in statements(code, Load) if load.input == "X"]
+    assert loads
+    for load in loads:
+        (index,) = load.index
+        at = [name for name in index.free_vars() if name in steps]
+        for trips in itertools.product(*(steps[name] for name in at)):
+            place = index.substitute({name: Literal(trip, "int") for name, trip in zip(at, trips, strict=True)})
+            held = place.substitute(dict.fromkeys(place.free_vars(), Literal(0, "int"))).simplify(SimplifyCtx())
+            assert 0 <= held.value < 16 * rows, f"{index} at {dict(zip(at, trips, strict=True))}"
 
 
 def test_the_rolled_kernel_lowers_to_one_launch_per_step() -> None:

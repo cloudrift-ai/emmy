@@ -353,6 +353,10 @@ trees. `Fork` (`fork.py`) is an interface with four members:
   once more to price or check it by identity when the DB holds a row or a failure. Nothing else comes back, so the
   redirect of the kernel's buffers onto its outputs rides the arm as data (`DeferredFork.output`), set at
   enumeration and applied to the match when the arm is spliced.
+  An offered arm the compiler refuses to build is left out with a warning that names the kernel, the arm and the reason
+  (`fork.ArmLeftOut`), and the compile goes on with the others; so is a stored decision that cannot be built. An arm a
+  pin took is the only one of its fork, so its refusal stops the compile, as it does where no arm is left. An offer that
+  cannot be built is a compiler fault, and the suite turns the warning into an error (`pyproject.toml`).
 
 A pick calls `expand()` only on the branches it descends into, so only the subtrees a resolve actually walks ever get
 built. `DeferredFork` is a leaf whose selected rewrite is materialized only when expanded — what the cut and split
@@ -1333,8 +1337,9 @@ beside that schedule (`pins.held_whole`): no cut, and no split where the row lea
 offers one value. `golden realize`, `candidates realize`, the PTX check of a restamp, `run --kernel --realization` and
 the pinned rows of a bench all take their pins there. A replay of the kernel alone also reads each weight as the stored
 kernel does (`realize.isolated_pins`); in a whole target the layout stays the program's. A row without a schedule, or
-with none for a site that offers several values, leaves the kernel's forks open there. A compile and a serve hold
-nothing: they take the kernel set the evidence says.
+with none for a site that offers several values, leaves the kernel's forks open there. So does a target's row whose
+schedule is empty and that has no measurement: it names the target, as a row that holds its whole time does. A compile
+and a serve hold nothing: they take the kernel set the evidence says.
 
 When a row is dropped, restamp rechecks the surviving rows against their remaining siblings until no further row is
 lost. A kernel set missing a member loses its verified state even if it has a stored measurement. Kept and demoted
@@ -1437,8 +1442,8 @@ fresh child — no escalation modes, no `os._exit`.
 
 Plus `--json PATH` — a machine-readable record of the whole comparison (backends / greedy kernels / pinned rows with
 their flags and a `status` field: `ok` / `pin_unmatched` / `bench_fail` / `compile_timeout` (the config's compile ran
-past its budget, so nothing about it was measured and the row is reported but never recorded); a failed greedy block carries
-`status: bench_fail` and an `error`, with null timings), so a sweep's judgments can be traced to flagged fields
+past its budget, so nothing about it was measured and the row is reported but never recorded) / `lock_timeout` (the
+same: the bench ended while it waited for the GPU lock); a failed greedy block carries `status: bench_fail` and an `error`, with null timings), so a sweep's judgments can be traced to flagged fields
 instead of to parsed terminal text. Each kernel row also carries **`record_knobs`**: the tuning knobs the compile
 actually produced, validated as one complete exact classic row by `knob.complete_kernel_row`. That is the map to
 copy verbatim into a golden file `knobs:` entry; no recording helper fills absent choices or drops scopes. Golden

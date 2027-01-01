@@ -156,9 +156,9 @@ and Emmy always rebuild the same module and example inputs. Reference-free runs 
 Inductor compiles with
 `fullgraph=True, mode="max-autotune-no-cudagraphs"`; the harness captures each backend's calibrated batch into one
 graph before its event window, then submits one replay. Reference samples exclude the same dynamically extended
-warmup as Emmy. A capture failure at any batch size re-runs every backend uncaptured. Inductor output must match eager
-on the same inputs at `rtol=atol=1e-3` before its latency is accepted. `run --strict` makes every requested backend,
-captured timing, exact pin, and direct
+warmup as Emmy. A backend whose capture fails has no time: the table and the JSON record give the reason in its place,
+and a record stores the other sides' times. Inductor output must match eager on the same inputs at `rtol=atol=1e-3`
+before its latency is accepted. `run --strict` makes every requested backend, captured timing, exact pin, and direct
 Emmy-vs-eager proof authoritative. It changes what is checked and never what is timed: eager and `torch.compile` are
 timed with Torch's defaults, with `--strict` and without. `--strict-evidence` (`run`, `compile`, `serve`;
 `EMMY_STRICT_EVIDENCE`) is the deploy-side strictness: a fork no measured row decides raises `EvidenceError` naming the
@@ -289,7 +289,9 @@ a kernel that kept its identity keeps its rows' measurements, a re-keyed kernel 
 proposals, a kernel or decision the fresh lowering no longer takes is dropped with its rows, the fresh kernels that
 write a split kernel's outputs, or all of a program's that no stored kernel stands in, are added with no row).
 A whole-target timing
-names the kernel set it timed and is cleared when one of those kernels is re-keyed or dropped. Both default to every
+names the kernel set it timed and is cleared when one of those kernels is re-keyed or dropped.
+A kernel no program of the file leads to is never lowered again, so a restamp keeps it; the check says how many there
+are, with the decisions and the measured rows on them. Both default to every
 repository golden, neither needs a card, and the `refresh-golden` skill is the flow around them. The command never
 deletes a file: one no row survives in is left alone and reported. `restamp --ptx-baseline DIR [--jobs N]` decides
 every time by the code in place of the identity: each row of the restamped file is compiled under its own schedule
@@ -297,7 +299,8 @@ and compared with the PTX `golden realize --ptx DIR` wrote for it before the cha
 measurement, whether or not the kernel was re-keyed; changed bytes, or a row that no longer realizes, lose it, and
 the command names each such row. A row the baseline holds no PTX for stays as the plain restamp left it. A
 whole-target timing is kept when every kernel it timed still stands and every measured row of those kernels kept its
-code. Every command that reads a golden by path loads it
+code; a kernel of it with no measured row has to be as it was stored, unless a decision cuts it, so that it never runs.
+Every command that reads a golden by path loads it
 through `GoldenFile.load`, which validates a repository golden strictly and anything else as a working file.
 
 `emmy candidates {build,check,restamp,realize}` maintains the candidate files (GLOSSARY, "Candidate file"; the module

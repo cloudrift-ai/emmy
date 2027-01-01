@@ -498,6 +498,19 @@ def test_a_row_replays_its_kernel_whole_everywhere(tmp_path):
     assert held_whole(document, row, derived) == {"PLACE": "fuse"}, "a kernel stored as its derived body"
 
 
+def test_a_target_with_neither_schedule_nor_time_runs_as_the_evidence_cuts_it():
+    """A target nobody timed has a row with an empty schedule, as one whose whole time a restamp cleared is left. It names
+    the target: held whole, it would be benched as one kernel where the file's evidence cuts it."""
+    from emmy.commands.compile import golden_row
+
+    document = _branching_route_document()
+    [target] = document.targets()
+    assert any(route.parent == target.ref for route in document.routing)
+    empty = Row(name="target", kernel=target.ref, knobs={})
+    assert golden_row(document, empty).route == {}
+    assert golden_row(document, replace(empty, measurements=Measurements(emmy_us=1.0))).route["PLACE"] == "fuse"
+
+
 def test_a_kernel_replayed_alone_reads_a_weight_as_it_is_stored():
     """A weight the program transposes can be read folded, as the stored kernel reads it, or from its source layout by
     another kernel. No row names a layout, so a replay of the kernel alone has to: nothing measured is asked for one."""
@@ -1917,12 +1930,13 @@ def test_strict_isolated_record_requires_captured_comparison_before_write(monkey
 
 
 def _bench_fresh_seed(
-    monkeypatch, tmp_path, *, record_greedy: bool, whole_file=False, no_record_evidence=False, failure=None, warmup=5
+    monkeypatch, tmp_path, *, record_greedy: bool, whole_file=False, no_record_evidence=False, failure=None, warmup=5, compared=None
 ) -> tuple:
     """``run --golden PATH --realization working.route --bench`` on a proposal (a row with no schedule and no
     measurement, such as a trace inventory's seed) of a norm into a matmul, the greedy compile cut and split
     (standing in for whatever the prior picks on a fresh target). A pinned row compiled under strict evidence fails
-    as it does with no row to schedule it. Returns the golden path, the tune DB path and the names of the rows benched
+    as it does with no row to schedule it. ``compared`` replaces fields of the comparison's response, given its bench.
+    Returns the golden path, the tune DB path and the names of the rows benched
     as pinned comparisons."""
     from emmy.commands import compile as compile_module
     from emmy.commands import run as run_module
@@ -1954,7 +1968,7 @@ def _bench_fresh_seed(
             result["accuracy_error"] = "eager correctness failed" if failure in {"accuracy", "scaled-accuracy"} else None
             result["run_io"] = result["run_io"] if kwargs["want_ref"] else None
             result["greedy_error"] = "greedy timing failed" if failure == "timing" else None
-            return result
+            return result if compared is None else {**result, **compared(result["result"])}
 
     async def fake_isolated(_backend, compiled, **kwargs):
         assert record_greedy or run_module._records_evidence(args), "ineligible file walks need no isolated evidence job"
@@ -2047,6 +2061,37 @@ def test_record_greedy_benches_no_seed_row_without_a_schedule(monkeypatch, tmp_p
     document = GoldenFile.load(path)
     assert len(document.routing) == 2 and document.routing[0].arm == _cut()
     assert any(row.measured for row in document.rows)
+
+
+def test_a_side_that_could_not_be_captured_stores_no_time(monkeypatch, tmp_path, capsys):
+    """Torch's time was stored with the host's launch of every operation in it, up to four times its GPU time. A side with
+    no graph has no time now: the other sides' are stored without it, and the table says why."""
+    from emmy.compiler.backend.cuda.compare import BackendFailure
+
+    lost = BackendFailure("no time, its CUDA graph capture failed (64 forwards): OutOfMemoryError: CUDA out of memory")
+    results = {"Eager PyTorch": lost, "torch.compile": 20.0, "Emmy": 10.0}
+    path, _, _ = _bench_fresh_seed(
+        monkeypatch, tmp_path, record_greedy=True, compared=lambda bench: {"results": results, "torch_available": True}
+    )
+    (latency,) = (timed for row in GoldenFile.load(path).rows for timed in (row.latency or {}).values())
+    assert (latency.emmy_us, latency.tcompile_us, latency.eager_us) == (10.0, 20.0, None)
+    assert f"Eager PyTorch: {lost}" in capsys.readouterr().out
+
+
+def test_kernels_launched_from_the_host_are_not_recorded(monkeypatch, tmp_path):
+    from emmy.commands.compile import CommandError
+
+    path = tmp_path / "working.json"
+    with pytest.raises(CommandError, match="not recording working.route — per-launch CUDA graph capture failed"):
+        _bench_fresh_seed(
+            monkeypatch,
+            tmp_path,
+            record_greedy=True,
+            compared=lambda bench: {
+                "result": replace(bench, captured=False, capture_error="per-launch CUDA graph capture failed: out of memory")
+            },
+        )
+    assert not any(row.measured for row in GoldenFile.load(path).rows)
 
 
 def test_a_kernel_bench_records_a_pieces_own_decision_for_its_parent(monkeypatch, tmp_path):

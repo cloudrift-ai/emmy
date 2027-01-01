@@ -873,15 +873,19 @@ def _report(
         if session.torch_available:
             _dump_bench_compare(dump.dir, results, args.warmup, args.iters)
     if session.torch_available:
-        capture_note = None if session.captured else "(graph-capture fallback: timings include host launch overhead)"
-        _print_table(results, note="\n".join(n for n in (note, capture_note) if n) or None)
+        _print_table(results, note=note)
     elif bench is not None:
         # No Torch twin (a Loop, Tile or later IR): emmy alone.
         from emmy.commands.table import Col, render_table  # noqa: PLC0415
 
         print()
-        for line in render_table([Col("Backend"), Col("Latency (us)", "r")], [["Emmy", f"{bench.time_ms * 1000:.0f}"]], rule=True):
+        emmy_us = (results or {}).get("Emmy", bench.time_ms * 1000)
+        lost = isinstance(emmy_us, str)
+        row = ["Emmy", "failed" if lost else f"{emmy_us:.0f}"]
+        for line in render_table([Col("Backend"), Col("Latency (us)", "r")], [row], rule=True):
             print(line)
+        if lost:
+            print(f"Emmy: {emmy_us}")
     _print_kernel_stats(graph, bench, golden_benches=rows, greedy_fail=session.greedy_fail, greedy_iso=isolated, sym_env=session.sym_env)
     strict_errors = None
     if strict:
@@ -920,6 +924,9 @@ def _report(
             _cuda_kernel_names(graph),
             benches=[isolated, *(rows or [])],
         )
+        # A kernel launched from the host holds its launch gap. The bench beside torch is every recorded row's reference.
+        timed = [side for side in (bench, *(row.bench for row in (isolated, *(rows or [])) if row is not None)) if side is not None]
+        refusal = refusal or next((side.capture_error for side in timed if side.capture_error and not side.captured), None)
         if refusal is not None:
             raise CommandError(f"not recording {args.realization} — {refusal}", 1)
     if getattr(args, "record", False):
@@ -965,6 +972,7 @@ def _record_golden_latency(args, graph, results: dict, golden_benches) -> None:
         for gb in golden_benches or []
         if gb.status == "ok"
         and gb.bench is not None
+        and gb.bench.capture_error is None
         and gb.sample.name == args.realization
         and regime_live(gb.sample.pins)
         and set(gb.sample.route.values()) <= {"fuse", ""}  # a row of the root: its route names no decision
@@ -1322,7 +1330,7 @@ def _dump_bench_compare(dump_dir, results: dict, warmup: int, iters: int) -> Non
     import json as _json
     from pathlib import Path as _Path
 
-    eager_us = results.get("Eager PyTorch")
+    _, eager_us = _torch_timings(results)
     payload = {
         "warmup": warmup,
         "iters": iters,
@@ -1379,7 +1387,7 @@ class _GoldenBench:
     (empty = clean): the output-correctness check against the greedy or eager reference. ``bench`` is ``None`` for a
     row that never benched, and ``status`` says why: ``"pin_unmatched"`` (the pinned config did not realize, so
     benching would measure the planner's own pick under the pin's name), ``"bench_fail"`` or ``"compile_timeout"``
-    (the compile or the bench of the pinned config failed); an ``"ok"`` row carries a bench."""
+    (the compile or the bench of the pinned config failed), ``"lock_timeout"`` (it never got the GPU); an ``"ok"`` row carries a bench."""
 
     sample: PinnedRow
     graph: object
@@ -1521,10 +1529,14 @@ def _ab_samples(specs, dynamic=None, route=None) -> list[PinnedRow]:
 def _failed_bench_status(exc: BaseException) -> str:
     """The status a raised bench earns. A compile-budget overrun measured nothing about the
     kernel, so it gets its own status, which no recorder files as a failure — recording it would put
-    a false negative into the very rows the prior trains on. Anything else compiled and then failed,
+    a false negative into the very rows the prior trains on. Neither did a bench ended while it waited
+    for the GPU lock. Anything else compiled and then failed,
     which IS evidence about the config, and stays the honest ``bench_fail`` it has always been."""
     from emmy.compiler.backend.cuda.program import compile_budget_overrun  # noqa: PLC0415
+    from emmy.compiler.backend.gpu_lock import GpuLockTimeout  # noqa: PLC0415
 
+    if isinstance(exc, GpuLockTimeout):
+        return "lock_timeout"
     return "compile_timeout" if compile_budget_overrun(exc) else "bench_fail"
 
 
@@ -2245,18 +2257,16 @@ def _write_ab_json(
             "kernels": _kernel_rows(greedy_iso.graph, greedy_iso.bench),
             "flags": list(greedy_iso.flags),
         }
-    captured = bench is not None and bench.captured
-    backend_semantics = "captured_whole_forward" if captured else "uncaptured_forward"
     from emmy.compiler.pipeline.search.space import cold_cache  # noqa: PLC0415
 
-    if cold_cache():
-        backend_semantics = "cold_per_kernel_sum"
+    # A side whose CUDA graph could not be captured has no time (``compare.BackendFailure``), so one with a time was.
+    backend_semantics = "cold_per_kernel_sum" if cold_cache() else "captured_whole_forward"
     backend_rows = {
         name: {"status": "failed", "error": str(us)}
         if isinstance(us, str)
         else {
             "latency_us": us,
-            "captured": captured,
+            "captured": True,
             "timing_semantics": backend_semantics,
             **(
                 {"correctness": {"status": "pass", "reference": "eager", "tolerance": "scaled", "fullgraph": True}}
@@ -2270,7 +2280,7 @@ def _write_ab_json(
     }
     if "Emmy" in backend_rows:
         backend_rows["Emmy"]["correctness"] = _emmy_correctness(correctness, accuracy_error, reference=checked)
-    eager_us = (results or {}).get("Eager PyTorch")
+    _, eager_us = _torch_timings(results or {})
     if eager_us:
         for name, us in (results or {}).items():
             if not isinstance(us, str):
@@ -2665,7 +2675,7 @@ def _symbolic_bench_note(sym_env: dict[str, int]) -> str | None:
 def _print_table(results, note: str | None = None):
     from emmy.commands.table import Col, render_table  # noqa: PLC0415
 
-    eager_us = results.get("Eager PyTorch", 0)
+    _, eager_us = _torch_timings(results)
     cols = [Col("Backend"), Col("Latency (us)", "r"), Col("vs Eager", "r")]
     rows = [
         [

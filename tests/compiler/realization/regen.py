@@ -3,11 +3,12 @@
 Detection lives in ``test_realization.py``; this only writes. The split is the repository's existing shape:
 ``ruff format --check`` detects while ``make format`` fixes.
 
-Two refusals keep it from laundering anything. A case whose *verdict* no longer matches its filename is not restamped
+Three refusals keep it from laundering anything. A case whose *verdict* no longer matches its filename is not restamped
 — if one commit moves an identity and breaks realization, fixing the first must not let the second ride along under a
 mechanical command, and a gap that closed is a file to rename, not a stamp. (The restamped case is what is judged: a
-stale route spelling makes the stored half unreplayable, which says nothing about the case.) And a knob spelling the
-codec no longer accepts is an error, not something to canonicalize to itself.
+stale route spelling makes the stored half unreplayable, which says nothing about the case.) A case whose restamp drops
+every row is not written: an open case does not realize without its rows either, so its verdict would not tell. And a
+knob spelling the codec no longer accepts is an error, not something to canonicalize to itself.
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ def restamped(path: Path, write: bool) -> tuple[str, str]:
         return "refused", str(exc)
     if fresh == case.document:
         return "current", ""
+    if not fresh.rows:
+        return "refused", "the restamp drops every row it has: the kernels they schedule are gone"
     expected = f"realized={case.xfail_stage != 'realized'}"
     after = verdict(helpers.Case(path=path, document=fresh, xfail_stage=case.xfail_stage))
     if after != expected:

@@ -92,7 +92,9 @@ def test_a_kernel_pool_opens_the_candidates_its_golden_program_opens(tmp_path):
 def test_a_carried_kernels_pool_offers_both_storages_and_a_golden_lands_on_its_own():
     """A kernel whose carried state fits shared memory offers its schedule rows in both storages, so the fit can
     learn either, and a golden row recorded in shared storage lands on that row, not on the global one of its
-    schedule; one that spells no storage was measured in global storage and lands there."""
+    schedule; one that spells no storage was measured in global storage and lands there. The process that built the
+    group keeps nothing of its kernel."""
+    from emmy.compiler.pipeline.passes.tile._row import _WALKS
     from emmy.compiler.pipeline.search.dataset import GoldenRow, KernelDef, regime_of
     from tests.compiler.passes.test_shared_carry import _PINS, _scan
     from tests.compiler.passes.test_shared_carry import _graph as carried_state_graph
@@ -111,7 +113,9 @@ def test_a_carried_kernels_pool_offers_both_storages_and_a_golden_lands_on_its_o
     db_side = enumerate_pool(pool, pool_context(pool))
     assert [tile_signature(r) for r in db_side.rows] == [tile_signature(r) for r in file_side.rows]
     assert db_side.total == len(db_side.rows) == len(file_side.rows)
+    assert _WALKS
     [group], skipped = build_golden_groups([pool])
+    assert not _WALKS
     column = group.feat_names.index("D_state_shared")
     assert skipped == [] and len(set(group.golden_ids)) == 2
     assert sorted(group.feats[i, column] for i in group.golden_ids) == [0.0, 1.0]

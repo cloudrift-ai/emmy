@@ -27043,24 +27043,24 @@
     "    scatter_1[0, (int)idx__40 < 0 ? (int)idx__40 + 9 : (int)idx__40] = val__40"
    ]},"inputs":["scatter__place_471b0f23be_0","full_c0_bc","zeros_scalar_bc"],"outputs":[["scatter","i64",[1,9],"full_c0_bc"],["scatter_1","f32",[1,9],"zeros_scalar_bc"]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["logits"],"outputs":["where_2__place_b144da953d_0","where_2__place_471605252a_0"],"nodes":[
+  {"loop_ir":{"inputs":["logits"],"outputs":["where_2__place_471605252a_0","where_2__place_b144da953d_0"],"nodes":[
    {"id":"logits","op":"input","outputs":[["logits","f32",[1,248320]]]},
-   {"id":"where_2__place_b144da953d_0","op":"loop","attrs":{"body":[
-    "for a1__c21__c2 in 0..248320:",
-    "  f32 in0__2__c20__c1 = load logits[0, a1__c21__c2]",
-    "  where_2__place_b144da953d_0__value <- maximum(where_2__place_b144da953d_0__value, in0__2__c20__c1) over a1__c21__c2",
-    "where_2__place_b144da953d_0[0] = where_2__place_b144da953d_0__value",
-    "for a1__c4__c10 in 0..248320:",
-    "  f32 in0__1__c10__c3 = load logits[0, a1__c4__c10]",
-    "  in0__5__c8__c4 = abs(in0__1__c10__c3)",
-    "  let f32 in1__5__c9__c5 = 3.4028234663852886e+38",
-    "  bool in0__13__c5__c6 = in0__5__c8__c4 <= in1__5__c9__c5",
-    "  let f32 in1__13__c6__c7 = 0.0",
-    "  let f32 in2__13__c7__c8 = 1.0",
-    "  in0__14__c3__c9 = where(in0__13__c5__c6, in1__13__c6__c7, in2__13__c7__c8)",
-    "  where_2__place_471605252a_0__value <- maximum(where_2__place_471605252a_0__value, in0__14__c3__c9) over a1__c4__c10",
-    "where_2__place_471605252a_0[0] = where_2__place_471605252a_0__value"
-   ]},"inputs":["logits"],"outputs":[["where_2__place_b144da953d_0","f32",[1]],["where_2__place_471605252a_0","f32",[1]]]}
+   {"id":"where_2__place_471605252a_0","op":"loop","attrs":{"body":[
+    "for v0__c8 in 0..248320:",
+    "  f32 v1__c1 = load logits[0, v0__c8]",
+    "  v2__c2 = abs(v1__c1)",
+    "  let f32 v3__c3 = 3.4028234663852886e+38",
+    "  bool v4__c4 = v2__c2 <= v3__c3",
+    "  let f32 v5__c5 = 0.0",
+    "  let f32 v6__c6 = 1.0",
+    "  v7__c7 = where(v4__c4, v5__c5, v6__c6)",
+    "  where_2__place_471605252a_0__value <- maximum(where_2__place_471605252a_0__value, v7__c7) over v0__c8",
+    "where_2__place_471605252a_0[0] = where_2__place_471605252a_0__value",
+    "for v0__c10 in 0..248320:",
+    "  f32 v1__c9 = load logits[0, v0__c10]",
+    "  where_2__place_b144da953d_0__value <- maximum(where_2__place_b144da953d_0__value, v1__c9) over v0__c10",
+    "where_2__place_b144da953d_0[0] = where_2__place_b144da953d_0__value"
+   ]},"inputs":["logits"],"outputs":[["where_2__place_471605252a_0","f32",[1]],["where_2__place_b144da953d_0","f32",[1]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["where_2__place_b144da953d_0","where_2__place_471605252a_0","logits"],"outputs":["where_2"],"nodes":[
    {"id":"logits","op":"input","outputs":[["logits","f32",[1,248320]]]},
@@ -27085,24 +27085,24 @@
     "where_2[0] = v__17"
    ]},"inputs":["where_2__place_b144da953d_0","where_2__place_471605252a_0","logits"],"outputs":[["where_2","i64",[1]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["logits"],"outputs":["where_2__place_b144da953d_0__partial"],"nodes":[
+  {"loop_ir":{"inputs":["logits"],"outputs":["where_2__place_471605252a_0__partial"],"nodes":[
    {"id":"logits","op":"input","outputs":[["logits","f32",[1,248320]]]},
-   {"id":"where_2__place_b144da953d_0__partial","op":"loop","attrs":{"body":[
-    "for _v0__c2_ks in 0..64:",
-    "  for v0__c2 in _v0__c2_ks * 3880.._v0__c2_ks * 3880 + 3880 of 248320 window(parent=v0__c2 in 0..248320, partition=true):",
-    "    f32 v1__c1 = load logits[0, v0__c2]",
-    "    f32 v1__c3 = load logits[0, v0__c2]",
-    "    v2__c4 = abs(v1__c3)",
-    "    let f32 v5__c7 = 0.0",
-    "    let f32 v6__c8 = 1.0",
-    "    let f32 v3__c5 = 3.4028234663852886e+38",
-    "    bool v4__c6 = v2__c4 <= v3__c5",
-    "    v7__c9 = where(v4__c6, v5__c7, v6__c8)",
-    "    where_2__place_b144da953d_0__value <- maximum(where_2__place_b144da953d_0__value, v1__c1) over v0__c2",
-    "    where_2__place_471605252a_0__value <- maximum(where_2__place_471605252a_0__value, v7__c9) over v0__c2",
-    "  where_2__place_b144da953d_0__partial[0, _v0__c2_ks] = where_2__place_b144da953d_0__value",
-    "  where_2__place_b144da953d_0__partial[1, _v0__c2_ks] = where_2__place_471605252a_0__value"
-   ]},"inputs":["logits"],"outputs":[["where_2__place_b144da953d_0__partial","f32",[2,64]]]}
+   {"id":"where_2__place_471605252a_0__partial","op":"loop","attrs":{"body":[
+    "for _v0__c8_ks in 0..64:",
+    "  for v0__c8 in _v0__c8_ks * 3880.._v0__c8_ks * 3880 + 3880 of 248320 window(parent=v0__c8 in 0..248320, partition=true):",
+    "    f32 v1__c1 = load logits[0, v0__c8]",
+    "    f32 v1__c9 = load logits[0, v0__c8]",
+    "    v2__c2 = abs(v1__c1)",
+    "    let f32 v5__c5 = 0.0",
+    "    let f32 v6__c6 = 1.0",
+    "    let f32 v3__c3 = 3.4028234663852886e+38",
+    "    bool v4__c4 = v2__c2 <= v3__c3",
+    "    v7__c7 = where(v4__c4, v5__c5, v6__c6)",
+    "    where_2__place_471605252a_0__value <- maximum(where_2__place_471605252a_0__value, v7__c7) over v0__c8",
+    "    where_2__place_b144da953d_0__value <- maximum(where_2__place_b144da953d_0__value, v1__c9) over v0__c8",
+    "  where_2__place_471605252a_0__partial[0, _v0__c8_ks] = where_2__place_471605252a_0__value",
+    "  where_2__place_471605252a_0__partial[1, _v0__c8_ks] = where_2__place_b144da953d_0__value"
+   ]},"inputs":["logits"],"outputs":[["where_2__place_471605252a_0__partial","f32",[2,64]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["where_2__place_b144da953d_0__partial"],"outputs":["where_2__place_b144da953d_0","where_2__place_471605252a_0"],"nodes":[
    {"id":"where_2__place_b144da953d_0__partial","op":"input","outputs":[["where_2__place_b144da953d_0__partial","f32",[2,64]]]},
@@ -28953,26 +28953,26 @@
     "      mul_1[a0, a1, a2] = v__34"
    ]},"inputs":["mul_1__place_1ffd5cb8bd_0","sel","w_down","w_down_scale"],"outputs":[["mul_1","bf16",[3,8,2048]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["logits"],"outputs":["where_2__place_b557d0e43a_0","where_2__place_a8f7306cd8_0"],"nodes":[
+  {"loop_ir":{"inputs":["logits"],"outputs":["where_2__place_a8f7306cd8_0","where_2__place_b557d0e43a_0"],"nodes":[
    {"id":"logits","op":"input","outputs":[["logits","f32",[3,248320]]]},
-   {"id":"where_2__place_b557d0e43a_0","op":"loop","attrs":{"body":[
+   {"id":"where_2__place_a8f7306cd8_0","op":"loop","attrs":{"body":[
     "for p0 in 0..3:",
-    "  for a1__c21__c2 in 0..248320:",
-    "    f32 in0__2__c20__c1 = load logits[p0, a1__c21__c2]",
-    "    where_2__place_b557d0e43a_0__value <- maximum(where_2__place_b557d0e43a_0__value, in0__2__c20__c1) over a1__c21__c2",
-    "  where_2__place_b557d0e43a_0[p0] = where_2__place_b557d0e43a_0__value",
+    "  for v0__c8 in 0..248320:",
+    "    f32 v1__c1 = load logits[p0, v0__c8]",
+    "    v2__c2 = abs(v1__c1)",
+    "    let f32 v3__c3 = 3.4028234663852886e+38",
+    "    bool v4__c4 = v2__c2 <= v3__c3",
+    "    let f32 v5__c5 = 0.0",
+    "    let f32 v6__c6 = 1.0",
+    "    v7__c7 = where(v4__c4, v5__c5, v6__c6)",
+    "    where_2__place_a8f7306cd8_0__value <- maximum(where_2__place_a8f7306cd8_0__value, v7__c7) over v0__c8",
+    "  where_2__place_a8f7306cd8_0[p0] = where_2__place_a8f7306cd8_0__value",
     "for p0 in 0..3:",
-    "  for a1__c4__c10 in 0..248320:",
-    "    f32 in0__1__c10__c3 = load logits[p0, a1__c4__c10]",
-    "    in0__5__c8__c4 = abs(in0__1__c10__c3)",
-    "    let f32 in1__5__c9__c5 = 3.4028234663852886e+38",
-    "    bool in0__18__c5__c6 = in0__5__c8__c4 <= in1__5__c9__c5",
-    "    let f32 in1__18__c6__c7 = 0.0",
-    "    let f32 in2__18__c7__c8 = 1.0",
-    "    in0__19__c3__c9 = where(in0__18__c5__c6, in1__18__c6__c7, in2__18__c7__c8)",
-    "    where_2__place_a8f7306cd8_0__value <- maximum(where_2__place_a8f7306cd8_0__value, in0__19__c3__c9) over a1__c4__c10",
-    "  where_2__place_a8f7306cd8_0[p0] = where_2__place_a8f7306cd8_0__value"
-   ]},"inputs":["logits"],"outputs":[["where_2__place_b557d0e43a_0","f32",[3]],["where_2__place_a8f7306cd8_0","f32",[3]]]}
+    "  for v0__c10 in 0..248320:",
+    "    f32 v1__c9 = load logits[p0, v0__c10]",
+    "    where_2__place_b557d0e43a_0__value <- maximum(where_2__place_b557d0e43a_0__value, v1__c9) over v0__c10",
+    "  where_2__place_b557d0e43a_0[p0] = where_2__place_b557d0e43a_0__value"
+   ]},"inputs":["logits"],"outputs":[["where_2__place_a8f7306cd8_0","f32",[3]],["where_2__place_b557d0e43a_0","f32",[3]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["where_2__place_b557d0e43a_0","where_2__place_a8f7306cd8_0","logits"],"outputs":["where_2"],"nodes":[
    {"id":"logits","op":"input","outputs":[["logits","f32",[3,248320]]]},
@@ -28999,25 +28999,25 @@
     "  where_2[a0] = v__22"
    ]},"inputs":["where_2__place_b557d0e43a_0","where_2__place_a8f7306cd8_0","logits"],"outputs":[["where_2","i64",[3]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["logits"],"outputs":["where_2__place_b557d0e43a_0__partial"],"nodes":[
+  {"loop_ir":{"inputs":["logits"],"outputs":["where_2__place_a8f7306cd8_0__partial"],"nodes":[
    {"id":"logits","op":"input","outputs":[["logits","f32",[3,248320]]]},
-   {"id":"where_2__place_b557d0e43a_0__partial","op":"loop","attrs":{"body":[
-    "for _v0__c2_ks in 0..64:",
+   {"id":"where_2__place_a8f7306cd8_0__partial","op":"loop","attrs":{"body":[
+    "for _v0__c8_ks in 0..64:",
     "  for p0 in 0..3:",
-    "    for v0__c2 in _v0__c2_ks * 3880.._v0__c2_ks * 3880 + 3880 of 248320 window(parent=v0__c2 in 0..248320, partition=true):",
-    "      f32 v1__c1 = load logits[p0, v0__c2]",
-    "      f32 v1__c3 = load logits[p0, v0__c2]",
-    "      v2__c4 = abs(v1__c3)",
-    "      let f32 v5__c7 = 0.0",
-    "      let f32 v6__c8 = 1.0",
-    "      let f32 v3__c5 = 3.4028234663852886e+38",
-    "      bool v4__c6 = v2__c4 <= v3__c5",
-    "      v7__c9 = where(v4__c6, v5__c7, v6__c8)",
-    "      where_2__place_b557d0e43a_0__value <- maximum(where_2__place_b557d0e43a_0__value, v1__c1) over v0__c2",
-    "      where_2__place_a8f7306cd8_0__value <- maximum(where_2__place_a8f7306cd8_0__value, v7__c9) over v0__c2",
-    "    where_2__place_b557d0e43a_0__partial[0, _v0__c2_ks, p0] = where_2__place_b557d0e43a_0__value",
-    "    where_2__place_b557d0e43a_0__partial[1, _v0__c2_ks, p0] = where_2__place_a8f7306cd8_0__value"
-   ]},"inputs":["logits"],"outputs":[["where_2__place_b557d0e43a_0__partial","f32",[2,64,3]]]}
+    "    for v0__c8 in _v0__c8_ks * 3880.._v0__c8_ks * 3880 + 3880 of 248320 window(parent=v0__c8 in 0..248320, partition=true):",
+    "      f32 v1__c1 = load logits[p0, v0__c8]",
+    "      f32 v1__c9 = load logits[p0, v0__c8]",
+    "      v2__c2 = abs(v1__c1)",
+    "      let f32 v5__c5 = 0.0",
+    "      let f32 v6__c6 = 1.0",
+    "      let f32 v3__c3 = 3.4028234663852886e+38",
+    "      bool v4__c4 = v2__c2 <= v3__c3",
+    "      v7__c7 = where(v4__c4, v5__c5, v6__c6)",
+    "      where_2__place_a8f7306cd8_0__value <- maximum(where_2__place_a8f7306cd8_0__value, v7__c7) over v0__c8",
+    "      where_2__place_b557d0e43a_0__value <- maximum(where_2__place_b557d0e43a_0__value, v1__c9) over v0__c8",
+    "    where_2__place_a8f7306cd8_0__partial[0, _v0__c8_ks, p0] = where_2__place_a8f7306cd8_0__value",
+    "    where_2__place_a8f7306cd8_0__partial[1, _v0__c8_ks, p0] = where_2__place_b557d0e43a_0__value"
+   ]},"inputs":["logits"],"outputs":[["where_2__place_a8f7306cd8_0__partial","f32",[2,64,3]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["where_2__place_b557d0e43a_0__partial"],"outputs":["where_2__place_b557d0e43a_0","where_2__place_a8f7306cd8_0"],"nodes":[
    {"id":"where_2__place_b557d0e43a_0__partial","op":"input","outputs":[["where_2__place_b557d0e43a_0__partial","f32",[2,64,3]]]},

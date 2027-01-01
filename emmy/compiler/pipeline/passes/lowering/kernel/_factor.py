@@ -212,6 +212,11 @@ def _root_is_scheduled(root: Fold, ctx: Ctx) -> bool:
     return sched.schedule is not None and binds_root(sched.schedule.nodes[sched.tile.node_id(root)])
 
 
+def _folded(loop: Loop) -> set[str]:
+    """The names ``loop`` folds its rounds into."""
+    return {stmt.name for stmt in loop.body if isinstance(stmt, Accum)}
+
+
 def _factorize(op, ctx: Ctx, tail: tuple, out_val: str, store=None, output_specs: tuple = ()) -> Tile:
     """The recursive root walk — peel the projecting zero-axis ``Fold``\\ s, then bind each leaf to the grid via
     the ONE binding pipeline. A zero-axis :class:`Fold` with an operand recurses: its ``body`` (the projection /
@@ -255,10 +260,13 @@ def _factorize(op, ctx: Ctx, tail: tuple, out_val: str, store=None, output_specs
             own = frozenset()
         else:
             # The root's results keep their names (the cell's own accumulators, the values its step
-            # defines per cell); everything else its lowering defines — the cone's statistic a
+            # defines per cell), so a sibling that reads one (a second output stored at another type) reads the
+            # cell's and folds nothing again; everything else its lowering defines — the cone's statistic a
             # sibling shares — is read through the sibling's copy, by the step too, and by the tail an outer
             # level left, which reads any value this projection passes through (an expert's selected index).
+            results = set(root.exposes)
             siblings = [stmt for edge in op.operands if edge is not root for stmt in edge.lower(axes=axes)]
+            siblings = [stmt for stmt in siblings if not (isinstance(stmt, Loop) and _folded(stmt) and _folded(stmt) <= results)]
             own = {name for stmt in root.lower(axes=axes) for name in stmt.defines()} - set(root.exposes)
             # A value only the tiled root defines lives inside its cells' K loop, where no copy reaches: a statement
             # around the root reading one has nothing to read, so the row is declined and the greedy retries the next.
@@ -725,17 +733,25 @@ def _ordered(loop: Statement, writes: set) -> bool:
     # Each part is ``loop`` restricted: one statement, with where it took its statements from.
     stored = [{inner.output for inner in Body((part[0][0],)).iter() if isinstance(inner, Write)} for part in parts]
     loads = [{at for at, inner in _kept(loop, part[0][1][1], ()) if isinstance(inner, Load)} for part in parts]
+    bound = {name for inner in Body((loop,)).iter() for name in ({inner.axis.name} if isinstance(inner, Loop) else inner.defines())}
     order = set()
     for writer in (0, 1):
         for buffer in stored[writer]:
             # Where the other part reads the buffer, against the first store the writer makes in it: a load after it
             # reads the store, a load ahead of it reads what was there before. The other part's own stores are other
-            # cells, the steps of the state this part seeds: a cell is stored once an iteration.
+            # cells, the steps of the state this part seeds: a cell is stored once an iteration. A load of a slot no
+            # iteration stores, the one an earlier step left, reads the same on either side of the stores.
+            stores = [index for output, index in _writes(loop) if output == buffer and ((output, index) in writes) == (writer == 0)]
             touches = [
                 isinstance(inner, Write)
                 for at, inner in _placed(loop, ())
-                if (isinstance(inner, Write) and inner.output == buffer and ((buffer, tuple(inner.index)) in writes) == (writer == 0))
-                or (isinstance(inner, Load) and inner.input == buffer and at in loads[1 - writer])
+                if (isinstance(inner, Write) and inner.output == buffer and tuple(inner.index) in stores)
+                or (
+                    isinstance(inner, Load)
+                    and inner.input == buffer
+                    and at in loads[1 - writer]
+                    and not all(_apart(index, inner.index, bound) for index in stores)
+                )
             ]
             if False not in touches:
                 continue
@@ -750,6 +766,17 @@ def _ordered(loop: Statement, writes: set) -> bool:
     if len(order) > 1:
         raise UnbindableProjection("a tile over the sweep and another output of its loop each read what the other stores")
     return order.pop()
+
+
+def _apart(stored: tuple, loaded: tuple, bound: set[str]) -> bool:
+    """Whether no iteration of a loop loads at ``loaded`` a cell that one stores at ``stored``: an entry of the two
+    indices reads none of the names ``bound`` inside the loop, and differs at every value of the coordinates around it."""
+    for to, at in zip(stored, loaded, strict=True):
+        names = to.free_vars() | at.free_vars()
+        coordinates = SimplifyCtx({name: Interval(0, 1 << 30) for name in names})
+        if not names & bound and BinaryExpression("==", to, at).simplify(coordinates) == Literal(0, "int"):
+            return True
+    return False
 
 
 def _placed(stmt: Statement, at: tuple):
