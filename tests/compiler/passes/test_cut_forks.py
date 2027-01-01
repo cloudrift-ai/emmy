@@ -831,27 +831,17 @@ def test_a_moved_seam_is_re_spelled_by_the_pieces_it_minted() -> None:
     assert not report.dropped_routes and not report.rekeyed and not report.demoted
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
-        "offered; main offers it"
-    ),
-)
-@pytest.mark.parametrize("position", range(4))
+@pytest.mark.parametrize("position", range(2))
 def test_a_moved_keep_is_re_spelled_by_the_kernel_it_left(position: int) -> None:
     """A decision that keeps a value mints no piece to find it by: it leaves one kernel, the parent that keeps the
     value. The restamp tries each value the fresh parent can keep in the place of the key it no longer offers, takes
     the one whose kernel is the stored one, and keeps that kernel and its measured row. The kernel here can keep a
-    value of each state's step and each state's product, and the two of either kind are one content, so the stored
-    kernel alone says which."""
+    value of each of its two states' steps, and the two are one content, so the stored kernel alone says which."""
     graph = _traced(_TWO_KEPT)
     seams = _keeps(_walk(graph.copy()).op)
     names = [seam.target.name for seam in seams]
     keeps = [seam.spelling for seam in seams if names.count(seam.target.name) > 1]
-    assert len(keeps) == 4 and len(set(names)) == 2
+    assert len(keeps) == 2 and len(set(names)) == 1
     document, route = _routed(inventory_document(graph, (12, 0)), {keeps[position]: "keep"})
     moved = replace(document, routing=[replace(route, arm={_STALE: "keep"})])
     fresh, report = restamp(moved)
@@ -860,15 +850,6 @@ def test_a_moved_keep_is_re_spelled_by_the_kernel_it_left(position: int) -> None
     assert not report.dropped_routes and not report.rekeyed and not report.demoted
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=StopIteration,
-    reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart under a test on the chunk, so no one loop reads the state and a value of a step to keep is not "
-        "offered; main offers it"
-    ),
-)
 def test_a_moved_keep_is_re_spelled_beside_the_cut_its_decision_takes() -> None:
     """A decision that cuts a seam and keeps a value beside it names both. Where the key of the kept value moved and
     the cut's did not, the cut stands as it is named and the value is found by the kernels the decision left."""

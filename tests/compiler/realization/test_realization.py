@@ -122,9 +122,9 @@ def _spell(cap: tuple[int, int]) -> str:
 @pytest.mark.known_gap(
     "scan/recurrence-mma-tile-over-the-sweep_xfail_realized.json",
     reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart under a test on the chunk, so no one loop reads the state and a value to keep and the tiles over the "
-        "sweep are not offered; main offers it"
+        "known gap (#1710, chunks-copied): the case keeps the product that the output and its norm both read. That "
+        "product is written out in each of them now, and a cut is offered for it and no keep, so the kernel of the "
+        "case is no choice of its parent; main offers it"
     ),
 )
 @pytest.mark.known_gap(

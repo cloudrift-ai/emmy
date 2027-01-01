@@ -22,7 +22,7 @@ use super::{
 use crate::body::{Body, Seed, Subroutine, exposed_defines, free_names};
 use crate::dtype::{DType, promote};
 use crate::elementwise::Operation;
-use crate::expr::{Expr, Expression, Num};
+use crate::expr::{Expr, Expression, Interval, Num, SimplifyCtx};
 use crate::fingerprint::fold;
 use crate::fingerprint::model::{Code, FAR, Operands, Value, started};
 use crate::fingerprint::order::Stored;
@@ -1123,6 +1123,42 @@ impl Run<'_> {
         };
         let most = 1i64 << digits;
         (low >= -most && high <= most).then(|| Typed::of(typed.value, Ty::Of(to)))
+    }
+
+    /// `out`, what the choice `e` gives, known to go no further than the choice does: `i < 3 ? i : 0` is below 3, though `i` may
+    /// be more.
+    pub(super) fn as_far_as(&mut self, e: &Expression, out: Typed, env: &Env) -> Typed {
+        if self.free.is_none() {
+            return out;
+        }
+        let Some(span) = self.span(&out) else {
+            return out;
+        };
+        let mut ctx = SimplifyCtx::empty();
+        for name in e.free_vars() {
+            let Some(Slot::Value(held)) = env.get(&name) else {
+                return out;
+            };
+            let Some((low, high)) = self.span(held).map(|held| self.reach(&held)) else {
+                return out;
+            };
+            if is_unknown(low) || is_unknown(high) {
+                return out;
+            }
+            ctx = ctx.extend(&name, Interval::new(low.into(), high.into()), None);
+        }
+        let Some(range) = e.exact_range(&ctx) else {
+            return out;
+        };
+        let (low, high) = span.bounds();
+        let (Ok(least), Ok(most)) = (i64::try_from(range.lo), i64::try_from(range.hi)) else {
+            return out;
+        };
+        if least <= low && most >= high {
+            return out;
+        }
+        let known = Some((low.max(least), high.min(most)));
+        self.on_span(out.value, Span { known, ..span }, out.ty)
     }
 
     /// The choice `value` between two sums of trips, which is a whole number of trips too.

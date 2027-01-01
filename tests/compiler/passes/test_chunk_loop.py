@@ -68,9 +68,9 @@ def _statements(code: str, inputs: tuple[str, ...]) -> list[str]:
     strict=True,
     raises=AssertionError,
     reason=(
-        "known gap (#1710, chunks-copied): a loop of chunks with no state is one copy of its work for each chunk "
-        "(the merge of copies that meet in a select is gone from the normal form), so the text and the work grow "
-        "with the chunks; main has one copy"
+        "known gap (#1710, chunks-copied): the chunks stand in one flat coordinate, so a test asks for a block of it "
+        "and not for one trip of a loop, and each chunk's work is written out. The text and the work grow with the "
+        "chunks; main has one copy"
     ),
 )
 @pytest.mark.parametrize("join", _JOINS)
@@ -83,9 +83,8 @@ def test_a_chunk_loop_with_no_state_is_one_copy_of_its_work_at_any_number_of_chu
     strict=True,
     run=False,
     reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out apart "
-        "under a test on the chunk, so the kernel holds more statements at eight chunks than at four; main holds one "
-        "copy. Not run: it takes over two minutes"
+        "known gap (#1710, chunks-copied): with as many chunks as a chunk has tokens the chunks' chain is not made "
+        "one loop, so each chunk is written out. Not run: it takes over ten minutes"
     ),
 )
 def test_the_chunk_rule_is_one_copy_of_its_work_at_any_number_of_chunks() -> None:

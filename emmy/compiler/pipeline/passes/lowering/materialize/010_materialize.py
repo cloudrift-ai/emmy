@@ -156,9 +156,12 @@ def _held(op: KernelOp, outputs, own, retained) -> KernelOp | None:
         split -= 1
         threads *= tile.axes[split].extent.as_static()
     block = {axis.name: axis.extent.as_static() for axis in tile.axes[:split]}
-    # Only a plain load or store of a buffer of its own is moved into shared memory.
+    # Only a plain load or store of a buffer of its own is moved into shared memory. A copy into a slab is none: it loads
+    # several cells at once, which the padded rows do not align.
     accesses = [s for s in tile.body.iter() if {*s.external_reads(), *s.external_writes()} & set(own)]
-    plain = all(isinstance(s, Load) or isinstance(s, Write) and not s.atomic for s in accesses)
+    plain = all(
+        len(s.names) == 1 if isinstance(s, Load) else isinstance(s, Write) and not s.atomic and len(s.values) == 1 for s in accesses
+    )
     if threads != tile.block_threads or not plain or not set(own) <= set(own_buffers(tile.body, outputs)):
         return None
     from emmy.compiler.pipeline.passes.tile._fromloop import block_positions  # noqa: PLC0415

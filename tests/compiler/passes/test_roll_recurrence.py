@@ -1488,9 +1488,9 @@ def _held(kernel: KernelOp) -> set[str]:
     "gated",
     raises=ValueError,
     reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart, so four products of one output each take a tile. The binder has no form for two of them, and no row "
-        "is left that lowers the kernel; main lowers it"
+        "known gap (#1710, chunks-copied): the chunks are one value now, but every schedule the pick tries has a tile "
+        "the binder refuses, since it and another output of its loop both touch the state out of order, so the kernel "
+        "has no code; main lowers it"
     ),
 )
 @requires_cuda
@@ -1509,11 +1509,11 @@ def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_
 
 @pytest.mark.known_gap(
     "gated",
-    run=False,
+    raises=ValueError,
     reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart, so four products of one output each take a tile. The binder has no form for two of them, and no row "
-        "is left that lowers the kernel; main lowers it. Not run: it takes over 2 minutes"
+        "known gap (#1710, chunks-copied): the chunks are one value now, but every schedule the pick tries has a tile "
+        "the binder refuses, since it and another output of its loop both touch the state out of order, so the kernel "
+        "has no code; main lowers it"
     ),
 )
 @pytest.mark.parametrize("case", [*_HELD, "every value kept"])
