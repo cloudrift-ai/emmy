@@ -156,15 +156,6 @@ m(torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8) * 0.3, torch.randn(2, 8, 8)
 _READ_BACK_NAMES = ("q", "k", "state")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AttributeError,
-    reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart under a test on the chunk, so no one loop reads the state and the steps cannot be launched one at a "
-        "time in it; main offers it"
-    ),
-)
 def test_a_state_read_only_steps_back_runs_in_the_loop_that_reads_it() -> None:
     """The output reads the state a step back at two cells, and no call of the state stands at a step of its own. The
     kernel runs the state all the same: its step runs in the loop the output reads it back along, after the output,
