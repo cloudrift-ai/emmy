@@ -168,9 +168,9 @@ schedule.
 `_factor.factorize(tile, root)` is the **entry** every `TileOp` root lowers through: it builds the ambient `Ctx` and
 binds a wholly serial tree directly, so shared carriers are lowered together. A schedule that tiles an output or
 partitions a reduction dispatches into `_factorize(op, ctx, tail, out_val)`. `_factorize` walks the node tree — a
-zero-axis `Fold` with an operand recurses (its projection body and sibling operands lower into the `tail`), and each
-leaf binds to the grid via the **ONE** root-binding pipeline, `_bind` — a single pipeline that reads WHICH AXES the
-schedule tiles off the node
+zero-axis `Fold` with an operand recurses (its projection body and sibling operands lower into the `tail`, where a
+sibling that reads a tiled root's result reads the cell's), and each leaf binds to the grid via the **ONE**
+root-binding pipeline, `_bind` — a single pipeline that reads WHICH AXES the schedule tiles off the node
 and seals through the one `grid_tile` finalizer. A tiled contraction tiles its OUTPUT `(m, n)` axes (register / warp
 cells; the reduce K serial per cell); a cooperating `Fold` tiles its REDUCE axis instead (`_tile_reduce_axis` —
 BLOCK `coop` lanes at the unit level, REG `reg` ILP chains at the register level, the algebra merge — the fold's
