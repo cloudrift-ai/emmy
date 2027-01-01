@@ -10,6 +10,7 @@ from emmy.compiler.context import Context
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
+from emmy.compiler.pipeline.passes.tile._fromloop import node_ports
 from emmy.compiler.pipeline.search.autotune import START, Autotuner, _encode, prior_scores, schedule_space
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.passes.test_shared_carry import _graph as _carried_state_graph
@@ -193,3 +194,48 @@ def test_a_kernel_alone_keeps_the_paging_of_the_buffers_it_reads():
     reading = [alone.program for _, alone in found.kernels if alone.program.buffer(name) is not None]
     assert reading, "some kernel of the set reads the paged input"
     assert all(alone.hints.get("cuda.paged_buffers", ()) == ((name, 0, 1),) for alone in reading)
+
+
+def test_a_split_of_a_recurrence_gives_each_piece_what_it_reads_at_the_shape_it_reads_it():
+    """A split leaves pieces that run states of their own. How such a state is laid out is that kernel's own schedule's
+    choice (every step, or the last two alone), so it is no input of the piece that reads the kernel's result, and no
+    output two schedules are compared by."""
+    from emmy.compiler.backend.plan import plan_from_graph
+    from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
+    from emmy.compiler.pipeline.search.autotune import kernel_set
+    from tests.compiler.ir.test_carried_state import _graph as recurrence
+
+    ctx = Context.from_target((12, 0))
+    found = kernel_set(Pipeline.build(LOOP_PASSES).run(recurrence(steps=4), ctx=ctx), ctx)
+    splits = [(alone, arm) for _, alone, arms, _ in found.forks for arm in arms if "g4k" in arm.values()]
+    fed = behind_a_state = 0
+    for alone, arm in splits:
+        pieces = kernel_set(alone.program.copy(), ctx, take=arm, ahead=alone.ahead).kernels
+        states = {name for op, _ in pieces for name in node_ports(op)}
+        for _, piece in pieces:
+            assert states.isdisjoint((*piece.program.inputs, *piece.program.outputs)), arm
+            made = {}
+            for program in piece.ahead:
+                lowered = Pipeline.build(CUDA_PASSES).run(program.copy(), ctx=ctx)
+                plan_from_graph(lowered)
+                made |= {name: lowered.buffer(name).shape for name in lowered.outputs}
+                behind_a_state += any(states.intersection(node.buffer_names()) for node in program.nodes.values())
+            computed = [name for name in piece.program.inputs if name not in alone.program.inputs]
+            assert {name: made[name] for name in computed} == {name: piece.program.buffer(name).shape for name in computed}, arm
+            fed += len(computed)
+    assert fed and behind_a_state
+
+
+def test_an_arm_that_leaves_a_failed_kernel_says_so():
+    """A tune lists a fork's arms before it measures them. A kernel that fails while one arm is measured takes every
+    other arm that leaves it off the ballot, and the tune says that of the arm."""
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+    from emmy.compiler.pipeline.search.autotune import kernel_set
+    from tests.compiler.ir.test_carried_state import _graph as recurrence
+
+    ctx = Context.from_target((12, 0))
+    _, alone, arms, _ = kernel_set(Pipeline.build(LOOP_PASSES).run(recurrence(steps=8), ctx=ctx), ctx).forks[0]
+    gone = {"REDUCE@s_0": "g8k1"}
+    assert gone not in arms
+    with pytest.raises(ValueError, match="failed to bench"):
+        kernel_set(alone.program.copy(), ctx, take=gone)
