@@ -83,10 +83,9 @@ def test_a_chunk_loop_with_no_state_is_one_copy_of_its_work_at_any_number_of_chu
     strict=True,
     run=False,
     reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
-        "splice_loops, simplify), so the test does not end; under 35 s on main. Not run: it does not end in an "
-        "hour"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out apart "
+        "under a test on the chunk, so the kernel holds more statements at eight chunks than at four; main holds one "
+        "copy. Not run: it takes over two minutes"
     ),
 )
 def test_the_chunk_rule_is_one_copy_of_its_work_at_any_number_of_chunks() -> None:

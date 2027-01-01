@@ -80,6 +80,7 @@ from emmy.compiler.ir.kernel.ir import (
     TmaLoad,
     swizzle_base,
 )
+from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import Body, Cond, Let, Load, Loop, Statement, Write, exposed_defines
 from emmy.compiler.pipeline.passes.lowering.kernel._unroll import side_by_side
 from emmy.gpu import REGS_PER_BLOCK
@@ -1361,19 +1362,25 @@ def _producer_band_kloop(
     prod: list[Statement] = [SetMaxNReg(_PRODUCER_REGS, "dec")] if setmaxnreg else []
     for s in range(ring - 1):  # prime chunks 0..ring-2 into slots 0..ring-2 (release generation 0)
         prod += transport.fill(k0=_lit(s * bk_elems), slot=_lit(s))
-    prod.append(Loop.strided(axis=kaxis, start=_lit(0), step=_lit(bk_elems), body=Body(tuple(prod_body)), unroll=False, end=end))
+    # A consumer that writes its last round out behind its loop releases no slot in it, so no chunk past the last is fetched.
+    fetched = kaxis if in_flight is None else Axis(name=k0, extent=(n_chunks - ring + 1) * bk_elems)
+    prod.append(Loop.strided(axis=fetched, start=_lit(0), step=_lit(bk_elems), body=Body(tuple(prod_body)), unroll=False, end=end))
 
     # Compute: wait the data parity, drain the slot, close the band on the named barrier, release.
     # A drain that leaves its group running (``in_flight``) has waited out the PREVIOUS chunk's
     # group only, so it releases that chunk's slot, one chunk late (:func:`_in_flight_kloop`).
     read_slot = BinaryExpression("%", i_expression, _lit(ring))
     read_phase = BinaryExpression("%", BinaryExpression("/", i_expression, _lit(ring)), _lit(2))
-    cons_body: list[Statement] = list(transport.wait(in_flight=ring - 1, slot=read_slot, phase=read_phase))
+    chunk = list(transport.wait(in_flight=ring - 1, slot=read_slot, phase=read_phase))
+    band = Sync(barrier_id=1, count=block_threads)
+    last: tuple[Statement, ...] = ()
     if in_flight is None:
-        cons_body += drain(read_slot)
+        cons_body = [*chunk, *drain(read_slot), band]
     else:
-        cons_body += [*in_flight[0](read_slot), _last_chunk(k0, bk_elems, k_extent, k_end, in_flight[1])]
-    cons_body.append(Sync(barrier_id=1, count=block_threads))
+        issue, settle = in_flight
+        chunk += issue(read_slot)
+        cons_body = [*chunk, *settle(1), band]
+        last = _last_round([*chunk, *settle(0), band], k0, (n_chunks - 1) * bk_elems)
     elected = BinaryExpression("==", transport.cta.linear_tid, _lit(0))
     if in_flight is None:
         cons_body.append(Cond(cond=elected, body=(MbarrierArrive(mbar=_EMPTY_MBAR, slot=read_slot),)))
@@ -1386,7 +1393,9 @@ def _producer_band_kloop(
             )
         )
     cons: list[Statement] = [SetMaxNReg(_CONSUMER_REGS, "inc")] if setmaxnreg else []
-    cons.append(Loop.strided(axis=kaxis, start=_lit(0), step=_lit(bk_elems), body=Body(tuple(cons_body)), unroll=False, end=end))
+    drained = Axis(name=k0, extent=(n_chunks - 1) * bk_elems) if last else kaxis
+    cons.append(Loop.strided(axis=drained, start=_lit(0), step=_lit(bk_elems), body=Body(tuple(cons_body)), unroll=False, end=end))
+    cons += last
 
     role = Cond(cond=BinaryExpression(">=", tid, _lit(block_threads)), body=tuple(prod), else_body=tuple(cons))
     return decls, [*pre, role]
@@ -1597,10 +1606,9 @@ def pipelined_kloop(
         region := _carried_kloop(groups, carried, pre, i_expression, _fill_k0, k0, k_extent, bk_elems, k_end, seed, symbolic, k_first)
     ):
         return decls, region
-    if in_flight is not None and (
-        region := _in_flight_kloop(groups, in_flight, pre, i_expression, _fill_k0, k0, k_extent, bk_elems, k_end, seed, k_first)
-    ):
-        return decls, region
+    if in_flight is not None and not symbolic and k_first is None and k_end is None:  # else the last chunk has no number
+        if region := _in_flight_kloop(groups, in_flight, pre, i_expression, _fill_k0, k0, n_chunks, bk_elems, seed):
+            return decls, region
     body: list[Statement] = []
     for g in groups:  # top fills: the ring prefetch / the single-buffer current-chunk fill
         if g.kind == "ring":
@@ -1693,15 +1701,27 @@ def _carried_kloop(
     return [*head, outer]
 
 
-def _in_flight_kloop(groups, in_flight, pre, i_expression, fill_k0, k0, k_extent, bk_elems, k_end, seed, k_first) -> list[Statement] | None:
+def _last_round(stmts: list[Statement], k0: str, first: int) -> tuple[Statement, ...]:
+    """The round ``stmts`` of the chunk that starts at ``first``, the last, written out behind its loop: the wait for
+    all MMA groups closes the block of statements that holds the products it waits for. ptxas keeps a read of the
+    accumulator behind that wait there. It does not everywhere. Chosen in the loop, by whether the chunk is the last,
+    the wait makes it wait for all groups in every round, since it cannot tell which way leaves the loop (its note C7517).
+    Behind a loop of several rounds a turn and one other instruction, it moves the reads ahead of the wait (12.9 and
+    13.0): an H100 GEMM with a ReLU epilogue stored an eighth of its rows wrong."""
+    at = Sigma({k0: _lit(first)})
+    return tuple(stmt.substitute(at) for stmt in stmts)
+
+
+def _in_flight_kloop(groups, in_flight, pre, i_expression, fill_k0, k0, n_chunks: int, bk_elems, seed) -> list[Statement] | None:
     """The ring whose drain leaves its last MMA group running (the ``wgmma`` drain waiting for all
     but one group): chunk ``i``'s instructions are still in the tensor cores while chunk ``i+1``'s
     are issued, so the tensor pipe never drains between chunks. The slot chunk ``i`` read is
     released one chunk late — once chunk ``i+1``'s drain has waited it out and the CTA barrier
     after it has passed — so the prefetch of chunk ``i+ring-1`` into slot ``(i-1) % ring`` moves
     from the top of the body to past that barrier, and one fewer fill is in flight at the wait.
-    ``in_flight`` is ``(issue(slot), settle(n))``: the last chunk settles to no group in flight
-    inside the loop (:func:`_last_chunk`). ``None`` keeps the ordinary schedule: several groups, a
+    A chunk past the last is not fetched. ``in_flight`` is ``(issue(slot), settle(n))``: every chunk but the last
+    settles to one group in flight, and the last, behind the loop, to none (:func:`_last_round`).
+    ``None`` keeps the ordinary schedule: several groups, a
     single-slot ring (its refill would overwrite the slot the running group reads), or a split fill."""
     if len(groups) != 1:
         return None
@@ -1710,34 +1730,18 @@ def _in_flight_kloop(groups, in_flight, pre, i_expression, fill_k0, k0, k_extent
         return None
     issue, settle = in_flight
     fill_slot = BinaryExpression("%", BinaryExpression("+", i_expression, _lit(g.lag)), _lit(g.ring))
+    ahead = fill_k0(g.lag)
+    chunk = [*g.transport.wait(in_flight=g.ring - 2, slot=g.read_slot, phase=g.read_phase), *issue(g.read_slot)]
     body = [
-        *g.transport.wait(in_flight=g.ring - 2, slot=g.read_slot, phase=g.read_phase),
-        *issue(g.read_slot),
-        _last_chunk(k0, bk_elems, k_extent, k_end, settle),
+        *chunk,
+        *settle(1),
         Sync(),
-        *g.transport.fill(k0=fill_k0(g.lag), slot=fill_slot, k0_cur=Var(k0)),
+        Cond(cond=ahead.cond, body=tuple(g.transport.fill(k0=ahead.if_true, slot=fill_slot, k0_cur=Var(k0)))),
         *g.transport.commit(),
     ]
-    outer = Loop.strided(
-        axis=Axis(name=k0, extent=k_extent),
-        start=k_first if k_first is not None else _lit(0),
-        step=_lit(bk_elems),
-        body=Body(tuple(body)),
-        unroll=False,
-        end=_end_var(k0, k_end),
-        seed=seed,
-    )
-    return [*pre, outer]
-
-
-def _last_chunk(k0: str, bk_elems: int, k_extent, k_end: Expression | None, settle) -> Cond:
-    """``settle(1)`` on every chunk but the last, ``settle(0)`` on the last. The last group is
-    waited out INSIDE the loop, not by a wait after it: ptxas (CUDA 12.9) moved the epilogue's
-    accumulator reads above a trailing ``wgmma.wait_group 0`` once it had unrolled the loop, and
-    an H100 GEMM with a ReLU epilogue stored an eighth of its rows wrong."""
-    bound = _end_var(k0, k_end) if k_end is not None else (k_extent.expression if isinstance(k_extent, Dim) else _lit(k_extent))
-    more = BinaryExpression("<", BinaryExpression("+", Var(k0), _lit(bk_elems)), bound)
-    return Cond(cond=more, body=tuple(settle(1)), else_body=tuple(settle(0)))
+    last = (n_chunks - 1) * bk_elems
+    rounds = Loop.strided(axis=Axis(name=k0, extent=last), start=_lit(0), step=_lit(bk_elems), body=Body(body), unroll=False, seed=seed)
+    return [*pre, rounds, *_last_round([*chunk, *settle(0), Sync()], k0, last)]
 
 
 def staged_kloop(
@@ -1806,7 +1810,8 @@ def staged_kloop(
             aux_threads=32 * workers.producer_warps,
             block_threads=block_threads,
             k_end=k_end,
-            in_flight=in_flight if min(depth, n_chunks) >= 2 else None,  # one slot cannot hold a running group and its refill
+            # One slot cannot hold a running group and its refill, and an early stop leaves the last chunk no number.
+            in_flight=in_flight if min(depth, n_chunks) >= 2 and k_end is None else None,
         )
     slabs = _staged_slabs(transport)
 

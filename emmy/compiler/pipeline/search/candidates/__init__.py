@@ -17,6 +17,7 @@ rows into; a group it does not cover is listed short, for a tune on the card to 
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 from dataclasses import dataclass, field, replace
@@ -80,36 +81,14 @@ def space_size(pool: GoldenPool) -> int:
 
 def _groups(document: GoldenFile) -> dict[tuple, list[Row]]:
     """``document``'s rows that spell a schedule, by group: the kernel's exact identity, the sizes and the regime."""
-    identity = document.identities()
+    identity, kernels = document.identities(), {kernel.ref: kernel for kernel in document.kernels}
     out: dict[tuple, list[Row]] = {}
     for row in document.rows:
         if row.knobs is not None and row.kernel in identity:
             regime = regime_of(bool(row.pins.get(COLD_CACHE.name)), row.pins)
-            out.setdefault((identity[row.kernel], knobs_json(row.bindings), regime), []).append(row)
+            sizes = knobs_json(kernels[row.kernel].own_sizes(row.bindings))
+            out.setdefault((identity[row.kernel], sizes, regime), []).append(row)
     return out
-
-
-def golden_groups(golden: GoldenFile) -> dict[tuple, list[Row]]:
-    """``golden``'s groups. A row that records no sizes counts at every size of its kernel
-    (``GoldenFile.target_rows``): where the kernel has rows at recorded sizes in the same regime, it joins each of
-    those groups instead of making one of its own."""
-    groups = _groups(golden)
-    for key in [key for key in groups if key[1] == "{}"]:
-        sized = [other for other in groups if other != key and (other[0], other[2]) == (key[0], key[2])]
-        if sized:
-            rows = groups.pop(key)
-            for other in sized:
-                groups[other] = groups[other] + rows
-    return groups
-
-
-def _of_group(groups: dict[tuple, list[Row]], key: tuple) -> list[Row]:
-    """The rows of ``groups`` on the golden group ``key``. A golden row that records no sizes counts at every size of
-    its kernel (``GoldenFile.target_rows``), so its group takes the kernel's rows in its regime at any sizes."""
-    identity, sizes, regime = key
-    if sizes != "{}":
-        return groups.get(key, [])
-    return [row for (other, _sizes, lane), rows in groups.items() if (other, lane) == (identity, regime) for row in rows]
 
 
 def _schedule(row: Row) -> tuple:
@@ -174,11 +153,11 @@ def build(golden: GoldenFile, db: SearchDB | None = None, existing: GoldenFile |
     )
     report = Report()
     held = _groups(existing) if existing is not None else {}
-    for key, rows in golden_groups(golden).items():
+    for key, rows in _groups(golden).items():
         best = [row for row in rows if row.measured]
         if not best:
             continue
-        identity, _sizes, regime = key
+        identity, sizes, regime = key
         head = min(best, key=lambda row: row.measurements.emmy_us)
         timed = tuple(GoldenRow({str(k): str(v) for k, v in row.knobs.items()}, row.measurements.emmy_us, "") for row in best)
         pool = GoldenPool(golden.gpu_name or "", tuple(golden.compute_cap), regime, golden.kernel(head.kernel), dict(head.bindings), timed)
@@ -188,33 +167,27 @@ def build(golden: GoldenFile, db: SearchDB | None = None, existing: GoldenFile |
         if 0 < size <= WALKED:
             wanted = min(wanted, _others(pool, taken))
         # A candidate is a measurement: a row a restamp left with a schedule and no time is dropped, and a tune refills.
-        kept = [row for row in _of_group(held, key) if row.measured and _schedule(row) not in taken]
-        # A group is the kernel at one size: a golden row that records no sizes takes the candidates of every size.
-        sized: dict[str, list[Row]] = {}
-        for row in kept:
-            sized.setdefault(knobs_json(row.bindings), []).append(row)
-        most = {id(row) for rows in sized.values() for row in _most(rows)}
-        kept = [row for row in kept if id(row) in most]
+        kept = [row for row in held.get(key, []) if row.measured and _schedule(row) not in taken]
+        kept = _most(kept)
         taken.update(_schedule(row) for row in kept)
-        # One measurement per schedule the group does not hold yet. A golden row that records no sizes counts at every
-        # size of its kernel, and a candidate taken for it names the sizes it was measured at.
-        ctx, fresh = regime_context(golden, head.pins), {}
-        for sizes in [] if db is None else [head.bindings] if head.bindings else db.sizes(ctx, identity):
-            for knobs, us in db.measured(ctx, identity, bindings=sizes):
-                if schedule_of(knobs) not in taken:
-                    fresh.setdefault(schedule_of(knobs), (sizes, knobs, us))
+        # One measurement per schedule the group does not hold yet.
+        measured = [] if db is None else db.measured(regime_context(golden, head.pins), identity, bindings=json.loads(sizes))
+        fresh: dict[tuple, tuple[dict, float]] = {}
+        for knobs, us in measured:
+            if schedule_of(knobs) not in taken:
+                fresh.setdefault(schedule_of(knobs), (knobs, us))
         names = {row.name for row in kept}
         numbers = (f"{head.name}.c{n}" for n in range(len(kept) + len(fresh) + 1))
         added = [
             Row(
                 name=next(name for name in numbers if name not in names),
                 kernel=head.kernel,
-                bindings=dict(sizes),
+                bindings=dict(head.bindings),
                 pins=dict(head.pins),
                 knobs=knobs,
                 measurements=Measurements(emmy_us=us),
             )
-            for sizes, knobs, us in _spread(list(fresh.values()), max(0, wanted - len(kept)), lambda row: (row[2], schedule_of(row[1])))
+            for knobs, us in _spread(list(fresh.values()), max(0, wanted - len(kept)), lambda row: (row[1], schedule_of(row[0])))
         ]
         # A restamp of the golden can re-key a kernel; a kept row names it as the golden's file does now.
         group = [replace(row, kernel=head.kernel) for row in kept] + added

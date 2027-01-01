@@ -73,7 +73,7 @@ pub(super) fn offsets_added(body: &Body) -> Body {
 /// A choice holds the type its branches give it together. One that lost a branch of a wider type would hold a
 /// narrower type, and what reads it would be computed at that: so it is read through a value of the type it had.
 /// The two bodies are read side by side, since simplifying gives one statement for each.
-fn types_kept(before: &Body, after: Body) -> Body {
+pub(super) fn types_kept(before: &Body, after: Body) -> Body {
     type Types = HashMap<Name, DType>;
     fn held(choice: &Select, types: &Types) -> Option<DType> {
         let of: Option<Vec<DType>> = (choice.branches.iter())

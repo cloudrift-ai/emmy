@@ -52,7 +52,8 @@ def wrong_answer_flag(outputs: dict, ref_outputs: dict, quantized: frozenset[str
     of its peak. That bound comes from the Qwen3.8-27B-NVFP4 MLP on an RTX 5090, whose encoded output differs from
     both the NumPy and the Torch reference on 1.2% of its codes with mean error 0.17% of peak, under every schedule
     tried, the scalar one included. Every other output flags on its worst element, so a sparse fault (one bad row,
-    a wrong tail element) still fails."""
+    a wrong tail element) still fails. ``None`` is no proof where the reference holds NaN or one value alone:
+    :func:`compared_in_part` says so."""
     import numpy as np  # noqa: PLC0415
 
     assert isinstance(quantized, frozenset), f"quantized must be a frozenset of output names, got {type(quantized).__name__}"
@@ -84,6 +85,38 @@ def quantized_outputs(outputs: dict, graph) -> frozenset[str]:
     if not hasattr(graph, "buffer"):
         return frozenset()
     return frozenset(name for name in outputs if graph.buffer(name).dtype.name == "f4e2m1x2")
+
+
+def _as_float64(value):
+    """An output, a tensor or an array, as a NumPy array in FP64."""
+    import numpy as np  # noqa: PLC0415
+
+    if hasattr(value, "detach"):
+        value = value.detach().float().cpu().numpy()
+    return np.asarray(value, dtype=np.float64)
+
+
+def compared_cells(references: dict) -> dict[str, tuple[int, int]]:
+    """How many cells of each reference output a comparison against it can judge, and how many it has. A NaN judges
+    nothing: whatever made it (a root of a random input that is negative) hides what the kernel computes there. An
+    infinity is a value, as a mask holds."""
+    import numpy as np  # noqa: PLC0415
+
+    arrays = ((name, _as_float64(ref)) for name, ref in references.items())
+    return {name: (int(ref.size - np.isnan(ref).sum()), int(ref.size)) for name, ref in arrays}
+
+
+def compared_in_part(references: dict) -> str | None:
+    """Why a comparison against ``references`` that finds no error proves nothing, or less than it seems to: the cells of
+    an output that are NaN (:func:`compared_cells`), and a float output of one value alone, which any kernel that ignores
+    its inputs gives too; an integer one may be a flag or a table the program fills. ``None`` where there is no such output."""
+
+    part = [f"{name!r} {compared} of {total}" for name, (compared, total) in compared_cells(references).items() if compared < total]
+    floats = ((name, _as_float64(ref)) for name, ref in references.items() if not any(kind in str(ref.dtype) for kind in ("int", "bool")))
+    single = [f"{name!r} ({ref.flat[0]})" for name, ref in floats if ref.size > 1 and (ref == ref.flat[0]).all()]
+    said = [f"the reference holds NaN, cells compared: {', '.join(part)}"] if part else []
+    said += [f"the reference is one value in every cell: {', '.join(single)}"] if single else []
+    return f"compared in part: {'; '.join(said)}" if said else None
 
 
 def _nonfinite_mismatch(actual, expected) -> bool:
@@ -219,7 +252,9 @@ def strict_correctness_proof(
     The pass rule is the same elementwise rule used by ``torch.testing.assert_close`` for
     compiler baselines: ``abs(actual - expected) <= atol + rtol * abs(expected)``, and a non-finite
     value must match the reference exactly. Reference outputs may be tensors, a positional tensor
-    sequence, or an output-name mapping.
+    sequence, or an output-name mapping. ``cells`` gives each output's cells compared and its cells in all; where the
+    reference holds NaN the two differ. A proof that found no error is ``partial``, no ``pass``, there and where an
+    output is one value in every cell (:func:`compared_in_part`).
 
     ``exact_out`` is a high-precision (FP64) evaluation of the same graph on the same inputs. The
     reference is itself a low-precision evaluation, so a different summation order can round a few
@@ -251,11 +286,6 @@ def strict_correctness_proof(
     error and one step, a code two steps off, or a bias across the output — still fails.
     """
     import numpy as np  # noqa: PLC0415
-
-    def _array(value):
-        if hasattr(value, "detach"):
-            value = value.detach().float().cpu().numpy()
-        return np.asarray(value, dtype=np.float64)
 
     names = list(outputs)
     if isinstance(reference_out, dict):
@@ -294,9 +324,9 @@ def strict_correctness_proof(
     failure = None
     structural = False
     one_code = {}
-    for name, ref in zip(names, refs, strict=True):
-        actual = _array(outputs[name])
-        expected = _array(ref)
+    references = {name: _as_float64(ref) for name, ref in zip(names, refs, strict=True)}
+    for name, expected in references.items():
+        actual = _as_float64(outputs[name])
         if actual.shape != expected.shape:
             failure = f"output {name!r} shape {actual.shape} != {reference} {expected.shape}"
             structural = True
@@ -334,17 +364,19 @@ def strict_correctness_proof(
     exact = None
     if failure is not None and not structural and exact_out is not None and count:
         values = exact_out() if callable(exact_out) else exact_out
-        exact = _exact_error_comparison(outputs, refs, values, names, _array, formats or {}) if values is not None else None
+        exact = _exact_error_comparison(outputs, refs, values, names, formats or {}) if values is not None else None
         if exact is not None and exact["candidate_no_less_accurate"]:
             failure = None
+    partial = compared_in_part(dict(zip(names, refs, strict=True)))
     proof = {
-        "status": "fail" if failure else "pass",
+        "status": "fail" if failure else "partial" if partial else "pass",
         "reference": reference,
         "rtol": rtol,
         "atol": atol,
         "max_abs_error": max_abs,
         "mean_abs_error": abs_sum / count if count else 0.0,
         "max_rel_error": max_rel,
+        "cells": compared_cells(references),
     }
     if exact is not None:
         proof["exact_comparison"] = exact
@@ -352,6 +384,8 @@ def strict_correctness_proof(
         proof["one_code_outputs"] = one_code
     if failure:
         proof["error"] = f"{failure} (max_abs={max_abs:.3g}, mean_abs={proof['mean_abs_error']:.3g}, max_rel={max_rel:.3g})"
+    elif partial:
+        proof["error"] = partial
     return proof
 
 
@@ -398,7 +432,7 @@ def _rounding_step(value: float, fmt: str | None) -> float:
     return float(np.spacing(floats[fmt](magnitude))) if fmt in floats else 0.0
 
 
-def _exact_error_comparison(outputs: dict, refs: list, exact_out, names: list, to_array, formats: dict) -> dict:
+def _exact_error_comparison(outputs: dict, refs: list, exact_out, names: list, formats: dict) -> dict:
     """The candidate's and the reference's largest and mean absolute errors against a high-precision evaluation,
     per output, and whether the candidate is no less accurate on every one (see ``strict_correctness_proof``)."""
     import numpy as np  # noqa: PLC0415
@@ -410,8 +444,8 @@ def _exact_error_comparison(outputs: dict, refs: list, exact_out, names: list, t
     )
     per_output, ok = {}, len(exacts) == len(names)
     for name, ref, ex in zip(names, refs, exacts, strict=False):
-        exact = to_array(ex)
-        actual, expected = to_array(outputs[name]).reshape(exact.shape), to_array(ref).reshape(exact.shape)
+        exact = _as_float64(ex)
+        actual, expected = _as_float64(outputs[name]).reshape(exact.shape), _as_float64(ref).reshape(exact.shape)
         finite = np.isfinite(exact)
         cand, base = np.abs(actual - exact)[finite], np.abs(expected - exact)[finite]
         fmt = formats.get(name)

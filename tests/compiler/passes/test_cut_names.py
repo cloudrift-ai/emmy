@@ -245,6 +245,43 @@ def test_a_stored_decision_is_named_by_its_pieces(renamed: bool) -> None:
             assert named == dict.fromkeys(cut, "cut")
 
 
+#: Two products, each of a value the kernel computes and of a buffer: cut with those two values they are one kernel, twice.
+_TWINS = """
+for i in 0..4:
+    for j in 0..6:
+        for k in 0..5:
+            f32 xv = load x[i, k]
+            xe = exp(xv)
+            f32 wv = load w[j, k]
+            p = xe * wv
+            s <- add(s, p) over k
+        for k in 0..5:
+            f32 vv = load v[i, k]
+            vq = {other}
+            f32 uv = load u[j, k]
+            r = vq * uv
+            n <- add(n, r) over k
+        o = s / n
+        y[i, j] = o
+"""
+
+
+@pytest.mark.parametrize("other", ("exp(vv)", "vv * vv"), ids=("alike", "apart"))
+def test_a_kernel_a_decision_leaves_twice_is_a_value_at_each_place(other: str) -> None:
+    """A cut can leave one kernel twice, and a file stores it once, under the names of one of the two. The decision cuts
+    both values all the same, whether they are one computation of other buffers or two. One whose pieces hold fewer
+    values than it cuts is refused: it would be another cut."""
+    tile = _tile(_TWINS.format(other=other), shapes={**_SHAPES, "v": _SHAPES["x"]})
+    keys = [seam.spelling for seam in cuttable_seams(tile)]
+    pieces, stored = _cut(tile, *keys), {}
+    kept = [stored.setdefault(piece.identity_key(with_io=True), piece) for piece in pieces]
+    assert len(kept) > len(stored)
+    decision = {f"PLACE@s_00000000000{at}": "cut" for at in range(len(keys))}
+    assert arm_of_pieces(tile, decision, kept) == dict.fromkeys(keys, "cut")
+    with pytest.raises(Unnamed):
+        arm_of_pieces(tile, decision, list(stored.values()))
+
+
 def _elsewhere(piece: TileOp, at: int) -> TileOp:
     """``piece`` as it is stored where another parent minted it first: each workspace under a name of that cut."""
     return _named(piece.loop, {name: f"{name}__{at}" for name in (*piece.loop.inputs, *piece.loop.outputs) if "__place_" in name})

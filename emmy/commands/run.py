@@ -25,6 +25,7 @@ from emmy.commands.ncu import run_ncu_profile
 from emmy.compiler.backend.correctness import (
     REFERENCE_SELF_DISAGREES,
     check_accuracy,
+    compared_in_part,
     comparison_outputs,
     computed_from_formats,
     eager_output,
@@ -1677,6 +1678,8 @@ async def _bench_golden_variants(
                 # Held back until every row is in: whether this verdict means anything depends on
                 # whether the reference reproduces, which only the whole set can answer.
                 wrong_answer[len(out)] = wrong_answer_flag(run_outputs, ref_outputs, quantized_outputs(run_outputs, g_compiled))
+                if partial := compared_in_part(ref_outputs):
+                    flags.append(partial)
                 realized[len(out)] = _cuda_knob_dicts(g_compiled)
         out.append(_GoldenBench(sample, g_compiled, g_bench, flags, "ok", correctness))
 

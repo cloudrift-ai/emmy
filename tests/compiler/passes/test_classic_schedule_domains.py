@@ -14,7 +14,7 @@ from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import CastExpression, Var
 from emmy.compiler.ir.schedule import Reduce, ScheduleContext, ScheduleRefused, Stage, Tile, Work
 from emmy.compiler.ir.schedule import schedule as advance_schedule
-from emmy.compiler.ir.schedule.catalog import coop_reduce_moves, scalar_tile_moves
+from emmy.compiler.ir.schedule.catalog import coop_reduce_moves, fitted_columns, scalar_tile_moves
 from emmy.compiler.ir.schedule.classic import (
     ClassicKernelSite,
     ClassicProblem,
@@ -712,6 +712,47 @@ def test_a_ring_deeper_than_its_stream_is_offered_once(k, depths) -> None:
     deeper than the stream is the ring as deep as the stream: on the A100 ``d3`` and ``d2`` built one kernel."""
     stages = {edge.stage for schedule in _warp_matmul(64, k) for edge in schedule.edges.values()}
     assert {stage.depth for stage in stages if stage.transport == "smem-async"} == depths
+
+
+@pytest.mark.parametrize(
+    ("blocks", "columns", "cores", "step", "widths"),
+    [
+        (4, 1024, 188, 2, (22,)),  # 512 x 8192 in blocks of 128 rows: 47 blocks a row, 188 in all, one pass
+        (4, 1536, 188, 2, (18, 12, 6)),  # 12,288 columns: 2, 3 and 6 passes leave the busiest core the same work
+        (8, 192, 188, 2, (10,)),  # 512 x 3072 in blocks of 64 rows and 16 columns a register column
+        (4, 1536, 132, 8, (24,)),  # a warp-group tile grows by whole instructions
+        (4, 1024, 132, 2, ()),  # 32 columns take one pass of 128 blocks, and nothing narrower leaves a core less
+        (4, 1024, 128, 2, ()),
+        (1, 8, 188, 2, ()),
+    ],
+)
+def test_a_fitted_width_leaves_the_busiest_core_no_more_than_a_wider_one(blocks, columns, cores, step, widths) -> None:
+    assert fitted_columns(blocks, columns, cores, step) == widths
+
+    def busiest(fn):
+        return -(-blocks * -(-columns // fn) // cores) * fn
+
+    assert all(busiest(fn) <= busiest(wider) for fn in widths for wider in range(fn + step, 33, step))
+
+
+def test_the_catalog_offers_the_width_that_fills_the_card() -> None:
+    """The width follows the output and the card: 176 columns on 188 SMs, none on 128, where 256 fill it. A row may name
+    any width the budgets hold."""
+    tile = _matmul(
+        Axis("m", 512),
+        Axis("n", 8192),
+        Axis("k", 3072),
+        inputs={"a": Tensor("a", (512, 3072), "f16"), "b": Tensor("b", (3072, 8192), "f16")},
+        outputs={"out": Tensor("out", (512, 8192), "f16")},
+    )
+
+    def offered(cores: int) -> set[int]:
+        plans = _offers(tile, dc_replace(Context.from_target((12, 0)), sm_count=cores)).node_site(tile.node_sites[0]).nodes
+        return {plan.tile.reg_n for plan in plans if plan.tile.is_warp and (plan.tile.units, plan.tile.reg_m) == ((8, 1), 1)}
+
+    assert offered(188) - offered(128) == {22}
+    problem = ClassicProblem(tile, Context.from_target((12, 0)), row={"WORK": "w8x1", "TILE": "mma_m16n8k16_f16_f32/f1x21/k4"})
+    assert {choice.tile.reg_n for choice in problem.node_site(tile.node_sites[0]).nodes} == {21}
 
 
 def test_schedule_parameters_select_from_the_catalog_without_adding_a_member(monkeypatch) -> None:

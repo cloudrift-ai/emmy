@@ -501,11 +501,18 @@ enum Param {
     Int(i32),
 }
 
-/// Wait for an event with a deadline instead of blocking on the driver.
-fn wait_for_event(event: &CudaEvent, deadline_ms: f64, kernel: &str) -> Result<()> {
+/// Wait for a timed window's stop event with a deadline instead of blocking on the driver. The deadline starts with the
+/// window: a caller times another library's work on the same stream between two windows, and what is queued ahead
+/// of the start event is not the kernel's time.
+fn wait_for_window(
+    (start, stop): &(CudaEvent, CudaEvent),
+    deadline_ms: f64,
+    kernel: &str,
+) -> Result<()> {
+    start.synchronize()?;
     let started = Instant::now();
     loop {
-        match unsafe { result::event::query(event.cu_event()) } {
+        match unsafe { result::event::query(stop.cu_event()) } {
             Ok(()) => return Ok(()),
             Err(error) if error.0 == sys::cudaError_enum::CUDA_ERROR_NOT_READY => {}
             Err(error) => return Err(error.into()),
@@ -1602,7 +1609,7 @@ impl Executor {
             result::event::record(self.events[index].1.cu_event(), stream)?;
         }
         let kernel = self.program.launches[index].kernel.clone();
-        wait_for_event(&self.events[index].1, deadline_ms, &kernel)?;
+        wait_for_window(&self.events[index], deadline_ms, &kernel)?;
         let elapsed_ms = self.events[index].0.elapsed_ms(&self.events[index].1)?;
         // Event timing has sub-microsecond resolution and a real launch consumes at least one
         // device cycle, so a zero reading is a no-op launch that must never win a benchmark.
@@ -1732,11 +1739,12 @@ impl Executor {
             result::event::record(start.cu_event(), stream)?;
         }
         self.replay_program_batch(replays)?;
-        let (start, stop) = self.window.as_ref().unwrap();
+        let window = self.window.as_ref().unwrap();
+        let (start, stop) = window;
         unsafe {
             result::event::record(stop.cu_event(), stream)?;
         }
-        wait_for_event(stop, deadline_ms, "program graph")?;
+        wait_for_window(window, deadline_ms, "program graph")?;
         Ok(start.elapsed_ms(stop)? / replays as f32)
     }
 

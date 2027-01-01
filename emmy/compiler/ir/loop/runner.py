@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from emmy.compiler.ir.address import flat_accesses
-from emmy.compiler.ir.loop.assembly import seeded, storing_nests
+from emmy.compiler.ir.loop.assembly import seeded, seeds_stored, storing_nests
 from emmy.compiler.ir.loop.render import RenderCtx, render_body
 from emmy.compiler.ir.stmt import Body, written_out
 from emmy.compiler.ir.types import explicit_conversions
@@ -108,7 +108,8 @@ def render_loopop_cpp(
     params_text = ", ".join(sig_parts)
 
     # A recurrence is named by its content once the body is written out, and its state by the recurrence.
-    body, states = seeded(*storing_nests(written_out(loop.body)))
+    nests, seeds = storing_nests(written_out(loop.body))
+    body, states = seeded(seeds_stored(nests, seeds), seeds)
     # A value or a loop under the name of a buffer would hide the buffer where it is declared, and one under a word of C++ is
     # no name there.
     names = body.defined | body.axis_names

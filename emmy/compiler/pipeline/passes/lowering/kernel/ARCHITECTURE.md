@@ -364,10 +364,11 @@ scalar `_scalar_drain`, or the warp-group drain `_wgmma_drain` on a `wgmma` atom
 matrix descriptor per operand and k16 step, one `WgmmaMma` per group of N/8 accumulator cells, the chunk closed
 by a commit and a wait so the ring slot may be released (under `STAGE` `/p2` the wait leaves that group running,
 and the ring's refill moves past the next chunk's barrier, one chunk later: `_in_flight_kloop`, and the release is
-one chunk late on the producer band too; the last chunk waits its group out inside the loop, because ptxas moved the
-epilogue's accumulator reads above a wait placed after an unrolled loop); the four warps of a group emit the same
-descriptors, addressing the slot's 64-row block `64·(warp/4)`, and the hardware hands warp `i` rows `16i..16i+15` of
-it, which is the m16n8 row the epilogue expects at `f1`.
+one chunk late on the producer band too; the last chunk is written out behind the loop and closed by the wait for all
+groups, since ptxas waits for all in every round where the loop chooses between the two waits, and can move the
+epilogue's accumulator reads above a wait that stands apart from its products: `_last_round`); the four warps of a group
+emit the same descriptors, addressing the slot's 64-row block `64·(warp/4)`, and the hardware hands warp `i` rows
+`16i..16i+15` of it, which is the m16n8 row the epilogue expects at `f1`.
 The descriptor geometry follows the slab: a K-major slab (A, or a
 transposed B) has one 128-byte swizzle row per tile row, so core groups are `8·bk·2` bytes apart; an N-contiguous
 B is MN-major (`trans_b`) and **atom-major** (`Operand.atoms`, `_MmaOps.b_atoms`): the N tile's 64-element swizzle
@@ -555,9 +556,9 @@ column sums over. Where the copies of such a loop walk one range and load a cell
 one loop that holds every copy's statements, so the thread walks the range once and loads the cell once. Every place that
 copies does so: the operand reads and the stores of a register tile, the chains and the columns of a reduce, a vector fill
 and the unroll. Copies that load no cell in common keep a loop each, since one loop would remove no work, and so do the
-copies of a loop of at most 64 trips, which is written out in full and then walks nothing. Copies of which one may read
-what another stores or folds stay one after the other. The optimizer joins no loops
-(`crates/emmy-ir/ARCHITECTURE.md`).
+copies of a loop that runs at most 64 trips, those of the loops inside it counted: it is written out in full and then
+walks nothing. Copies of which one may read what another stores or folds stay one after the other. The optimizer joins
+no loops (`crates/emmy-ir/ARCHITECTURE.md`).
 
 **The register tile lifts a computed cone's prologue out of the K-loop.** The gmem-direct spine
 (`_contract_kloop`) takes each operand read as `(hoisted, per-step)`: the cone's row-invariant prologue is a value of
@@ -1007,10 +1008,11 @@ The transform halves the staged drain's LSU instructions and is bit-identical; e
 pairable because their per-lane address XOR commutes with the paired lane map. A ring drain's row carries its slot term
 and its fragment offset in one `+` chain, so the pair's row distance is read off the literals of the whole chain;
 `097_widen_fragment_stores` stores four N-adjacent fragment cells of a `wgmma` kernel as one 16-byte row per lane
-(`RegStore.run`): each cell's epilogue runs as before, then three `shfl.xor` rounds transpose the quad's packed column
-pairs so lane `t` holds cell `t`'s eight columns — a quarter of the stores, every sector whole (on the H100 the
-four-byte stores cost the Qwen3-0.6B s512 layer about 3.5 µs); unguarded, non-atomic, unswizzled cells only, and a
-destination that is not 16-bit keeps the four ordinary stores;
+(`RegStore.run`): each cell's epilogue runs as before, then the lanes exchange packed column pairs with the next lane
+and with the one after it, so lane `t` holds cell `t`'s eight columns — a quarter of the stores, every sector whole (on
+the H100 the four-byte stores cost the Qwen3-0.6B s512 layer about 3.5 µs); non-atomic, unswizzled cells with no bound
+on their columns only, a row past a bound of the rows not stored, and a destination that is not 16-bit keeps the four
+ordinary stores;
 `110_drop_redundant_syncs` collapses the defensive `Sync`s the
 cooperative / shared-row templates emit (body-level only — a slab `Smem` decl flags `smem_seen`, so a load-bearing
 prologue `Sync` is correctly retained; `with_bodies` preserves the cooperative tile's `block_threads`). A `Sync`

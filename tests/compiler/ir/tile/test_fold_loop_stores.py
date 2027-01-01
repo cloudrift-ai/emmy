@@ -591,6 +591,46 @@ for {outer} in 0..4:
 """
 
 
+_CHAIN = """
+for r in 0..4:
+  f32 seed = load Z[r]
+  S[0, r] = seed
+  for t in 0..8:
+    f32 old = load S[t, r]
+    f32 x = load A[t, r]
+    new = old * x
+    S[t + 1, r] = new
+{sums}
+  Y[r] = acc
+"""
+
+
+def _chain_values(body: Body) -> tuple[np.ndarray, ...]:
+    rng = np.random.default_rng(0)
+    data = {name: rng.standard_normal(shape).astype(np.float32) for name, shape in {"Z": (4,), "A": (8, 4), "B": (4, 8)}.items()}
+    return execute_loop_op_cpp(LoopOp(body=body), {n: data[n] for n in LoopOp(body=body).inputs}, {"S": (9, 4), "Y": (4,)})
+
+
+def test_a_recurrence_leaves_a_sum_it_shares_nothing_with() -> None:
+    """A chain of steps and a sum over as many values share a loop where fusion or a cut leaves them one. Neither loads
+    what the other stores, so each has a loop of its own, the kernel lifts, and it computes what it did."""
+    body = parse_body(_CHAIN.format(sums="    f32 y = load B[r, t]\n    acc <- add(acc, y) over t"))
+    apart = stores_beside_folds(body)
+    steps = [loop for loop in apart.iter_of_type(Loop) if loop.axis.name == "t"]
+    assert [(len(loop.body.writes), len(loop.body.accums)) for loop in steps] == [(0, 1), (1, 0)]
+    for got, want in zip(_chain_values(apart), _chain_values(body), strict=True):
+        np.testing.assert_array_equal(got, want)
+    one_kernel(body, {"Z": (4,), "A": (8, 4), "B": (4, 8)}, {"S": (9, 4), "Y": (4,)})
+
+
+def test_a_recurrence_keeps_a_sum_that_loads_its_state() -> None:
+    """Two sums beside a chain, one of them over the state the chain stores: ahead of the steps that sum would read
+    cells nothing has stored yet, so the loop stays whole."""
+    sums = "    f32 y = load B[r, t]\n    side <- add(side, y) over t\n    total <- add(total, old) over t"
+    body = parse_body(_CHAIN.format(sums=sums).replace("  Y[r] = acc", "  acc = side + total\n  Y[r] = acc"))
+    assert stores_beside_folds(body) == body
+
+
 @pytest.mark.parametrize(
     "store",
     ["v = n * x\nW[i, k] = v", "W[i, n] = x", "if n < 8:\n  W[i, k] = x", "y = load T[n]\nW[i, k] = y"],

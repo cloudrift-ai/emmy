@@ -1215,7 +1215,7 @@ impl PartialEq for Seed {
 }
 
 /// One shared, read-only value with explicit coordinate parameters: a reduction, or a value a cut can store.
-/// Compared by object, and a normal form's subroutines are one object per content
+/// Compared by object, and a normal form's subroutines are one object per content, buffer binding and expected sizes
 /// ([`canonical_subroutine`](crate::normalize::canonical_subroutine)).
 pub struct Subroutine {
     pub name: Name,

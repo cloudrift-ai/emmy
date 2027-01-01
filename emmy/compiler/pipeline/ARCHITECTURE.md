@@ -526,7 +526,8 @@ What a newcomer needs to know about the fit:
   an A/B.
 - **Symbolic-axis kernels are one more split.** A kernel whose tiles are masked because an axis is symbolic carries
   the stamp `S_ext_n_symbolic_axis`, a feature like any other, and the trees split on it to price both regimes in
-  one model.
+  one model. Every size feature counts a symbolic axis at the size the kernel is compiled for (a deploy's own, or the
+  one a row was measured at), so one kernel at two token counts is two rows.
 - **The quality score is turned into a positive stand-in for latency by an exponential** (`exp(-scale·quality)`),
   so a greedy argmin reads it like a latency.
 
@@ -578,8 +579,8 @@ At a **schedule fork** (one kernel's row):
 
 1. the **evidence index** (`SearchDB.measured`): the fastest row of the same kernel — rows are keyed by the
    exact identity of the kernel they measured and the sizes they were measured at, and the fork asks the DB for its
-   own (`wire.kernel_identity`, `wire.kernel_bindings`; a row that names no size, recorded before rows named one,
-   answers at every size) — that an offered leaf realizes, whether it came from the tune DB or from a golden file.
+   own (`wire.kernel_identity`, `wire.kernel_bindings`) — that an offered leaf realizes, whether it came from the
+   tune DB or from a golden file.
    A leaf realizes a row when it carries every schedule knob the row names at the row's value (`knob.realizes`, the
    reading `unreproducible_pin_flag` holds a pinned row to before a bench or `golden realize` keeps it). A row that
    names a schedule at a site the kernel does not carry, because the lift moved the site and kept the kernel's
@@ -627,7 +628,9 @@ offered split or cut that no routing row names is priced the same way, from its 
 measured a split's partial and finalize (and wrote no routing row) still puts that split on the ballot. Pricing an
 arm from its pieces builds them, so the pick asks the DB whether the regime holds any clean row before it prices the
 offered arms, and computes a piece's exact identity only where a kernel's measured variants have failed; a fresh
-card's compile skips both.
+card's compile skips both. Nor does it build a cut that no measured kernel can price: one that stores one value adds a
+buffer, which a piece writes and another reads, so kernels the DB can price must write and read a buffer of that shape
+(`SearchDB.cells`), and the shape is known ahead of the build (`DeferredFork.cell`).
 `greedy._route_candidates` maps measured rows and priced decisions to the pass's OWN arms (`pins.spelled_arm`).
 A schedule row prices fused / unsplit. A later layout decision prices fuse at a placement fork so replay reaches
 that layout; it does not price a later split fork. A cut route prices the arm of its decision (`pins.spelled_arm`): the
@@ -658,7 +661,7 @@ any fork reaches a decide. That is how a row is MEASURED — `run --golden PATH 
 
 **What a compile read.** Every lookup above names the exact identity it asks for, and a greedy compile inside
 `policy.greedy.evidence_reads` records each one: the fork's kernel, the pieces a priced arm leaves, a layout arm's
-readers, the kernels a failure check names. Beside the routing rows those kernels carry, and whether the regime holds
+readers, the kernels a failure check names, and the shape of each cut no kernel can price. Beside the routing rows those kernels carry, and whether the regime holds
 any row at all, nothing else of the evidence can move the compile's picks, so a digest of the DB rows those
 identities reach (`SearchDB.evidence_digest`) is what a serving pack entry is keyed by (`backend/ARCHITECTURE.md`).
 
@@ -720,7 +723,8 @@ lives on the `Run` and is reached through the candidate (`cand.run.dump`, `cand.
 `Run.resolve(graph, decide) -> (Graph, list[Decision])` walks the graph once, one rule batch (`Run._step`) at a time:
 ONE live graph is mutated in place, with no sibling snapshots and no per-fork copies, so the terminal IS the graph it
 started from. The symbolic sizes of the graph's inputs are bound for the whole walk, as its launch binds them, so a
-golden replay lowers a piece over a symbolic axis exactly as a compile does. At each
+golden replay lowers a piece over a symbolic axis exactly as a compile does. A piece may read a size that none of its
+buffers has: a name its Loop kernel reads free is a size too, with no walk around it (`TileOp.extents`). At each
 undecided fork a `decide` callback gets a `ForkPoint` (the `Match`, the raw options as the rule emitted them, the op
 as it was before the decision, `ctx`) and returns the option to apply. The fork point owns the walk over its offer:
 `leaves()` streams the complete leaves depth-first in emission order (the order a score tie falls back to, option-0
@@ -1074,8 +1078,7 @@ one way in.
 - **What is admitted** is `admission_reason(row, shape)`'s call, `shape` being the stamps of the row's kernel,
   computed from its stored definition (`admission.kernel_ops`): an `ok` row on a card the GPU registry knows whose
   kernel still lowers (one that does not is dropped as a stale kernel), that passes the two physical-plausibility
-  checks (`implausible_value_reason`, which reads the row's `bindings` as the size a symbolic axis ran at, and
-  `impossible_kernel_reason`). The effective precision decisions and cache mode define its regime (`regime_of`),
+  checks (`implausible_value_reason` and `impossible_kernel_reason`). The effective precision decisions and cache mode define its regime (`regime_of`),
   including independent overrides. A failed bench is not a measurement (the tune DB keeps it). The golden pools and
   `measured_groups` apply the same filter and key their pools by regime.
 - **A source's identity is its bytes.** `emmy db import` files a source's rows under its kind and digest —

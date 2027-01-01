@@ -27,9 +27,8 @@ from emmy.compiler.pipeline.search.features import is_dynamic_row
 class ShapeKey:
     """Derived extent identity used for grouping compiler measurements.
 
-    ``free_prod`` is the product of the **static** output free dims (``M*N``; a
-    symbolic axis is excluded, mirroring the ``992`` stamp),
-    ``reduce_max`` the reduce extent (``K``), ``is_warp`` whether it lowers on the
+    ``free_prod`` is the product of the output free dims (``M*N``; a symbolic axis counts at the size
+    the kernel is compiled for), ``reduce_max`` the reduce extent (``K``), ``is_warp`` whether it lowers on the
     tensor-core warp tier (any non-fp32 matmul), ``is_dyn`` whether an axis is
     symbolic — the split that keeps a dynamic target and its static twin apart,
     exactly as ``is_warp`` keeps the fp32/fp16 twins apart. Hashable, so it keys
@@ -42,7 +41,7 @@ class ShapeKey:
     # The op-kind discriminator for the SWEEP kinds — ``""`` for a plain loop nest
     # (matmul / bare reduce / pointwise: ``S_loop_depth`` equals the axis count), else
     # ``"flash"`` / ``"softmax"`` / ``"rms_norm"`` / ``"fused"``, where a projection sweep
-    # rides the reduction (``S_loop_depth < n_free + n_reduce + n_symbolic`` — the same
+    # rides the reduction (``S_loop_depth < n_free + n_reduce`` — the same
     # stamp identity the admission rule's plausibility gate uses). ``"fused"`` is the computed-A
     # contraction (the RMSNorm→linear / gate⊗up megakernel): a warp mma whose A cone carries
     # a statistic (rsqrt) prologue, so it stamps LIKE an ``rms_norm`` sweep but with a SECOND
@@ -52,12 +51,12 @@ class ShapeKey:
     # unreliable (the f32 statistic constants flip ``S_dtype_f32`` on), so ``from_s_features``
     # forces ``is_warp=True`` for the kind — a computed-A contraction is always a warp mma.
     kind: str = ""
-    # The largest single static free extent (``S_ext_free_max`` / ``max(M, N)``) — the
+    # The largest single free extent (``S_ext_free_max`` / ``max(M, N)``) — the
     # ASPECT discriminator ``free_prod`` alone lacks: 32×8192 and 512×512 share the
     # product (the decode-twin vs square collision that let ``k_proj_global.s512``
     # silently shadow ``q_proj_global.m32``'s golden), but not the max.
     #
-    # Participates for STATIC plain-nest (``kind == ""``) and ``kind == "fused"`` keys.
+    # Participates for plain-nest (``kind == ""``) and ``kind == "fused"`` keys.
     # The other sweep kinds normalize it to 0 in ``__post_init__``: their ops are
     # MULTI-axis, so the stamp's largest single free extent is not the ``max(M, N)`` a
     # 2-D golden config can compute (a gemma-4 per-head qk-norm stamps
@@ -70,7 +69,6 @@ class ShapeKey:
     # norm→kv cone (256×512) and the M=32 local norm→q cone (32×4096) share
     # ``free_prod=131072`` AND ``reduce_max=3840``, so without the aspect the former
     # silently deployed the latter's golden at a fabricated 24.1 µs.
-    # Dynamic keys always normalize to 0 — the symbolic axis has no static extent.
     free_max: int = 0
     # The STORAGE dtype class of the matmul's B side — ``""`` for the f32/f16/bf16
     # world (every pre-existing golden/DB key keeps its identity: the default
@@ -94,7 +92,7 @@ class ShapeKey:
     _F8_DTYPES = ("fp8", "f8e4m3", "f8e5m2")
 
     def __post_init__(self) -> None:
-        if (self.is_dyn or self.kind not in self._FREE_MAX_KINDS) and self.free_max:
+        if self.kind not in self._FREE_MAX_KINDS and self.free_max:
             object.__setattr__(self, "free_max", 0)
 
     @classmethod
@@ -113,7 +111,7 @@ class ShapeKey:
 
         ``kind`` classifies the sweep kinds off the kernel's histogram (values measured
         by tracing each golden kind's snippet to its kernel): a sweep op has
-        ``S_loop_depth < n_free + n_reduce + n_symbolic`` (the projection sweep shares
+        ``S_loop_depth < n_free + n_reduce`` (the projection sweep shares
         the reduce axis, so the loop nest is shallower than the axis count — matmul,
         bare reduce and pointwise are exactly equal); among sweeps, ``S_pw_rsqrt``
         marks the RMSNorm family, ``S_pw_exp`` the softmax family, and ``S_n_free_loop >= 3``
@@ -135,7 +133,7 @@ class ShapeKey:
         class, which also forces ``is_warp=True`` — the fp8 kernel's f32 scale constant
         would otherwise flip the dtype-multiset signal to scalar, the same hazard the
         ``"fused"`` kind forces around."""
-        n_axes = s.get("S_ext_n_free_axis", 0) + s.get("S_ext_n_reduce_axis", 0) + s.get("S_ext_n_symbolic_axis", 0)
+        n_axes = s.get("S_ext_n_free_axis", 0) + s.get("S_ext_n_reduce_axis", 0)
         sweep = 0 < s.get("S_loop_depth", 0) < n_axes
         kind = ""
         if sweep and s.get("S_pw_rsqrt", 0):
@@ -152,41 +150,6 @@ class ShapeKey:
             free_max=int(s.get("S_ext_free_max", 0)),
             dtype_class="f8" if f8 else "",
         )
-
-    def joins(self, golden: ShapeKey) -> bool:
-        """Whether this OP-side key (``from_s_features``) names the same shape as a
-        GOLDEN-side key (``shape_key()``) — exact equality, except ``is_warp`` is
-        ignored for the sweep kinds. Rationale: a sweep op's ``is_warp`` derives from
-        the operand-dtype multiset, which is snippet-unstable — an all-fp16 golden
-        snippet stamps fp16-pure (no ``S_dtype_f32`` → ``is_warp=True``) while the
-        same norm in a served graph carries f32 statistic constants (→ ``False``), and
-        the norm-kind goldens all record ``is_warp=False``. Extents + ``kind`` are the
-        discriminating identity there; ``is_warp`` stays load-bearing exactly where it
-        disambiguates real twins — the ``kind == ""`` fp32/fp16 contraction pair — and
-        ``"fused"`` forces ``True`` on both sides already."""
-        if golden.kind not in ("", "fused") and self.kind == golden.kind:
-            from dataclasses import replace  # noqa: PLC0415
-
-            return replace(self, is_warp=golden.is_warp) == golden
-        return self == golden
-
-    def s_features_arith(self) -> dict[str, float]:
-        """The extent ``S_*`` features derivable without compiling. For a matmul
-        the reduce axis is a single contraction, so
-        ``S_ext_reduce_prod == S_ext_reduce_max == K``. A dynamic key adds the
-        ``S_ext_n_symbolic_axis`` flag (and its ``free_prod`` already excludes the
-        symbolic axis), mirroring the stamped histogram so the arith fallback
-        featurizes like the rows a DB-trained prior saw."""
-        out = {
-            "S_ext_free_prod": float(self.free_prod),
-            "S_ext_reduce_prod": float(self.reduce_max),
-            "S_ext_reduce_max": float(self.reduce_max),
-        }
-        if self.free_max:
-            out["S_ext_free_max"] = float(self.free_max)
-        if self.is_dyn:
-            out["S_ext_n_symbolic_axis"] = 1.0
-        return out
 
 
 def is_matmul(s: dict) -> bool:

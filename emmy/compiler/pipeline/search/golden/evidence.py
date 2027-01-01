@@ -114,9 +114,12 @@ def import_rows(
     where the caller has them."""
     identity = document.identities(keys=True)
     arms = arms_by_key(document) if arms is None else arms
-    for kernel in document.kernels:
-        if kernel.ref in identity:
-            db.record_kernel(kernel)
+    kernels = {kernel.ref: kernel for kernel in document.kernels if kernel.ref in identity}
+    names = {ref: db.record_kernel(kernel) for ref, kernel in kernels.items()}  # the sizes the DB names otherwise
+
+    def sizes_of(ref: int, bindings: dict) -> dict:
+        return {names[ref].get(size, size): value for size, value in kernels[ref].own_sizes(bindings).items()}
+
     for route in document.routing:
         if (arm := arms.get((route.parent, row_text(route.arm)))) is not None:
             db.record_routing(RoutingRow(identity[route.parent], arm, tuple(identity[child] for child in route.children)), source=source)
@@ -127,14 +130,14 @@ def import_rows(
         for route in document.path_to(row.kernel):
             sizes = symbolic_vars(document.kernel(route.parent).loop_ir)
             if (arm := arms.get((route.parent, row_text(route.arm)))) is not None and sizes <= row.bindings.keys():
-                bindings = {var: row.bindings[var] for var in sizes}
+                bindings = sizes_of(route.parent, {var: row.bindings[var] for var in sizes})
                 db.record_taken(ctx, identity[route.parent], bindings=bindings, arm=arm, source=source)
         if row.measurements is None or row.knobs is None:
             continue
         db.record_perf(
             ctx,
             identity[row.kernel],
-            bindings=row.bindings,
+            bindings=sizes_of(row.kernel, row.bindings),
             knobs=row.knobs,
             status="ok",
             us=row.measurements.emmy_us,
@@ -165,7 +168,7 @@ def import_constants(db: SearchDB, document: GoldenFile, rows: Iterable[Row], *,
         sizes = symbolic_vars(targets[root].loop_ir)
         if path and not sizes <= row.bindings.keys():
             continue
-        bindings = {var: row.bindings[var] for var in sizes} if path else dict(row.bindings)
+        bindings = {var: row.bindings[var] for var in sizes} if path else targets[root].own_sizes(row.bindings)
         reached.setdefault((root, knobs_json(bindings)), bindings)
     written = 0
     for (ref, _sizes), bindings in reached.items():
@@ -177,7 +180,9 @@ def import_constants(db: SearchDB, document: GoldenFile, rows: Iterable[Row], *,
         constants = {
             names[name]: node.op.to_wire() for name, node in graph.nodes.items() if name in names and isinstance(node.op, ConstantOp)
         }
-        db.record_constants(source, identity[ref], bindings=bindings, constants=constants)
+        as_stored = db.record_kernel(targets[ref])
+        sizes = {as_stored.get(size, size): value for size, value in bindings.items()}
+        db.record_constants(source, identity[ref], bindings=sizes, constants=constants)
         written += len(constants)
     return written
 

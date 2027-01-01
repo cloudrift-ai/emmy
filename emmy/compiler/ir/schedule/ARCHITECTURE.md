@@ -164,6 +164,16 @@ compatibility all live in `ir/schedule`. The sites are the only source of choice
 nor filters them. `ir/schedule` may import other IR modules but never the pipeline layer. The pipeline retains only
 knob/pin reads (folded into the row), pool identity, sampling, and the generic lazy-Fork adapter.
 
+A warp tile's widths are powers of two register columns, and beside them the widths that fit the output's blocks to
+the card (`catalog.fitted_columns`). A card of C SMs runs a kernel's blocks in whole passes, so its busiest SM computes
+as many blocks as there are passes. For each number of passes the narrowest block that still fits leaves that SM the
+least work, and such a width is offered where no wider one leaves it less: 176 columns for a 512 x 8192 output on 188
+SMs, in blocks of 128 rows, and none on 128 SMs, where 256 fill the card. A width is a whole number of loads: one
+shared-memory load fills two register columns (`COLUMNS_PER_LOAD`), so an odd count pays for a column it does not
+compute, and a `wgmma` tile grows by its instruction. The rule reads the output's sizes (a symbolic one at its hint)
+and the card's SM count, so another card or another size is offered other widths. A row may name any width the fragment
+budgets hold.
+
 A 1-byte scalar A (either FP8 format, `u8`, `bool`) paired with a 16-bit B rides the shared-memory compute fill. The
 fill stages its bytes as they are stored, and the `mma.sync` fragment loads convert each one to the atom's 16-bit type,
 as they already do for a 1-byte B. A `wgmma` descriptor and Volta's paired layouts would read that slab as 16-bit
@@ -193,8 +203,10 @@ both operands index or a sweep beside the two, is a coordinate the tile's cells 
 the outer side's loop stood and writes each such loop inside it around the tile, in order. The tile binds its own
 region, never the kernel's root, so the shared-root rule does not count it, and it is offered only where that region
 stores its cells once (`ops.swept_projection`, the binder's own reading): a region that loads what it stores carries a
-state's steps inside the sweep, where a tile walked outside them would never see them. There is one tile and two things
-it can be laid over: the kernel's `WORK=w<m>x<n>` is the warp grid of the grid tile and of every tile over the sweep,
+state's steps inside the sweep, where a tile walked outside them would never see them. One tile writes the region's
+stores, and every other product of the region is folded inside its cells, so of two products in one region the context
+offers one a tile. There is one tile and two things it can be laid over: the kernel's `WORK=w<m>x<n>` is the warp grid
+of the grid tile and of every tile over the sweep,
 read the same way, `TILE` is spelled the same, and the scalar sweeps share those threads. Its cells are the block's
 threads, so a kernel with no `WORK`, which shares out no sweep, takes none. Its K loop runs once a block of it and once
 a round, and a ring feeds it as it feeds the grid tile, with one difference. A ring's last chunk prefetches a copy

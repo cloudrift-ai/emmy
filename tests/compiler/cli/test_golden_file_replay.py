@@ -1200,6 +1200,8 @@ class _FakeDump:
 
 def test_embedded_loop_pins_receive_greedy_output_reference(monkeypatch, tmp_path, caplog):
     """Exact Loop targets have no Torch twin, so pinned replay must compare against the greedy Loop execution."""
+    import numpy as np
+
     from emmy.commands import run as run_module
     from emmy.commands.compile import resolve_golden_arg
 
@@ -1270,7 +1272,7 @@ def test_embedded_loop_pins_receive_greedy_output_reference(monkeypatch, tmp_pat
 
     args.strict_correctness = True
     returned["accuracy_error"] = "strict eager correctness unavailable: frontend IR is not runnable"
-    returned["reference"] = ({"x": [1.0]}, {"y": [1.0]})
+    returned["reference"] = ({"x": np.array([1.0])}, {"y": np.array([1.0])})
     seen.clear()
     assert _exit_code(lambda: run_module._handle_run_ir(args, FakeBackend, _FakeDump, selection)) == 1
     assert seen == {"want_ref": True, "ref": returned["reference"], "strict_reference": "same-input-greedy"}
@@ -1304,6 +1306,8 @@ def test_a_walk_recording_the_greedy_pick_still_times_it_isolated(monkeypatch, t
     """``--record-greedy`` records the greedy pick from its per-kernel ISOLATED re-bench, and asks the worker for the
     greedy's own outputs — the only reference a target with no Torch twin has — on a walk over a fresh trace
     inventory too, which holds no measured row to pin."""
+    import numpy as np
+
     from emmy.commands import run as run_module
     from emmy.commands.compile import resolve_golden_arg
 
@@ -1338,7 +1342,7 @@ def test_a_walk_recording_the_greedy_pick_still_times_it_isolated(monkeypatch, t
                 "captured": False,
                 "torch_available": False,
                 "accuracy_error": returned["accuracy_error"],
-                "run_io": ({"x": [1.0]}, {"y": [1.0]}),
+                "run_io": ({"x": np.array([1.0])}, {"y": np.array([1.0])}),
                 "greedy_error": None,
                 "reference_run_us": None,
             }

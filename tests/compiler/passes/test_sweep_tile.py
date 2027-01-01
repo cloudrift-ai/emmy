@@ -18,12 +18,12 @@ from emmy.compiler.ir.schedule.classic.schedule import classic_node_key, classic
 from emmy.compiler.ir.stmt import Let, Load, Loop, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import loaded_buffers
-from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline
+from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, LoweringError, Pipeline
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import _ordered
 from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import binder_refusal, compile_with_kernels, requires_cuda, tile_shapes
+from tests.compiler.helpers import binder_refusal, compile_with_kernels, one_kernel, requires_cuda, tile_shapes
 
 classic_forks = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").classic_forks
 
@@ -107,7 +107,17 @@ class M(nn.Module):
 m = M()
 m(torch.randn(2, 8, 8), torch.randn(2, 8, 8), torch.randn(3))
 """
-_BATCH_FUSED = {"PLACE": "fuse"}
+# Two products in one stored cell, beside a product stored alone and an output that leaves the kernel no grid: two
+# regions over the sweep, one with two products.
+_SUM = """
+import torch, torch.nn as nn
+class M(nn.Module):
+    def forward(self, a, b, c, d, x):
+        return a @ b + c @ d, a @ d, x * 2.0
+m = M()
+m(torch.randn(8, 8), torch.randn(8, 8), torch.randn(8, 8), torch.randn(8, 8), torch.randn(3))
+"""
+_FUSED = {"PLACE": "fuse"}
 _ONE_ROW = _BF16.replace("4, 4, 16, 32", "4, 4, 1, 32").replace("torch.randn(4, 64, 32)", "torch.randn(4, 4, 32)")
 _NAMES = ("q", "k", "v", "state")
 _MMA = "mma_m16n8k16_bf16_f32"
@@ -155,25 +165,16 @@ def _row(keep: dict, piece: TileOp, tiles: dict[str, str], work: str) -> dict[st
 
 def _mma_tiles(keep: dict, node, piece: TileOp, ctx, work: str = "w1x2") -> dict[str, str]:
     """One mma tile of 16-bit operands at each site over the sweep the schedule offers one under ``work``, by ``TILE``
-    key: the first the offer lists."""
+    key: the first the offer lists where every other product takes no tile."""
     keys = {classic_node_key(piece, "TILE", site) for site in _swept_sites(piece)}
     offers: dict[str, str] = {}
-    with pinned_knobs({**keep, "FAST_MATH": "off", "WORK": work}):
-        for leaf in iter_leaves(classic_forks(piece, piece.knobs, ctx, node=node)):
-            offers.update((key, leaf.knobs[key]) for key in keys - set(offers) if str(leaf.knobs.get(key, "")).startswith(f"{_MMA}/"))
-            if set(offers) == keys:
-                break
-    return offers
+    for key in sorted(keys):
+        with pinned_knobs({**keep, "FAST_MATH": "off", "WORK": work, **dict.fromkeys(keys - {key}, "")}):
+            leaves = (leaf.knobs for leaf in iter_leaves(classic_forks(piece, piece.knobs, ctx, node=node)))
+            offers.update({key: next((str(row[key]) for row in leaves if str(row.get(key, "")).startswith(f"{_MMA}/")), "")})
+    return {key: tile for key, tile in offers.items() if tile}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=(ValueError, AssertionError, IndexError),
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
-    ),
-)
 def test_a_product_over_the_sweep_offers_a_tile() -> None:
     """Every product rides the sweep, and a product with one sweep axis on each side is offered a tile there."""
     _, keep, node, piece = _kept(_LINEAR)
@@ -182,8 +183,8 @@ def test_a_product_over_the_sweep_offers_a_tile() -> None:
     assert sites
     keys = {classic_node_key(piece, "TILE", site) for site in sites}
     with pinned_knobs({**keep, "FAST_MATH": "off"}):
-        leaves = list(iter_leaves(classic_forks(piece, piece.knobs, CTX, node=node)))
-    assert any(leaf.knobs.get(key) for leaf in leaves for key in keys)
+        leaves = iter_leaves(classic_forks(piece, piece.knobs, CTX, node=node))
+        assert any(leaf.knobs.get(key) for leaf in leaves for key in keys)
 
 
 def _state_site(piece: TileOp) -> int:
@@ -198,10 +199,11 @@ def _state_site(piece: TileOp) -> int:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=(ValueError, AssertionError, IndexError),
+    raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
+        "main offers it"
     ),
 )
 def test_a_coordinate_walked_by_its_digits_is_one_axis_of_the_tile() -> None:
@@ -223,14 +225,6 @@ def test_a_coordinate_walked_by_its_digits_is_one_axis_of_the_tile() -> None:
     assert tiled[_LINEAR] == tiled[_GROUP]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=(ValueError, AssertionError, IndexError),
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
-    ),
-)
 def test_a_tile_over_the_sweep_is_walked_inside_the_steps() -> None:
     """As the binder writes it, the tile's block axes are loops inside the loop of steps, and its units are read off
     the thread's position."""
@@ -267,14 +261,6 @@ def _run(compiled, example, names: tuple[str, ...] = _NAMES) -> list[np.ndarray]
     return [read(value) for value in result.outputs.values()]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=(ValueError, AssertionError, IndexError),
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_a_scalar_tile_over_the_sweep_matches_the_exact_result_on_the_gpu() -> None:
@@ -292,10 +278,11 @@ def test_a_scalar_tile_over_the_sweep_matches_the_exact_result_on_the_gpu() -> N
 
 @pytest.mark.xfail(
     strict=True,
-    raises=(ValueError, AssertionError, IndexError),
+    raises=AssertionError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
+        "main offers it"
     ),
 )
 def test_a_tile_over_the_sweep_is_fed_by_a_ring_and_shares_out_the_block() -> None:
@@ -336,10 +323,11 @@ def _offered_stages(keep: dict, node, piece: TileOp, ctx, tiles: dict[str, str],
 
 @pytest.mark.xfail(
     strict=True,
-    raises=(ValueError, AssertionError, IndexError),
+    raises=AssertionError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
+        "main offers it"
     ),
 )
 def test_two_tiles_over_the_sweep_take_fragments_of_their_own() -> None:
@@ -369,12 +357,21 @@ _NO_FILL = pytest.mark.xfail(strict=True, reason="the state's product is read di
     "two",
     "shared-operand",
     "heads",
+    raises=AssertionError,
+    reason=(
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
+        "main offers it"
+    ),
+)
+@pytest.mark.known_gap(
     "heads-scalar",
     "column-by-digits",
-    raises=(ValueError, AssertionError, IndexError),
+    raises=LoweringError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so a product of each chunk stores one output. The binder has no form for a "
+        "tile on more than one of them; main has one product there"
     ),
 )
 @requires_cuda
@@ -485,15 +482,6 @@ def test_a_packed_reduce_launches_each_cell_once() -> None:
 _SLOW = pytest.mark.sweep  # minutes each: the offer of a 16-bit product holds hundreds of register shapes
 
 
-@pytest.mark.known_gap(
-    "heads",
-    "f32",
-    raises=(ValueError, AssertionError, IndexError),
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a tile over the sweep of its steps is not offered; main offers it"
-    ),
-)
 @pytest.mark.parametrize(
     ("code", "placed", "tiled"),
     [
@@ -502,14 +490,16 @@ _SLOW = pytest.mark.sweep  # minutes each: the offer of a 16-bit product holds h
         # A chunk of one row: no product over the sweep has a side to tile.
         (_ONE_ROW, None, False),
         # A batch between the sides' loops, walked around the tile.
-        (_BATCH, _BATCH_FUSED, True),
+        (_BATCH, _FUSED, True),
+        # One tile writes the cells of the two products' region: the other product takes none.
+        (_SUM, _FUSED, True),
         pytest.param(_BF16, None, True, marks=_SLOW),
         pytest.param(_F16, None, True, marks=_SLOW),
         pytest.param(_FP8, None, True, marks=_SLOW),
         pytest.param(_TWO, None, True, marks=_SLOW),
         pytest.param(_SHARED, None, True, marks=_SLOW),
     ],
-    ids=["f32", "heads", "one-row", "batch", "bf16", "f16", "fp8", "two", "shared-operand"],
+    ids=["f32", "heads", "one-row", "batch", "sum", "bf16", "f16", "fp8", "two", "shared-operand"],
 )
 def test_every_offered_tile_over_the_sweep_binds(code: str, placed: dict[str, str] | None, tiled: bool) -> None:
     """What a site offers, the binder builds: every offered row with a tile over the sweep binds, with no refusal and
@@ -525,11 +515,11 @@ def test_a_loop_of_the_sweep_between_the_sides_stands_around_the_tile(tile: str)
     """The batch of a product stands between the loops of its two sides, in a kernel with no grid: the tile is laid
     where the outer side's loop stood, and the batch's loop around it."""
     ctx = Context.probe()
-    graph, _, cut, node = _cut(_BATCH, ctx, placed=_BATCH_FUSED)
+    graph, _, cut, node = _cut(_BATCH, ctx, placed=_FUSED)
     piece = cut.nodes[node].op
     (root,) = [piece.sites[site].node for site in piece.node_sites if piece.sites[site].node.as_contraction() is not None]
     assert _swept_root_refusal(piece, root) is None
-    pins = {**_BATCH_FUSED, "TILE": tile, "WORK": "t16x8"}
+    pins = {**_FUSED, "TILE": tile, "WORK": "t16x8"}
     with pinned_knobs(pins):
         (bound,) = [
             n.op
@@ -545,6 +535,58 @@ def test_a_loop_of_the_sweep_between_the_sides_stands_around_the_tile(tile: str)
         eager = [out.double() for out in module(*example)]
     for have, want in zip(_run(compiled, example, ("a", "b", "x")), eager, strict=True):
         torch.testing.assert_close(torch.from_numpy(have).double().reshape(want.shape), want, rtol=1e-4, atol=1e-4)
+
+
+# A product that seeds a state, whose three steps run behind it in the same loops: the tile stores the first slot of
+# the buffer the steps read and store.
+_SEEDED = """for i in 0..16:
+    for j in 0..32:
+        for k in 0..32:
+            p = load a[i, k]
+            q = load b[k, j]
+            r = p * q
+            c <- add(c, r) over k
+        s[0, i, j] = c
+        for t in 0..3:
+            u = load s[t, i, j]
+            v = load x[t, i, j]
+            w = u * v
+            s[t + 1, i, j] = w
+        d = load s[3, i, j]
+        o[i, j] = d
+for h in 0..3:
+    e = load y[h]
+    f = e * e
+    z[h] = f
+"""
+
+
+def _seeded(ctx=CTX):
+    """The program of :data:`_SEEDED`, its one kernel with its schedule open, and its node."""
+    inputs = {"a": (16, 32), "b": (32, 32), "x": (3, 16, 32), "y": (3,)}
+    graph = one_kernel(parse_body(_SEEDED), inputs, {"o": (16, 32), "s": (4, 16, 32), "z": (3,)})
+    with pinned_knobs(_FUSED):
+        cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph, ctx=ctx)
+    return graph, cut, *(node for node, n in cut.nodes.items() if isinstance(n.op, TileOp))
+
+
+def test_every_offered_tile_that_seeds_a_state_binds() -> None:
+    """The tile stores the seed ahead of every step, so the steps run behind it: they store other cells of its buffer."""
+    _, cut, node = _seeded()
+    assert _refused_rows(cut, node, _FUSED) == ([], True)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_a_tile_that_seeds_a_state_matches_its_steps_on_the_gpu() -> None:
+    graph, _, _ = _seeded(Context.probe())
+    with pinned_knobs({**_FUSED, "FAST_MATH": "off", "TILE": "f2x2", "WORK": "t16x8"}):
+        compiled, kernels = compile_with_kernels(graph)
+    assert "f2x2" in {str(node.op.knobs.get("TILE")) for node in compiled.nodes.values()}
+    a, b, x, y = example = (torch.randn(16, 32), torch.randn(32, 32), torch.randn(3, 16, 32), torch.randn(3))
+    out, _, squares = _run(compiled, example, ("a", "b", "x", "y"))
+    np.testing.assert_allclose(out, (a @ b * x.prod(0)).numpy(), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(squares, (y * y).numpy(), rtol=1e-6)
 
 
 # Golden program 7's arm that leaves one kernel running both of its Gated DeltaNet recurrences: the cuts of what
@@ -577,14 +619,15 @@ def test_every_offered_tile_over_the_sweep_of_program_7_binds() -> None:
 
 
 def _refused_rows(cut, node, pins: dict) -> tuple[list[str], bool]:
-    """The offered rows of ``cut``'s kernel ``node`` with a tile over the sweep that the binder refuses, by refusal, and
-    whether any row had one. A row stands for every row that agrees with it on what the binder's walk of the tiles
-    reads: each tile's atom and units, the kernel's ``WORK`` and its operands' stages. The rest is register counts."""
+    """The refusal of the first offered row of ``cut``'s kernel ``node`` with a tile over the sweep that the binder
+    refuses, if there is one, and whether any row had one. A row stands for every row that agrees with it on what the
+    binder's walk of the tiles reads: each tile's atom and units, the kernel's ``WORK`` and its operands' stages. The
+    rest is register counts."""
     root = cut.nodes[node]
     piece = root.op
     sites = sorted(piece.swept_sites)
     stages = [classic_stage_key(piece, edge) for site in sites for edge in piece.incident_edges[site] if edge in piece.stage_edges]
-    refused, seen = [], set()
+    seen = set()
     with pinned_knobs(pins):
         for leaf in iter_leaves(classic_forks(piece, piece.knobs, CTX, node=node)):
             tiles = tile_shapes(leaf, sites)
@@ -593,5 +636,5 @@ def _refused_rows(cut, node, pins: dict) -> tuple[list[str], bool]:
                 continue
             seen.add(key)
             if (refusal := binder_refusal(leaf, root)) is not None:
-                refused.append(refusal)
-    return refused, bool(seen)
+                return [refusal], True
+    return [], bool(seen)
