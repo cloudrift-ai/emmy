@@ -782,19 +782,25 @@ def _suffixed(suffix: str, names: frozenset[str]):
 
 
 def _unobserved(body: Body, sums: dict[str, Subroutine]) -> set[Subroutine]:
-    """The sums, by the name of their accumulator, whose loop stores at a step a value that is no observation of
-    the running state (``_observers``), or stores under a loop of the step. A scan's observer reads the state alone,
-    once a round, so it has a place for neither: such a store is no scan's observer, and its sum is a recurrence."""
+    """The sums, by the name of their accumulator, whose running state is read at a step by something no scan's
+    observer is: a store of a value that is no observation of the state (``_observers``), a store under a loop of the
+    step, or another reduction of the loop. An observer reads the state alone, once a round, and a reduction adds up
+    values of its own step: such a sum is a recurrence."""
     out: set[Subroutine] = set()
     for loop in body.iter():
         if not isinstance(loop, Loop):
             continue
         accums = [stmt for stmt in loop.body if isinstance(stmt, Accum)]
-        stored = tuple(dict.fromkeys(value for stmt in loop.body if isinstance(stmt, Write) for value in stmt.values))
-        below = any(isinstance(inner, Write) for stmt in loop.body if stmt.nested() for inner in Body((stmt,)).iter())
-        if not (stored or below) or not any(stmt.name in sums for stmt in accums):
+        if not any(stmt.name in sums for stmt in accums):
             continue
         step = tuple(stmt for stmt in loop.body if not isinstance(stmt, (Accum, Write)))
+        for stmt in accums:
+            read = {stmt.value.name, *Body(step).backward_cone((stmt.value.name,)).external_reads}
+            out.update(sums[name] for name in read if name in sums)
+        stored = tuple(dict.fromkeys(value for stmt in loop.body if isinstance(stmt, Write) for value in stmt.values))
+        below = any(isinstance(inner, Write) for stmt in loop.body if stmt.nested() for inner in Body((stmt,)).iter())
+        if not (stored or below):
+            continue
         try:
             if below:
                 raise ValueError("a store under a loop of the step")
