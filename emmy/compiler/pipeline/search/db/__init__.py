@@ -252,11 +252,9 @@ _OBSOLETE_TABLES = (
 #: The schema and cached identities (``PRAGMA user_version``): kernel wire, exact kernel identity, kernel key, the
 #: names of the cuts in a decision's arm and context key, and what a context's regime measures. A file holding another
 #: is re-created; bump when any changes. The DB tests pin kernel and context identities.
-#: 79: a loop is read over its blocks only where the two nests walk one buffer.
-#: 79: a cut is named by its value whether chains of steps in it are spelled as subroutines or as statements.
-#: 79: what a loop leaves in a fold is told by the folds it is computed from.
-#: 79: every chain of repeated steps is one loop.
-#: 79: a cut is named by its value whether the key head of a grouped score is spelled by its query head or beside it.
+#: 80: a cut is named by its value whether a block of columns is spelled by the column or beside it.
+#: 80: the pieces of a decision come in the kernel's own order of its cuts.
+#: 80: a row that a test pins is read at its number, and the last row of a range is that row however a test says it.
 VERSION = 80
 
 # What one perf read selects, in ``_row_to_perf`` order: the context's columns, then the row's.

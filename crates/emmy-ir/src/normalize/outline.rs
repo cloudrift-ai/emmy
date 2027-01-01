@@ -534,7 +534,7 @@ fn over_what_it_reads(
         taken.told_by_others(&mut out, told_by);
     }
     // Asked last: the half and the eighth of a loop beside its last digit are that loop, and it is taken for them above.
-    taken.told_by_others(&mut out, quotient_told_by);
+    taken.told_by_others(&mut out, told_by_first_digits);
     let axes = (taken.args.iter().enumerate())
         .map(|(place, arg)| {
             let named = arg.as_var().map(|name| &taken.around[name]);
@@ -649,7 +649,7 @@ impl Arguments<'_> {
                 .filter(|other| **other != place)
                 .map(|other| (&self.args[*other], names[*other]))
                 .collect();
-            if let Some(as_others) = told_by(&self.args[place], &others) {
+            if let Some(as_others) = told_by(&self.args[place], &others, self.ctx) {
                 left.retain(|other| *other != place);
                 told.push((names[place], as_others));
             }
@@ -728,10 +728,14 @@ impl Arguments<'_> {
 }
 
 /// What a parameter is over the names of others, where they tell it.
-type Told = fn(&Expression, &[(&Expression, Name)]) -> Option<Expression>;
+type Told = fn(&Expression, &[(&Expression, Name)], &SimplifyCtx) -> Option<Expression>;
 
 /// `read` over the names of `others`: each loop it reads is one of them, or it is a sum of them and a number.
-fn told_by(read: &Expression, others: &[(&Expression, Name)]) -> Option<Expression> {
+fn told_by(
+    read: &Expression,
+    others: &[(&Expression, Name)],
+    _: &SimplifyCtx,
+) -> Option<Expression> {
     let bare: HashMap<Name, Expression> = (others.iter())
         .filter_map(|(other, name)| Some((*other.as_var()?, Expression::var(name))))
         .collect();
@@ -766,39 +770,48 @@ fn told_by(read: &Expression, others: &[(&Expression, Name)]) -> Option<Expressi
     Some(affine_sum(form, &|_| unranked()))
 }
 
-/// `read` over the names of `others` where each loop it reads stands in a quotient one of them tells ([`quotients_of`]).
-fn quotient_told_by(read: &Expression, others: &[(&Expression, Name)]) -> Option<Expression> {
-    let told = quotients_of(read, others);
-    let named = |name: &Name| others.iter().any(|(_, other)| other == name);
-    told.free_vars().iter().all(named).then_some(told)
-}
-
-/// `read` with each quotient by a multiple of what one of `others` divides the same place by as a quotient of that one:
-/// beside the query head's first column `128 * (v / 128)` the key head `v / 256` is that column over 256.
-fn quotients_of(read: &Expression, others: &[(&Expression, Name)]) -> Expression {
-    let divided = |e: &Expression| match e.operation() {
-        Some((op @ (Operation::Divide | Operation::FloorDivide), [of, by])) => {
-            Some((op, of.clone(), by.int_literal().filter(|by| *by > 0)?))
+/// `read` where it is a multiple of the first digits of one of `others` and a number, over the name of that one: beside
+/// a column `128 * h + c` of the head `h`, where `c` stays below 128, the head is that column over 128, and beside a query
+/// head `v / 128` the key head `v / 256` is half of it.
+fn told_by_first_digits(
+    read: &Expression,
+    others: &[(&Expression, Name)],
+    ctx: &SimplifyCtx,
+) -> Option<Expression> {
+    let over = |of: &Expression, by: i64| {
+        Expression::apply(Operation::Divide, vec![of.clone(), Expression::int(by)])
+    };
+    let parted = |e: &Expression| match e.operation() {
+        Some((Operation::Divide | Operation::FloorDivide, [of, by])) => {
+            by.int_literal().map(|by| (of.clone(), by))
         }
         _ => None,
     };
-    if let Some((op, of, by)) = divided(read) {
-        let tells = others.iter().find_map(|(other, name)| {
-            let form = affine_terms(other, ExprClass::Index);
-            let [(times, held)] = &form.terms[..] else {
-                return None;
-            };
-            let (its, place, least) = divided(held)?;
-            let times = whole(*times) as i64;
-            let told =
-                its == op && place == of && by % least == 0 && times > 0 && form.offset == 0.0;
-            told.then_some((*name, by / least * times))
+    let form = affine_terms(read, ExprClass::Index);
+    let (first, held) = form.terms.first()?;
+    let (place, by) = parted(held).unwrap_or((held.clone(), 1));
+    others.iter().find_map(|(other, name)| {
+        // What one of the first digits counts, where `other` holds the same place, parted finer or as `read` has it.
+        let whole_of = affine_terms(other, ExprClass::Index);
+        let unit = whole_of.terms.iter().find_map(|(times, held)| {
+            let (its, least) = parted(held).unwrap_or((held.clone(), 1));
+            (its == place && by % least == 0).then_some(by / least * whole(*times) as i64)
         });
-        if let Some((name, by)) = tells {
-            return Expression::apply(op, vec![Expression::var(&name), Expression::int(by)]);
-        }
-    }
-    read.map_children(&mut |child| quotients_of(child, others))
+        let unit = unit.filter(|unit| *unit > 0)?;
+        let digits = over(other, unit).simplify(ctx).ok()?;
+        let told = affine_terms(&digits, ExprClass::Index);
+        let times = first / times_of(held, &told);
+        let same = |(own, held): &(f64, Expression)| times_of(held, &told) * times == *own;
+        let all = told.terms.len() == form.terms.len() && form.terms.iter().all(same);
+        (all && whole(times) != 0.0).then(|| {
+            let as_told = AffineTerms {
+                terms: vec![(times, over(&Expression::var(name), unit))],
+                offset: form.offset - times * told.offset,
+                float: false,
+            };
+            affine_sum(as_told, &|_| unranked())
+        })
+    })
 }
 
 /// How many times `form` holds `term`.
@@ -1407,6 +1420,38 @@ mod tests {
             weight.contains("p1 in 0..64") && !weight.contains("0..32"),
             "{weight}"
         );
+    }
+
+    /// A head of 16 columns has a scale of its own and a norm: a column is told of the head, so a value of both is over the
+    /// columns alone.
+    #[test]
+    fn the_first_digits_of_a_parameter_are_no_other_parameter() {
+        let text = outlined(
+            "for v in 0..128:\n  for d in 0..16:\n    for k in 0..32:\n      w = load W[16 * (v / 32) + d + 64, k]\n      \
+             s = load S[v / 32 + 4]\n      a = w * s\n      q <- add(q, a) over k\n    for e in 0..16:\n      \
+             for l in 0..32:\n        x = load W[16 * (v / 32) + e + 64, l]\n        t = load S[v / 32 + 4]\n        \
+             b = x * t\n        r <- add(r, b) over l\n      c = r * r\n      n <- add(n, c) over e\n    u = q / n\n    \
+             z = load T[v, d]\n    y = u * z\n    o <- add(o, y) over d\n  O[v] = o",
+        );
+        let over: Vec<String> = headers(&text);
+        let over: Vec<&str> = (over.iter())
+            .map(|header| header.split_once(':').map_or("", |(over, _)| over))
+            .collect();
+        assert_eq!(
+            over,
+            [
+                "(p0 in 0..64)",
+                "(p0 in 0..4)",
+                "(p0 in 0..64)",
+                "(p0 in 0..128)"
+            ]
+        );
+        // Heads 16 columns apart that read 24: a column does not tell the head.
+        let apart = outlined(
+            "for h in 0..4:\n  for c in 0..24:\n    for k in 0..32:\n      w = load W[16 * h + c, k]\n      \
+             s = load S[h]\n      a = w * s\n      q <- add(q, a) over k\n    O[h, c] = q",
+        );
+        assert!(headers(&apart)[0].starts_with("(p0 in 0..4, p1 in 0..24)"));
     }
 
     /// An operand each column computes again is a subroutine, and what loads alone is none.
