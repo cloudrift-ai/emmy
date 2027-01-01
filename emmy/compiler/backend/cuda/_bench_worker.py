@@ -52,7 +52,6 @@ alive, so they don't pay the respawn cost.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import os
 import pickle
 import sys
@@ -109,11 +108,7 @@ async def _run_job(req: dict) -> dict:
     from emmy.compiler.backend.correctness import reference_precision
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
-    # A strict comparison takes Torch's full-width reductions for the whole job, the timed forwards included.
-    with (
-        pinned_knobs({**req.get("precision", {}), "COLD_CACHE": req.get("cold_cache", False)}),
-        reference_precision() if req.get("strict_accuracy", False) else contextlib.nullcontext(),
-    ):
+    with pinned_knobs({**req.get("precision", {}), "COLD_CACHE": req.get("cold_cache", False)}):
         spec = req.get("torch_spec")
         if spec is None:
             from emmy.compiler.backend.cuda.program import benchmark_program

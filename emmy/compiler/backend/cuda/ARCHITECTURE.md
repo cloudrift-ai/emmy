@@ -344,9 +344,11 @@ entry shapes:
   (`benchmark_compare_worker_async` / `benchmark_pinned_isolated_async`), closed via `aclose_async_worker` before the
   loop exits.
 
-Strict comparison jobs disable Torch's FP16/BF16 reduced-precision reductions while checking outputs and timing the
-reference. cuBLAS can otherwise change intermediate rounding with matrix shape. The precision settings and any
-independent split-K setting are restored on success or failure so a persistent worker does not change later jobs.
+The eager forward an output is checked against runs without Torch's FP16/BF16 reduced-precision reductions, since cuBLAS
+can otherwise change intermediate rounding with matrix shape (`reference_precision`). It is a forward of its own: every
+timed forward, eager and `torch.compile` with their warmups, keeps Torch's defaults under `--strict` too, because that is
+the library a user runs. The precision settings and any independent split-K setting are restored on success or failure,
+so a persistent worker does not change later jobs.
 
 The wall-clock cap is `asyncio.wait_for`; on overrun the child is SIGKILLed and the next bench respawns it on a clean
 device. Because the persistent worker is reused across configs, an illegal / misaligned access is a hazard: that error
