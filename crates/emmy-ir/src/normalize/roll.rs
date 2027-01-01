@@ -2,9 +2,9 @@
 //!
 //! Fusion joins a region as subroutines that call each other. A state of a chain is a subroutine whose value the next
 //! step reads, or a value the kernel stores; what stands between two states is inside the step. A link is a state
-//! written with what stands between it and the state before expanded, so that it calls that state and, beside it,
-//! only what is no state and computed of none: the inputs of the chain, which every step may read. A step may hold
-//! several states in turn; then every second or third of them is a link. Where a run of links is one body with one
+//! written with what stands between it and the state before expanded. The state before is the nearest subroutine of the
+//! same parameters; beside it a link may call older ones, which keep their identity in its text. A step may hold several
+//! states in turn; then every second or third of them is a link. Where a run of links is one body with one
 //! whole number in it, the run is a recurrence: its step that body, its seed the state ahead of the run, and a call
 //! of the k-th link a call of the recurrence at step k. Written out instead, a chain that reads the state before at
 //! two cells doubles at every link.
@@ -1943,6 +1943,28 @@ mod tests {
             "{rolled}"
         );
         assert!(rolled.contains("call rows[X](t + 1, i)"), "{rolled}");
+    }
+
+    /// Whether the body ends written out is asked of the body whose recurrences are rolled: a chain that computes no
+    /// state twice is no loop because another chain beside it would double.
+    #[test]
+    fn a_chain_is_its_operations_beside_a_recurrence() {
+        let twice = chain(5, false, &|_, before| {
+            format!(
+                "  a = call {before}(i)\n  b = call {before}(7 - i)\n  u = a + b\n  v = u * 0.5\n"
+            )
+        });
+        let once = chain(5, false, &|_, before| {
+            format!("  a = call {before}(i)\n  v = exp(a)\n")
+        })
+        .replace("call s", "call r")
+        .replace("sub s", "sub r")
+        .replace("O[i]", "P[i]");
+        let ends = |held: &Body| body_text(held).unwrap().contains(" seed ");
+        let given = body(&format!("{twice}\n{once}"));
+        let held = body_text(&chains_rolled(&given, &ends).unwrap()).unwrap();
+        assert_eq!(held.matches(" seed ").count(), 1, "{held}");
+        assert_eq!(held.matches("exp(").count(), 5, "{held}");
     }
 
     /// A row substitution reads a row of the matrix it starts from at every step, and that matrix is as large as the state.
