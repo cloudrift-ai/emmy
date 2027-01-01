@@ -402,7 +402,8 @@ def knob_features(knobs: dict, covered: Mapping[str, float] = MappingProxyType({
     A multi-node kernel groups each exact integer node id and its incident edge choices through :func:`node_slices`,
     featurizes every group with :func:`_schedule_node_features`, and sums the
     blocks into the fixed-width vector. A single-node kernel has one group, so the sum is that one
-    node's block. Per-node attribution remains outside this whole-kernel feature contract."""
+    node's block. Per-node attribution remains outside this whole-kernel feature contract. The facts of the
+    launch (:data:`_LAUNCH_KEYS`) are no sum: one launch runs every node, so they are read off one (:func:`_launch`)."""
     feats: dict[str, float] = {}
     for name, val in knobs.items():
         if name.startswith(STRUCT_PREFIX) or name.startswith(CTX_PREFIX):
@@ -431,15 +432,33 @@ def knob_features(knobs: dict, covered: Mapping[str, float] = MappingProxyType({
             feats[f"{name}_frac"] = pop / len(s) if s else 0.0
         # STR knobs with no custom featurizer: no generic numeric encoding.
     # Per-node schedule geometry: featurize each schedule-bearing node's slice and sum-pool the blocks.
-    for sl in node_slices(knobs, covered):
-        for name, val in _node_geometry(sl).items():
+    nodes = [_node_geometry(sl) for sl in node_slices(knobs, covered)]
+    for node in nodes:
+        for name, val in node.items():
             feats[name] = feats.get(name, 0.0) + val
+    feats.update(_launch(nodes))
     feats.setdefault("MMA_tier", 0.0)  # scalar tier / no schedule node = no warp atom
     work = _serial_cell_trips(knobs)
     if work:
         # The one feature monotone in per-thread serial work — a fit signal for the priors.
         feats["D_serial_cell_work"] = math.log2(1.0 + work)
     return feats
+
+
+#: What a node's geometry says of the launch: how many blocks stand, over how many cores, of how many threads.
+_LAUNCH_KEYS = ("D_threads", "D_pow2_threads", "D_log2_ctas", "D_log2_waves", "D_wave_fill")
+
+
+def _launch(nodes: list[Mapping]) -> dict[str, float]:
+    """The :data:`_LAUNCH_KEYS` of a kernel, off the node that decides its grid: the one whose tile covers the most of
+    the output, so the one that takes the fewest blocks, and among equals the one with the most threads. A node with
+    no tile counts a block for every output cell, but it runs in the blocks of the tiled one. Summed over the nodes,
+    two such nodes beside a tile of 32 blocks made 2^37 of them."""
+    counted = [node for node in nodes if "D_threads" in node]
+    if not counted:
+        return {}
+    grid = min(counted, key=lambda node: (node.get("D_log2_ctas", 0.0) - math.log2(max(node["D_splitk"], 1.0)), -node["D_threads"]))
+    return {name: grid[name] for name in _LAUNCH_KEYS if name in grid}
 
 
 def _state_key(kernel: Op, knobs: Mapping) -> str | None:
