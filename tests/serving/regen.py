@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 def _captured_graphs() -> tuple[dict, dict, dict]:
     """Every distinct graph this lane compiles, keyed by a readable name, with the weight layouts each compiled under
-    and its runner's cut pins (:data:`helpers.CUTS`).
+    and the pins of its cut (:func:`helpers.whole_cut`).
 
     The runner shapes come through the plan cache — ``PlanTemplateCache.resolve`` sees each graph on
     its way to the compiler, the one seam every split's plan passes through — and the attention-split
@@ -43,18 +43,20 @@ def _captured_graphs() -> tuple[dict, dict, dict]:
     graphs: dict = {}
     settled: dict = {}
     pins: dict = {}
-    cuts: dict = {}
+    cut = False  # whether the runner being built has its programs cut by rule
 
     class _Capturing(PlanTemplateCache):
         def resolve(self, graph, compile_plan, settled_layouts=()):
-            missed = self.misses
-            plan = super().resolve(graph, compile_plan, settled_layouts)
-            if self.misses > missed:  # a hit is the same binding-neutral graph, already recorded
+            def captured(missed):  # a hit is the same binding-neutral graph, already recorded
                 name = f"g{len(graphs):03d}"
-                graphs[name] = graph.copy()
-                settled[name] = dict(settled_layouts)  # the weight layouts the runner compiled it with
-                pins[name] = dict(cuts)  # its runner's cut pins, which the completion takes again
-            return plan
+                cuts = helpers.whole_cut(missed) if cut else {}
+                graphs[name] = missed.copy()
+                settled[name] = dict(settled_layouts)  # the weight layouts the runner compiles it with
+                pins[name] = cuts  # the completion takes them again
+                with pinned_knobs(cuts):
+                    return compile_plan(missed)
+
+            return super().resolve(graph, captured, settled_layouts)
 
     # ONE cache across every runner, the way the lane's session fixture shares it: two shapes with
     # a layer program in common contribute it once, and the capture sees each distinct graph once.
@@ -62,9 +64,8 @@ def _captured_graphs() -> tuple[dict, dict, dict]:
     for runner_id, (make_model, kwargs) in helpers.RUNNERS.items():
         logger.info("[regen] building %s ...", runner_id)
         before = len(graphs)
-        cuts = helpers.CUTS.get(runner_id, {})
-        with pinned_knobs(cuts):
-            EmmyGenRunner.from_model(make_model(), plan_cache=cache, **kwargs)
+        cut = runner_id in helpers.CUT_WHOLE
+        EmmyGenRunner.from_model(make_model(), plan_cache=cache, **kwargs)
         logger.info("[regen]   %s contributed %d new graph(s) (%d total)", runner_id, len(graphs) - before, len(graphs))
     for case_id in helpers.WRAPPERS:
         logger.info("[regen] tracing wrapper %s ...", case_id)
@@ -86,12 +87,16 @@ def _capture(inventory: Path) -> None:
 
 def _complete(inventory: Path) -> None:
     """Complete a captured inventory into its card's file (:func:`helpers.golden_path`)."""
+    from emmy.compiler.pipeline.knob import pinned_kernel
     from emmy.compiler.pipeline.search.golden import GoldenFile
     from tests.compiler.realization import helpers as corpus
     from tests.serving import helpers
 
     captured = json.loads(_sidecar(inventory).read_text())
     document = corpus.complete(GoldenFile.load(inventory), captured["settled"], captured["pins"])
+    cut = {document.kernel(route.parent).name for route in document.routing}
+    if whole := {pinned_kernel(pin) for pins in captured["pins"].values() for pin in pins} - cut:
+        raise ValueError(f"the regen's cut was not taken on {sorted(whole)}: a program would run a kernel no card finishes")
     logger.info("[regen]   %d kernel(s), %d row(s), %d decision(s)", len(document.kernels), len(document.rows), len(document.routing))
     destination = helpers.golden_path(tuple(document.compute_cap))
     destination.parent.mkdir(parents=True, exist_ok=True)

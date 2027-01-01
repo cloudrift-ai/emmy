@@ -18,8 +18,10 @@ from emmy.commands.golden import handle_golden_check, handle_golden_realize, han
 from emmy.compiler.ir.loop import UnfusableStmt
 from emmy.compiler.pipeline.search.db import RoutingRow
 from emmy.compiler.pipeline.search.golden import GoldenFile, restamp
+from emmy.compiler.pipeline.search.golden.format import Latency
 from emmy.compiler.pipeline.search.golden.realize import work
 from emmy.compiler.pipeline.search.golden.repository import _RECORDS_DIR
+from emmy.compiler.pipeline.search.golden.restamp import Report, carried
 
 #: Eight square matmuls with one measured row each — the smallest repository golden.
 _SMALLEST = _RECORDS_DIR / "rtx4080_sm89.json"
@@ -98,7 +100,6 @@ def test_check_fails_a_kernel_re_keyed_under_its_own_body(golden, caplog, monkey
     the body lifts back to another — which leaves the file equal and the report re-keyed. The check reads the report:
     such a golden is not current, because the compile meets an identity the file's rows are not keyed by."""
     import emmy.compiler.pipeline.search.golden as package
-    from emmy.compiler.pipeline.search.golden.restamp import Report
 
     document = GoldenFile.load(golden)
     monkeypatch.setattr(
@@ -265,6 +266,30 @@ def test_a_row_keeps_its_time_exactly_when_its_kernel_does_the_baselines_work(go
         None if index in why else row.measurements for index, row in enumerate(document.rows)
     ]
     assert f"{names[3]} lost its time: its kernel does other work" in caplog.text and "5 rows keep a measurement, 4 lost" in caplog.text
+
+
+def test_a_whole_time_follows_the_kernels_that_ran(golden, tmp_path) -> None:
+    """A whole-target latency names every kernel of its target's set, a kernel a decision cuts among them. That one
+    never ran, so its new text costs no time; the new text of one that runs, with no row to compare its code, does."""
+    stored = GoldenFile.load(golden)
+    target, piece, other = (kernel.ref for kernel in stored.kernels[:3])
+    latency = {"card": Latency(emmy_us=1.0, kernels=(target, piece, other))}
+    first, *rows = (replace(row, measurements=None) for row in stored.rows)
+    document = replace(
+        stored, rows=[replace(first, latency=latency), *rows], routing=[RoutingRow(target, {"PLACE@store": "cut"}, (piece, other))]
+    )
+    report = Report(kernels=8, sources=list(range(len(document.rows))), stored_as={kernel.ref: kernel.ref for kernel in document.kernels})
+
+    def latency_after(changed: int) -> dict | None:
+        kernels = [
+            replace(kernel, loop_ir={**kernel.loop_ir, "name": "respelled"}) if kernel.ref == changed else kernel
+            for kernel in document.kernels
+        ]
+        fresh = replace(document, kernels=kernels, rows=[replace(row, latency=None) for row in document.rows])
+        return carried(tmp_path / "golden.json", document, fresh, report, tmp_path, jobs=1)[0].rows[0].latency
+
+    assert latency_after(target) == latency
+    assert latency_after(piece) is None
 
 
 def test_a_restamp_is_the_same_on_any_number_of_processes() -> None:
