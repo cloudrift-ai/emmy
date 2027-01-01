@@ -119,15 +119,20 @@ class Latency(Wire):
     of or behind torch there, and ``kernels`` is the kernel set the number timed — the target and every piece the
     recorded decisions reached when it was taken, by their ``ref`` in the file. A restamp clears the timing exactly
     when one of those kernels is re-keyed or dropped, and a bench pins the decisions that mint them. The set is
-    empty only in a file written before the field, which a restamp fills once and :meth:`GoldenFile.dump` refuses."""
+    empty only in a file written before the field, which a restamp fills once and :meth:`GoldenFile.dump` refuses.
+    ``beyond_strict`` marks a time whose run did not pass the strict check: how far beyond it the run was, as measured
+    (``backend.correctness.BEYOND_STRICT`` names the numbers and their bounds). Without it the run passed."""
 
     emmy_us: float
     tcompile_us: float | None = None
     eager_us: float | None = None
     kernels: tuple[int, ...] = ()
+    beyond_strict: dict[str, float] | None = None
 
     def __post_init__(self) -> None:
         _require_positive(self, "emmy_us", "tcompile_us", "eager_us")
+        if self.beyond_strict is not None and set(self.beyond_strict) not in ({"mean_error", "max_error"}, {"codes"}):
+            raise ValueError("beyond_strict must hold mean_error and max_error, or codes")
         if any(type(ref) is not int for ref in self.kernels):
             raise ValueError("kernels must point at kernels of the file")
 
