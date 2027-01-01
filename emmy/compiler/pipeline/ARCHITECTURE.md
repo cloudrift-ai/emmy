@@ -127,9 +127,11 @@ rule matches a `LoopOp` and returns several tile options.
    has the same value in the row.
 5. **The prior.** Otherwise: the `mean_scores` argmin over complete offered rows. A pool whose minted size bound
    exceeds the cold-pool budget is searched instead of walked at full length. Seeded uniform descents through the lazy
-   tree draw the first rows (legal complete rows, every level covered); then the rows that differ from the best one in
-   at most two knobs are scored, and so on from the next best, until the best few have all been searched around. That
-   ends on the model's best row whatever the seed, nearly always. The optimal schedule still comes from measured
+   tree draw the first rows (legal complete rows, every level covered). Then the rows that differ from the best one in
+   at most two knob families are scored, and so on from the next best, until the best row of each kind has been
+   searched around. A kind is which tiles and reductions a row sets: a tiled row is more than two families away from
+   an untiled one, so neither leads to the other. That ends on the model's best row whatever the seed, nearly always.
+   The optimal schedule still comes from measured
    evidence, which descends directly whatever the pool size. The seed is the pool's schedule-space stamp, which spells
    the precision gates by effect (Part 6's pool identity), so equivalent effective precision gates draw the same
    subset, while precise and fast defaults can draw different subsets. Drawing has a hard option-check budget while

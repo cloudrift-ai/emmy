@@ -352,6 +352,26 @@ def test_a_large_pool_is_searched_near_the_best_drawn_rows(monkeypatch) -> None:
         assert prior.scored < len(rows) / 2
 
 
+def test_a_large_pool_is_searched_from_the_best_row_of_each_kind(monkeypatch) -> None:
+    """The best row is a tiled one, and nearly every drawn tiled row scores below the untiled ones. No two knobs lead
+    from one to the other, so the search starts from the best of both."""
+    monkeypatch.setenv("EMMY_POOL_DRAW", "32")
+    monkeypatch.setattr(greedy, "Featurizer", SimpleNamespace(of=lambda _: SimpleNamespace(features=lambda _, knobs: knobs)))
+    tiled = [{"TILE": f"{t}", "STAGE": f"{s}", "WORK": f"w{w}", "REDUCE": ""} for t in range(1, 25) for s in range(24) for w in range(8)]
+    untiled = [{"TILE": "", "STAGE": "", "WORK": f"t{w}", "REDUCE": f"{r}"} for r in range(1, 65) for w in range(8)]
+
+    def score(row):
+        if not row["TILE"]:
+            return 1 + int(row["REDUCE"])
+        return 50 * (abs(int(row["TILE"]) - int(row["STAGE"])) + abs(int(row["TILE"]) - 17) + abs(int(row["WORK"][1:]) - 5))
+
+    for pool in range(8):
+        point = _point([*tiled, *untiled])
+        point.options = [_BoundedFork(inner=point.options[0], pool_id=f"pool-{pool}")]
+        _, knobs, price, _ = _stream_tiers(point, _CountingPrior(score), None, None)
+        assert (knobs, price) == ({"TILE": "17", "STAGE": "17", "WORK": "w5", "REDUCE": ""}, 0)
+
+
 def test_budgeted_pool_ranks_a_deterministic_drawn_subset(monkeypatch) -> None:
     """Above the cold-pool budget the scan ranks seeded descents and the rows near the best of them instead of walking:
     the pick is a legal complete row, identical across calls (the RNG seeds from the pool identity)."""

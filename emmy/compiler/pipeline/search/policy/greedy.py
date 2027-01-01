@@ -624,22 +624,20 @@ def _descent_sample(options, pool_id: str, node_blocked) -> list[dict]:
     return parallel_descent_rows(options, draw=config.pool_draw(), seed=pool_id, skip=skip, workers=config.workers())
 
 
-#: How many rows of a pool too large to walk are searched around before the best of them is the pick. Four, after the 1,024
-#: rows drawn first, are the fewest with which ten seeds ended on one of the model's four best rows for each of 26 products.
-_KEPT = 4
-
-
 def _near(options, row: dict, names: Sequence[str], searched: set[tuple]) -> Iterator[dict]:
-    """The rows of the tree that differ from ``row`` in at most two of the knobs ``names``. The worker inventory and a
-    tile move together, and so do two tiles that share a seam, so one knob at a time stops short of the best.
-    ``searched`` holds what stood fixed in the searches so far: the rows near two of the best are mostly the same."""
-    for open_knobs in combinations(names, 2) if len(names) > 1 else [names]:
-        fixed = tuple((name, str(row.get(name))) for name in names if name not in open_knobs)
-        if (open_knobs, fixed) in searched:
+    """The rows of the tree that differ from ``row`` in the knobs ``names`` of at most two families. The worker inventory
+    and every tile of a kernel move together, so one knob at a time stops short of the best. ``searched`` holds what stood
+    fixed in the searches so far: the rows near two of the best are mostly the same."""
+    from emmy.compiler.pipeline.knob import family_of  # noqa: PLC0415
+
+    families = list(dict.fromkeys(family_of(name) for name in names))
+    for pair in combinations(families, 2) if len(families) > 1 else [families]:
+        fixed = tuple((name, str(row.get(name))) for name in names if family_of(name) not in pair)
+        if (pair, fixed) in searched:
             continue
-        searched.add((open_knobs, fixed))
-        rest = {name: value for name, value in row.items() if name not in open_knobs}
-        yield from (knobs for _, knobs in leaves_for(options, rest))
+        searched.add((pair, fixed))
+        open_knobs = {name for name in names if family_of(name) in pair}
+        yield from (knobs for _, knobs in leaves_for(options, {name: value for name, value in row.items() if name not in open_knobs}))
 
 
 def _argmin(scores: list[float], rows: list[dict]) -> tuple[int, float]:
@@ -669,16 +667,16 @@ def _stream_tiers(fp: ForkPoint, the_prior, node_blocked, db) -> tuple[object, d
 
     A pool whose minted size bound exceeds :data:`_POOL_BUDGET` is not walked: the scan ranks a
     deterministic drawn subset (:func:`_descent_sample` — seeded uniform descents, legal complete rows
-    only), then the rows near the best of it (:func:`_near`), until the best :data:`_KEPT` have all been
-    searched around. The pick is the argmin over what was reached, not over the pool: nearly always the
-    model's best row, and in any case the same for almost every seed. The bound multiplies the choices of
+    only), then the rows near the best of each kind (:func:`_near`), until no better one of a kind is found.
+    The pick is the argmin over what was reached, not over the pool: nearly always the model's best row, and
+    in any case the same for almost every seed. The bound multiplies the choices of
     every knob, so it stands hundreds of times above the pool of a product, which is therefore searched
     and not walked too: that is the cheaper way.
 
     ``(leaf, None, None, None)`` is the degenerate plain return (≤1 leaf, or every leaf
     blocklisted — no score, no decision memo); ``(leaf, knobs, price, tier)`` is the ranked pick,
     ``tier`` being ``"evidence"`` (a measured row decided) or ``"model"``."""
-    from emmy.compiler.pipeline.knob import canonical_row_key  # noqa: PLC0415
+    from emmy.compiler.pipeline.knob import canonical_row_key, family_of  # noqa: PLC0415
     from emmy.compiler.pipeline.pipeline import NO_OPTION  # noqa: PLC0415
 
     featurizer = Featurizer.of(fp.ctx)
@@ -727,9 +725,11 @@ def _stream_tiers(fp: ForkPoint, the_prior, node_blocked, db) -> tuple[object, d
     if drawn is not None:
         # A drawn row comes back without its leaf (``parallel_descent_rows``): only the one picked is built.
         first, n_leaves = (None, drawn[0]), len(drawn)
-        # The best rows so far, each ``(score, its values of ``names``, row)``. The best one not searched around yet is
-        # searched next, so a better row found near it puts the others off.
-        kept: list[tuple] = []
+        # The best row of each kind so far, as ``(score, its values of ``names``, row)``. A kind is which tiles and
+        # reductions a row sets: a tiled row is more than two families away from an untiled one, so neither leads to the
+        # other. The best one not searched around yet is searched next.
+        tiled = [name for name in names if family_of(name) in ("TILE", "REDUCE")]
+        best_of: dict[tuple, tuple] = {}
         seen: set[tuple] = set()
         searched: set[tuple] = set()
         around: set[tuple] = set()
@@ -744,9 +744,11 @@ def _stream_tiers(fp: ForkPoint, the_prior, node_blocked, db) -> tuple[object, d
             for start in range(0, len(live), _CHUNK):
                 part = live[start : start + _CHUNK]
                 scores = scan([(None, row) for _, row in part])
-                kept += [(score, *each) for score, each in zip(scores, part, strict=True)]
-            kept = sorted(kept, key=lambda each: each[:2])[:_KEPT]
-            best = next((each for each in kept if each[1] not in around), None)
+                for score, (key, row) in zip(scores, part, strict=True):
+                    kind = tuple(bool(row.get(name)) for name in tiled)
+                    if kind not in best_of or (score, key) < best_of[kind][:2]:
+                        best_of[kind] = (score, key, row)
+            best = min((each for each in best_of.values() if each[1] not in around), key=lambda each: each[:2], default=None)
             rows = None if best is None else _near(opts, best[2], names, searched)
             around |= {best[1]} if best is not None else set()
     for leaf, knobs in () if drawn is not None else ((leaf, leaf_knobs(leaf)) for leaf in iter_leaves(opts)):
