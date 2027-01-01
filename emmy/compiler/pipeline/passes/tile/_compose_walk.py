@@ -12,9 +12,11 @@ What makes this cheaper than the composition of dense maps is read from the step
   the part wrote: its matrix is kept as those rows over the rows before the part, and composing two parts is one
   product of a part's rows with the part above.
 - **Which cells a step writes.** A step that writes the cells left of its row's diagonal leaves the others at the
-  seed, so the product of a level walks only the columns that hold a value.
+  seed. What a row takes from those cells is no work of the chain: it is added to what the row starts from, and the
+  product of a level walks only the columns left of the diagonal.
 - **Which values are one value.** Where a step starts a row from the very coefficients it multiplies the rows above
-  by, a part's matrix and what its rows start from are the same numbers, and one buffer holds both.
+  by, and the cells it leaves are zero by the kernel's own seed, a part's matrix and what its rows start from are the
+  same numbers, and one buffer holds both.
 
 :func:`walks` is the reading and :func:`composition` writes the kernels at one row a part, where a part walks nothing
 and no kernel carries a state: one that holds what every row starts from, then one a level.
@@ -31,7 +33,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import BinaryExpression, Expression, IntegerPolyhedron, Literal, Var
+from emmy.compiler.ir.expression import BinaryExpression, Expression, FunctionCallExpression, IntegerPolyhedron, Literal, Var
 from emmy.compiler.ir.loop.assembly import nest_of
 from emmy.compiler.ir.stmt import (
     Accum,
@@ -322,8 +324,11 @@ def composition(walk: Walk) -> list[tuple[Body, tuple[str, ...]]]:
     Every buffer has the shape of the walk's output. Where a row starts from the coefficients it multiplies by
     (:func:`_one_value`) one buffer holds a part's matrix and its start; else the first kernel stores both.
 
-    A cell no step writes holds the seed, and the composition starts from it there. ``ValueError`` names what keeps
-    a walk's steps from composing so."""
+    A cell no step writes holds the seed, and the composition starts from it there. On and above the diagonal of a
+    walk that writes left of it, the rows below read that seed too: a level walks no such column, so the first kernel
+    adds what a row takes from them (:func:`_from_the_cells_kept`) to what the row starts from and holds zero there,
+    and the last level stores the seed. A seed of zero gives nothing to add. ``ValueError`` names what keeps a walk's
+    steps from composing so."""
     (write,) = walk.writes
     step, row, first, total = walk.step, walk.row, walk.first, walk.total
     rows, summed, steps = walk.extent(row), total.loop.axis.name, walk.loop.axis.extent.as_static()
@@ -335,7 +340,10 @@ def composition(walk: Walk) -> list[tuple[Body, tuple[str, ...]]]:
     if not _reads_the_rows_above(walk, triangular, column) or not all(index in axes or isinstance(index, Literal) for index in write.index):
         raise ValueError("the step does not sum over every row above its own, or the kernel does not store its cells one for one")
     seed, out = _seed_number(walk.carry), write.output
-    merge = _one_value(walk, column)
+    adds = triangular and seed != 0.0
+    # A row no step defines has no matrix, and starts from the seed: two values, which no level tells apart where the
+    # row passes its own on through a row below (row 2 the first that does, as row 3 takes it).
+    merge = _one_value(walk, column) and not adds and first <= 2
     # Row ``r`` is the step ``r - first``'s, and a row no step defines keeps the seed.
     moved = {step: Var(row) - _int(first)} if first else {step: Var(row)}
     here = [BinaryExpression(">=", Var(row), _int(first))] if first else []
@@ -343,7 +351,8 @@ def composition(walk: Walk) -> list[tuple[Body, tuple[str, ...]]]:
 
     def held(started: list[Statement], terms: list[str], where: list[Expression], seeded: bool, suffix: str, name: str) -> list[Statement]:
         """One buffer of the first kernel: ``terms`` at the cells a step writes; elsewhere the seed where the buffer
-        is what the rows start from (``seeded``), and zero where it is a matrix."""
+        is what the rows start from (``seeded``), and zero where it is a matrix, or right of ``where`` the seed is
+        added to the rows that read it."""
         value: Expression = Var(terms[0])
         for found in terms[1:]:
             value = value + Var(found)
@@ -355,21 +364,25 @@ def composition(walk: Walk) -> list[tuple[Body, tuple[str, ...]]]:
             kept: Statement = seed_read(walk.carry, walk.carry.cell, f"else{suffix}")
         else:
             kept = Assign(name=f"else{suffix}", value=Literal(seed if seeded else 0.0, "float"))
-        chosen = Select(
-            name=f"value{suffix}",
-            branches=(
-                SelectBranch(value=written, select=_all([*here, *where])),
-                SelectBranch(value=f"else{suffix}", select=Literal(True, "bool")),
-            ),
-        )
-        return [*started, *new, kept, chosen, Write(output=name, index=write.index, values=(f"value{suffix}",))]
+        branches = [SelectBranch(value=written, select=_all([*here, *where]))]
+        otherwise: list[Statement] = [kept]
+        if seeded and adds:
+            branches.append(SelectBranch(value=f"else{suffix}", select=_all(where)))
+            otherwise.append(Let(name=f"none{suffix}", value=0.0))
+        branches.append(SelectBranch(value=f"none{suffix}" if seeded and adds else f"else{suffix}", select=Literal(True, "bool")))
+        chosen = Select(name=f"value{suffix}", branches=tuple(branches))
+        return [*started, *new, *otherwise, chosen, Write(output=name, index=write.index, values=(f"value{suffix}",))]
 
     levels = rows.bit_length() - 1
     names = [(f"{out}_m{level}", f"{out}_s{level}") for level in range(levels)] + [(f"{out}_m{levels}", out)]
     matrix, start = names[0]
     # What a row starts from, at the cells the step writes.
     started = _copy(_cone(walk.scope, walk.offset), moved, "_start")
-    stmts = held(started, [f"{name}_start" for name in walk.offset], [c.substitute(moved) for c in walk.conditions], True, "_s", start)
+    terms = [f"{name}_start" for name in walk.offset]
+    if adds:
+        started.append(_from_the_cells_kept(walk, column, moved, rows, (first, first + steps)))
+        terms.append("kept")
+    stmts = held(started, terms, [c.substitute(moved) for c in walk.conditions], True, "_s", start)
     if not merge:
         # A row's matrix over the rows before it: the step's own coefficient there.
         before = total.coefficient.substitute({**moved, summed: Var(column)}).rename({total.coefficient.name: "before"})
@@ -383,8 +396,58 @@ def composition(walk: Walk) -> list[tuple[Body, tuple[str, ...]]]:
         kept = None if merge or level == levels - 1 else next_matrix
         through = start if merge else matrix
         body = _level(walk, batch, column, rows, 2**level, triangular, (first, first + steps), through, start, kept, next_start)
+        if adds and level == levels - 1:
+            body = _with_the_cells_kept(walk, column, body)
         made.append((body, (next_start,) if kept is None else (next_start, kept)))
     return made
+
+
+def _from_the_cells_kept(walk: Walk, column: str, moved: dict[str, Expression], rows: int, written: tuple[int, int]) -> Loop:
+    """``kept``: what the row ``walk.row`` takes from the rows above at ``column`` where their cell stands on or right
+    of the diagonal, so that it holds the seed whatever the steps do. No trip for a cell no step writes."""
+    above, row, at = Axis("above", rows), Var(walk.row), Var(column)
+    first, past = written
+
+    def trips(while_positive: Expression) -> Expression:
+        return Literal(rows, "int") * while_positive
+
+    end: Expression = at + _int(1)
+    bounds = [trips(row - at)]
+    bounds += [trips(row - _int(first) + _int(1))] if first else []
+    bounds += [trips(_int(past) - row)] if past < rows else []
+    for bound in bounds:
+        end = FunctionCallExpression("minimum", (end, bound))
+    total, here = walk.total, Var(above.name)
+    factor = total.coefficient.substitute({**moved, total.loop.axis.name: here}).rename({total.coefficient.name: "factor"})
+    cell = tuple(here if entry == row else entry for entry in walk.carry.cell)
+    return Loop(
+        axis=above,
+        range=(_int(0), end),
+        body=Body(
+            (
+                factor,
+                seed_read(walk.carry, cell, "cell"),
+                Assign(name="taken", value=Var("factor") * Var("cell")),
+                Accum(name="kept", value=Var("taken")),
+            )
+        ),
+    )
+
+
+def _with_the_cells_kept(walk: Walk, column: str, body: Body) -> Body:
+    """The last level ``body`` with the seed stored on and right of the diagonal. Its one pair of parts is the whole
+    matrix, so its row is the walk's."""
+    seed = seed_read(walk.carry, walk.carry.cell, "kept")
+    left = BinaryExpression("<", Var(column), Var(walk.row))
+
+    def stored(stmt: Statement) -> Statement | tuple[Statement, ...]:
+        if not isinstance(stmt, Write):
+            return stmt
+        (value,) = stmt.values
+        branches = (SelectBranch(value=value, select=left), SelectBranch(value="kept", select=Literal(True, "bool")))
+        return seed, Select(name="value", branches=branches), Write(output=stmt.output, index=stmt.index, values=("value",))
+
+    return body.map(stored)
 
 
 def _level(
