@@ -5,7 +5,6 @@ an SSA program over a named iteration space:
 
     body              : Body   — SSA body of the shared statements (``ir.stmt``), in its normal form
     axes              : computed property  — iteration space walked from body's Loop tree
-    reduce_axis_names : computed property  — names of axes whose Loop wraps an Accum
     loads / writes    : computed property  — the body's Load / Write stmts
     analyze()         : BodyAnalysis           — precomputed name → def / scope / reduce-axis
     written_out()     : WrittenOut             — the kernel with every subroutine but a recurrence computed where read
@@ -145,25 +144,6 @@ class LoopOp(BodyOp):
             if isinstance(s, Loop) and s.axis.name not in seen:
                 seen[s.axis.name] = s.axis
         return tuple(seen.values())
-
-    @property
-    def reduce_axis_names(self) -> frozenset[str]:
-        """Names of axes whose Loop directly wraps an ``Accum``.
-
-        Derived from body structure, not stored metadata: a Loop is a
-        'reduce Loop' iff its immediate body contains an Accum.
-        """
-        names: set[str] = set()
-
-        def walk(stmts: Body, innermost: str | None) -> None:
-            for s in stmts:
-                if isinstance(s, Accum) and innermost is not None:
-                    names.add(innermost)
-                elif isinstance(s, Loop):
-                    walk(s.body, s.axis.name)
-
-        walk(self.body, None)
-        return frozenset(names)
 
     def analyze(self) -> BodyAnalysis:
         """One-pass summary of the body: name→def, name→scope, writes.

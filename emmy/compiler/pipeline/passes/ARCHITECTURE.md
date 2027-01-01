@@ -568,9 +568,9 @@ the exact per-cell node site; a tiled plan offers nothing under it, while a seri
 **The pointwise register strip is a `TILE` value materialized as a term variant.** The pure pointwise ROOT cell is the
 one zero-axis `TILE` site (`path.family_sites`); the `map_tile_moves` ladder offers `f<r>` beside the flat per-cell
 tile wherever `r` divides the static inner free extent (a masked overhang is refused because the slid last cell is no
-longer a provably aligned affine base, which defeats the load/store vectorizers the strip exists to feed — measured,
-see `_strip_refusal`), and a row whose root `TILE` names a width unrolls the cell into `r` grouped loads · computes ·
-writes at materialization — a different term, hence a different structural identity and the variant key
+longer a provably aligned affine base, which defeats the load/store vectorizers the strip exists to feed — measured),
+and a row whose root `TILE` names a width unrolls the cell into `r` grouped loads · computes · writes at
+materialization — a different term, hence a different structural identity and the variant key
 (`identity_key(with_io=True, with_knobs=True)`).
 
 **`RASTER` leads the walk as its own fork level.** The CTA launch-order codec is kernel-global with nothing for
@@ -851,7 +851,7 @@ reading — an axis's unit step moves its INNERMOST carrying dim (the `%` dim of
 output-ordering positions an axis at that dim (under the permuted store the quotient dim sits outside another
 axis entirely, and positioning there would make the fused axis the row and the stride-`Q` axis the column);
 the mma `RegStore` derives physical M/N strides from unit steps in the complete output index, including coefficients
-that pack a row and head into one tensor dimension; an epilogue load's per-dim role (`_warp_roles`) moves only that dim;
+that pack a row and head into one tensor dimension; an epilogue load's role moves only its own dim;
 and `080_vectorize_stores` re-reads a run its per-dim matching declines by the row-major flat address when a
 div/mod residue is present, so a row-major split store keeps its vectorized transactions (the permuted one
 stores scalar on the scalar tiers — exact, unvectorized). The warp tier's fragment store evaluates the cell
@@ -1047,9 +1047,9 @@ Both forms keep their uncut or unsplit sibling addressable. Evidence chooses amo
 schedule enumeration may hide a legal kernel set.
 
 The atom spec is subtyped by kind (`ir/atom.py`: `AtomKind` is the fixed mma cell selected by name; `ScalarAtom`
-is the plain scalar fma cell). The contraction binder (`bind_bilinear`) reads any lifted fold, so a nested
-contraction reached through a composed edge binds through the same path (`_bound_producer`) — a tier is a node
-gaining a `Tile`, never a new path.
+is the plain scalar fma cell). The kernel binder reads any lifted fold, so a nested
+contraction reached through a composed edge binds through the same path — a tier is a node gaining a `Tile`, never a new
+path.
 
 An atom's logical cell and PTX instruction shape are separate. The Volta `mma_m8n8k4_f16_f32` atom is one logical
 16×16×4 warp cell because one instruction performs four independent 8×8×4 operations; its fragment layout maps those
@@ -1075,7 +1075,7 @@ accumulator and the lowering promote-folds the packed f16 partials into f32 shad
 (`FragmentPromote` — the staged bk slab is the cadence; gmem-direct promotes every `_atom._F16ACC_STEPS` steps plus a
 final fold). Precision-gated enumeration — an explicit `EMMY_F16_MMA_F32_ACC=1` admits it on
 any target where the atom is statically available, while the `EMMY_FAST_MATH` umbrella admits it on the consumer-die
-ccs only (`_F16ACC_CCS`). The policy filters the catalog; an authored `TILE` row bypasses it.
+ccs only. The policy filters the catalog; an authored `TILE` row bypasses it.
 The realized fork is identified by the `TILE`
 codec's atom token and priced by the `MMA_acc_bits` feature; f16 only (mma.sync has no bf16-accumulate form).
 

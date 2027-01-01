@@ -220,6 +220,13 @@ def case_target_tile(case: str):
     return node.op.with_io(lifted, node)
 
 
+def reduce_axis_names(body) -> frozenset[str]:
+    """The names of the axes of ``body`` whose loop holds a reduction's step itself."""
+    from emmy.compiler.ir.stmt import Accum, Loop
+
+    return frozenset(loop.axis.name for loop in body.iter_of_type(Loop) if any(isinstance(stmt, Accum) for stmt in loop.body))
+
+
 def has_cuda_gpu() -> bool:
     """Check that the runtime extension loads and sees a CUDA device."""
     from emmy.compiler.backend.cuda.device import compute_capability

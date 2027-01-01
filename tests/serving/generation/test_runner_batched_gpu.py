@@ -18,7 +18,6 @@ pytestmark = [pytest.mark.xdist_group("cuda")]
 MODEL = "Qwen/Qwen3-Embedding-0.6B"
 
 
-@pytest.mark.skip(reason="large fused schedule composition is not yet lazy")
 def test_runner_batched_matches_eager():
     import torch
     from transformers import AutoConfig, AutoModel
@@ -27,9 +26,11 @@ def test_runner_batched_matches_eager():
     from emmy.compiler.backend.cuda.program import CompiledProgram
     from emmy.compiler.backend.gpu_lock import gpu_lock
     from emmy.compiler.loader.binder import bind_constants
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
     from emmy.compiler.trace.huggingface import build_causal_mask, build_full_model_wrapper
     from emmy.compiler.trace.torch import trace_module
     from emmy.serving.runner import EmmyForwardRunner
+    from tests.compiler.helpers import F32_PRODUCTS
 
     torch.manual_seed(0)
     cfg = AutoConfig.from_pretrained(MODEL)
@@ -43,7 +44,8 @@ def test_runner_batched_matches_eager():
         build_causal_mask(S, dtype),
         torch.arange(S).unsqueeze(0).expand(B, S).contiguous(),
     )
-    compiled = CudaBackend().compile(trace_module(wrapper, example))  # fully static
+    with pinned_knobs(F32_PRODUCTS):  # held to f32: a tile that rounds its operands to TF32 is off by 2e-3 here
+        compiled = CudaBackend().compile(trace_module(wrapper, example))  # fully static
 
     sources: dict[str, np.ndarray] = {}
     for path, t in wrapper.named_parameters(remove_duplicate=False):
