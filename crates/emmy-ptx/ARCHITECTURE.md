@@ -148,10 +148,10 @@ assembles without complaint and can give a right answer at one optimization leve
   symbol and never taken as zero.
 - **Memory access.** A `Load` of several names or a `Write` of several values is one access of 4, 8 or 16 bytes. An
   atomic `Write` is one `atom.add`. A `CpAsyncCopy` is one `cp.async`, writing zeros where `valid` fails. A shared slab
-  can be stored under a swizzle (`B128`, `B64`, `B32`: 16-byte chunks exchanged over the flat index) or one of Volta's
-  two layouts (`fragment::volta_slab_index` in `emmy-ir`). The crosswise layout repeats every 32 rows, so a term of
-  the row that is a multiple of 32, the half of the slab a trip of the loop fills, is added after the layout, and the
-  layout of the rest is computed once ahead of the loop.
+  can be stored under a swizzle (`B128`, `B64`, `B32`: 16-byte chunks exchanged over the flat index, at the slab's own
+  element size) or one of Volta's two layouts (`fragment::volta_slab_index` in `emmy-ir`). The crosswise layout repeats
+  every 32 rows, so a term of the row that is a multiple of 32, the half of the slab a trip of the loop fills, is added
+  after the layout, and the layout of the rest is computed once ahead of the loop.
 
 ## Math
 
@@ -235,10 +235,10 @@ Each flushes to zero when the kernel's decision says (`tanh.approx` has no such 
 ## Hopper
 
 `WgmmaDescriptor` is the 64-bit shared-memory matrix descriptor; the rule refuses a slab with no 16-byte alignment
-proven. `WgmmaMma` is one `wgmma.mma_async`; the fence, the commit and the wait are one instruction each. A tensor
-descriptor is built by the host and passed as a pointer parameter; `TmaDescriptor` declares it and writes nothing, and
-`TmaLoad` is one `cp.async.bulk.tensor` against a barrier. An `mbarrier` is 64 bits of a shared array; an arrival
-stands behind `fence.proxy.async`, which `ProxyFence` writes alone. `SetMaxNReg` is one `setmaxnreg`.
+proven. `WgmmaMma` is one `wgmma.mma_async` at f16, bf16 or e4m3; the fence, the commit and the wait are one instruction
+each. A tensor descriptor is built by the host and passed as a pointer parameter; `TmaDescriptor` declares it and writes
+nothing, and `TmaLoad` is one `cp.async.bulk.tensor` against a barrier. An `mbarrier` is 64 bits of a shared array; an
+arrival stands behind `fence.proxy.async`, which `ProxyFence` writes alone. `SetMaxNReg` is one `setmaxnreg`.
 
 ## Targets
 

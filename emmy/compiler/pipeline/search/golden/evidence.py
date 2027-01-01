@@ -77,10 +77,11 @@ def arms_by_key(document: GoldenFile) -> dict[tuple[int, str], dict]:
     """The arm of each decision of ``document`` whose kernels all lower, by its parent and its stored arm, as a fork on
     the parent spells it: each cut named by the key of the value the decision's pieces store
     (``_piece_arm.arm_of_pieces``), on ``EMMY_WORKERS`` forked processes. A decision whose pieces do not say which cut
-    it is keeps the arm it is stored with, which no fork offers, and is counted in the log with the reason."""
+    it is keeps the arm it is stored with, which no fork offers, and is counted in the log with the reason. The import
+    that asks files each kernel with its key, so the keys are computed here, off the lift the identities take."""
     from emmy.compiler.pipeline.fork import forked  # noqa: PLC0415
 
-    identity = document.identities()
+    identity = document.identities(keys=True)
     routes = [route for route in document.routing if all(ref in identity for ref in (route.parent, *route.children))]
     out, unread = {}, Counter()
     for route, found in zip(routes, forked(_arm_by_key, range(len(routes)), config.workers(), shared=(document, routes)), strict=True):
@@ -114,6 +115,7 @@ def import_rows(
     row says its kernel is in the file under ``ctx`` at its sizes, so every decision on the way down to it
     (:meth:`GoldenFile.path_to`) is one the file took there. ``arms`` are the decisions' arms (:func:`arms_by_key`),
     where the caller has them."""
+    db.recall(document.kernels)
     identity = document.identities(keys=True)
     arms = arms_by_key(document) if arms is None else arms
     kernels = {kernel.ref: kernel for kernel in document.kernels if kernel.ref in identity}
@@ -129,7 +131,7 @@ def import_rows(
     for row in rows:
         if row.kernel not in identity:
             continue
-        for route in document.path_to(row.kernel):
+        for route in document.path_to(row.kernel, past_targets=True):
             sizes = symbolic_vars(document.kernel(route.parent).loop_ir)
             if (arm := arms.get((route.parent, row_text(route.arm)))) is not None and sizes <= row.bindings.keys():
                 bindings = sizes_of(route.parent, {var: row.bindings[var] for var in sizes})
@@ -163,7 +165,7 @@ def import_constants(db: SearchDB, document: GoldenFile, rows: Iterable[Row], *,
     for row in rows:
         if row.kernel not in identity:
             continue
-        path = document.path_to(row.kernel)
+        path = document.path_to(row.kernel, past_targets=True)
         root = path[0].parent if path else row.kernel
         if root not in targets:
             continue

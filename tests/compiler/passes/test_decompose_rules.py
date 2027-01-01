@@ -782,6 +782,18 @@ def test_reshape_to_indexmap_correctness():
     _assert_close(before, after)
 
 
+def test_reshape_keeps_the_size_its_output_declares():
+    """A reshape read back from a file names a symbol without the size it stands for. The five kernels of a program
+    traced at 8 tokens were lowered with outputs of 512, the default, beside inputs of 8."""
+    g = Graph()
+    tokens = Dim("num_tokens", hint=8)
+    g.add_node(op=InputOp(), inputs=[], output=Tensor("x", (tokens, 6, 256)), node_id="x")
+    g.add_node(op=ReshapeOp(shape=("num_tokens", 1536)), inputs=["x"], output=Tensor("out", (tokens, 1536)), node_id="out")
+    g.inputs, g.outputs = ["x"], ["out"]
+    out = _apply(g, "130_reshape.py").nodes["out"]
+    assert isinstance(out.op, IndexMapOp) and out.output.shape[0].hint == 8
+
+
 # ===================================================================
 # Slice → IndexMapOp
 # ===================================================================

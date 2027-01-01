@@ -359,6 +359,7 @@ replay. Only this read-only replay path shares a document; a record write-back l
 lock. The walk compiles a family's twins narrowest first, each with the weight layouts the twins before it bound, as
 serving builds them; `--realization NAME` gets the same scope by compiling its narrower twins first, from the file's
 evidence and with no hand-pinned decision, so a record or tune of one wide twin measures the kernels serving deploys.
+Those compiles end after the cut pass, which decides the layouts: no kernel of a narrower twin is scheduled.
 It lowers its own family's programs only, so its cost does not grow with the other programs of the file.
 
 The in-model audit uses those serving twins for every architecture, DeepSeek V4 included (its layers take the
@@ -1083,7 +1084,7 @@ and any written one can be pointed at with `EMMY_OFFLINE_FILE` and A/B'd against
 
 The fit is a `QuerySoftMax` CatBoost ranker, one group per candidate pool with every golden matched into that pool as
 a positive: `--iterations N` (trees; 400 by default, 3000 for the placement space — `fit/catboost.PLACEMENT_ITERATIONS`
-records the cross-validation behind it), `--depth D`, `--learning-rate η`, `--negatives K` (sampled negatives per pool per
+records the cross-validation behind it, and the placement model is the average of `PLACEMENT_FITS` such fits, seeded from `--seed` up), `--depth D`, `--learning-rate η`, `--negatives K` (sampled negatives per pool per
 round, drawn from the rows with no measurement, beside every labeled negative the pool holds — the full corpus is ~38 M rows, so training samples while the rank metric still
 covers whole pools) and `--rounds R` (the first draws negatives uniformly, each further one mines hard negatives from
 what the current model ranks near the golden — **default 1, so mining is off**: held out over the 2098-group dataset with the labeled negatives it moved top-1

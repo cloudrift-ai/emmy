@@ -880,7 +880,8 @@ impl<'a> Run<'a> {
                 if self.no_side && on_a_loaded_value(&test) {
                     let yes = self.eval(yes, env, top)?;
                     let no = self.eval(no, env, top)?;
-                    return self.chosen(&test, yes, no);
+                    let chosen = self.chosen(&test, yes, no)?;
+                    return Ok(self.as_far_as(e, chosen, env));
                 }
                 let (taken, other) = if self.truth(&test)? {
                     (yes, no)
@@ -889,6 +890,9 @@ impl<'a> Run<'a> {
                 };
                 let out = self.eval(taken, env, top)?;
                 let mut out = self.taken(out, other, env)?;
+                if !test.value.is_literal() {
+                    out = self.as_far_as(e, out, env);
+                }
                 out.drawn |= test.drawn || !test.value.is_literal();
                 out.reads = self.reads.join(out.reads, test.reads);
                 Ok(out)

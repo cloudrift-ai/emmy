@@ -1488,9 +1488,9 @@ def _held(kernel: KernelOp) -> set[str]:
     "gated",
     raises=ValueError,
     reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart, so four products of one output each take a tile. The binder has no form for two of them, and no row "
-        "is left that lowers the kernel; main lowers it"
+        "known gap (#1710, chunks-copied): the chunks are one value now, but every schedule the pick tries has a tile "
+        "the binder refuses, since it and another output of its loop both touch the state out of order, so the kernel "
+        "has no code; main lowers it"
     ),
 )
 @requires_cuda
@@ -1509,11 +1509,11 @@ def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_
 
 @pytest.mark.known_gap(
     "gated",
-    run=False,
+    raises=ValueError,
     reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart, so four products of one output each take a tile. The binder has no form for two of them, and no row "
-        "is left that lowers the kernel; main lowers it. Not run: it takes over 2 minutes"
+        "known gap (#1710, chunks-copied): the chunks are one value now, but every schedule the pick tries has a tile "
+        "the binder refuses, since it and another output of its loop both touch the state out of order, so the kernel "
+        "has no code; main lowers it"
     ),
 )
 @pytest.mark.parametrize("case", [*_HELD, "every value kept"])
@@ -1860,9 +1860,10 @@ def test_the_rolled_kernel_lowers_to_one_launch_per_step() -> None:
 
     graph, _, _ = graph_from_code(_delta())
     _, steps = launched(_lifted(graph_from_code(_delta())[0]))
-    # The kernel may run its steps in one launch too, and which it does is the prior's pick: this is of the launches.
+    # The kernel may run its steps in one launch too, or as composed maps, and which it does is the prior's pick: this is
+    # of the launches.
     once = state_pins(graph, {"STAGE": "serial"}, pins=steps)
-    with pinned_knobs({**steps, **once}):
+    with pinned_knobs({"REDUCE": "", **steps, **once}):
         lowered, kernels = compile_with_kernels(graph, ctx=Context.from_target((9, 0)))
 
     ((node_id, step),) = ((node_id, node.op) for node_id, node in lowered.nodes.items() if isinstance(node.op, CudaOp) and node.op.serial)

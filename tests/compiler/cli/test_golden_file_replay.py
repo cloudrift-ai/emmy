@@ -369,6 +369,52 @@ def test_a_cut_piece_reads_its_programs_constants():
         assert row.knobs["STAGE"] == "d2/smem-async" and realized(document, row) is None
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["fused/gdn-conv-join-in-place-name", "attention/rmsnorm-qk-sdpa-composed-cut", "matmul/f16-cut-splitk-unit-row"],
+)
+def test_the_pieces_ahead_compute_every_buffer_a_piece_reads_from_them(case):
+    """A bench of one piece runs the pieces ahead of it once and hands over what they store, a chain of cuts and a split's
+    partial results among it. What is left to draw is an input of the program itself. The stored piece may name a
+    buffer as another parent did, so the names are the ones it reads."""
+    from emmy.compiler.pipeline.search.golden.restamp import producing_program
+
+    document = GoldenFile.load(Path(__file__).parents[1] / f"realization/cases/{case}.json", repository=False)
+    reading = 0
+    for kernel in document.kernels:
+        if not (path := document.path_to(kernel.ref)):
+            assert producing_program(document, kernel, {}) is None
+            continue
+        reads, own = set(kernel.program({}).inputs), set(document.kernel(path[0].parent).program({}).inputs)
+        ahead = producing_program(document, kernel, {})
+        assert reads - own <= (set(ahead.outputs) if ahead is not None else set())
+        assert ahead is None or set(ahead.inputs) <= own
+        reading += ahead is not None
+    assert reading
+
+
+def test_a_program_of_the_kernels_ahead_holds_no_buffer_that_nobody_takes():
+    """A kernel two steps ahead also stores a value for a kernel that is not ahead. The runtime loads no program with a
+    buffer that is neither read nor an output, so it goes out."""
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.ir.tensor.ir import ElementwiseOp
+    from emmy.compiler.pipeline.search.slice import producers_graph
+    from emmy.compiler.tensor import Tensor
+
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (4,)), node_id="x")
+    graph.add_node(ElementwiseOp("relu"), ["x"], outputs=(Tensor("first", (4,)), Tensor("second", (4,))), node_id="first")
+    graph.add_node(ElementwiseOp("relu"), ["first"], Tensor("middle", (4,)), node_id="middle")
+    graph.add_node(ElementwiseOp("add"), ["middle", "second"], Tensor("elsewhere", (4,)), node_id="elsewhere")
+    graph.add_node(ElementwiseOp("relu"), ["middle"], Tensor("benched", (4,)), node_id="benched")
+    graph.inputs, graph.outputs = ["x"], ["elsewhere", "benched"]
+
+    ahead = producers_graph(graph, "benched")
+
+    assert list(ahead.nodes) == ["x", "first", "middle"] and ahead.outputs == ["middle", "second"]
+
+
 def test_isolated_derived_piece_can_take_its_own_cut(tmp_path):
     """Replay's default fuse decision must not close the piece's tuning space."""
     from emmy.commands.compile import resolve_golden_arg
@@ -1743,6 +1789,9 @@ class _TimedBackend:
     def __init__(self, **_kwargs):
         pass
 
+    def compile(self, graph):
+        return graph
+
     async def benchmark_compare_async(self, graph, **_kwargs):
         return {
             "results": {"Emmy": 1.0},
@@ -2467,6 +2516,47 @@ def test_a_piece_whose_buffers_name_no_size_runs_at_each_size_of_its_target(tmp_
     assert all(combine.name in {row.name for row in rows} for rows in groups.values())
 
 
+def test_a_target_that_a_bigger_target_cuts_out_too_runs_as_itself(tmp_path):
+    """One kernel can be a traced program's own target and a piece of a bigger one: its name runs, times and groups its
+    own program, never the bigger one it is also cut from. What the file says it took stays: the import still files the
+    bigger target's decisions on the way down to the kernel's rows."""
+    from emmy.commands.compile import golden_row, resolve_golden_arg
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.golden.evidence import import_file
+    from emmy.compiler.pipeline.search.golden.working import record_latency
+
+    document = _branching_route_document()
+    [big] = document.targets()
+    minted = {child: route for route in document.routing for child in route.children}
+    nested = next(route for route in document.routing if route.parent in minted)
+    document.programs.append(_relu_graph().to_wire())  # any second program: the kernel says which one it came from
+    document.kernels[:] = [replace(kernel, traced=1) if kernel.ref == nested.parent else kernel for kernel in document.kernels]
+    small = document.kernel(nested.parent)
+    document.rows[:] = [Row(name="big", kernel=big.ref), Row(name="small", kernel=small.ref), Row(name="part", kernel=nested.children[0])]
+    path = tmp_path / "working.json"
+    document.dump(path)
+    document = GoldenFile.load(path)
+    big, small = (document.kernel(document.rows_of(name)[0].kernel) for name in ("big", "small"))
+
+    for name in ("small", "part"):
+        selection = resolve_golden_arg(_args(path, realization=name))
+        assert selection.graph.outputs == list(small.loop_ir["outputs"]), "the small target's program"
+    assert golden_row(document, document.rows_of("small")[0]).route == {}, "no decision of the bigger target"
+    assert {key[0]: {row.name for row in rows} for key, rows in document.target_rows().items()} == {
+        big.ref: {"big"},
+        small.ref: {"small", "part"},
+    }
+
+    record_latency(path, "small", hardware_id="card", emmy_us=1.0)
+    timed = GoldenFile.load(path)
+    [latency] = (timed.rows_of("small")[0].latency or {}).values()
+    assert latency.kernels == timed.kernel_set(timed.rows_of("small")[0].kernel) and big.ref not in latency.kernels
+
+    db = SearchDB()
+    import_file(db, path, "golden:test")
+    assert {kernel for _, _, kernel, *_ in db.iter_taken()} == {big.exact_identity, small.exact_identity}
+
+
 def test_a_program_appended_at_two_sizes_replays_at_each(monkeypatch, tmp_path):
     """One symbolic program appended at two sizes lowers to one kernel, with a row at each size under a name of its
     own: a whole-file walk runs the kernel at each size, never one size twice."""
@@ -2497,3 +2587,25 @@ def test_a_program_appended_at_two_sizes_replays_at_each(monkeypatch, tmp_path):
     monkeypatch.setattr(run_mod, "_handle_run_once", run_once)
     run_mod._run_golden_targets(_args(path, realization=None, ir=None, json=None))
     assert sorted(sizes) == [4096, 131072]
+
+
+def test_a_pinned_decision_is_on_the_benched_kernel_alone():
+    """The kernels ahead of a benched one are compiled with none of the decisions pinned for it, which would change one of
+    them unseen or be reported as unused. The precision the bench runs under holds for them too."""
+    import os
+    from types import SimpleNamespace
+
+    from emmy.commands.run import _compiled_ahead
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    def live() -> dict:
+        return {
+            key: value for key, value in os.environ.items() if key.startswith("EMMY_") and ("PLACE" in key + value or "FAST_MATH" in key)
+        }
+
+    seen = []
+    backend = SimpleNamespace(compile=lambda program: seen.append(live()) or program)
+    with pinned_knobs({"PLACE@v_0123456789ab.1": "cut", "FAST_MATH": False}):
+        pinned = live()
+        assert _compiled_ahead(backend, (Graph(),)) and live() == pinned
+    assert seen == [{key: value for key, value in pinned.items() if "FAST_MATH" in key}] != [pinned]

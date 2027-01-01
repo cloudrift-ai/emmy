@@ -495,6 +495,10 @@ log-scaled, rides the featurization as an ordinary fit signal.)
 
 What a newcomer needs to know about the fit:
 
+- **The placement model is an average.** It is four fits with the seeds 0 to 3, averaged into one artifact
+  (`fit/catboost.PLACEMENT_FITS`): a single fit decides near ties on a kernel nobody recorded by chance, and an untuned
+  Gated DeltaNet layer or a plain decoder block then keeps a kernel that never ends on some seeds. `test_untuned_work.py`
+  holds such programs.
 - **The objective is the deployed ranking.** `QuerySoftMax` over one group per candidate pool: every row a golden
   verified is a positive. The negatives are the labeled ones (`GoldenGroup.negative_ids`: a candidate from the card's
   candidate file, or a verified row, measured more than `ranking.POSITIVE_WITHIN` slower than the pool's golden),
@@ -683,9 +687,10 @@ At deploy a golden is tune DB rows, nothing more (`golden.evidence.import_rows`)
 each routing entry the `routing` row of the decision it records, each measured row the `perf` row of its kernel, with
 the golden's digest as its source. A file stores no identity, so the import computes it: each stored kernel's exact
 identity and its key, from its Loop IR (`GoldenFile.identities` — a lift per formed kernel, once per loaded file, on
-`EMMY_WORKERS` forked processes), and the rows are filed under it. A record finds a kernel already stored through the
-same identities (`GoldenFile.add_kernel`). A stored kernel whose body no longer lowers is skipped with a warning, and
-its rows are no evidence. An import writes in one transaction (`SearchDB.transaction`): the tune DB otherwise commits
+`EMMY_WORKERS` forked processes), and the rows are filed under it. A kernel the DB stores word for word takes both from
+there (`SearchDB.recall`), so a changed file lifts only its new kernels. A record finds a kernel already stored through
+the same identities (`GoldenFile.add_kernel`). A stored kernel whose body no longer lowers is skipped with a warning,
+and its rows are no evidence. An import writes in one transaction (`SearchDB.transaction`): the tune DB otherwise commits
 each statement on its own, and a working golden is imported again whenever it changed. Whether a file still describes
 what the compiler builds is the restamp's question (Part 7): a stale file is one `emmy golden restamp` would change.
 
@@ -904,7 +909,7 @@ whose pieces hold rows stored as a routing row. Nothing new decides: the compile
 the same forks through the same measured pick (Part 3), and an arm with an unmeasured piece stays off the measured
 ballot. The arms are ranked by the placement prior (`policy/greedy.kernel_set_ranking`, the ranking whose first is
 the greedy pick), which only orders what is measured first and bounds how many arms a fork has measured; it prices
-nothing. A kernel alone is the slice of the live graph at its fork (`slice.single_node_graph`), so its rows land
+nothing. A kernel alone is the slice of the live graph at its fork (`slice.KernelAlone`), so its rows land
 under the identity the whole program's compile asks for. The search is local: arms one decision off the compiled
 kernel set, round after round while the set changes.
 
@@ -1150,7 +1155,8 @@ Loop IR body and `formed`), plus, for a target, the traced program it came from
 `RoutingRow` of every kernel-set decision — the parent, the arm, the pieces it minted; and `rows`, one `Row` per
 `perf` row — the kernel, the sizes its symbolic dims were benched at, the input regime (`pins`), the
 schedule row (`knobs`), the measurement, and a `name` a command selects it by. A piece a decision minted has no
-program of its own: a routing row reaches it from its parent (`GoldenFile.path_to`). A row with no measurement is a
+program of its own: a routing row reaches it from its parent (`GoldenFile.path_to`). A target that a bigger target's
+decisions mint too is still a target: its name runs its own program. A row with no measurement is a
 proposal, not evidence; a row with no schedule is a target that has only been traced. Every object writes its own
 wire (`emmy/compiler/wire.py`: one mixin, one walker, a field at its default omitted), `GoldenFile.check` holds the
 cross-object rules (every reference resolves to one kernel, a row spells a schedule and never a kernel-set
@@ -1339,6 +1345,17 @@ no frontend callable; such a target may use a separately
 compiled, repeated O3 `same-input-greedy` row as its reference only when the candidate and reference execute on
 identical deterministic inputs, their outputs pass the normal accuracy policy, and the model report discloses that
 this checks compiler-configuration parity rather than independent framework correctness.
+
+**A kernel benched alone reads what its program computes.** A cut stores a value in a buffer, a sum of squares say,
+and random numbers in its place are inputs no program gives: a root of a negative sum is NaN, and a check of NaN
+proves nothing. So a bench of one piece of a cut (`run --kernel`) or a tune of one kernel of a program first runs the
+kernels ahead of it, once, on random inputs of the program (`slice.producers_graph`; for a stored piece the program is
+its target under its recorded decisions, `restamp.producing_program`), and every row of the session reads what they
+stored. The kernels ahead take measured schedules, or the prior's pick of a small draw, since nobody times them; both
+sides of the comparison read the same values, whatever they are. Where one of them does not compile, fails or hangs,
+nothing is benched and the bench names the reason: the piece earns no row, no verdict and no failure. A piece whose
+recorded decisions no longer make it, or that no decision reaches, reads random inputs and says so. The end of a range
+alone stays the bench's own, the longest walk (`compare._range_end_inputs`), since the time depends on it.
 
 **A matmul golden's layout is part of what it measures.** The embedded Torch IR spells the serving Linear layout — B
 given `(N, K)`, contracted as `x @ w.T`; the traced contraction carries `b_trans`. The warp tier stages it like any

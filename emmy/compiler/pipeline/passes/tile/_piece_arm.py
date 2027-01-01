@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
-from itertools import islice, permutations, product
+from itertools import islice, product
 
 from emmy.compiler.graph import Node
 from emmy.compiler.ir.expression import Var
@@ -83,10 +83,19 @@ def _keys(tile, placed: Mapping[str, str], pieces: Sequence) -> list[str]:
     # Where the pieces alone do not say which value or which output is whose, the cut has to leave them.
     alike = Counter(named.name for _, named in owned if not isinstance(named, str))
     told = len(chosen) == 1 and apart is pieces and max(alike.values(), default=0) < 2
+    fits: list[tuple[bool, bool, list[str]]] = []
     for values in chosen:
         keys = _spelled(tile, values, owned, outputs, regions)
-        if told or _mints(tile, keys, pieces):
+        if told:
             return keys
+        left = _left(tile, keys)
+        if Counter(map(_told, left)) == Counter(map(_told, pieces)):
+            # Cuts of alike values can leave one kernel, each in an order of its own: the exact identities say which was
+            # stored, and where they say nothing either, the names it was stored with.
+            other = Counter(op.identity_key(with_io=True) for op in left) != Counter(op.identity_key(with_io=True) for op in pieces)
+            fits.append((other, set(keys) != set(placed), keys))
+    if fits:
+        return min(fits, key=lambda fit: fit[:2])[2]
     raise Unnamed("several values of the parent have the name of one a piece stores, and no cut of one mints these pieces")
 
 
@@ -174,45 +183,52 @@ def _parted(tile, pieces: Sequence, offered: Mapping, outputs: Mapping, count: i
 
 def _chosen(cuts: list[tuple[int, Named]], offered: Mapping) -> Iterator[list[tuple[int, str, Subroutine | None]]]:
     """Which seam of the parent each value of ``cuts`` is, as its piece's place, its key and its subroutine, in every
-    way the names leave open. Of several alike values of the parent a piece's is the one that reads its buffers; a
-    piece with the names of another decision may be any of them."""
+    way the names leave open. Of several alike values of the parent a piece's is the one that reads its buffers, which
+    goes first; a piece with the names of another decision may be any of them."""
     settled: list[tuple[int, str, Subroutine | None]] = []
     ways: list[list[list[tuple[int, str, Subroutine | None]]]] = []
     for name in dict.fromkeys(named.name for _, named in cuts):
         places = [(at, named) for at, named in cuts if named.name == name]
-        group = [seam for _, seam in offered.get(name, [])]
+        group = offered.get(name, [])
         if not group:
             settled.extend((at, f"PLACE@{name}", None) for at, _ in places)
         elif len(places) >= len(group):  # every one of them is cut, and a value stored twice is cut once
-            settled.extend((places[at][0], seam.spelling, seam.target) for at, seam in enumerate(group))
+            settled.extend((places[at][0], seam.spelling, seam.target) for at, (_, seam) in enumerate(group))
         else:
-            left = []
-            for at, named in places:
-                alike = [seam for own, seam in offered[name] if seam in group and set(own.buffers) == set(named.buffers)]
-                if len(alike) == 1:
-                    settled.append((at, alike[0].spelling, alike[0].target))
-                    group.remove(alike[0])
-                else:
-                    left.append(at)
-            if left:
-                ways.append(
-                    [
-                        [(at, seam.spelling, seam.target) for at, seam in zip(left, taken, strict=True)]
-                        for taken in permutations(group, len(left))
-                    ]
-                )
+            ways.append(
+                [
+                    [(at, seam.spelling, seam.target) for (at, _), (_, seam) in zip(places, taken, strict=True)]
+                    for taken in islice(_arranged([named for _, named in places], group), CHOICES)
+                ]
+            )
     for way in product(*ways):
         yield [*settled, *(each for part in way for each in part)]
 
 
-def _mints(tile, keys: list[str], pieces: Sequence) -> bool:
-    """Whether the cut ``keys`` of ``tile`` leaves the kernels ``pieces``, by the key of each."""
+def _arranged(places: Sequence[Named], group: Sequence) -> Iterator[tuple]:
+    """Each way to give every one of ``places`` another entry of ``group``, one that reads the buffers of its place ahead of the
+    others. One way at a time: a dozen places among two dozen alike values have more ways than can be listed."""
+    if not places:
+        yield ()
+        return
+    first, *rest = places
+    for taken in sorted(group, key=lambda entry: set(entry[0].buffers) != set(first.buffers)):
+        for others in _arranged(rest, [entry for entry in group if entry is not taken]):
+            yield (taken, *others)
+
+
+def _left(tile, keys: list[str]) -> list[TileOp]:
+    """The kernels the cut ``keys`` of ``tile`` leaves; none where it is no cut of it."""
     root = Node(id=next(iter(tile.outputs)), op=tile, inputs=list(tile.inputs), outputs=tuple(tile.outputs.values()))
     if (taken := arm(root, dict.fromkeys(keys, "cut"))) is None:
-        return False
+        return []
     [fragment] = taken.expand()
-    minted = [node.op.with_io(fragment, node) for node in fragment.nodes.values() if isinstance(node.op, TileOp)]
-    return Counter(KernelKey.of(op).key for op in minted) == Counter(KernelKey.of(op).key for op in pieces)
+    return [node.op.with_io(fragment, node) for node in fragment.nodes.values() if isinstance(node.op, TileOp)]
+
+
+def _told(op) -> str:
+    """What tells a kernel from another: its key, or its exact identity where it has none."""
+    return KernelKey.of(op).key or op.identity_key(with_io=True)
 
 
 def _held(owned: list[tuple[int, str | Named]], outputs: Mapping) -> dict[int, set[str]]:

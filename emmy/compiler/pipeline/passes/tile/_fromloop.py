@@ -100,6 +100,16 @@ class _Level:
     exposed: dict = field(default_factory=dict)
     consumed: set = field(default_factory=set)
     drained: set = field(default_factory=set)
+    _read: tuple = ()
+
+    def body(self) -> tuple[Body, dict[str, int]]:
+        """The statements as one body, and the place of each name they define among the names. Every term formed at or
+        below the level asks for them, so they are read again only where a statement came or went: ``stmts`` is added
+        to at its end or given anew."""
+        if not self._read or self._read[0] is not self.stmts or self._read[1] != len(self.stmts):
+            names = dict.fromkeys(name for stmt in self.stmts for name in stmt.defines())
+            self._read = self.stmts, len(self.stmts), Body(tuple(self.stmts)), {name: place for place, name in enumerate(names)}
+        return self._read[2:]
 
 
 def _supply(names: set[str], levels: tuple[_Level, ...]) -> tuple[Fold, ...]:
@@ -114,11 +124,12 @@ def _supply(names: set[str], levels: tuple[_Level, ...]) -> tuple[Fold, ...]:
     for depth in range(len(levels) - 1, -1, -1):
         level = levels[depth]
         # In the order the level gives them, so the term follows no name.
-        chain = dict.fromkeys(name for stmt in level.stmts for name in stmt.defines() if name in pending)
+        body, places = level.body()
+        chain = sorted(pending & places.keys(), key=places.__getitem__)
         siblings = [name for name in level.exposed if name in pending]
         pending -= set(chain) | set(siblings)
         if chain:
-            cone = Body(tuple(level.stmts)).backward_cone(tuple(chain))
+            cone = body.backward_cone(tuple(chain))
             level.consumed.update(id(stmt) for stmt in cone.members)
             values = set(cone.external_reads) - {axis.name for axis in level.axes} - EXTENTS.get()
             # A load whose place is a value of an outer level is no slab: the value is no coordinate, and arrives as an

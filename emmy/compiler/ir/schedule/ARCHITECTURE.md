@@ -170,15 +170,17 @@ as many blocks as there are passes. For each number of passes the narrowest bloc
 least work, and such a width is offered where no wider one leaves it less: 176 columns for a 512 x 8192 output on 188
 SMs, in blocks of 128 rows, and none on 128 SMs, where 256 fill the card. A width is a whole number of loads: one
 shared-memory load fills two register columns (`COLUMNS_PER_LOAD`), so an odd count pays for a column it does not
-compute, and a `wgmma` tile grows by its instruction. The rule reads the output's sizes (a symbolic one at its hint)
-and the card's SM count, so another card or another size is offered other widths. A row may name any width the fragment
-budgets hold.
+compute, and a `wgmma` tile grows by its instruction. The `wgmma` instructions of 96, 160 and 224 columns are offered
+at those widths alone, where one fits: 96 for a 512 x 3072 output on the H100's 132 SMs. They do not read a B with N
+along its rows, a stack of swizzle atoms of 64 columns (`_wgmma_width_refusal`). The rule reads the output's sizes (a
+symbolic one at its hint) and the card's SM count, so another card or another size is offered other widths. A row may
+name any width the fragment budgets hold.
 
 A 1-byte scalar A (either FP8 format, `u8`, `bool`) paired with a 16-bit B rides the shared-memory compute fill. The
 fill stages its bytes as they are stored, and the `mma.sync` fragment loads convert each one to the atom's 16-bit type,
 as they already do for a 1-byte B. A `wgmma` descriptor and Volta's paired layouts would read that slab as 16-bit
-values, so those atoms refuse such an A. Two 1-byte operands of one dtype keep their byte-atom choices. The new
-schedules sit beside the scalar ones, and evidence chooses among them.
+values, so those atoms refuse such an A, and a `wgmma` atom such a B. Two 1-byte operands of one dtype keep their
+byte-atom choices. The new schedules sit beside the scalar ones, and evidence chooses among them.
 
 Fragment epilogue legality checks lowered work outside roots the binder can compute together, including boundary stores.
 A grid's free axes are already bound during that check, including a unit row that only an output store reads.
@@ -326,16 +328,22 @@ coordinate, folds that expression into its predicate. The cell-uniform names (`c
 uniform leaves expose, the coordinates the launch fixes per CTA — the contraction's batch axes and a key split's
 partition — and the symbolic extents, read off the kernel's axis table so the gate and the emission agree.
 
-A `wgmma` atom is a 16×8 warp sub-cell like `mma_m16n8k16`, but its instruction is issued by four M-adjacent warps
-over 64 rows and N columns, so `_wgmma_refusal` narrows the row it can hold: a `w<4k>x1` warp grid (the unit decode
-is N-fastest, so contiguous warp ids stack along M), one fragment row per warp (`f1x<C>`, a second row would sit
-64 rows down) with `C` a multiple of N/8 (whole instructions along N), a `k4` chunk (one 128-byte swizzle row per
-descriptor) and a shared-memory stage on every operand (the instruction reads descriptors, never fragments). The
-unpinned catalog drops such rows; a pin raises with the rule's message, and the tile check runs before the stage
-check so that message wins. A `wgmma` also holds its whole accumulator in registers at once, so it cannot spill:
-`_wgmma_register_refusal` refuses a row whose accumulators, plus the registers a lane keeps beside them
-(descriptors, addresses, ring counters), exceed the per-thread register envelope its CTA size leaves — ptxas would
-refuse that kernel.
+A `wgmma` atom is a 16×8 warp sub-cell like `mma_m16n8k16`, but its instruction is issued by four M-adjacent warps over
+64 rows and N columns, so `_wgmma_refusal` narrows the row it can hold: a `w<4k>x1` warp grid (the unit decode is
+N-fastest, so contiguous warp ids stack along M), one fragment row per warp (`f1x<C>`, a second row would sit 64 rows
+down) with `C` a multiple of N/8 (whole instructions along N), a `k4` chunk (one 128-byte swizzle row per descriptor)
+and a shared-memory stage on every operand (the instruction reads descriptors, never fragments). The unpinned catalog
+drops such rows; a pin raises with the rule's message, and the tile check runs before the stage check so that message
+wins. A `wgmma` also holds its whole accumulator in registers at once, so it cannot spill: `_wgmma_register_refusal`
+refuses a row whose accumulators, plus the registers a lane keeps beside them (descriptors, addresses, ring counters),
+exceed the per-thread register envelope its CTA size leaves — ptxas would refuse that kernel.
+
+The FP8 `wgmma` cell folds 32 elements of K, the same 32 bytes, and its instruction has no transpose bit, so
+`_atom_refusal` offers it only where B is stored along K. Its unit keeps about 14 bits of a running sum and cuts toward
+zero, whatever register it writes (`AtomKind.sums_in_parts`), so its sum ends every 64 terms, twice a chunk, and is
+added to an f32 accumulator beside it, as the f16-accumulate cell's is once a chunk. On an H100, 64 is the longest sum
+that kept every output of a 5,120-term product within the strict check. That takes twice the accumulator registers, and
+no group stays in flight across a chunk (`STAGE` `/p2` is not offered).
 
 `stage_moves` offers the `STAGE` product of transport, ring depth and register depth. A node's stage filter keeps the
 8-deep ring to `wgmma` tiles, the only ones it has paid on; elsewhere it would only multiply the candidates every
