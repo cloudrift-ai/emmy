@@ -126,16 +126,17 @@ rule matches a `LoopOp` and returns several tile options.
    context key, or a golden row in scope; the two compete on µs alone. Agreement means every knob the leaf has decided
    has the same value in the row.
 5. **The prior.** Otherwise: the `mean_scores` argmin over complete offered rows. A pool whose minted size bound
-   exceeds the cold-pool budget is ranked over a deterministic drawn subset (seeded uniform descents through the
-   lazy tree — legal complete rows, every level covered) instead of walked at full length: the cold pick needs a
-   reasonable kernel, and the optimal one comes from measured evidence, which descends directly whatever the pool
-   size. The seed is the pool's schedule-space stamp, which spells the precision gates by effect (Part 6's pool
-   identity), so equivalent effective precision gates draw the same subset, while precise and fast defaults can
-   draw different subsets. Drawing has a hard option-check budget while one descent fits
-   inside it. If one complete descent's declared bound is already larger, exactly one descent attempt is the
-   soft-cap exception; an empty sample fails rather than walking the full pool or substituting a partial
-   branch. Under strict evidence this step is never reached: the
-   compile raises `EvidenceError` for the kernel instead.
+   exceeds the cold-pool budget is searched instead of walked at full length. Seeded uniform descents through the lazy
+   tree draw the first rows (legal complete rows, every level covered); then the rows that differ from the best one in
+   at most two knobs are scored, and so on from the next best, until the best few have all been searched around. That
+   ends on the model's best row whatever the seed, nearly always. The optimal schedule still comes from measured
+   evidence, which descends directly whatever the pool size. The seed is the pool's schedule-space stamp, which spells
+   the precision gates by effect (Part 6's pool identity), so equivalent effective precision gates draw the same
+   subset, while precise and fast defaults can draw different subsets. Drawing has a hard option-check budget while
+   one descent fits inside it. If one complete descent's declared bound is already larger, exactly one descent attempt
+   is the soft-cap exception; an empty sample fails rather than walking the full pool or substituting a partial
+   branch. Under strict evidence this step is never reached: the compile raises `EvidenceError` for the kernel
+   instead.
 6. Ties at every step break by `knob.canonical_row_key`, never by the order the rule emitted its options in.
 7. The winning leaf is built for real. The µs of whichever row decided it is written onto the fork's
    `Decision.score`, and the resolve moves to the next fork.
@@ -532,12 +533,11 @@ What a newcomer needs to know about the fit:
   so a greedy argmin reads it like a latency.
 
 **Known gap: the fit never sees the rows a deploy ranks.** The fit trains on a 2000-row draw of each pool and 500
-sampled negatives, and the reproduction gate scores a 512-row draw. A cold deploy ranks 8192 rows (`EMMY_POOL_DRAW`)
-drawn from the WHOLE pool (`policy/greedy._descent_sample`), so it reaches candidates no fit or gate ever scored, and
-the model can rate some of them far above the golden. On the V100 Qwen3.8-27B-FP8 golden the deployed lm_head ran
-29× slower than its golden row and a fused matmul-reduce exceeded the 60 s bench limit, while every gate slice
-reproduced. The fix is a fit and a gate that draw the way the deploy draws; until then a cold V100 compile needs
-recorded evidence.
+sampled negatives, and the reproduction gate scores a 512-row draw. A cold deploy searches the pool for the rows the
+model likes best (`policy/greedy._near`), so it reaches candidates no fit or gate ever scored, and the model can rate
+some of them far above the golden. On the V100 Qwen3.8-27B-FP8 golden the deployed lm_head ran 29× slower than its
+golden row and a fused matmul-reduce exceeded the 60 s bench limit, while every gate slice reproduced. The fix is a
+fit and a gate that read the rows the deploy's search ends on; until then a cold V100 compile needs recorded evidence.
 
 **A subtlety about features.** The `H_*` features (which GPU, which regime) have the same value for every
 candidate competing at one fork, so on their own they cannot change a ranking within that set. A tree can still
