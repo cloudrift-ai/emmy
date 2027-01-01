@@ -256,6 +256,7 @@ _OBSOLETE_TABLES = (
 #: 79: a cut is named by its value whether chains of steps in it are spelled as subroutines or as statements.
 #: 79: what a loop leaves in a fold is told by the folds it is computed from.
 #: 79: every chain of repeated steps is one loop.
+#: 79: a cut is named by its value whether the key head of a grouped score is spelled by its query head or beside it.
 VERSION = 79
 
 # What one perf read selects, in ``_row_to_perf`` order: the context's columns, then the row's.
