@@ -100,6 +100,16 @@ class _Level:
     exposed: dict = field(default_factory=dict)
     consumed: set = field(default_factory=set)
     drained: set = field(default_factory=set)
+    _read: tuple = ()
+
+    def body(self) -> tuple[Body, dict[str, int]]:
+        """The statements as one body, and the place of each name they define among the names. Every term formed at or
+        below the level asks for them, so they are read again only where a statement came or went: ``stmts`` is added
+        to at its end or given anew."""
+        if not self._read or self._read[0] is not self.stmts or self._read[1] != len(self.stmts):
+            names = dict.fromkeys(name for stmt in self.stmts for name in stmt.defines())
+            self._read = self.stmts, len(self.stmts), Body(tuple(self.stmts)), {name: place for place, name in enumerate(names)}
+        return self._read[2:]
 
 
 def _supply(names: set[str], levels: tuple[_Level, ...]) -> tuple[Fold, ...]:
@@ -114,11 +124,12 @@ def _supply(names: set[str], levels: tuple[_Level, ...]) -> tuple[Fold, ...]:
     for depth in range(len(levels) - 1, -1, -1):
         level = levels[depth]
         # In the order the level gives them, so the term follows no name.
-        chain = dict.fromkeys(name for stmt in level.stmts for name in stmt.defines() if name in pending)
+        body, places = level.body()
+        chain = sorted(pending & places.keys(), key=places.__getitem__)
         siblings = [name for name in level.exposed if name in pending]
         pending -= set(chain) | set(siblings)
         if chain:
-            cone = Body(tuple(level.stmts)).backward_cone(tuple(chain))
+            cone = body.backward_cone(tuple(chain))
             level.consumed.update(id(stmt) for stmt in cone.members)
             values = set(cone.external_reads) - {axis.name for axis in level.axes} - EXTENTS.get()
             # A load whose place is a value of an outer level is no slab: the value is no coordinate, and arrives as an
@@ -786,19 +797,25 @@ def _suffixed(suffix: str, names: frozenset[str]):
 
 
 def _unobserved(body: Body, sums: dict[str, Subroutine]) -> set[Subroutine]:
-    """The sums, by the name of their accumulator, whose loop stores at a step a value that is no observation of
-    the running state (``_observers``), or stores under a loop of the step. A scan's observer reads the state alone,
-    once a round, so it has a place for neither: such a store is no scan's observer, and its sum is a recurrence."""
+    """The sums, by the name of their accumulator, whose running state is read at a step by something no scan's
+    observer is: a store of a value that is no observation of the state (``_observers``), a store under a loop of the
+    step, or another reduction of the loop. An observer reads the state alone, once a round, and a reduction adds up
+    values of its own step: such a sum is a recurrence."""
     out: set[Subroutine] = set()
     for loop in body.iter():
         if not isinstance(loop, Loop):
             continue
         accums = [stmt for stmt in loop.body if isinstance(stmt, Accum)]
-        stored = tuple(dict.fromkeys(value for stmt in loop.body if isinstance(stmt, Write) for value in stmt.values))
-        below = any(isinstance(inner, Write) for stmt in loop.body if stmt.nested() for inner in Body((stmt,)).iter())
-        if not (stored or below) or not any(stmt.name in sums for stmt in accums):
+        if not any(stmt.name in sums for stmt in accums):
             continue
         step = tuple(stmt for stmt in loop.body if not isinstance(stmt, (Accum, Write)))
+        for stmt in accums:
+            read = {stmt.value.name, *Body(step).backward_cone((stmt.value.name,)).external_reads}
+            out.update(sums[name] for name in read if name in sums)
+        stored = tuple(dict.fromkeys(value for stmt in loop.body if isinstance(stmt, Write) for value in stmt.values))
+        below = any(isinstance(inner, Write) for stmt in loop.body if stmt.nested() for inner in Body((stmt,)).iter())
+        if not (stored or below):
+            continue
         try:
             if below:
                 raise ValueError("a store under a loop of the step")

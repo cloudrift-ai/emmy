@@ -55,7 +55,7 @@ from emmy.compiler.ir.schedule.views import (
 from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, OutputSpec, Statement, Subroutine, Write, free_names, written_out
 from emmy.compiler.ir.tile.boundary import apply_output_specs
 from emmy.compiler.ir.tile.normalize import normalize_fold_tree
-from emmy.compiler.ir.tile.ops import Sched, carries_partition, chain_members, kernel_roots, loaded_buffers, refused_roots
+from emmy.compiler.ir.tile.ops import Sched, carries_partition, chain_members, kernel_roots, loaded_buffers, refused_roots, swept_projection
 from emmy.compiler.ir.tile.path import Site, sites
 from emmy.compiler.ir.tile.state import Cells, state_cells
 
@@ -825,12 +825,20 @@ class TileOp(Op):
         return frozenset(self.node_id(root) for root in refused_roots(self.op, tuple(self.output_specs)))
 
     @cached_property
-    def swept_sites(self) -> frozenset[NodeId]:
+    def swept_sites(self) -> frozendict[NodeId, frozenset]:
         """The contraction sites whose output rides a store's sweep, a loop of the block the grid does not bind
-        (:meth:`Sched.swept`): a tile there is walked by that loop. A map's register strip is no product, so it is none."""
-        return frozenset(
-            site for site in self.node_sites if (node := self.sites[site].node).as_contraction() is not None and self.grid_sched.swept(node)
-        )
+        (:meth:`Sched.swept`): a tile there is walked by that loop. A map's register strip is no product, so it is none.
+        Each with the stores its tile writes (:func:`~emmy.compiler.ir.tile.ops.swept_projection`), none where no region
+        is its own."""
+        out = {}
+        for site in self.node_sites:
+            node = self.sites[site].node
+            if node.as_contraction() is None or not self.grid_sched.swept(node):
+                continue
+            with binding_extents(self.extents):
+                found = swept_projection(self.op, tuple(self.output_specs), node, self.axes)
+            out[site] = frozenset((spec.write.output, tuple(spec.write.index)) for spec in found[1]) if found else frozenset()
+        return frozendict(out)
 
     @cached_property
     def chain_pairs(self) -> tuple[tuple[NodeId, NodeId], ...]:
@@ -872,6 +880,11 @@ class TileOp(Op):
             for site in self.family_sites["TILE"]
             if site not in roots and self.sites[site].under(self.sites[reduce])
         )
+
+    @cached_property
+    def score_roots(self) -> frozenset[NodeId]:
+        """The sites that fold a score below them (:attr:`nested_tiles`), which the score's tile asks after."""
+        return frozenset(root for (root, _), folded in self.nested_tiles.items() if folded)
 
     @cached_property
     def nested_sites(self) -> frozenset[NodeId]:
@@ -937,13 +950,15 @@ class TileOp(Op):
 
     @property
     def extents(self) -> frozenset[str]:
-        """The symbolic sizes of this kernel's buffers and axes: the launch binds them, so the term reads one free,
-        like a coordinate the grid binds (a gather's wrap of a negative index adds its source's extent)."""
+        """The symbolic sizes this kernel reads: those of its buffers and axes, and those its Loop kernel names itself (a
+        bound worked out from a size alone reads no buffer that has it). The launch binds them, so the term reads one
+        free, like a coordinate the grid binds (a gather's wrap of a negative index adds its source's extent)."""
         dims = (
             *(dim for tensor in (*self.inputs.values(), *self.outputs.values()) for dim in tensor.shape),
             *(a.extent for a in self.axes),
         )
-        return frozenset(name for dim in dims for name in dim.expression.free_vars())
+        named = self.loop.body.free if self.loop is not None else frozenset()
+        return named | frozenset(name for dim in dims for name in dim.expression.free_vars())
 
     def scheduled(self) -> TileOp:
         """This kernel as the classic schedule addresses it and the kernel lowering takes it (``Fold.scheduled``):

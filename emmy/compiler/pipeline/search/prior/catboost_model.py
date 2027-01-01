@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -134,6 +134,13 @@ class CatBoostModel:
         goldens by and the quantity the deployed score is a transform of, so the fitted objective IS the deployed
         ranking rather than a proxy for it."""
         return np.asarray(self.booster.predict(mat), dtype=float)
+
+    @classmethod
+    def average(cls, models: list[CatBoostModel]) -> CatBoostModel:
+        """One model whose :meth:`quality_rows` is the mean of those of ``models``, fits of one vocabulary and scale."""
+        from catboost import sum_models  # noqa: PLC0415
+
+        return replace(models[0], booster=sum_models([m.booster for m in models], weights=[1 / len(models)] * len(models)))
 
     # --- artifact round-trip -----------------------------------------------------------------------------
 

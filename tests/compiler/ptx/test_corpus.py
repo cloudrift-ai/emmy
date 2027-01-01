@@ -42,26 +42,10 @@ def _texts(path: str) -> tuple[tuple[int, int], dict[str, str]]:
     ),
 )
 @pytest.mark.known_gap(
-    "fused/head-major-views-place-cut_xfail_realized.json",
-    "fused/head-major-views-coop-reader_xfail_realized.json",
-    reason=(
-        "known gap (#1710, statistic-row-gone): the reader of a head-major product offers no row at its flat "
-        "statistic (REDUCE@map.1/reduce names no site), so the case's row does not apply; main offers it"
-    ),
-)
-@pytest.mark.known_gap(
     "reduce/sinkhorn-two-chains-sm70_xfail_realized.json",
     reason=(
         "known gap (#1710, cut-gone): the case's cut of the steps names them as they were stored, and the restamp "
         "leaves a piece of the new cut with no row; main realizes it"
-    ),
-)
-@pytest.mark.known_gap(
-    "scan/recurrence-mma-tile-over-the-sweep_xfail_realized.json",
-    reason=(
-        "known gap (#1710, chunks-copied): the case keeps the product that the output and its norm both read. That "
-        "product is written out in each of them now, and a cut is offered for it and no keep, so the kernel of the "
-        "case is no choice of its parent; main offers it"
     ),
 )
 @pytest.mark.known_gap(

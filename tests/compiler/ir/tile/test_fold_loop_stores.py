@@ -375,6 +375,20 @@ for a0 in 0..2:
     out[a0, a1] = v1
 """
 
+# The same running sum of exp(x), read by sums over its steps, one for each row of B.
+_SUMS_OF_RUNNING = (
+    _RUNNING_SUM[: _RUNNING_SUM.index("for a0")]
+    + """for a0 in 0..2:
+  for b in 0..3:
+    for a1 in 0..4:
+      f32 y = load B[b, a1]
+      v1 = call s_5b3ece1a9092[x](a1, a0)
+      w = y * v1
+      acc <- add(acc, w) over a1
+    out[a0, b] = acc
+"""
+)
+
 # name: (one-loop spelling, input shapes, output shapes, whether a store reads the running state)
 CASES = {
     "plain": (_PLAIN, {"S": (4, 16)}, {"W": (4, 16), "Y": (4,)}, False),
@@ -577,6 +591,46 @@ for {outer} in 0..4:
 """
 
 
+_CHAIN = """
+for r in 0..4:
+  f32 seed = load Z[r]
+  S[0, r] = seed
+  for t in 0..8:
+    f32 old = load S[t, r]
+    f32 x = load A[t, r]
+    new = old * x
+    S[t + 1, r] = new
+{sums}
+  Y[r] = acc
+"""
+
+
+def _chain_values(body: Body) -> tuple[np.ndarray, ...]:
+    rng = np.random.default_rng(0)
+    data = {name: rng.standard_normal(shape).astype(np.float32) for name, shape in {"Z": (4,), "A": (8, 4), "B": (4, 8)}.items()}
+    return execute_loop_op_cpp(LoopOp(body=body), {n: data[n] for n in LoopOp(body=body).inputs}, {"S": (9, 4), "Y": (4,)})
+
+
+def test_a_recurrence_leaves_a_sum_it_shares_nothing_with() -> None:
+    """A chain of steps and a sum over as many values share a loop where fusion or a cut leaves them one. Neither loads
+    what the other stores, so each has a loop of its own, the kernel lifts, and it computes what it did."""
+    body = parse_body(_CHAIN.format(sums="    f32 y = load B[r, t]\n    acc <- add(acc, y) over t"))
+    apart = stores_beside_folds(body)
+    steps = [loop for loop in apart.iter_of_type(Loop) if loop.axis.name == "t"]
+    assert [(len(loop.body.writes), len(loop.body.accums)) for loop in steps] == [(0, 1), (1, 0)]
+    for got, want in zip(_chain_values(apart), _chain_values(body), strict=True):
+        np.testing.assert_array_equal(got, want)
+    one_kernel(body, {"Z": (4,), "A": (8, 4), "B": (4, 8)}, {"S": (9, 4), "Y": (4,)})
+
+
+def test_a_recurrence_keeps_a_sum_that_loads_its_state() -> None:
+    """Two sums beside a chain, one of them over the state the chain stores: ahead of the steps that sum would read
+    cells nothing has stored yet, so the loop stays whole."""
+    sums = "    f32 y = load B[r, t]\n    side <- add(side, y) over t\n    total <- add(total, old) over t"
+    body = parse_body(_CHAIN.format(sums=sums).replace("  Y[r] = acc", "  acc = side + total\n  Y[r] = acc"))
+    assert stores_beside_folds(body) == body
+
+
 @pytest.mark.parametrize(
     "store",
     ["v = n * x\nW[i, k] = v", "W[i, n] = x", "if n < 8:\n  W[i, k] = x", "y = load T[n]\nW[i, k] = y"],
@@ -667,3 +721,47 @@ def test_a_running_sum_beside_a_store_stays_a_recurrence() -> None:
         io["outputs"] = {n: Tensor(n, s) for n, s in outputs.items() if f"{n}[" in text}
         tile = lift_loop_op(LoopOp(body=body, **io), body=body)
         assert (not tile.own_buffers, bool(_observers(tile)), bool(running_sums(body)[1])) == (scan, scan, scan)
+
+
+def test_a_running_sum_another_sum_reads_stays_a_recurrence() -> None:
+    """A reduction adds up values of its own step and reads no running state of its loop, so a running sum that another
+    sum reads stays a chain of steps. The kernel lifts and computes what the body says."""
+    body = parse_body(_SUMS_OF_RUNNING)
+    assert not running_sums(body)[1]
+    shapes = {"x": (2, 4), "B": (3, 4)}
+    tile = _tile(one_kernel(body, shapes, {"out": (2, 3)}))
+    (own,) = tile.own_buffers
+    kernel = LoopOp(body=tile.loop_body)
+    rng = np.random.default_rng(0)
+    data = {name: rng.standard_normal(shape).astype(np.float32) for name, shape in shapes.items()}
+    stored = {"out": (2, 3), own: (5, 2)}
+    got = execute_loop_op_cpp(kernel, data, {name: stored[name] for name in kernel.outputs})
+    got = dict(zip(kernel.outputs, got, strict=True))["out"]
+    np.testing.assert_allclose(got, np.cumsum(np.exp(data["x"]), axis=1) @ data["B"].T, rtol=1e-5)
+
+
+def test_a_value_is_stored_along_the_axis_another_output_sums_over() -> None:
+    """One output repeats a value along an axis the value does not read, the other is a maximum over that axis: the
+    store has a loop of its own beside the reduction's, and the kernel stores what its body says."""
+    body = parse_body(
+        """
+        for a in 0..2:
+          for b in 0..4:
+            for d in 0..8:
+              f32 x = load X[a, b]
+              A[a, b, d] = x
+        for a in 0..2:
+          for b in 0..4:
+            for d in 0..8:
+              f32 y = load Y[a, b, d]
+              m <- maximum(m, y) over d
+            B[a, b] = m
+        """
+    )
+    inputs, outputs = {"X": (2, 4), "Y": (2, 4, 8)}, {"A": (2, 4, 8), "B": (2, 4)}
+    kernel = LoopOp(body=_tile(one_kernel(body, inputs, outputs)).loop_body)
+    rng = np.random.default_rng(0)
+    data = {name: rng.standard_normal(shape).astype(np.float32) for name, shape in inputs.items()}
+    got = dict(zip(kernel.outputs, execute_loop_op_cpp(kernel, data, outputs), strict=True))
+    np.testing.assert_array_equal(got["A"], np.broadcast_to(data["X"][..., None], (2, 4, 8)))
+    np.testing.assert_array_equal(got["B"], data["Y"].max(axis=2))

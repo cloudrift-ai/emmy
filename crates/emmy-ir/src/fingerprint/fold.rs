@@ -1128,11 +1128,31 @@ pub(super) fn carried(
     starts: &[Value],
     steps: &[Value],
     level: u64,
-    (first, count): (&Value, &Value),
+    ends: (&Value, &Value),
     sure: bool,
 ) -> Vec<Value> {
+    carried_on(starts, steps, level, ends, sure).0
+}
+
+/// [`carried`], and whether the folds went on from where the same steps had left them.
+pub(super) fn carried_on(
+    starts: &[Value],
+    steps: &[Value],
+    level: u64,
+    (first, count): (&Value, &Value),
+    sure: bool,
+) -> (Vec<Value>, bool) {
     let (steps, own, mut first) = counted(steps, level, (first, count), false);
     let (mut count, mut starts) = (*count, starts.to_vec());
+    let mut on = false;
+    // A step that does not read the trip is the same from any trip on.
+    let next = trip(own).plus(&one());
+    let still = steps
+        .iter()
+        .all(|step| put(step, own, &next, own).word == step.word);
+    if still {
+        first = Value::whole(0);
+    }
     let made = |starts: &[Value], first: &Value, count: &Value, at: usize| {
         let turns = starts
             .iter()
@@ -1147,13 +1167,17 @@ pub(super) fn carried(
         let whole = sure
             && (starts.iter().enumerate())
                 .all(|(at, start)| start.word == made(&old, &from, &ahead, at).word);
-        if old.len() != starts.len() || !whole || from.plus(&ahead).word != first.word {
+        if old.len() != starts.len() || !whole || !(still || from.plus(&ahead).word == first.word) {
             break;
         }
         (first, count, starts) = (from, ahead.plus(&count), old);
+        on = true;
     }
     let folds = 0..starts.len();
-    folds.map(|at| made(&starts, &first, &count, at)).collect()
+    (
+        folds.map(|at| made(&starts, &first, &count, at)).collect(),
+        on,
+    )
 }
 
 #[cfg(test)]

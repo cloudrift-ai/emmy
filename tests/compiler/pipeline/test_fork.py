@@ -6,6 +6,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from types import SimpleNamespace
 
+import pytest
+
 from emmy.compiler.pipeline.fork import DeferredFork, Fork, _ScheduleFork, iter_leaves, parallel_descent_rows, parallel_expand
 
 
@@ -70,6 +72,7 @@ def _grid(made: list) -> list[Fork]:
     ]
 
 
+@pytest.mark.usefixtures("room_for_workers")
 def test_a_parallel_draw_takes_the_same_rows_at_any_worker_count() -> None:
     """The draw is cut into fixed seeded pieces, so forked workers change how fast it runs, never what it takes; a
     worker returns rows, so nothing is built in the parent."""

@@ -37,9 +37,15 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     stored_as,
 )
 from emmy.compiler.pipeline.pipeline import ForkPoint, Run, _is_structural_option, _structural_domain
-from emmy.compiler.pipeline.search.db import RoutingRow
+from emmy.compiler.pipeline.search.db import RoutingRow, cell_text
 from emmy.compiler.pipeline.search.golden import Measurements, Row, mint, restamp
-from emmy.compiler.pipeline.search.pins import pinned_knobs, spelled_arm, tracking_place_keys, unmatched_place_pins
+from emmy.compiler.pipeline.search.pins import (
+    pinned_knobs,
+    spelled_arm,
+    tracking_place_keys,
+    unmatched_place_pins,
+    unreproducible_pin_flag,
+)
 from tests.compiler.helpers import case_target_tile, direct_classic_leaf, inventory_document, requires_cuda
 from tests.compiler.terms import contraction, slab
 
@@ -688,6 +694,28 @@ def test_a_piece_a_pinned_cut_mints_takes_its_own_fork() -> None:
         result, _ = Run(Pipeline.build(["tile/cut"]), _CTX).resolve(graph, cut_whatever_is_offered)
     assert producer.name in offered, "the piece is offered its own seams"
     assert len(_piece_ops(result)) > 2
+
+
+def test_a_bare_fuse_beside_a_named_cut_keeps_every_piece_whole() -> None:
+    """Beside named cuts a bare ``PLACE=fuse`` means those cuts and no other: each piece is offered one arm, the whole
+    kernel, and the check of the pins finds both of them realized."""
+    parent, producer = _codes_child()
+    pins = {**parent, "PLACE": "fuse"}
+    graph, root = _requant_kernel()
+    graph.inputs, graph.outputs = list(root.inputs), list(root.buffer_names())
+    offered: dict[str, int] = {}
+
+    def decide(fork):
+        if _structural_domain(fork.options) == ("PLACE",):
+            offered[fork.root_op.name] = len(fork.options)
+        return fork.options[0]
+
+    with pinned_knobs(pins):
+        result, trace = Run(Pipeline.build(["tile/cut"]), _CTX).resolve(graph, decide)
+    assert offered[producer.name] == 1 and set(offered.values()) == {1}
+    assert len(_piece_ops(result)) == 2 and _cuts(trace) == [parent]
+    receipts = [dict(decision.knob_delta) for decision in trace]
+    assert unreproducible_pin_flag(pins, [{}], placement_knobs=receipts) is None
 
 
 def test_the_piece_left_on_the_cut_kernels_node_takes_its_own_fork() -> None:
@@ -1484,6 +1512,7 @@ for m in 0..8:
         np.testing.assert_allclose(values[f"{name}__placed"], expected, rtol=1e-6)
 
 
+@pytest.mark.usefixtures("room_for_workers")
 def test_a_worker_built_arm_brings_its_pieces_facts_back() -> None:
     """An arm built on a worker comes back with every piece's derived body, exact identity and stamps memoized on
     the piece, so the pick featurizes and prices a hundred arms without lowering each piece again on the parent;
@@ -1505,6 +1534,7 @@ def test_a_worker_built_arm_brings_its_pieces_facts_back() -> None:
             assert features.stamps(op) is op.__dict__["_stamps"]
 
 
+@pytest.mark.usefixtures("room_for_workers")
 def test_parallel_split_preserves_every_output_buffer() -> None:
     """Worker-built split arms redirect the secondary port before a later cut reads it."""
     from emmy.compiler.pipeline.fork import parallel_expand
@@ -1695,3 +1725,158 @@ def test_a_measured_decision_of_two_seams_is_picked_from_the_db_with_no_pin() ->
     pieces = {document.kernel(ref).exact_identity for ref in route.children}
     assert pieces <= built(db)
     assert not pieces <= built(None), "with nothing measured the fork takes its first arm, the fused kernel"
+
+
+_LAST_STEP = """
+sub zero(p0 in 0..4) -> v0:
+  let v0 = 0
+sub walk(p0 in 0..3, p1 in 0..4) -> v1 seed zero[]:
+  back = recur(p0 - 1, p1)
+  x = load a[p0, p1]
+  v1 = x + back
+for a0 in 0..2:
+  for a1 in 0..4:
+    last = call walk[a](2, a1)
+    y = load c[a0, a1]
+    o = last * y
+    out[a0, a1] = o
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "cells"),
+    [(_LAST_STEP, ["cell 4"]), (_LAST_STEP.replace("walk[a](2, a1)", "walk[a](a0 + 1, a1)"), ["cell 3x4"])],
+    ids=["the last step alone", "more than one step"],
+)
+def test_a_cut_of_a_recurrence_says_the_shape_of_the_steps_it_stores(body: str, cells: list[str]) -> None:
+    _, root = _lifted(body, {"a": (3, 4), "c": (2, 4)}, {"out": (2, 4)})
+    assert _held_to_their_cells(root) == cells
+
+
+def _held_to_their_cells(root: Node) -> list[str]:
+    """The shape each cut of one value on the ballot says it adds (``DeferredFork.cell``), each held to the buffer that
+    one piece of the cut, once built, writes and another reads."""
+    said = []
+    for option in _CUT._placement_forks(root, root.op):
+        if option.cell is not None:
+            nodes = option.expand()[0].nodes.values()
+            read = {name for node in nodes for name in node.inputs}
+            (added,) = (tensor for node in nodes if isinstance(node.op, TileOp) for tensor in node.outputs if tensor.name in read)
+            assert cell_text(option.cell()) == cell_text(added.shape), option.knobs
+            said.append(cell_text(added.shape))
+    return said
+
+
+def test_only_a_cut_a_measured_kernel_can_price_is_built_and_the_cheapest_is_picked() -> None:
+    """A cut has a price where each of its pieces is a measured kernel, so one that adds a buffer of a shape no measured
+    kernel writes and reads has none: the pick does not build it to learn that. The cut whose pieces are measured keeps
+    its price. The shape asked in vain is part of what the compile read, so a row that changes the answer moves the digest."""
+    from emmy.compiler.pipeline.search.bench_record import kernel_row
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.policy.greedy import _route_candidates, evidence_reads
+
+    document = inventory_document(_norm_residual_graph())
+    [target] = document.targets()
+    tile = target.op()
+    alone = Graph()
+    for name, tensor in tile.inputs.items():
+        alone.add_node(InputOp(), [], tensor, node_id=name)
+    root = alone.add_node(tile, list(tile.inputs), next(iter(tile.outputs.values())), node_id=next(iter(tile.outputs)))
+    cells = _held_to_their_cells(alone.nodes[root])
+    assert len(set(cells)) > 1, "cuts of one shape alone would show nothing"
+
+    def fork() -> tuple[ForkPoint, list]:
+        options = _CUT._placement_forks(alone.nodes[root], tile)
+        match = Match(graph=alone, root_node_id=root, rule=Rule(name="test", pattern=[]))
+        return ForkPoint(match=match, options=options, root_op=tile, ctx=_CTX), [option for option in options if option.cell is not None]
+
+    def measured(db, pieces, us: float) -> None:
+        for piece in pieces:
+            db.record_kernel(kernel_row(piece))
+            db.record_perf(_CTX, piece.identity_key(with_io=True), bindings={}, knobs={"WORK": "w1x8"}, status="ok", us=us)
+
+    def pieces_of(option) -> list[TileOp]:
+        fragment = option.expand()[0]
+        return [node.op.with_io(fragment, node) for node in fragment.nodes.values() if isinstance(node.op, TileOp)]
+
+    _, cuts = fork()
+    other = next(at for at, cell in enumerate(cells) if cell != cells[0])
+    db = SearchDB()
+    measured(db, pieces_of(cuts[0]), 1.0)
+    known = db.cells(_CTX)
+    assert cells[0] in known
+    point, cuts = fork()
+    with evidence_reads() as read:
+        priced = _route_candidates(point, db)
+    assert [option.knobs for option, _ in priced] == [cuts[0].knobs]
+    assert [("_built" in cut.__dict__) for cut in cuts] == [cell in known for cell in cells]
+    assert {cell for cell in cells if cell not in known} == {name for name in read if name.startswith("cell ")}
+
+    before = db.evidence_digest(_CTX, read)
+    measured(db, pieces_of(fork()[1][other]), 0.1)
+    assert db.evidence_digest(_CTX, read) != before
+    point, cuts = fork()
+    assert min(_route_candidates(point, db), key=lambda found: found[1])[0].knobs == cuts[other].knobs
+
+
+_MIRROR = """
+for i in 0..4:
+  for k in 0..8:
+    u = load a[i, k]
+    f = exp(u)
+    s <- add(s, f) over k
+  for k in 0..8:
+    v = load b[i, k]
+    g = exp(v)
+    t <- add(t, g) over k
+  c = load x[i]
+  m = s * c
+  n = t * c
+  p[i] = m
+  q[i] = n
+"""
+
+
+@pytest.mark.parametrize("cut", ["1", "2"])
+def test_of_two_alike_values_the_cut_that_was_measured_is_taken(cut: str) -> None:
+    """Two values of one kind over two buffers, each stored by an output of its own. A cut of either leaves one kernel in two
+    orders, and where that kernel was cut again its pieces price both cuts alike. The rows of a piece are read in the order
+    it was measured in alone, so the pick takes the cut that was measured."""
+    from emmy.compiler.pipeline.search.bench_record import kernel_row
+    from emmy.compiler.pipeline.search.dataset.kernel import KernelKey
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.policy.greedy import greedy_decide
+
+    graph, root = _lifted(_MIRROR, {"a": (4, 8), "b": (4, 8), "x": (4,)}, {"p": (4,), "q": (4,)})
+    cutting = Pipeline.build(["tile/lift", "tile/cut"])
+    db = SearchDB()
+
+    def taken(node: Node, part: str) -> tuple[dict, list[Node]]:
+        """The one cut of ``node`` whose key has ``part``, stored as a decision, and the kernels it leaves."""
+        (arm,) = (dict(option.knobs) for option in _CUT._placement_forks(node, node.op) if any(part in key for key in option.knobs))
+        alone = Graph()
+        for name, tensor in node.op.inputs.items():
+            alone.add_node(InputOp(), [], tensor, node_id=name)
+        alone.add_node(node.op, list(node.op.inputs), outputs=tuple(node.op.outputs.values()), node_id=next(iter(node.op.outputs)))
+        alone.inputs, alone.outputs = list(node.op.inputs), list(node.op.outputs)
+        with pinned_knobs(arm):
+            left = Pipeline.build(["tile/cut"]).run(alone, ctx=_CTX)
+        nodes = [node for node in left.nodes.values() if isinstance(node.op, TileOp)]
+        for piece in nodes:
+            piece.op = replace(piece.op, placement_decided=False).with_io(left, piece)
+        for op in (node.op, *(piece.op for piece in nodes)):
+            db.record_kernel(kernel_row(op).keyed(op.identity_key(with_io=True), KernelKey.of(op)))
+        db.record_routing(
+            RoutingRow(node.op.identity_key(with_io=True), arm, tuple(piece.op.identity_key(with_io=True) for piece in nodes))
+        )
+        return arm, nodes
+
+    arm, pieces = taken(root, f".{cut}")
+    (value,) = (piece for piece in pieces if len(piece.op.outputs) == 1)
+    (rest,) = (piece for piece in pieces if piece is not value)
+    for piece in (value, *taken(rest, "store.")[1]):
+        # A kernel that sums and multiplies is dear, so keeping the values in the outputs' kernels does not pay.
+        us = 10.0 if len(piece.op.inputs) == 2 and "x" in piece.op.inputs and value.id not in piece.op.inputs else 1.0
+        db.record_perf(_CTX, piece.op.identity_key(with_io=True), bindings={}, knobs={"WORK": "w1x8"}, status="ok", us=us)
+    _, trace = Run(pipeline=cutting, ctx=_CTX).resolve(graph, greedy_decide(prior=None, db=db))
+    assert next(dict(decision.knob_delta) for decision in trace if decision.node_id == root.id) == arm

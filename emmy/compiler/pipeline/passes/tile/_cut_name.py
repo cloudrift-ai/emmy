@@ -120,10 +120,11 @@ def _at(cell: tuple[Statement, ...], index: tuple[Expression, ...]) -> tuple[Sta
 
 def _written(value: Subroutine, axes: Sequence[Axis], args: tuple[Expression, ...]) -> tuple[Statement, ...]:
     """The statements that compute ``value`` at ``args`` and store it, for one trip of the loops over ``axes``. They are
-    written out under those loops, whose ranges fold what they settle, and then taken out of them."""
+    written out under those loops, whose ranges fold what they settle, and then taken out of them. The calls are expanded
+    first: a chain of subroutines would be rolled, and the same value spelled by statements would not."""
     names = {axis.name for axis in axes}
     index = tuple(Var(axis.name) for axis in axes) or (_ZERO,)
-    body = written_out(_nest(axes, (Call(_VALUE, value, args), Write(_STORED, index, (_VALUE,)))))
+    body = written_out(expand_calls(_nest(axes, (Call(_VALUE, value, args), Write(_STORED, index, (_VALUE,))))))
     return tuple(body.map(lambda stmt: tuple(stmt.body) if isinstance(stmt, Loop) and stmt.axis.name in names else stmt))
 
 

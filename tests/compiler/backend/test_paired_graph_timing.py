@@ -192,6 +192,7 @@ def test_cold_emmy_only_capture_does_not_require_a_whole_program_window(fake_cud
 @pytest.mark.parametrize("failure", [None, "capture", "timing"])
 def test_calibrated_program_batch_is_prepared_before_timing(monkeypatch, failure):
     from emmy.compiler.backend.cuda import program
+    from emmy.compiler.graph import Graph
 
     calls = []
 
@@ -220,12 +221,12 @@ def test_calibrated_program_batch_is_prepared_before_timing(monkeypatch, failure
 
     prog = Program()
     prog.capture_program_graph()  # serving's single-forward graph does not establish batch-N capture
-    monkeypatch.setattr(program.CompiledProgram, "build", classmethod(lambda cls, *a, **k: prog))
+    monkeypatch.setattr(program.CompiledProgram, "build_from_plan", classmethod(lambda cls, *a, **k: prog))
     if failure == "timing":
         with pytest.raises(RuntimeError, match="event watchdog"):
-            program.benchmark_program(object(), warmup=0, num_iters=2)
+            program.benchmark_program(Graph(), warmup=0, num_iters=2)
     else:
-        result = program.benchmark_program(object(), warmup=0, num_iters=2)
+        result = program.benchmark_program(Graph(), warmup=0, num_iters=2)
         assert result.captured
         assert (result.e2e_ms is None) == (failure == "capture")
     batch = calls[1][1]

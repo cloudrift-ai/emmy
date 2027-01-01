@@ -594,6 +594,36 @@ def test_indexmap_broadcast_of_a_sliced_intermediate_compiles(rows):
     torch.testing.assert_close(torch.compile(fn, fullgraph=True)(*inputs), expected, rtol=1e-6, atol=1e-6)
 
 
+def test_indexmap_repeat_holds_no_coordinate_the_size_of_its_result():
+    """A cache's key heads repeated for its query heads, 8 to 32: the source axis is a quotient of the output's, no view.
+    Each coordinate takes eight bytes a cell, so held over the whole result they took 22 GiB at 131,072 cached tokens."""
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    heads, quarter = placeholder(0), BinaryExpression("/", placeholder(0), Literal(4, "int"))
+    graph = _imap_graph([(8, 64, 16)], (32, 64, 16), (IndexSource(input_idx=0, coord_map=(quarter, placeholder(1), placeholder(2))),))
+    keys = torch.randn(8, 64, 16)
+    fn, inputs = torch_ref.build_callable(graph, {"in0": keys})
+    made = []
+
+    class Watch(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            out = func(*args, **(kwargs or {}))
+            made.append(out)
+            return out
+
+    with Watch():
+        repeated = fn(*inputs)
+    torch.testing.assert_close(repeated, keys.repeat_interleave(4, dim=0), rtol=0, atol=0)
+    assert max(tensor.numel() for tensor in made if tensor.dtype in (torch.int64, torch.bool)) <= 64
+
+    # Two sources by a predicate over one axis, and a constant for the rest: each cell takes the first that holds.
+    first = IndexSource(input_idx=0, coord_map=(quarter, placeholder(1), placeholder(2)), select=heads.lt(Literal(8, "int")))
+    rest = IndexSource(input_idx=0, coord_map=(Literal(7, "int"), placeholder(1), placeholder(2)))
+    fn, inputs = torch_ref.build_callable(_imap_graph([(8, 64, 16)], (32, 64, 16), (first, rest)), {"in0": keys})
+    expected = torch.cat((keys[:2].repeat_interleave(4, dim=0), keys[7:].expand(24, 64, 16)))
+    torch.testing.assert_close(fn(*inputs), expected, rtol=0, atol=0)
+
+
 def test_indexmap_cat_with_select():
     # output (4,4): a1<2 → in0[a0,a1]; a1>=2 → in1[a0,a1-2]
     s0 = IndexSource(input_idx=0, coord_map=(placeholder(0), placeholder(1)), select=placeholder(1).lt(Literal(2, "int")))

@@ -12,16 +12,15 @@ from emmy.compiler.pipeline.search.db import KernelDef, PerfRow, SearchDB
 
 GPU_5090 = "NVIDIA GeForce RTX 5090"  # registry records fp32/fp16 peaks -> the plausibility gate is active
 
-# The poisoned class's shape: symbolic-M mlp_down (free excludes the symbolic axis,
-# benched at the dynamic hint), fp16 operands. 2*4096*14336*512 FLOPs. The stamps
-# certify every loop multiplies the iteration space (depth 3 = 1 free + 1 reduce +
-# 1 symbolic — the dynM matmul spelling), which is what licenses the free x red work
+# The poisoned class's shape: symbolic-M mlp_down benched at 512 rows, fp16 operands.
+# 2*4096*14336*512 FLOPs. The stamps certify every loop multiplies the iteration space
+# (depth 3 = 2 free + 1 reduce), which is what licenses the free x red work
 # formula: 9.17 us implies ~6500 TFLOP/s (implausible) while 500 us is honest. A kernel's stamps are
 # computed from its body (``features.stamps``); a test hands these to the predicates as that shape.
 F16_MATMUL_STAMPS = {
-    "S_ext_free_prod": 4096.0,
+    "S_ext_free_prod": 512 * 4096.0,
     "S_ext_reduce_max": 14336.0,
-    "S_ext_n_free_axis": 1.0,
+    "S_ext_n_free_axis": 2.0,
     "S_ext_n_reduce_axis": 1.0,
     "S_loop_depth": 3.0,
     "S_ext_n_symbolic_axis": 1.0,
@@ -34,7 +33,7 @@ F16_MATMUL_ROW = {
     "REDUCE@map.1/inner": "coop",
 }
 #: The small shape of the square.512.dynM residue (:func:`impossible_staged_row`).
-SQUARE_512_STAMPS = {**F16_MATMUL_STAMPS, "S_ext_free_prod": 512.0, "S_ext_reduce_max": 512.0}
+SQUARE_512_STAMPS = {**F16_MATMUL_STAMPS, "S_ext_free_prod": 512 * 512.0, "S_ext_reduce_max": 512.0}
 
 
 def impossible_staged_row() -> dict:

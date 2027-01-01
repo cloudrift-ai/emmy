@@ -150,7 +150,7 @@ def test_the_prescan_asks_each_catalog_question_once(case, unpinned, monkeypatch
         monkeypatch.setattr(_sites, name, ask)
 
     # A term, a node and a problem are held in ``asked``, so an ``id`` below never names a freed object.
-    spy("_contraction_plans", lambda node, facts, atoms: (node,))
+    spy("_contraction_plans", lambda tile, target, node, facts, atoms: (tile, node))
     spy("_contraction_reductions", lambda tile, node, facts, target: (tile, node))
     spy("_reduction_domain", lambda tile, node, target: (tile, node))
     spy("_stage_candidates", lambda tile, target, node, choice: (tile, node, choice))

@@ -1577,7 +1577,7 @@ def test_a_kept_value_s_storage_is_addressed_by_its_content() -> None:
 
     graph = graph_from_code(_ONE_CHUNK)[0]
     keep = _every_value_kept(_lifted(graph))
-    with pinned_knobs(keep):
+    with pinned_knobs({"PLACE": "fuse", **keep}):  # no other cut: which ones a model takes says nothing here
         cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph.copy())
     (tile,) = (node.op for node in cut.nodes.values() if isinstance(node.op, TileOp) and node.op.own_buffers)
     kept = [name for name in tile.loop.outputs if "__kept_" in name]
@@ -1894,9 +1894,10 @@ def test_the_rolled_kernel_lowers_to_one_launch_per_step() -> None:
 
     graph, _, _ = graph_from_code(_delta())
     _, steps = launched(_lifted(graph_from_code(_delta())[0]))
-    # The kernel may run its steps in one launch too, and which it does is the prior's pick: this is of the launches.
+    # The kernel may run its steps in one launch too, or as composed maps, and which it does is the prior's pick: this is
+    # of the launches.
     once = state_pins(graph, {"STAGE": "serial"}, pins=steps)
-    with pinned_knobs({**steps, **once}):
+    with pinned_knobs({"REDUCE": "", **steps, **once}):
         lowered, kernels = compile_with_kernels(graph, ctx=Context.from_target((9, 0)))
 
     ((node_id, step),) = ((node_id, node.op) for node_id, node in lowered.nodes.items() if isinstance(node.op, CudaOp) and node.op.serial)

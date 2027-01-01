@@ -104,6 +104,12 @@ impl QuasiAffine {
         QuasiAffine::read(expression, Some(ctx), true)
     }
 
+    /// Whether the sum is `name` and nothing else.
+    pub fn is_name(&self, name: Name) -> bool {
+        let one = self.terms.get(&Term::Name(name)) == Some(&1);
+        one && self.constant == 0 && self.terms.len() == 1
+    }
+
     /// [`QuasiAffine::with_others`] for an expression nothing proves an integer: a quotient by a number above one is
     /// a term as it stands, with nothing taken out of it, and a remainder is still the sum less its quotient the
     /// divisor's times, which holds of a float too where its quotient floors. So a quotient beside what it leaves is

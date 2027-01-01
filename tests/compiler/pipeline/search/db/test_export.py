@@ -248,7 +248,24 @@ for m in 0..seq_len:
     regime = regime_of(False, {"FAST_MATH": True})
     pool = GoldenPool(GPU_5090, (12, 0), regime, kernel, {"seq_len": 512}, (GoldenRow({seam.spelling: "cut"}, 1.0, "golden:a"),))
 
-    groups, _skipped = build_placement_groups([pool])
+    # The statistic alone, timed: a piece nobody timed or decided has no group.
+    statistic = Graph()
+    statistic.add_node(InputOp(), [], Tensor("w", (64, 256), "f32"), node_id="w")
+    alone = """
+for n in 0..64:
+  for k in 0..256:
+    wv = load w[n, k]
+    sq = multiply(wv, wv)
+    acc <- add(acc, sq) over k
+  out[n] = acc
+"""
+    statistic.add_node(LoopOp(body=parse_body(alone)), ["w"], Tensor("out", (64,), "f32"), node_id="out")
+    statistic.inputs, statistic.outputs = ["w"], ["out"]
+    whole = (GoldenRow({}, 1.0, "golden:a"),)
+    timed = replace(pool, kernel=KernelDef(loop_ir=statistic.to_wire(), formed=True), rows=whole, priced=whole)
+
+    groups, _skipped = build_placement_groups([pool, timed])
+    groups = [group for group in groups if group.name == pool.name]
 
     assert groups and all((group.tier == "dyn") == group.dynamic for group in groups)
     assert {group.tier == "dyn" for group in groups} == {True, False}
@@ -283,6 +300,67 @@ def test_a_split_a_golden_took_is_the_label_at_the_split_fork():
     assert set(group.feats[1:, group.feat_names.index("P_n_pieces")]) == {2.0}
 
 
+def test_the_right_arms_of_a_fork_are_those_within_noise_of_the_best_price():
+    """A golden records one arm of two that measure alike, and which one was the draw of a run. So an arm the DB prices
+    within noise of the best is right beside the recorded one; an arm priced beyond it is not, the recorded one among
+    them, one with a piece nobody timed has no price, and a decision only another card's golden took does not count. The
+    label the fit reads and the reproduction gate's verdict are one."""
+    from emmy.compiler.pipeline.search.db import RoutingRow
+    from emmy.compiler.pipeline.search.prior.reproduce import reproduce_placement
+    from emmy.compiler.pipeline.search.ranking import (
+        POSITIVE_WITHIN,
+        placement_decisions,
+        pool_context,
+        priced_arms,
+        walk_placement,
+    )
+
+    db = tuned_db(None, (_SPLIT, _CUT), source="golden:case")
+    [parent] = [pool for pool in placement_pools(db, golden_pools(db)[0]) if pool.rows and pool.rows[0].knobs == {"REDUCE": "g2k"}]
+    ctx, identity = pool_context(parent), parent.kernel.exact_identity
+    [(_recorded, us)] = db.priced_arms(ctx, identity, bindings={})
+    pieces = [child for (child,) in db._conn.execute("SELECT child FROM routing WHERE parent = ? ORDER BY position", (identity,))]
+    untimed = next(pool.kernel.exact_identity for pool in golden_pools(db)[0] if pool.gpu != parent.gpu)
+
+    def right(whole: float) -> list[str]:
+        db.record_perf(ctx, identity, bindings={}, knobs={}, status="ok", us=whole)
+        pools = placement_pools(db, golden_pools(db)[0])
+        pool = next(pool for pool in pools if pool.kernel.exact_identity == identity and pool.regime == parent.regime)
+        [fork], _ = walk_placement(pool, ctx, placement_decisions(pools, pool), own=True, priced=priced_arms(pools, pool))
+        [verdict] = [verdict for verdict in reproduce_placement(pools, None) if verdict.pool is pool]
+        assert verdict.golden == " | ".join(fork.labels[i] for i in fork.positives)
+        groups = export_dataset(db, source="test", pool_sample=0, seed=0, space="placement").golden
+        assert tuple(fork.positives) in [group.golden_ids for group in groups if group.name == pool.name]
+        assert fork.labels[fork.pick] == "g2k", "the walk still takes the recorded arm"
+        return [fork.labels[i] for i in fork.positives]
+
+    # g4k: the same pieces and one of them again, priced beyond noise. g8k: a piece timed on another card alone, with a cut
+    # this card's golden did not take. g16k: the cheapest of all, not taken either. The first two it took in another regime.
+    db.record_routing(RoutingRow(parent=untimed, arm={"REDUCE": "g2a"}, children=(pieces[0],)), source="golden:case")
+    other = Context.from_target(parent.cap, gpu_name=parent.gpu, precision={"FAST_MATH": True})
+    for split, children in (("g4k", (*pieces, pieces[0])), ("g8k", (untimed,)), ("g16k", (pieces[0],))):
+        db.record_routing(RoutingRow(parent=identity, arm={"REDUCE": split}, children=children), source="golden:case")
+        if split != "g16k":
+            db.record_taken(other, identity, bindings={}, arm={"REDUCE": split}, source="golden:case")
+    assert right(us * (POSITIVE_WITHIN - 0.01)) == ["unsplit", "g2k"]
+    assert right(us * (POSITIVE_WITHIN + 0.01)) == ["g2k"]
+    assert right(us / 2) == ["unsplit"], "the recorded split takes twice as long"
+
+
+def test_a_piece_nobody_timed_or_decided_teaches_nothing():
+    """A golden that cut a kernel and recorded nothing of a piece does not say that the piece is right whole: it may never
+    have finished. The cut stays a label, and so does a piece that has a time."""
+    db = tuned_db(None, (_CUT,), source="golden:case")
+    [piece] = [pool.kernel.exact_identity for pool in golden_pools(db)[0] if len(pool.kernel.op().axes) == 3]
+
+    def taught() -> list[str]:
+        return [group.tier for group in export_dataset(db, source="test", pool_sample=0, seed=0, space="placement").golden]
+
+    assert taught() == ["place", "split", "split"], "the cut, and the piece's own split fork in the walk and on its own"
+    db._conn.execute("DELETE FROM perf WHERE kernel = ?", (piece,))
+    assert taught() == ["place"]
+
+
 def test_a_layout_decision_on_another_kernel_steers_no_cut():
     """A layout decision spells several keys, like a several-seam cut, but cuts nothing: one recorded on another
     kernel of the card leaves this kernel's walk as it was."""
@@ -300,7 +378,7 @@ def test_a_layout_decision_on_another_kernel_steers_no_cut():
 def test_placement_export_includes_weight_layout_from_golden_program(tmp_path):
     """A kernel body alone has no constant provenance; the constants its golden program binds, filed at import,
     supply the layout fork."""
-    from emmy.compiler.pipeline.search.ranking import placement_decisions, pool_context, walk_placement
+    from emmy.compiler.pipeline.search.ranking import placement_decisions, pool_context, priced_arms, walk_placement
 
     document = GoldenFile.load(Path(__file__).parents[5] / "emmy/compiler/pipeline/search/golden/records/rtx5090_sm120.json")
     row = next(row for row in document.rows if row.name.startswith("linear.sq.k3584.m512.") and row.knobs)
@@ -310,7 +388,9 @@ def test_placement_export_includes_weight_layout_from_golden_program(tmp_path):
     assert import_constants(db, document, [row], source=source) > 0
     pools = placement_pools(db, golden_pools(db)[0])
     [pool] = [pool for pool in pools if pool.kernel.name == document.kernel(row.kernel).name]
-    forks, unmatched = walk_placement(pool, pool_context(pool), placement_decisions(pools, pool), own=True)
+    # The row is the kernel's own time, which is what says that its weight stays folded.
+    decisions, priced = placement_decisions(pools, pool), priced_arms(pools, pool)
+    forks, unmatched = walk_placement(pool, pool_context(pool), decisions, own=True, priced=priced)
     assert unmatched == []
     [layout] = [fork for fork in forks if fork.tier == "layout"]
     assert (layout.labels, layout.positives) == (["folded", "source"], [0])
@@ -352,14 +432,14 @@ def test_an_imported_files_constants_reach_its_placement_pool(tmp_path):
 
 
 def test_a_placement_label_is_what_the_golden_of_that_card_did():
-    """One card's golden cut the kernel; another's only measured it whole. Each card keeps its own label, and no
-    price decides it: the cut stays the first card's label though the kernel is measured faster whole there too."""
+    """One card's golden cut the kernel; another's only measured it whole. Each card keeps its own label: the first
+    card's cut beats the kernel whole there, whatever the other card measured."""
     db = tuned_db(None, (_CUT,), source="golden:case")
     [parent] = [pool for pool in placement_pools(db, golden_pools(db)[0]) if pool.rows]
     other = "NVIDIA Tesla V100 SXM3 32GB"
-    whole = dict(us=1.0, bindings=parent.bindings, knobs={"WORK": "t1"})
-    db.record_perf_row(perf_row(parent.kernel.exact_identity, gpu=parent.gpu, cc=70, source="golden:case", **whole))
-    db.record_perf_row(perf_row(parent.kernel.exact_identity, gpu=other, cc=70, source="golden:other", **whole))
+    whole = dict(bindings=parent.bindings, knobs={"WORK": "t1"})
+    db.record_perf_row(perf_row(parent.kernel.exact_identity, us=3.0, gpu=parent.gpu, cc=70, source="golden:case", **whole))
+    db.record_perf_row(perf_row(parent.kernel.exact_identity, us=1.0, gpu=other, cc=70, source="golden:other", **whole))
     assert {pool.gpu for pool in golden_pools(db)[0] if pool.kernel == parent.kernel} == {parent.gpu, other}
     dataset = export_dataset(db, source="test", pool_sample=0, seed=0, space="placement")
     assert {group.gpu: group.golden_ids for group in dataset.golden if group.tier == "place"} == {parent.gpu: (1,), other: (0,)}
@@ -395,7 +475,7 @@ def test_a_several_seam_cut_is_walked_one_seam_at_a_time():
     cut positive; the last such piece is a piece of the set and stays whole. No arm cuts several seams at once, and the
     reproduction gate grades every fork on the way."""
     from emmy.compiler.pipeline.search.prior.reproduce import reproduce_placement, reproduction_rate
-    from emmy.compiler.pipeline.search.ranking import placement_decisions, pool_context, walk_placement
+    from emmy.compiler.pipeline.search.ranking import placement_decisions, pool_context, priced_arms, walk_placement
 
     golden = GoldenFile.load(Path(__file__).parents[5] / "recipes" / "DeepSeek-V4-Flash-0731" / "golden" / "v100_sm70.json")
     # The first kernel of the file a recorded route cuts at several seams: named by its place, so a re-key moves nothing.
@@ -403,13 +483,16 @@ def test_a_several_seam_cut_is_walked_one_seam_at_a_time():
     target = golden.kernel(several.parent).name
     row = next(row for row in golden.rows if any(golden.kernel(route.parent).name == target for route in golden.path_to(row.kernel)))
     db = SearchDB()
-    import_rows(db, regime_context(golden, row.pins), golden, [row], source="golden:case")
+    # Every row of the kernel set: a piece with neither a time nor a decision has no fork.
+    rows = [each for each in golden.rows if each.kernel in golden.kernel_set(several.parent) and each.pins == row.pins]
+    import_rows(db, regime_context(golden, row.pins), golden, rows, source="golden:case")
     pools = placement_pools(db, golden_pools(db)[0])
     parent = next(pool for pool in pools if pool.kernel.name == target and pool.rows)
     seams = sum(value == "cut" for value in parent.rows[0].knobs.values())
     assert seams == len(several.arm) > 1
 
-    forks, unmatched = walk_placement(parent, pool_context(parent), placement_decisions(pools, parent), own=True)
+    decisions, priced = placement_decisions(pools, parent), priced_arms(pools, parent)
+    forks, unmatched = walk_placement(parent, pool_context(parent), decisions, own=True, priced=priced)
 
     assert unmatched == [] and [fork.tier for fork in forks] == ["place"] * (seams + 1)
     assert all(" " not in label for fork in forks for label in fork.labels), "no arm cuts several seams at once"

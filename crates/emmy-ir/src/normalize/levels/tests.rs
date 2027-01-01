@@ -304,6 +304,18 @@ const SHARED: &[Held] = &[
         another_key: false,
     },
     Held {
+        what: "a loop over the halves of each head, and a loop over the heads, that read one buffer at the head",
+        given: "for a in 0..4:\n  for p in 0..4:\n    s = load S[a / 2, p + 4 * (a % 2)]\n    m <- add(m, s) over p\n  O[a] = m\nfor h in 0..2:\n  for i in 0..8:\n    s = load S[h, i]\n    P[h, i] = s",
+        read: "for 0..2:\n  for 0..2:\n    O\n    for 0..4:\n      m <-\n  for 0..8:\n    P",
+        another_key: false,
+    },
+    Held {
+        what: "of two loops of a nest the one no sum has to be computed again in is shared first",
+        given: "for h in 0..12:\n  w = load W[h]\n  n <- add(n, w) over h\nfor a in 0..4:\n  for i in 0..12:\n    x = load X[a, i]\n    u = x * n\n    O[a, i] = u\nfor b in 0..4:\n  for k in 0..5:\n    y = load Y[b, k]\n    s <- add(s, y) over k\n  for j in 0..12:\n    z = load Z[b, j]\n    v = z * s\n    r = v * n\n    P[b, j] = r",
+        read: "for 0..12:\n  n <-\nfor 0..4:\n  for 0..12:\n    O\n    P\n  for 0..5:\n    s <-",
+        another_key: false,
+    },
+    Held {
         what: "the folds of two axes each are one nest with two states, whatever order each takes its axes in",
         given: "for k in 0..12:\n  for m in 0..5 seed=false:\n    x = load X[k, m]\n    s <- add(s, x) over k, m\nfor n in 0..5:\n  for l in 0..12 seed=false:\n    y = load X[l, n]\n    z = y * y\n    t <- add(t, z) over l, n\no = s * t\nO[0] = o",
         read: "O\nfor 0..12:\n  for 0..5:\n    s <-\n    t <-",
@@ -365,8 +377,8 @@ const SHARED: &[Held] = &[
     },
     Held {
         what: "blocks of blocks: the shorter block is taken first, and its loop is read by the longer",
-        given: "for a in 0..2:\n  x = load X[a]\n  O[a] = x\nfor b in 0..4:\n  y = load Y[b]\n  P[b] = y\nfor c in 0..12:\n  x = load X[c / 6]\n  y = load Y[c / 3]\n  z = load Z[c]\n  v = x * y\n  w = v * z\n  Q[c] = w",
-        read: "for 0..2:\n  O\n  for 0..2:\n    P\n    for 0..3:\n      Q",
+        given: "for a in 0..2:\n  for i in 0..2:\n    x = load Z[2 * a + i]\n    s <- add(s, x) over i\n  O[a] = s\nfor b in 0..4:\n  z = load Z[b]\n  for j in 0..3:\n    y = load Y[3 * b + j]\n    t <- add(t, y) over j\n  p = z * t\n  P[b] = p\nfor c in 0..12:\n  u = load U[c / 6]\n  w = load V[c / 3]\n  y = load Y[c]\n  v = u * w\n  q = v * y\n  Q[c] = q",
+        read: "for 0..2:\n  O\n  for 0..2:\n    P\n    for 0..3:\n      Q\n      t <-\n    s <-",
         another_key: false,
     },
     Held {
@@ -404,6 +416,12 @@ const SHARED: &[Held] = &[
         given: "for i in 0..5:\n  x = load X[i]\n  O[i] = x\nfor h in 0..12:\n  z = load Z[h]\n  P[h] = z\nfor j in 0..7:\n  y = load X[j + 5]\n  O[j + 5] = y",
         read: "for 0..12:\n  O\n  P",
         another_key: true,
+    },
+    Held {
+        what: "the norm of a projected row stands outside the loop of its values, beside the projections that share both loops",
+        given: "for a1 in 0..4:\n  for b1 in 0..6:\n    n1 = load M[b1]\n    for k1 in 0..6:\n      x1 = load X[a1, k1]\n      w1 = load W[k1, b1]\n      p1 = x1 * w1\n      s1 <- add(s1, p1) over k1\n    for c1 in 0..6:\n      for l1 in 0..6:\n        y1 = load X[a1, l1]\n        u1 = load W[l1, c1]\n        q1 = y1 * u1\n        t1 <- add(t1, q1) over l1\n      r1 = t1 * t1\n      m1 <- add(m1, r1) over c1\n    d1 = s1 * m1\n    e1 = n1 * d1\n    Q[a1, b1] = e1\nfor a2 in 0..4:\n  for b2 in 0..6:\n    n2 = load N[b2]\n    for k2 in 0..6:\n      x2 = load X[a2, k2]\n      w2 = load U[k2, b2]\n      p2 = x2 * w2\n      s2 <- add(s2, p2) over k2\n    for c2 in 0..6:\n      for l2 in 0..6:\n        y2 = load X[a2, l2]\n        u2 = load U[l2, c2]\n        q2 = y2 * u2\n        t2 <- add(t2, q2) over l2\n      r2 = t2 * t2\n      m2 <- add(m2, r2) over c2\n    d2 = s2 * m2\n    e2 = n2 * d2\n    K[a2, b2] = e2\nfor a3 in 0..4:\n  for b3 in 0..6:\n    for k3 in 0..6:\n      x3 = load X[a3, k3]\n      w3 = load V[k3, b3]\n      p3 = x3 * w3\n      s3 <- add(s3, p3) over k3\n    O[a3, b3] = s3",
+        read: "for 0..4:\n  for 0..6:\n    K\n    O\n    Q\n    for 0..6:\n      s1 <-\n      s2 <-\n      s3 <-\n  for 0..6:\n    for 0..6:\n      t1 <-\n      t2 <-\n    m1 <-\n    m2 <-",
+        another_key: false,
     },
 ];
 
@@ -447,6 +465,12 @@ const APART: &[Held] = &[
     Held {
         what: "a loop as long as a part of another that reads no such part of its trip",
         given: "for b in 0..4:\n  x = load X[b]\n  O[b] = x\nfor c in 0..12:\n  y = load Y[c]\n  P[c] = y",
+        read: "for 0..12:\n  P\nfor 0..4:\n  O",
+        another_key: false,
+    },
+    Held {
+        what: "a loop over as many blocks as another reads in it, where no buffer is walked by both",
+        given: "for b in 0..4:\n  x = load X[b]\n  O[b] = x\nfor c in 0..12:\n  y = load Y[c / 3]\n  z = load Z[c]\n  v = y * z\n  P[c] = v",
         read: "for 0..12:\n  P\nfor 0..4:\n  O",
         another_key: false,
     },
