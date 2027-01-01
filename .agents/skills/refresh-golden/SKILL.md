@@ -60,8 +60,10 @@ Read the reason on each line:
 - `dropped kernel NAME: no fresh kernel writes its outputs` — the layer regrouped (fused into a neighbour, split).
   The kernel and its rows describe no kernel; a restamp drops them, and the fresh kernels are unrecorded inventory.
 - `dropped decision PARENT ARM: the fresh parent does not take it the same way` — the seam the arm names moved (a
-  node re-read as another kind), or the cut mints another number of pieces. A restamp drops the decision with its
-  pieces' rows.
+  node re-read as another kind), or the cut of a re-keyed parent mints another number of pieces. A restamp drops the
+  decision with its pieces' rows.
+- `re-pointed PARENT ARM: N pieces now, M before, K stand` — the parent kept its identity and the cut builds other
+  pieces now. The decision stays; the K pieces keep their rows, and the new ones have none until a record run.
 - `demoted to a proposal NAME` — a measured row whose kernel was re-keyed: the schedule stays, the microseconds go.
 - `re-spelled row NAME OLD -> NEW` — a scoped schedule key (`TILE@…`, `REDUCE@…`, `STAGE@…`) the kernel's fresh tile
   no longer offers, moved as a seam is: to the one offered key of its family and kind one segment away (a node the
@@ -197,8 +199,8 @@ When the restamp leaves nothing, or drops the kernels a deploy needs (a serving 
   raw axes omit the strides the cut applies). Add cuts one at a time; more cuts are not faster by themselves. Then
   record the kernel set with `--record-greedy` under its pins, and for multi-millisecond pieces pass
   `--warmup 2 --iters 5` so the isolated re-bench stays under the GPU cap.
-- **A cut that now mints another number of pieces** (after a cut-pass change the restamp reports `dropped decision …
-  does not take it the same way` across many programs) — record into a copy of the file from *before* the restamp,
+- **A cut of a re-keyed parent that now mints another number of pieces** (the restamp reports `dropped decision …` across
+  many programs) — record into a copy of the file from *before* the restamp,
   so the rows of the pieces that kept their identity stay in scope, and restamp the copy after. Go target by target,
   narrow to wide, with one tune DB per card. Give a root that has no root row a traced-only row to name; naming a
   piece's row replays its knobs on every kernel. Bench the root unpinned until a round is clean, then record it with

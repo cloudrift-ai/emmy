@@ -1293,8 +1293,10 @@ each value the fresh parent can keep is tried in the place of a key it no longer
 stored kernel is the decision; a seam a re-keyed parent still offers but whose pieces are
 neither the stored ones nor read and write as they do (a chain of single cuts peeling the projections off one kernel,
 in another order) is re-spelled the same way — and is otherwise dropped with its pieces' rows, as is a decision the
-fresh parent takes with another arm or that mints another number of pieces; a row whose kernel was re-keyed keeps its
-schedule and loses its measurement — a proposal,
+fresh parent takes with another arm, or one that mints another number of pieces of a re-keyed parent. Of a parent that
+kept its exact identity such a decision is the one it was, since a cut's name is of one value there: the pieces that
+stand as they are stored keep their rows and the decisions on them, a new piece comes in with no row, and one that goes
+takes its own rows along; a row whose kernel was re-keyed keeps its schedule and loses its measurement — a proposal,
 no evidence until a record run on the card measures it again. A row's schedule is spelled as the offer spells the
 kernel it builds (`ClassicScheduleCodec.canonical`: a value the kernel builder does not read takes the one the offer
 keeps), and a key no registered knob declares is dropped; both keep the measurement, since the kernel is the one

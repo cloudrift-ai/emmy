@@ -4,6 +4,7 @@ compile picks."""
 
 import asyncio
 import functools
+import json
 import logging
 import re
 from dataclasses import replace
@@ -256,6 +257,53 @@ def test_restamp_matches_reordered_children_before_rekeying(tmp_path, changed):
         assert report.demoted == [row.name for row in document.rows if row.kernel == altered]
     else:
         assert not report.changed and fresh == document
+
+
+@pytest.mark.parametrize("parent_stands", [True, False])
+def test_restamp_keeps_a_decision_that_leaves_another_number_of_pieces(tmp_path, parent_stands):
+    """A change to what a cut builds can leave more or fewer pieces of a kernel that is the one it was. Under one exact
+    identity a cut's name is of one value, so the decision stands: a piece that is as it was keeps its rows and the
+    decisions on it, a new one comes in with no row, and one that goes takes its own rows and the whole times that
+    timed it along. Of a parent that is another kernel the name alone proves nothing, and the decision is dropped."""
+    from emmy.compiler.pipeline.search.golden.restamp import restamp
+
+    document = _working_placement_route(tmp_path / "counts.json")
+    (route, nested), [target] = document.routing, document.targets()
+    [built] = [ref for ref in route.children if ref != nested.parent]
+    # The file as an older cut left it: two pieces of one kernel where today's cut builds ``built``.
+    [other] = inventory_document(_relu_graph(), (8, 9)).kernels
+    old = document.add_kernel(replace(other, traced=None, origins=()))
+    document.kernels[:] = [kernel for kernel in document.kernels if kernel.ref != built]
+    document.routing[0] = replace(route, children=(old.ref, nested.parent, old.ref))
+    if not parent_stands:
+        [stale] = (kernel for kernel in document.kernels if kernel.ref == target.ref)
+        wire = json.loads(json.dumps(stale.loop_ir).replace("add(", "maximum("))
+        document.kernels[:] = [replace(kernel, loop_ir=wire) if kernel is stale else kernel for kernel in document.kernels]
+        assert document.kernel(target.ref).exact_identity != target.exact_identity
+    below = [row for row in document.rows if row.kernel in (nested.parent, *nested.children)]
+    timed = next(row for row in document.rows if row.kernel == built)
+    document.rows[:] = [
+        *(row for row in document.rows if row.kernel != built),
+        replace(timed, name="old piece", kernel=old.ref),
+        Row(name="timed the old piece", kernel=nested.parent, latency={"card": Latency(emmy_us=3.0, kernels=(nested.parent, old.ref))}),
+        Row(name="timed what stands", kernel=nested.parent, latency={"card": Latency(emmy_us=2.0, kernels=nested.children)}),
+    ]
+
+    fresh, report = restamp(document)
+
+    assert all(row.kernel != old.ref for row in fresh.rows)
+    if not parent_stands:
+        assert not fresh.routing and len(report.dropped_routes) == 2
+        return
+    assert not report.dropped_routes and fresh.routing[1] == nested
+    [new] = [ref for ref in fresh.routing[0].children if ref != nested.parent]
+    assert fresh.routing[0].arm == route.arm and len(fresh.routing[0].children) == 2
+    assert fresh.kernel(new).exact_identity != old.exact_identity and all(row.kernel != new for row in fresh.rows)
+    assert below and [row for row in fresh.rows if row in below] == below, "a piece that stands keeps its rows"
+    latencies = {row.name: row.latency for row in fresh.rows}
+    assert latencies["timed the old piece"] is None
+    assert latencies["timed what stands"] == {"card": Latency(emmy_us=2.0, kernels=nested.children)}
+    assert not restamp(fresh)[1].changed, "the restamp is at rest"
 
 
 @pytest.mark.parametrize("rekeyed", [False, True])
