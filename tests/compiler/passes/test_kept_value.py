@@ -134,9 +134,9 @@ def test_a_kernel_that_keeps_a_value_offers_no_split_of_its_state() -> None:
 
 def test_a_keep_pin_that_names_no_value_of_this_kernel_leaves_it_fused() -> None:
     """A seam's key is its content's, so a keep pin that names none of this kernel's values of a step addresses
-    another kernel: this one computes its value in each reader, and no buffer is added."""
+    another kernel: this one, fused by the bare pin, computes its value in each reader, and no buffer is added."""
     graph = graph_from_code(_KEPT)[0]
-    with pinned_knobs({"PLACE@s_ffffffffffff": "keep"}):
+    with pinned_knobs({"PLACE": "fuse", "PLACE@s_ffffffffffff": "keep"}):
         (fused,) = _tiles(Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph))
     assert one_step(fused.op) is not None and not any("__kept_" in tensor.name for tensor in fused.outputs)
 

@@ -20,10 +20,7 @@ pub(crate) fn divisors_in(e: &Expression, name: Name, ctx: &SimplifyCtx, out: &m
             match term {
                 Term::Name(_) => {}
                 Term::Quotient(of, by) => {
-                    let alone = of.constant == 0
-                        && of.terms.len() == 1
-                        && of.terms.get(&Term::Name(name)) == Some(&1);
-                    if alone {
+                    if of.is_name(name) {
                         out.insert(*by);
                     }
                     held(of, name, ctx, out);

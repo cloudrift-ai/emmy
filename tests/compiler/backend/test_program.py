@@ -186,7 +186,7 @@ def _fake_benchmark_program(monkeypatch, iter_ms: float):
             return nullcontext()
 
     fake = _FakeProgram()
-    monkeypatch.setattr(program_mod.CompiledProgram, "build", classmethod(lambda _cls, *_args, **_kwargs: fake))
+    monkeypatch.setattr(program_mod.CompiledProgram, "build_from_plan", classmethod(lambda _cls, *_args, **_kwargs: fake))
     monkeypatch.setattr(lock_mod, "gpu_lock", nullcontext)
     return fake
 
@@ -248,10 +248,10 @@ def test_cold_benchmark_never_batches_or_times_a_hot_program(monkeypatch):
         return [1.0]
 
     fake.iter_once = once
-    monkeypatch.setattr(program.CompiledProgram, "build", lambda *a, **kw: fake)
+    monkeypatch.setattr(program.CompiledProgram, "build_from_plan", lambda *a, **kw: fake)
     monkeypatch.setattr(cache, "CacheEviction", lambda: lambda: None)
     with pinned_knobs({"COLD_CACHE": True}):
-        measured = benchmark_program(object(), warmup=1, num_iters=2)
+        measured = benchmark_program(Graph(), warmup=1, num_iters=2)
     assert calls and all(batch == [1] for batch in calls)
     assert captures == [[1]]
     assert measured.e2e_ms is None

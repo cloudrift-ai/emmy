@@ -164,8 +164,9 @@ term holds no call. A fold over several loops is first the fold over the flat co
 (`one_loop_a_fold`), so a `Fold` that reduces has one axis. And a store of a fold's loop that reads no running state is
 a map over that loop, which the lift reads as a loop beside the fold (`stores_beside_folds`): the exact identity does
 not say which loops a fold and a store share, so the two spellings are one term and are offered one schedule space. A
-store that reads the state stays with its fold (a scan), and a loop that loads back what it stored a round before stays
-whole. On that body the conversion is:
+store that reads the state stays with its fold (a scan). The stores of a loop that loads back what it stored a round
+before are a chain of steps: they stay in one loop, and the fold leaves it only where neither loads a buffer the other
+stores. On that body the conversion is:
 
 1. recursively lift nested reductions in place;
 2. remove the current loop's `Accum` statements from its step body;

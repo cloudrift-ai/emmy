@@ -10,7 +10,9 @@ pairs and each lane then writes one cell's eight columns as a single 16-byte sto
 Legality, judged on four consecutive :class:`RegStore` stmts:
 
 - one destination, the same row and column dims and row stride, the column dim the last, no
-  guards, no atomic, no swizzle, the ``m16n8`` lane map (the ``wgmma`` accumulator's);
+  column guard, no atomic, no swizzle, the ``m16n8`` lane map (the ``wgmma`` accumulator's);
+- one row guard, or none: a row past the bound is not stored. The epilogue then runs for it all the same, ahead of
+  the lanes' exchange, so it loads nothing;
 - cell ``k`` stores exactly ``8k`` columns past the first — the other dims equal;
 - the first cell's column and the row stride are multiples of eight elements, so every lane's
   16-byte row is aligned (buffers themselves are allocated at least 256-byte aligned).
@@ -27,7 +29,7 @@ from emmy.compiler.graph import Node
 from emmy.compiler.ir.expression import BinaryExpression, Literal, SimplifyCtx, affine_form
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.kernel.ir import RegStore, WgmmaMma
-from emmy.compiler.ir.stmt import Body, Statement
+from emmy.compiler.ir.stmt import Body, Load, Statement
 from emmy.compiler.pipeline import Pattern, RuleSkipped
 
 PATTERN = [Pattern("root", KernelOp)]
@@ -74,7 +76,7 @@ def _plain(s: Statement) -> bool:
     return (
         isinstance(s, RegStore)
         and not s.run
-        and s.m_guard is None
+        and (s.m_guard is None or s.epilogue is None or not s.epilogue.iter_of_type(Load))
         and s.n_guard is None
         and not s.atomic
         and s.swizzle == "NONE"
@@ -114,11 +116,12 @@ def _widens(group: list[Statement]) -> bool:
     if not _aligned(first.dst_index[-1]):
         return False
     for k, s in enumerate(group[1:], 1):
-        if (s.dst_buffer, s.row_dim, s.col_dim, s.ldm, len(s.dst_index)) != (
+        if (s.dst_buffer, s.row_dim, s.col_dim, s.ldm, s.m_guard, len(s.dst_index)) != (
             first.dst_buffer,
             first.row_dim,
             first.col_dim,
             first.ldm,
+            first.m_guard,
             len(first.dst_index),
         ):
             return False

@@ -137,7 +137,7 @@ def _append(graph, *, ctx, document: GoldenFile, name_prefix: str | None = None,
             stored_before = len(document.kernels)
             stored = document.add_kernel(kernel)
             added += len(document.kernels) - stored_before
-            sizes = kernel_bindings(tile)
+            sizes = stored.sizes_beside(kernel, kernel_bindings(tile))
             for template in group:
                 pins = dict(template.get("pins", {}))
                 # Two programs may lower to one kernel at two sets of sizes (native's attention priced per range of
@@ -279,11 +279,12 @@ def record_greedy_pick(
             tile = kernel_tile(op)
             if tile is None:
                 raise ValueError(f"kernel {op.kernel_name} lowered from no tile kernel, so no row can name it")
-            stored = document.add_kernel(definition(tile))
+            kernel = definition(tile)
+            stored = document.add_kernel(kernel)
             row = Row(
                 name=f"{name}.{stored.name}",
                 kernel=stored.ref,
-                bindings=kernel_bindings(tile),
+                bindings=stored.sizes_beside(kernel, kernel_bindings(tile)),
                 pins=regime,
                 knobs=dict(canonical_row_key({k: v for k, v in (op.knobs or {}).items() if not is_placement_knob(k, v)})),
                 measurements=Measurements(

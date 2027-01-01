@@ -361,18 +361,19 @@ structurally different primitives — sit behind one `fill`/`commit`/`wait` seam
 supplies only the slab drain leaf via `_AtomOps.staged_drain` (the shared inner fragment drain
 `_staged_inner_atom_loop` — `ldmatrix` on modern atoms, paired wide loads or a cooperative gather on Volta — or the
 scalar `_scalar_drain`, or the warp-group drain `_wgmma_drain` on a `wgmma` atom: no operand fragments, one
-matrix descriptor per operand and k16 step, one `WgmmaMma` per group of N/8 accumulator cells, the chunk closed
-by a commit and a wait so the ring slot may be released (under `STAGE` `/p2` the wait leaves that group running,
-and the ring's refill moves past the next chunk's barrier, one chunk later: `_in_flight_kloop`, and the release is
-one chunk late on the producer band too; the last chunk waits its group out inside the loop, because ptxas moved the
-epilogue's accumulator reads above a wait placed after an unrolled loop); the four warps of a group emit the same
-descriptors, addressing the slot's 64-row block `64·(warp/4)`, and the hardware hands warp `i` rows `16i..16i+15` of
-it, which is the m16n8 row the epilogue expects at `f1`.
-The descriptor geometry follows the slab: a K-major slab (A, or a
-transposed B) has one 128-byte swizzle row per tile row, so core groups are `8·bk·2` bytes apart; an N-contiguous
-B is MN-major (`trans_b`) and **atom-major** (`Operand.atoms`, `_MmaOps.b_atoms`): the N tile's 64-element swizzle
-atoms stack along the slab rows, each its own `bk` K rows, so the slab's row is one swizzle row under the plain
-B128 both transports already spell, core groups are eight rows (1 KiB) apart and the next atom `bk·128` bytes down,
+matrix descriptor per operand and step of the atom's K, one `WgmmaMma` per group of N/8 accumulator cells, the chunk
+closed by a commit and a wait so the ring slot may be released (under `STAGE` `/p2` the wait leaves that group running,
+and the ring's refill moves past the next chunk's barrier, one chunk later: `_in_flight_kloop`, and the release is one
+chunk late on the producer band too; the last chunk is written out behind the loop and closed by the wait for all
+groups, since ptxas waits for all in every round where the loop chooses between the two waits, and can move the
+epilogue's accumulator reads above a wait that stands apart from its products: `_last_round`); the four warps of a group
+emit the same descriptors, addressing the slot's 64-row block `64·(warp/4)`, and the hardware hands warp `i` rows
+`16i..16i+15` of it, which is the m16n8 row the epilogue expects at `f1`. The descriptor geometry follows the slab: a
+K-major slab (A, or a transposed B) has one 128-byte swizzle row per tile row, so core groups are 1 KiB apart; an
+N-contiguous B, which the FP8 cell does not take, is MN-major (`trans_b`) and **atom-major** (`Operand.atoms`,
+`_MmaOps.b_atoms`): the N tile's 64-element swizzle atoms stack along the slab rows, each its own `bk` K rows, so the
+slab's row is one swizzle row under the plain B128 both transports already spell, core groups are eight rows (1 KiB)
+apart and the next atom `bk·128` bytes down,
 which is the descriptor's MN-major canonical layout at any N tile. The TMA fill deposits one `(bk, atom)` box per
 atom; the cp.async and compute fills write the same slab through `_atom_major`, the `(row, col)` map composed
 under theirs. A row-major deposit wider than one atom is not that layout — measured on the H100, every such tile
@@ -555,9 +556,9 @@ column sums over. Where the copies of such a loop walk one range and load a cell
 one loop that holds every copy's statements, so the thread walks the range once and loads the cell once. Every place that
 copies does so: the operand reads and the stores of a register tile, the chains and the columns of a reduce, a vector fill
 and the unroll. Copies that load no cell in common keep a loop each, since one loop would remove no work, and so do the
-copies of a loop of at most 64 trips, which is written out in full and then walks nothing. Copies of which one may read
-what another stores or folds stay one after the other. The optimizer joins no loops
-(`crates/emmy-ir/ARCHITECTURE.md`).
+copies of a loop that runs at most 64 trips, those of the loops inside it counted: it is written out in full and then
+walks nothing. Copies of which one may read what another stores or folds stay one after the other. The optimizer joins
+no loops (`crates/emmy-ir/ARCHITECTURE.md`).
 
 **The register tile lifts a computed cone's prologue out of the K-loop.** The gmem-direct spine
 (`_contract_kloop`) takes each operand read as `(hoisted, per-step)`: the cone's row-invariant prologue is a value of
@@ -595,28 +596,30 @@ the head of every chunk from the chunk's base K, one warp per row, before the ce
 group's value only when the chunk sits inside one group, so `resolve_fill_stage` refuses a chunk that does not tile
 the block.
 
-**Staged fp8 (1-byte) operand slabs.** A storage-dtype (fp8) operand stages as a RAW BYTE slab — each `Operand`
-sized at its OWN element width (the mixed-dtype seam the scalar tier already had), the cp.async fill running 16 B
-16-element chunks. ldmatrix is b16-only below sm_100a, so the drain is a **cooperative byte gather** instead
-(a staged `FragmentLoad`): the gmem fragment loaders' lane→element map pointed at the slab — under a 16-bit
-atom (W8A16, the fp8-B mul-hoist form) converting per element, with the transposed-B slab's contiguous (k, k+1)
-pair loading as ONE fp8x2 and converting with one hardware `cvt.rn.f16x2.e4m3x2` (`emmy_mma_load_b_smem_trans_f8_f16`);
-under the fp8 k32 atoms (W8A8) repacking raw bytes, contiguous-K lanes as single u32 loads (`_smem_b8v`). Staged is
-BIT-identical to gmem-direct (same converts, same K order). Byte slabs are NONE-swizzle by construction (the
-ldmatrix XOR is b16-indexed); the cp.async byte slab instead pads each row by `_stage.BYTE_SLAB_PAD` (16 B — keeps
-every chunk 16 B-aligned and takes the drain from 4-way bank conflicts to ≤ 2-way per the lane→bank oracle), and a
-TMA byte slab (the U8 `CUtensorMap`) deposits dense and eats the measured conflicts. Legality
-(`resolve_warp_stage`'s byte arm): 16-divisible inner spans (and, canonical-B, a 16-divisible gmem row stride N);
-the multi-channel sync compute-fill and the scalar resolver still decline 1-byte elements. The chunk tier stages an
-FP8 key-value cache the same way, its key and its value both, on cp.async only (`chunk_slab_dtype`): an f16 cell
-converts the key's (k, k+1) pairs with one fp8x2 convert, and a bf16 cell's key and every K-major value element
-convert one by one. A warp-group score cannot read that key, since its descriptor converts nothing
-(`_wgmma_slab_refusal`). Like every vector copy a stage makes, each 16 B copy must start on its own width in gmem
-(`vector_copies_aligned`, the schedule `ARCHITECTURE.md`), so a key or value sliced one byte into a padded row reads
-gmem-direct. Read gmem-direct, the cache cost one byte load per element — about 1,150 loads
-a thread per 64-key chunk at head width 256, each holding a register until it converts — and every attention fold sat
-at 255 registers with spills. Staged, the 27B one-row decode piece at 131,072 cached tokens runs 431 us against 845 on
-an RTX 4080, about 87% of the card's bandwidth.
+**Staged fp8 (1-byte) operand slabs.** A storage-dtype (fp8) operand stages as a RAW BYTE slab — each `Operand` sized at
+its OWN element width (the mixed-dtype seam the scalar tier already had), the cp.async fill running 16 B 16-element
+chunks. ldmatrix is b16-only below sm_100a, so the drain is a **cooperative byte gather** instead (a staged
+`FragmentLoad`): the gmem fragment loaders' lane→element map pointed at the slab — under a 16-bit atom (W8A16, the fp8-B
+mul-hoist form) converting per element, with the transposed-B slab's contiguous (k, k+1) pair loading as ONE fp8x2 and
+converting with one hardware `cvt.rn.f16x2.e4m3x2` (`emmy_mma_load_b_smem_trans_f8_f16`); under the fp8 k32 atoms (W8A8)
+repacking raw bytes, contiguous-K lanes as single u32 loads (`_smem_b8v`). Staged is BIT-identical to gmem-direct (same
+converts, same K order). Byte slabs are NONE-swizzle by construction (the ldmatrix XOR is b16-indexed); the cp.async
+byte slab instead pads each row by `_stage.BYTE_SLAB_PAD` (16 B — keeps every chunk 16 B-aligned and takes the drain
+from 4-way bank conflicts to ≤ 2-way per the lane→bank oracle), and a TMA byte slab (the U8 `CUtensorMap`) deposits
+dense and eats the measured conflicts. The FP8 `wgmma` cell loads no fragment: its descriptor reads 128-byte swizzle
+rows, so its byte slabs take B128 on either transport and no pad, as a slab of halves does. It ends the unit's sum every
+`_WGMMA_PART_STEPS` steps of K and adds it to the f32 fragments, the promote of the f16-accumulate cell (the schedule
+`ARCHITECTURE.md` says why). Legality (`resolve_warp_stage`'s byte arm): 16-divisible inner spans (and, canonical-B, a
+16-divisible gmem row stride N); the multi-channel sync compute-fill and the scalar resolver still decline 1-byte
+elements. The chunk tier stages an FP8 key-value cache the same way, its key and its value both, on cp.async only
+(`chunk_slab_dtype`): an f16 cell converts the key's (k, k+1) pairs with one fp8x2 convert, and a bf16 cell's key and
+every K-major value element convert one by one. A warp-group score cannot read that key, since its descriptor converts
+nothing (`_wgmma_slab_refusal`). Like every vector copy a stage makes, each 16 B copy must start on its own width in
+gmem (`vector_copies_aligned`, the schedule `ARCHITECTURE.md`), so a key or value sliced one byte into a padded row
+reads gmem-direct. Read gmem-direct, the cache cost one byte load per element — about 1,150 loads a thread per 64-key
+chunk at head width 256, each holding a register until it converts — and every attention fold sat at 255 registers with
+spills. Staged, the 27B one-row decode piece at 131,072 cached tokens runs 431 us against 845 on an RTX 4080, about 87%
+of the card's bandwidth.
 
 **A stored operand of another dtype (the converting fill).** A copy transport moves bytes, so a stored operand that
 holds another dtype than its slab's rides the compute fill as a computed one does: the fill evaluates its load cell
@@ -1007,15 +1010,21 @@ The transform halves the staged drain's LSU instructions and is bit-identical; e
 pairable because their per-lane address XOR commutes with the paired lane map. A ring drain's row carries its slot term
 and its fragment offset in one `+` chain, so the pair's row distance is read off the literals of the whole chain;
 `097_widen_fragment_stores` stores four N-adjacent fragment cells of a `wgmma` kernel as one 16-byte row per lane
-(`RegStore.run`): each cell's epilogue runs as before, then three `shfl.xor` rounds transpose the quad's packed column
-pairs so lane `t` holds cell `t`'s eight columns — a quarter of the stores, every sector whole (on the H100 the
-four-byte stores cost the Qwen3-0.6B s512 layer about 3.5 µs); unguarded, non-atomic, unswizzled cells only, and a
-destination that is not 16-bit keeps the four ordinary stores;
+(`RegStore.run`): each cell's epilogue runs as before, then the lanes exchange packed column pairs with the next lane
+and with the one after it, so lane `t` holds cell `t`'s eight columns — a quarter of the stores, every sector whole (on
+the H100 the four-byte stores cost the Qwen3-0.6B s512 layer about 3.5 µs); non-atomic, unswizzled cells with no bound
+on their columns only, a row past a bound of the rows not stored, and a destination that is not 16-bit keeps the four
+ordinary stores;
 `110_drop_redundant_syncs` collapses the defensive `Sync`s the
 cooperative / shared-row templates emit (body-level only — a slab `Smem` decl flags `smem_seen`, so a load-bearing
 prologue `Sync` is correctly retained; `with_bodies` preserves the cooperative tile's `block_threads`). A `Sync`
 that stands after a store of one of the kernel's own buffers in global memory and ahead of a load of it is kept
 too: it fences a value the kernel keeps, which no shared-memory statement announces.
+`112_fence_wgmma_slabs` puts a `ProxyFence` ahead of every barrier that publishes a slab a `wgmma` reads and the block's
+threads filled, by a store or by `cp.async`: `wgmma` reads through the asynchronous proxy, and a CTA barrier orders
+accesses of one proxy alone. The fence stands past the wait for the copies, one a round for all slabs filled in it. A
+slab TMA alone fills takes none. The pass reads the statements, so it covers every loop shape and an operand computed
+beside a TMA copy, and it refuses a product with no barrier past a fill it reads, or no wait past a copy.
 A kernel with no grid axis is one cell. Its free loops are output sweeps like any kernel's: the sweep width
 (`WORK=t<n>`, `ir/schedule/ARCHITECTURE.md`) shares them over a block's threads, every thread runs the rest and stores
 the same scalar, and the materializer's barrier stands ahead of a statement reading a buffer another thread wrote. With

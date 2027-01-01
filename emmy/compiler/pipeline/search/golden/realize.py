@@ -87,8 +87,8 @@ def realized(document: GoldenFile, row: Row, *, ptx: Path | None = None) -> str 
     evidence = replace(document, kernels=[kernel], routing=[], rows=rows)
     try:
         graph = isolated_program(document, kernel, row.bindings)
-        ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name or None)
         with pinned_knobs({**golden_regime(document, [row]), **isolated_pins(document, row, graph)}), evidence_scope([evidence]):
+            ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name or None)
             result = Pipeline.build(CUDA_PASSES).run(graph, ctx=ctx, db=None)
     except Exception as exc:  # noqa: BLE001 — the reason is the product
         return " ".join(f"{type(exc).__name__}: {exc}".split())[:300]

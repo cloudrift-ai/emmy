@@ -10,6 +10,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
+from frozendict import frozendict
+
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule.base import Schedule, ScheduleContext, ScheduleRefused
 from emmy.compiler.ir.schedule.choices import PlacedTile, Work
@@ -29,6 +31,7 @@ from .schedule import (
     classic_stage_key,
     edge_site_spelling,
     holds_state,
+    is_off,
     node_id_spelling,
     output_sweep_works,
     packed_works,
@@ -58,6 +61,8 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
     order: tuple[NodeId, ...] | None = None
     position: int = 0
     _schedule: ClassicSchedule = field(default_factory=lambda: Schedule(None, {}, {}), repr=False)
+    #: The decided nodes a rule can read: those with a choice taken, and the roots a score below asks after.
+    _taken: frozendict[NodeId, NodeSchedule] = field(default_factory=frozendict, repr=False)
     _relation: _Relation = field(default_factory=_Relation, repr=False)
     _rasters: frozenset[str] = field(default=frozenset(), repr=False)
     _producer_eligible: bool = field(default=True, repr=False)
@@ -143,14 +148,16 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
         if (
             self._relation.work is None
             or site in tile.shared_roots
+            or tile.swept_sites.get(site)
             or any(site in pair for pair in (*tile.chain_pairs, *(pair for pair, folded in tile.nested_tiles.items() if folded)))
         ):
-            return replace(self._relation, nodes=self.schedule.nodes)
+            return replace(self._relation, nodes=self._taken)
         return self._relation
 
     def extensions(self) -> Iterator[ClassicSchedule]:
         """Yield the next site's options that compose with this prefix: one node with its
-        incident edges, or, past the last node, the kernel picks."""
+        incident edges, or, past the last node, the kernel picks. The sites up to the next that has a choice
+        are one option (:meth:`ClassicProblem.settled_run`)."""
         if self.schedule.kernel is not None:
             return
         if self.problem is None:
@@ -160,6 +167,9 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
                 if self._kernel_composes(kernel):
                     yield Schedule(kernel, {}, {})
             return
+        if settled := self._settled:
+            yield settled
+            return
         assert self.next_site is not None
         site = self.problem.node_site(self.next_site)
         for support in site.frontier(self._site_relation(site.id)):
@@ -168,7 +178,8 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
     def random_step(self, rng: random.Random) -> ClassicScheduleContext | None:
         """One compatible extension drawn uniformly over the site's frontier, composed: a kernel pick past the last
         node, tried in random order and composed by :meth:`extend`, whose ``_finish`` proves more than the draw;
-        else a node support drawn by :meth:`_random_support` and composed without :meth:`_extend_local`'s
+        else every site up to the next that has a choice, in one step (:meth:`ClassicProblem.settled_run`); else a
+        node support drawn by :meth:`_random_support` and composed without :meth:`_extend_local`'s
         re-check, since the draw took it from the supports the site admits under this prefix's relation."""
         if self.schedule.kernel is not None:
             return None
@@ -179,6 +190,12 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             rng.shuffle(kernels)
             kernel = next((kernel for kernel in kernels if self._kernel_composes(kernel)), None)
             return None if kernel is None else self.extend(Schedule(kernel, {}, {}))
+        if settled := self._settled:
+            # Each such site is a draw of one from one, three times over (:meth:`_random_support`): the generator moves
+            # as it would, so that a seed names the same rows whatever a site is known to have no choice of.
+            for _ in range(3 * len(settled.nodes)):
+                rng.randrange(1)
+            return self._settle(settled)
         support = self._random_support(rng)
         return None if support is None else self._compose(self.next_site, support)
 
@@ -210,7 +227,8 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             return self._extend_complete(pick)
         if self.nodes_complete:
             return self._finish(pick)
-
+        if pick is self._settled:
+            return self._settle(pick)
         return self._extend_local(pick)
 
     def _extend_complete(self, pick: ClassicSchedule) -> ClassicScheduleContext:
@@ -238,6 +256,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             self,
             position=0,
             _schedule=Schedule(None, {}, {}),
+            _taken=frozendict(),
             _relation=_Relation(),
             _rasters=frozenset(),
             _producer_eligible=True,
@@ -291,6 +310,17 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             self._refuse(why, site)
         return self._compose(site, support)
 
+    @property
+    def _settled(self) -> ClassicSchedule | None:
+        return None if self.problem is None else self.problem.settled_run(self.order, self.position)
+
+    def _settle(self, settled: ClassicSchedule) -> ClassicScheduleContext:
+        """This prefix with the run of settled sites at its next position decided: no relation reads one."""
+        return self._advance(
+            position=self.position + len(settled.nodes),
+            _schedule=Schedule(None, {**self.schedule.nodes, **settled.nodes}, {**self.schedule.edges, **settled.edges}),
+        )
+
     def _compose(self, site: NodeId, support: _LocalSupport) -> ClassicScheduleContext:
         """This prefix with ``support`` decided at ``site``, its next position — a support already proved to compose."""
         composed = _Relation(
@@ -298,9 +328,11 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             axes={**self._relation.axes, **{claim.name: (claim.tile, claim.units) for claim in support.axes}},
             fragments={**self._relation.fragments, **{(claim.role, claim.edge): claim.value for claim in support.fragments}},
         )
+        read = not is_off(support.node) or site in self.tile_op.score_roots
         return self._advance(
             position=self.position + 1,
             _schedule=Schedule(None, {**self.schedule.nodes, site: support.node}, {**self.schedule.edges, **support.edges}),
+            _taken=self._taken.set(site, support.node) if read else self._taken,
             _relation=composed,
             _rasters=self._rasters | support.rasters,
             _producer_eligible=self._producer_eligible and support.producer_eligible,
@@ -417,7 +449,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
 
     def _output_sweeps_take(self, work: Work) -> bool:
         """Whether this serial-node prefix may take this exact output-sweep WORK offer."""
-        return work in output_sweep_works(self.tile_op, self.schedule.nodes.values())
+        return work in output_sweep_works(self.tile_op, self._taken.values())
 
     def _packs(self, work: Work) -> bool:
         """Whether ``work`` stacks several cells of this prefix's cooperative reduce in one CTA
@@ -425,7 +457,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
         shared slab per cell, which a packed CTA would share between its cells."""
         cooperative = any(
             isinstance(choice, ReductionSchedule) and choice.reduce.coop > 1 and not choice.reduce.coop_transposed
-            for choice in self.schedule.nodes.values()
+            for choice in self._taken.values()
         )
         return (
             cooperative
@@ -436,10 +468,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
     @property
     def _step_off(self) -> bool:
         """Whether every site of this prefix took its off value: no tile, a serial fold, direct operands."""
-        return all(
-            not node.tile.spell() and not (isinstance(node, ReductionSchedule) and node.reduce.spell())
-            for node in self.schedule.nodes.values()
-        ) and all(edge.stage.is_direct for edge in self.schedule.edges.values())
+        return all(map(is_off, self._taken.values())) and all(edge.stage.is_direct for edge in self.schedule.edges.values())
 
     def _kernel_composes(self, kernel: KernelSchedule) -> bool:
         if kernel.state.transport == "reg":
@@ -464,7 +493,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
         """Why the threads of ``work`` cannot walk this prefix's tiles over the sweep, or ``None``. The block's threads
         are each such tile's cells (``_factor._walked``): there must be as many as the tile has, and a tile that stages
         its operands meets every thread of the block at its barriers, so it takes all of them."""
-        tiled = [site for site, choice in self.schedule.nodes.items() if site in self.tile_op.swept_sites and choice.tile.is_tiled]
+        tiled = [site for site, choice in self._taken.items() if site in self.tile_op.swept_sites and choice.tile.is_tiled]
         if not tiled:
             return None
         if work.kind == "direct":

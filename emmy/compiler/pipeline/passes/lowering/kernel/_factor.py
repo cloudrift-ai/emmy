@@ -67,6 +67,7 @@ from emmy.compiler.ir.tile.ops import (
     UnbindableProjection,
     chain_members,
     projection_regions,
+    root_operand,
     sched_of,
     swept_projection,
     tiled_edges,
@@ -228,7 +229,7 @@ def _factorize(op, ctx: Ctx, tail: tuple, out_val: str, store=None, output_specs
             return _bind_roots(op, ctx, output_specs)
         # The peel stops at a projection whose operands are slabs alone: a slab is no site — it
         # carries no schedule to bind — so the pointwise cell itself is the leaf.
-        root = scheduled[0] if scheduled else next((edge for edge in op.operands if edge.as_slab() is None), None)
+        root = scheduled[0] if scheduled else root_operand(op.operands)
         if root is None:
             return _bind(op, ctx, tail, out_val, store, output_specs=output_specs)
         # A sibling that holds the peeled root among its operands (the ``1/l`` epilogue over the fused
@@ -311,12 +312,12 @@ def _factorize(op, ctx: Ctx, tail: tuple, out_val: str, store=None, output_specs
 
 def _peeled_root(edge, ctx: Ctx):
     """The node :func:`_factorize`'s peel binds for ``edge`` — through each zero-axis projection to
-    the contraction root of a scheduled edge, else its first non-slab operand — or ``None`` when the
+    the contraction root of a scheduled edge, else its :func:`root_operand` — or ``None`` when the
     peel reaches a slab alone."""
     node = edge
     while isinstance(node, Fold) and node.axis is None and node.operands:
         scheduled = tiled_edges(node.operands, lambda root: _root_is_scheduled(root, ctx))
-        node = scheduled[0] if scheduled else next((e for e in node.operands if e.as_slab() is None), None)
+        node = scheduled[0] if scheduled else root_operand(node.operands)
     return node
 
 
@@ -335,7 +336,7 @@ def _refuse_partitioned_sweep(root, ctx: Ctx, axis: str) -> None:
     as the serial fold, silently dropping the partition the row was priced on."""
     node = root
     while isinstance(node, Fold) and node.axis is None and node.operands:
-        node = node.operands[0]
+        node = root_operand(node.operands)
     plan = ctx.sched.get("REDUCE", node) if isinstance(node, Fold) and node.axis is not None else None
     if plan is not None and (plan.coop > 1 or plan.reg > 1):
         raise UnbindableProjection(
@@ -727,12 +728,13 @@ def _ordered(loop: Statement, writes: set) -> bool:
     order = set()
     for writer in (0, 1):
         for buffer in stored[writer]:
-            # Where the other part reads the buffer, against the first store of it: a load after it reads the store, a
-            # load ahead of it reads what was there before.
+            # Where the other part reads the buffer, against the first store the writer makes in it: a load after it
+            # reads the store, a load ahead of it reads what was there before. The other part's own stores are other
+            # cells, the steps of the state this part seeds: a cell is stored once an iteration.
             touches = [
                 isinstance(inner, Write)
                 for at, inner in _placed(loop, ())
-                if (isinstance(inner, Write) and inner.output == buffer)
+                if (isinstance(inner, Write) and inner.output == buffer and ((buffer, tuple(inner.index)) in writes) == (writer == 0))
                 or (isinstance(inner, Load) and inner.input == buffer and at in loads[1 - writer])
             ]
             if False not in touches:
@@ -740,7 +742,7 @@ def _ordered(loop: Statement, writes: set) -> bool:
             if any(in_order(inner) and _writes(inner) & writes and _writes(inner) - writes for inner in Body((loop,)).iter()):
                 raise UnbindableProjection(f"a tile over the sweep reads {buffer} in the steps of another output of its loop")
             at = touches.index(True)
-            if buffer in stored[1 - writer] or (False in touches[:at] and False in touches[at + 1 :]):
+            if False in touches[:at] and False in touches[at + 1 :]:
                 raise UnbindableProjection(f"a tile over the sweep and another output of its loop both touch {buffer} out of order")
             order.add(writer == 0 if False not in touches[:at] else writer == 1)
     if not order:

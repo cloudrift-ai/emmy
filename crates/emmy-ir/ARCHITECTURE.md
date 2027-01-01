@@ -191,10 +191,10 @@ named. So two spellings may be two bodies.
 
 **The roll** (`normalize/roll.rs`). Fusion joins an unrolled recurrence as subroutines that call each other. A link is
 a state written with what stands between it and the state before expanded, so that it calls that state and, beside it,
-only what is computed of none. A state may be a value the kernel stores: the last one often is. A run of links is a
-recurrence where they are one body with one whole number in it: their texts are the same once every name is replaced
-by the order it is first met in and every whole number on a coordinate by a hole, and the numbers of each hole move by
-one stride. An index with no number beside its terms has the number zero. The step is that body, the seed the state
+only what is computed of none, or of the value the chain starts from: every row of a substitution may read a row of its
+matrix. A state may be a value the kernel stores: the last one often is. A run of links is a recurrence where they are
+one body with one whole number in it: their texts are the same once every name is replaced by the order it is first met
+in and every whole number on a coordinate by a hole, and the numbers of each hole move by one stride. An index with no number beside its terms has the number zero. The step is that body, the seed the state
 ahead of the run, and a call of the k-th link a call at step k.
 
 The ends of a run are often written another way: the first row of a triangle is one cell and has no loop. Such a link
@@ -228,11 +228,16 @@ body is an error, since a chain read at two cells doubles at every link and woul
 `stored_subroutine` gives the value a loop stores as a subroutine of its cell, where each entry of the cell is a loop or
 a number. `reductions_outlined` (`normalize/outline.rs`) is the kernel a cut reads: each reduction, and each value that
 reads fewer coordinates than its reader or goes into two computations, a call of a subroutine over what its body reads.
-A subroutine is named by a hash of its text (`normalize/subroutines.rs`), so two spellings of one value are two
-subroutines. What it defines is named by the order it is first met in: a process holds one object for one content, and
-the names of the first body it met would make every later kernel follow what the process lowered before.
-`loops_in_their_digits` returns the body as it is. None of them is a step of the body a kernel is written as, and no
-identity reads one.
+What the other parameters tell is no parameter: two query heads that share a key head read it as half their own number,
+so a score is over the query heads and not over the key heads beside them. A subroutine is named by a hash of its text
+(`normalize/subroutines.rs`), so two spellings of one value are two subroutines. What it defines is named by the order
+it is first met in: a process holds one object for one content, and the names of the first body it met would make every
+later kernel follow what the process lowered before. One content at two expected sizes of a symbolic axis is two
+objects, for the same reason: a kernel reads its features, and the sizes its rows are stored at, off the axes. Two
+subroutines that are one value over the same cells, as a value of a recurrence's step and the same value behind the
+steps, are one (`normalize/twins.rs`): the text of the value written out, its parameters named in the order it reads
+them, says so. A value over some of the cells of another one stays a cut of its own. `loops_in_their_digits` returns the
+body as it is. None of them is a step of the body a kernel is written as, and no identity reads one.
 
 **The exact identity** (`identity.rs`) is a hash of the body's text with every name replaced by the order it is first
 met in, without the size hints and with the type of each buffer. A name a subroutine defines is numbered within that
@@ -254,22 +259,23 @@ the first and an earlier trip of the second where one of them stores it, and wha
 both or behind both. The decision of whole-number tests answers for the cells, and what it does not tell is not joined.
 Loops that move along one coordinate of one buffer are taken together first, those of a fold by the cells it loads, and
 then loops that are only as long. A loop inside a nest is brought outside it only to be shared, with the values ahead of
-it computed again inside it; a later cut removes work that adds. Of several loops it may equally stand with, a loop
-takes one of its own kind, a store with stores and a fold with folds. A value, a fold included, stands outside every
-loop it does not read (`once::work_moved_out`), so a norm sums each row once. One of coordinates and constants alone
-costs nothing where it is read and stays there: the lift finds a mask's test, and what a prefix is stored through, with
-what they are made of. It leaves a loop only as a copy, with a value that reads it. A load stays in a loop that may take
-no trip, and a named size is not known to be one or more: nothing refuses an empty input. The two steps are taken in
-turn until neither changes the body. Then a loop may be the blocks of a longer one (`normalize/blocks.rs`): where one
-store takes a row by 32 blocks and another by the 256 values in them, and the second reads its block at `x / 8`, the
-longer loop is a loop over the blocks around one over the places in a block, and the outer is the loop of the first
-store. What is computed once a block then leaves the loop of the places. It is done only to share a loop, only by a
-number the loop divides its trip by, and only between stores: the loops of a fold are one axis to a schedule. The parts
-of a loop are made one loop first (`normalize/parts.rs`): where the polyhedron that covers them (`normalize/cover.rs`)
-has as many points as they have together and no two overlap, all of them or none. It is no step of normalization, and
-the key of the body it returns is meant to be the key of the one it took. The Tile lift calls it. The body it returns
-stores the same cells with the same values and reads each name where it is bound, or it answers an error; its tests hold
-drawn kernels to a run in the order written.
+it computed again inside it; a later cut removes work that adds. So of either kind a loop that stands outside no fold
+ahead of it in its nest is taken first, then the one that most nests have, then the one met first. Of several loops it
+may equally stand with, a loop takes one of its own kind, a store with stores and a fold with folds. A value, a fold
+included, stands outside every loop it does not read (`once::work_moved_out`), so a norm sums each row once. One of
+coordinates and constants alone costs nothing where it is read and stays there: the lift finds a mask's test, and what a
+prefix is stored through, with what they are made of. It leaves a loop only as a copy, with a value that reads it. A
+load stays in a loop that may take no trip, and a named size is not known to be one or more: nothing refuses an empty
+input. The two steps are taken in turn until neither changes the body. Then a loop may be the blocks of a longer one
+(`normalize/blocks.rs`): where one store takes a row by 32 blocks and another by the 256 values in them, and the second
+reads its block at `x / 8`, the longer loop is a loop over the blocks around one over the places in a block, and the
+outer is the loop of the first store. What is computed once a block then leaves the loop of the places. It is done only
+to share a loop, only by a number the loop divides its trip by, and only between stores: the loops of a fold are one
+axis to a schedule. The two nests walk one buffer at one coordinate: at the whole of it in the one and at its block and its place in the other, or both at the block. The parts of a loop are made one loop first (`normalize/parts.rs`): where the polyhedron that covers
+them (`normalize/cover.rs`) has as many points as they have together and no two overlap, all of them or none. It is no
+step of normalization, and the key of the body it returns is meant to be the key of the one it took. The Tile lift calls
+it. The body it returns stores the same cells with the same values and reads each name where it is bound, or it answers
+an error; its tests hold drawn kernels to a run in the order written.
 
 **A key is the text of what a kernel stores** (`fingerprint/symbol.rs`). The kernel is run once with a symbol in place
 of every value, and each symbol has one form, held exactly. A value is a literal and terms with rational coefficients. A
@@ -303,6 +309,18 @@ values that writes no body:
 
 The loop then takes its last number, one more than the largest of the loops in the term that read its trip. Two loops
 changed over with each other keep two keys: a match lost, and never two kernels joined.
+
+**What a loop leaves in a fold is told by the folds it is computed from** (`fingerprint/free.rs`, `groups_of`). A loop
+whose folds read each other is run for each fold with the group of that fold, as a loop is run for each store: the fold,
+then the folds that the statements it is computed from fold, as they are written. Only those statements are run, and the
+fold takes what its own group leaves in it. So one loop of two sums that both read a running maximum, and a loop for
+each sum with the maximum again, are one kernel, which is what the cut's reading writes. A fold whose group is itself,
+and reads nothing it folds, is a plain fold of the loop, rounded as one; an update that goes on from another name starts
+from it at every trip and is none. A loop that goes on from an earlier one starts each fold of a group from what that
+group left in it, where the folds then go on, so a loop cut in two is one loop for a fold if the folds it reads go on. A
+step that does not read the trip goes on wherever the second part starts. The order the other folds of a group are
+written in is still part of the key: a match lost for a group of three or more. A loop that stores and reads what it
+folds takes all its folds together, as does one where a statement of a group reads a fold outside it.
 
 **A choice is told by its answers** (`fingerprint/symbol.rs`). A test is one or nought, so a product with one is what
 each answer makes of it, exact at every type, and `f * (x - y)` is `f * x - f * y`. A choice and the opposite choice are

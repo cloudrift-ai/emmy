@@ -301,19 +301,37 @@ def _roots(document: GoldenFile) -> dict[int, list[tuple[str | None, str, dict]]
     """Each traced program's root kernels, the stored kernels lowered from it, as ``(identity, name, sizes)``: the
     identity the import filed it under (``None`` for a kernel the compiler no longer takes back), at the sizes the
     traced program binds, out of the dims the kernel keeps symbolic. A root can be a piece of another program's kernel
-    too; a kernel that is a piece alone names no traced program."""
+    too; a kernel that is a piece alone names no traced program. A kernel several programs lower to is stored once and
+    names one of them, so a program that lacks one is lowered here for all of its own."""
+    from emmy.compiler.context import Context
+    from emmy.compiler.pipeline.search.golden.restamp import definition, lift_targets
     from emmy.compiler.wire import symbolic_vars
 
     identity = document.identities()
+    ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name)
     roots: dict[int, list] = {}
-    for index in range(len(document.programs)):
+    for index, program in enumerate(document.programs):
         hints = document.program(index).symbolic_hints()
+        kernels = [(identity.get(kernel.ref), kernel) for kernel in document.targets() if kernel.traced == index]
+        if _unwritten(program, [kernel.loop_ir for _, kernel in kernels]):
+            lowered = map(definition, lift_targets(document.program(index), ctx).values())
+            kernels = [(kernel.exact_identity, kernel) for kernel in lowered]
         roots[index] = [
-            (identity.get(kernel.ref), kernel.name, {var: hints[var] for var in symbolic_vars(kernel.loop_ir) if var in hints})
-            for kernel in document.targets()
-            if kernel.traced == index
+            (ident, kernel.name, {var: hints[var] for var in symbolic_vars(kernel.loop_ir) if var in hints}) for ident, kernel in kernels
         ]
     return roots
+
+
+def _unwritten(program: dict, kernels: list[dict]) -> set[str]:
+    """The op outputs of the traced ``program`` that it returns or one of ``kernels`` reads and none of them writes: a
+    kernel is missing. What is computed from constants alone is folded, and no kernel writes it."""
+    folded: set[str] = set()
+    computed: set[str] = set()
+    for node in program["nodes"]:
+        if node["op"] != "input":
+            (folded if folded.issuperset(node.get("inputs", ())) else computed).add(node["id"])
+    read = {name for kernel in kernels for name in kernel["inputs"]} | set(program["outputs"])
+    return (read & computed) - {name for kernel in kernels for name in kernel["outputs"]}
 
 
 def _unpriced(document: GoldenFile, path: Path, roots: dict) -> dict[int, list[str]]:
@@ -498,6 +516,19 @@ def test_a_piece_a_new_program_lowers_to_whole_becomes_its_target() -> None:
     assert not report.changed, "\n".join(report.lines())
 
 
+def test_a_timed_row_of_a_repository_golden_names_the_sizes_of_its_kernel() -> None:
+    """A time holds at the size it was taken at, so a row that leaves one out is no evidence and the file is refused. A
+    row with no time is a proposal and may."""
+    document = GoldenFile.load(_RECORDS_DIR / "v100_sm70.json")
+    index = next(index for index, row in enumerate(document.rows) if row.measured and row.bindings)
+    timed = document.rows[index]
+    document.rows[index] = replace(timed, bindings={})
+    with pytest.raises(ValueError, match=rf"rows\[{index}\].* names no {next(iter(timed.bindings))}"):
+        document.check(repository=True)
+    document.rows[index] = replace(timed, bindings={}, measurements=None)
+    document.check(repository=True)
+
+
 def test_restamp_drops_what_the_fresh_lowering_no_longer_writes(tmp_path) -> None:
     """A target no fresh kernel writes is dropped with its rows; a kernel whose body changed keeps its rows as
     proposals; a decision whose parent is gone goes with it. Staged on the smallest hardware golden."""
@@ -626,6 +657,7 @@ def test_dropping_a_program_takes_what_only_it_reaches(tmp_path) -> None:
     shared.dump(tmp_path / "shared.json", repository=True)
 
 
+@pytest.mark.usefixtures("room_for_workers")
 def test_a_files_identities_are_the_same_on_forked_workers(monkeypatch) -> None:
     """A loaded file's kernel identities are computed on ``EMMY_WORKERS`` forked processes and kept on the kernels:
     the same identities one process computes, under the same refs."""
@@ -639,6 +671,7 @@ def test_a_files_identities_are_the_same_on_forked_workers(monkeypatch) -> None:
     assert all(kernel.__dict__["exact_identity"] == serial[kernel.ref] for kernel in document.kernels)
 
 
+@pytest.mark.usefixtures("room_for_workers")
 def test_a_record_stores_the_same_kernels_on_forked_workers(monkeypatch) -> None:
     """``add_kernel`` finds a stored kernel through the file's identities, computed once on ``EMMY_WORKERS`` forked
     processes: a kernel the file stores, added again from its wire alone, is the stored one under its ref; a kernel
