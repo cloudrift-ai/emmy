@@ -163,7 +163,7 @@ def test_domain_offers_only_group_aligned_wgmma_rows_and_stages_them(monkeypatch
 
 @pytest.mark.parametrize(
     ("columns", "b_trans", "widths"),
-    [(3072, True, {(96, 12)}), (12288, True, {(64, 24), (96, 12)}), (28672, True, {(224, 28)}), (8192, True, set()), (3072, False, set())],
+    [(3072, True, {(96, 12)}), (12288, True, {(64, 24), (96, 12)}), (28672, True, {(64, 24), (224, 28)}), (8192, True, set()), (3072, False, set())],
 )
 def test_a_width_between_is_offered_where_it_fills_the_card(columns: int, b_trans: bool, widths: set[tuple[int, int]]) -> None:
     """Four rows of blocks of a 512-row output on the H100's 132 SMs: 96 columns make 128 blocks of 3072, 192 make 256 of
