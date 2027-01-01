@@ -1387,7 +1387,7 @@ class _GoldenBench:
     (empty = clean): the output-correctness check against the greedy or eager reference. ``bench`` is ``None`` for a
     row that never benched, and ``status`` says why: ``"pin_unmatched"`` (the pinned config did not realize, so
     benching would measure the planner's own pick under the pin's name), ``"bench_fail"`` or ``"compile_timeout"``
-    (the compile or the bench of the pinned config failed); an ``"ok"`` row carries a bench."""
+    (the compile or the bench of the pinned config failed), ``"lock_timeout"`` (it never got the GPU); an ``"ok"`` row carries a bench."""
 
     sample: PinnedRow
     graph: object
@@ -1529,10 +1529,14 @@ def _ab_samples(specs, dynamic=None, route=None) -> list[PinnedRow]:
 def _failed_bench_status(exc: BaseException) -> str:
     """The status a raised bench earns. A compile-budget overrun measured nothing about the
     kernel, so it gets its own status, which no recorder files as a failure — recording it would put
-    a false negative into the very rows the prior trains on. Anything else compiled and then failed,
+    a false negative into the very rows the prior trains on. Neither did a bench ended while it waited
+    for the GPU lock. Anything else compiled and then failed,
     which IS evidence about the config, and stays the honest ``bench_fail`` it has always been."""
     from emmy.compiler.backend.cuda.program import compile_budget_overrun  # noqa: PLC0415
+    from emmy.compiler.backend.gpu_lock import GpuLockTimeout  # noqa: PLC0415
 
+    if isinstance(exc, GpuLockTimeout):
+        return "lock_timeout"
     return "compile_timeout" if compile_budget_overrun(exc) else "bench_fail"
 
 
