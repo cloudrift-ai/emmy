@@ -27,5 +27,5 @@
   {"name":"k_matmul_819b4f",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"w8x1","TILE":"wgmma_m64n128k16_f16_f32/f1x16/k4","REDUCE":"","STAGE":"d2/smem-tma","RASTER":""}}
+   "knobs":{"WORK":"w8x1","TILE":"wgmma_m64k16_f16_f32/f1x16/k4","REDUCE":"","STAGE":"d2/smem-tma","RASTER":""}}
  ]}

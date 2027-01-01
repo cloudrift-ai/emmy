@@ -277,6 +277,9 @@ def _chunk_in_catalog(atom, bk: int) -> bool:
 #: Two register columns ride one load of a staged B: ``ldmatrix.x4`` fills two fragments, as Volta's 16-byte load does. A
 #: tile of nine columns therefore loads as much as one of ten.
 COLUMNS_PER_LOAD = 2
+#: A ``wgmma`` tile loads no fragment, and its lanes store four cells of a row as one 16-byte row
+#: (``097_widen_fragment_stores``).
+CELLS_PER_ROW_STORE = 4
 
 
 def fitted_columns(blocks: int, columns: int, cores: int, step: int) -> tuple[int, ...]:
@@ -383,6 +386,7 @@ def coop_reduce_moves(*, transposed_lanes: tuple[int, ...] = (32,)) -> list[Redu
 
 __all__ = [
     "Bound",
+    "CELLS_PER_ROW_STORE",
     "COLUMNS_PER_LOAD",
     "Dimension",
     "MAX_FRAGMENT_CELLS",

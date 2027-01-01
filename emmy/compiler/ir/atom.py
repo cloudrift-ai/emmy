@@ -167,11 +167,9 @@ class AtomKind:
         """Whether this is the Hopper warp-group cell: its PTX instruction spans four warps' rows."""
         return self.fragment_layout == "wgmma"
 
-    @property
-    def cells_per_instruction(self) -> int:
-        """How many logical cells one PTX instruction covers along N — ``N / 8`` for a
-        ``wgmma.m64nN`` cell, one for the warp-level families."""
-        return self.ptx_shape[1] // self.atom_n if self.is_wgmma else 1
+    def row_shape(self, cells: int) -> tuple[int, int, int]:
+        """The PTX shape of the one instruction a warp group issues for a tile row of ``cells`` cells."""
+        return 4 * self.atom_m, cells * self.atom_n, self.atom_k
 
 
 @dataclass(frozen=True)
@@ -251,27 +249,23 @@ ATOM_REGISTRY: dict[str, AtomKind] = {
         target_feature="has_bf16_mma",
     ),
     "mma_m16n8k16_f16_f16": AtomKind("mma_m16n8k16_f16_f16", (16, 8, 16), (("a", F16), ("b", F16), ("c", F16))),
-    # The Hopper warp-group cell. One ``wgmma.mma_async.m64nNk16`` is issued by four M-adjacent
-    # warps together, and per warp its accumulator is the m16n8 C fragment repeated N/8 times
-    # along N, register for register: the logical cell stays the m16n8k16 sub-cell and only
-    # ``instruction_shape`` says how many of them one instruction spans
-    # (``cells_per_instruction``), so the epilogue, the softmax row statistics and the P→A repack
-    # keep the mma.sync lane maps and the drain groups cells per instruction. The register counts
-    # are per logical cell (the ``wgmma`` rows of the lane-to-element table): A takes the m16n8k16 register
-    # layout (or a descriptor), B always arrives through a shared-memory descriptor. sm_90 only —
+    # The Hopper warp-group cell. One ``wgmma.mma_async.m64nNk16`` is issued by four M-adjacent warps together and
+    # computes their whole tile row: N is the tile's width, any multiple of 8 up to 256 (:meth:`AtomKind.row_shape`). Per
+    # warp its accumulator is the m16n8 C fragment repeated N/8 times along N, register for register, so the logical cell
+    # stays the m16n8k16 sub-cell, and the epilogue, the softmax row statistics and the P→A repack keep the mma.sync lane
+    # maps. The register counts are per logical cell (the ``wgmma`` rows of the lane-to-element table): A takes the
+    # m16n8k16 register layout (or a descriptor), B always arrives through a shared-memory descriptor. sm_90 only —
     # the two Blackwell families have a different instruction or none (``has_wgmma``). Appended
     # after the ``mma.sync`` family so no option-0 pick moves.
     **{
-        f"wgmma_m64n{n}k16_{ab}_f32": AtomKind(
-            f"wgmma_m64n{n}k16_{ab}_f32",
+        f"wgmma_m64k16_{ab}_f32": AtomKind(
+            f"wgmma_m64k16_{ab}_f32",
             (16, 8, 16),
             (("a", dtype), ("b", dtype), ("c", F32)),
-            instruction_shape=(64, n, 16),
             fragment_layout="wgmma",
             target_feature="has_wgmma",
         )
         for ab, dtype in (("f16", F16), ("bf16", BF16))
-        for n in (64, 128, 256)
     },
     "mma_m16n8k32_e4m3_f32": AtomKind(
         "mma_m16n8k32_e4m3_f32",
