@@ -99,6 +99,7 @@ def test_source_layout_matches_folded_layout() -> None:
     np.testing.assert_allclose(run(source, source_inputs), run(folded, {"x": x, "w": weight.T}), rtol=1e-6, atol=1e-6)
 
 
+@pytest.mark.usefixtures("room_for_workers")
 @pytest.mark.parametrize("workers", [1, 2])
 def test_joint_source_layout_matches_folded_layout(workers: int) -> None:
     rng = np.random.default_rng(9)

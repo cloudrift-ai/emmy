@@ -1484,6 +1484,7 @@ for m in 0..8:
         np.testing.assert_allclose(values[f"{name}__placed"], expected, rtol=1e-6)
 
 
+@pytest.mark.usefixtures("room_for_workers")
 def test_a_worker_built_arm_brings_its_pieces_facts_back() -> None:
     """An arm built on a worker comes back with every piece's derived body, exact identity and stamps memoized on
     the piece, so the pick featurizes and prices a hundred arms without lowering each piece again on the parent;
@@ -1505,6 +1506,7 @@ def test_a_worker_built_arm_brings_its_pieces_facts_back() -> None:
             assert features.stamps(op) is op.__dict__["_stamps"]
 
 
+@pytest.mark.usefixtures("room_for_workers")
 def test_parallel_split_preserves_every_output_buffer() -> None:
     """Worker-built split arms redirect the secondary port before a later cut reads it."""
     from emmy.compiler.pipeline.fork import parallel_expand

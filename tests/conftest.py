@@ -183,6 +183,13 @@ def _forget_compiles():
         _MALLOC_TRIM(0)
 
 
+@pytest.fixture
+def room_for_workers(monkeypatch):
+    """Let :func:`emmy.compiler.pipeline.fork.forked` start the workers a test asks for, however much memory is free: it
+    caps them by what fits and runs the jobs in the test's own process where one copy does, which is no test of them."""
+    monkeypatch.setattr("emmy.compiler.pipeline.fork._copies_that_fit", lambda: 8)
+
+
 @pytest.fixture(autouse=True)
 def _seed_rng():
     """Pin RNGs for every test so numerical-tolerance assertions
