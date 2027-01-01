@@ -492,10 +492,11 @@ def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
         # both, and no row of it is read there. So the cut whose pieces were measured stands alone.
         least = min((us for _, us in out), default=float("inf"))
         out.extend((splice, us) for splice, us, in_order in priced if not in_order and us < least)
-    if out and not in_order and (us := db.whole_time(fp.ctx, kernel, bindings=bindings)) is not None:
+    whole = spelled_arm(fp, {}) if out and not in_order else None  # none where a pin cuts the kernel
+    if whole is not None and (us := db.whole_time(fp.ctx, kernel, bindings=bindings)) is not None:
         # No row of a kernel in another order is read, but a cut must not win for that: a row that names nothing spells
         # the arm that keeps the kernel whole.
-        out.append((spelled_arm(fp, {})[0], us))
+        out.append((whole[0], us))
     return out
 
 
