@@ -498,17 +498,25 @@ rows, their scores and their kernels are the same at any count.
 
 A program of several kernels, or of one kernel that met a kernel-set fork of several arms, is tuned kernel by kernel
 (`_tune_kernel_sets`), because a kernel set is priced as the sum of its pieces' rows and a piece measured only at the
-prior's first schedule prices its set wrong. A round compiles the program as a deploy would, tunes each kernel of that
-kernel set alone (N rows; a kernel the tune DB already holds N rows of is skipped), then takes each arm a fork of that
-compile offered and did not take — the placement prior's best eight a fork — on the fork's kernel alone, tunes the
-kernels that leaves (ten rows each at most), and stores every decision whose pieces hold rows as a routing row. The
-compile that follows picks each of those forks from measured arms; a round on its kernel set follows while that set
-changes, four at most. Each kernel alone is a program of one kernel with a bench session of its own, so its rows are
-checked against its own greedy outputs and recorded as any tune's are, and the session of the whole program reports the
-kernel set and its price after each round (`[tune]` lines) and adds no row to its table. An arm is explored one decision
-off the compiled kernel set: a kernel set two unmeasured decisions away is reached only when the first is measured
-faster. A layout arm of a weight several kernels read is measured for the fork's kernel only, and stays unpriced until
-the other readers are. A pin that leaves a fork one arm leaves nothing to explore there.
+prior's first schedule prices its set wrong. Before the first round it times the kernel set the priors take with nothing
+measured, because a stored set wins every fork its rows reach, however few schedules were tried, and the arms beside it
+still read those rows below their own fork. That set gets a quarter of the rows of the first round, one to ten a kernel,
+and the compile then picks between the two sets. So to move a target off a slow stored set, tune the target
+(`--realization NAME`): a tune of one of its pieces (`--kernel`) opens the forks of that piece alone. The step is left
+out, with a line that says so, where the compile takes over 30 kernels, where the set holds a kernel that only ever
+failed, and where one of its kernels runs over 100 times the statements of the compiled set's largest: a launch that
+does not end holds the card. The last two rules hold for the arms below too. A round compiles the program as a deploy
+would, tunes each kernel of that kernel set alone (N rows; a kernel the tune DB already holds N rows of is skipped),
+then takes each arm a fork of that compile offered and did not take — the placement prior's best eight a fork — on the
+fork's kernel alone, tunes the kernels that leaves (ten rows each at most), and stores every decision whose pieces
+hold rows as a routing row. The compile that follows picks each of those forks from measured arms; a round on its
+kernel set follows while that set changes, four at most. Each kernel alone is a program of one kernel with a bench
+session of its own, so its rows are checked against its own greedy outputs and recorded as any tune's are, and the
+session of the whole program reports the kernel set and its price after each round (`[tune]` lines) and adds no row to
+its table. An arm is explored one decision off the compiled kernel set: a kernel set two unmeasured decisions away is
+reached only when the first is measured faster. A layout arm of a weight several kernels read is measured for the
+fork's kernel only, and stays unpriced until the other readers are. A pin that leaves a fork one arm leaves nothing to
+explore there.
 
 `--kernel NAME` (with `--golden PATH`) selects a file-local kernel reference (`Kernel.ref`, which can distinguish
 kernels sharing one C name) and runs that kernel alone. A formed kernel uses its stored body, its weights and computed

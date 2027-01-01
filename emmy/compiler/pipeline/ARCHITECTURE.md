@@ -910,7 +910,9 @@ runs in 9 us lost at 60 to 500 us, so the kernel set that merges it lost before 
 several kernels therefore tunes kernels, never sets (`autotune.kernel_set`, driven by `run`): each kernel of the
 kernel set the greedy compile takes, alone, then the kernels each untaken arm of each fork that compile met leaves —
 the arm taken on the fork's kernel alone, its pieces deciding their own forks as a deploy would — with every decision
-whose pieces hold rows stored as a routing row. Nothing new decides: the compile that follows reads those rows at
+whose pieces hold rows stored as a routing row. Before those it times the kernel set the priors take with nothing
+measured (`kernel_set(measured=False)`), the one way a stored set that few schedules were tried for meets another set
+as a whole. Nothing new decides: the compile that follows reads those rows at
 the same forks through the same measured pick (Part 3), and an arm with an unmeasured piece stays off the measured
 ballot. The arms are ranked by the placement prior (`policy/greedy.kernel_set_ranking`, the ranking whose first is
 the greedy pick), which only orders what is measured first and bounds how many arms a fork has measured; it prices

@@ -194,8 +194,11 @@ def register_run_command(subparsers):
         help=(
             "Autotune the program: measure N schedule rows of each kernel alone, the prior's ten best first, then the "
             "rows Bayesian optimization expects to improve most, each benched as an --ab row would be. A program of "
-            "several kernels has each kernel of its kernel set tuned, then the kernels of the kernel-set arms the "
-            "compile met and did not take, so the next compile picks its kernel set from measured rows. Clean rows land "
+            "several kernels has the kernel set the cost model would take with nothing measured timed first, then each "
+            "kernel of its own kernel set tuned, then the kernels of the kernel-set arms the compile met and did not "
+            "take, so the next compile picks its kernel set from measured rows. To move a target off a slow stored "
+            "kernel set, tune the target (--realization NAME): with --kernel on one of its pieces, only the forks of "
+            "that piece are open. Clean rows land "
             "in the tune DB. Requires --bench and --code, --realization or --kernel: an --ir file holds no program the "
             "schedule space can be enumerated from."
         ),
@@ -1770,8 +1773,9 @@ async def _bench_golden_variants(
 
 
 async def _tune_kernel_sets(backend, args, program, ctx, db, found) -> None:
-    """A tune of a program of several kernels (``search/autotune``): in rounds, tune each kernel of the kernel set the
-    greedy compile takes (``found``, of ``program()``) alone, then the kernels of each arm a fork of that compile
+    """A tune of a program of several kernels (``search/autotune``): first time the kernel set the priors take with
+    nothing measured (``model_set``), then, in rounds, tune each kernel of the kernel set the greedy compile takes
+    (``found``, of ``program()``) alone, then the kernels of each arm a fork of that compile
     offered and did not take, the placement prior's best ``ARMS`` of them a fork, taken on the fork's kernel alone;
     every decision whose pieces now hold rows is stored as a routing row. A kernel of the compiled set gets
     ``--tune N`` rows; a kernel only an untaken arm leaves gets the prior's ``START`` best, enough to price the arm,
@@ -1779,13 +1783,25 @@ async def _tune_kernel_sets(backend, args, program, ctx, db, found) -> None:
     forks from measured arms, and a round on its kernel set follows while that set changes, ``ROUNDS`` at most. A
     kernel alone is a program of one kernel, tuned as any: its rows are benched, checked and recorded by a bench
     session of its own."""
-    from emmy.compiler.pipeline.search.autotune import ARMS, ROUNDS, START, kernel_set  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.autotune import (  # noqa: PLC0415
+        ARMS,
+        LARGER,
+        MODEL_KERNELS,
+        MODEL_SHARE,
+        ROUNDS,
+        START,
+        kernel_set,
+        statements,
+    )
     from emmy.compiler.pipeline.search.db import knobs_json  # noqa: PLC0415
     from emmy.compiler.pipeline.search.inventory import record_measured_routing  # noqa: PLC0415
     from emmy.compiler.wire import kernel_bindings, kernel_identity, kernel_name, kernel_tile  # noqa: PLC0415
 
     def key_of(op) -> tuple:
         return kernel_identity(op), kernel_bindings(kernel_tile(op))
+
+    def sizes_of(kernels) -> list[tuple[str, str]]:
+        return sorted((kernel, knobs_json(bindings)) for kernel, bindings in (key_of(op) for op, _ in kernels))
 
     def price(kernels) -> float | None:
         times = [db.best_per_op_time(ctx, kernel, bindings=bindings) for kernel, bindings in map(key_of, kernels)]
@@ -1824,6 +1840,45 @@ async def _tune_kernel_sets(backend, args, program, ctx, db, found) -> None:
         measured = {kernel for kernel, bindings in (key_of(op) for op, _ in kernels) if db.measured(ctx, kernel, bindings=bindings)}
         record_measured_routing(db, decisions, measured)
 
+    async def measure_other(what: str, other, rows: int) -> None:
+        """Measure the kernels of a kernel set the compile did not take, unless one of them could hold the card."""
+        limit = LARGER * max(statements(op) for op, _ in found.kernels)
+        failed = db.failed(ctx)
+        for op, _ in other.kernels:
+            if kernel_identity(op) in failed:
+                logger.warning("[tune] %s: not measured, %s failed before", what, kernel_name(op))
+                return
+            if statements(op) > limit:
+                logger.warning(
+                    "[tune] %s: not measured, %s runs over %d times the statements of the largest kernel the compile takes",
+                    what,
+                    kernel_name(op),
+                    LARGER,
+                )
+                return
+        await measure(other.kernels, other.decisions, rows)
+        logger.warning("[tune] %s: %s us", what, price(op for op, _ in other.kernels))
+
+    async def model_set():
+        """Time the kernel set the priors take with nothing measured, and return the set the compile takes after it. A
+        stored set wins every fork its rows reach, however few schedules were tried, and an arm beside it still reads
+        those rows below its own fork: only a set built without them shows what the priors would do instead."""
+        if len(found.kernels) > MODEL_KERNELS:
+            logger.warning("[tune] the model's kernel set: not tried, the compile takes over %d kernels", MODEL_KERNELS)
+            return found
+        try:
+            model = kernel_set(program(), ctx, db, measured=False)
+        except Exception as exc:  # noqa: BLE001 — a set that does not lower has no price
+            logger.warning("[tune] the model's kernel set: not measured (%s)", exc)
+            return found
+        if sizes_of(model.kernels) == sizes_of(found.kernels):
+            return found
+        new = sum(len(db.measured(ctx, kernel, bindings=bindings)) < START for kernel, bindings in (key_of(op) for op, _ in model.kernels))
+        share = args.tune * len(found.kernels) // (MODEL_SHARE * max(1, new))
+        await measure_other("the model's kernel set", model, max(1, min(args.tune, START, share)))
+        return kernel_set(program(), ctx, db)
+
+    found = await model_set()
     last = None
     for _ in range(ROUNDS):
         kernels = sorted(str(kernel_identity(op)) for op, _ in found.kernels)
@@ -1842,8 +1897,7 @@ async def _tune_kernel_sets(backend, args, program, ctx, db, found) -> None:
                 except Exception as exc:  # noqa: BLE001 — an arm that does not lower has no price
                     logger.warning("[tune] arm %s: not measured (%s)", arm, exc)
                     continue
-                await measure(other.kernels, other.decisions, min(args.tune, START))
-                logger.warning("[tune] arm %s: %s us", arm, price(op for op, _ in other.kernels))
+                await measure_other(f"arm {arm}", other, min(args.tune, START))
         found = kernel_set(program(), ctx, db)
     logger.warning("[tune] the compile now takes %d kernel(s): %s us", len(found.kernels), price(op for op, _ in found.kernels))
     for op, _ in found.kernels:
