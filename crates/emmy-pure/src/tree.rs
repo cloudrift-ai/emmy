@@ -15,7 +15,7 @@ use emmy_ir::{Name, Result};
 
 use crate::fold::{Fold, Parts};
 use crate::lambda::Lambda;
-use crate::same::{same, told};
+use crate::same::{Same, told};
 
 /// The operands an identity projection merely re-exposes, or `None`.
 fn passthrough(node: &Fold) -> Option<Vec<Fold>> {
@@ -119,98 +119,88 @@ fn reads(node: &Fold) -> HashSet<Name> {
     read
 }
 
-/// Drop every operand result component no reader reads; a union over readers, tree-wide.
+/// The terms of `root`'s tree, each once, every term after all its readers.
+fn readers_first(root: &Fold) -> Vec<Fold> {
+    fn visit(node: &Fold, seen: &mut HashSet<usize>, out: &mut Vec<Fold>) {
+        if seen.insert(node.address()) {
+            (node.operands().iter()).for_each(|edge| visit(edge, seen, out));
+            out.push(node.clone());
+        }
+    }
+    let mut out = Vec::new();
+    visit(root, &mut HashSet::new(), &mut out);
+    out.reverse();
+    out
+}
+
+/// Drop every operand result component no reader reads; a union over readers, tree-wide. Each term is cut to what its
+/// readers want before what it reads itself is asked, so one walk drops a whole chain of values nobody reads.
 fn prune_unread(root: &Fold, stored: &HashSet<Name>) -> Result<Fold> {
-    let mut kept: HashMap<usize, HashSet<usize>> = HashMap::new();
-    let mut seen: HashSet<usize> = HashSet::new();
-    fn collect(
-        node: &Fold,
-        stored: &HashSet<Name>,
-        kept: &mut HashMap<usize, HashSet<usize>>,
-        seen: &mut HashSet<usize>,
-    ) {
-        if !seen.insert(node.address()) {
-            return;
-        }
-        let read = reads(node);
-        let (_, slots, _) = binds(node);
-        for (slot, edge) in slots.iter().zip(node.operands()) {
-            let want = kept.entry(edge.address()).or_default();
-            want.extend(
-                slot.iter()
-                    .enumerate()
-                    .filter(|(_, p)| read.contains(p))
-                    .map(|(i, _)| i),
-            );
-            want.extend(
-                edge.exposes()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, n)| stored.contains(n))
-                    .map(|(i, _)| i),
-            );
-            collect(edge, stored, kept, seen);
-        }
-    }
-    collect(root, stored, &mut kept, &mut seen);
-    let mut done: HashMap<usize, Fold> = HashMap::new();
-    fn visit(
-        node: &Fold,
-        stored: &HashSet<Name>,
-        kept: &HashMap<usize, HashSet<usize>>,
-        done: &mut HashMap<usize, Fold>,
-    ) -> Result<Fold> {
-        if let Some(found) = done.get(&node.address()) {
-            return Ok(found.clone());
-        }
-        let (lead, slot_table, trailing) = binds(node);
-        let read = reads(node);
-        let mut operands = Vec::new();
-        let mut params = Vec::new();
-        let mut same = true;
-        for (slots, edge) in slot_table.iter().zip(node.operands()) {
-            let read_here = slots.iter().any(|p| read.contains(p))
-                || edge.exposes().iter().any(|n| stored.contains(n));
-            if !read_here {
-                same = false;
-                continue;
-            }
-            let new = visit(edge, stored, kept, done)?;
-            let empty = HashSet::new();
-            let want = kept.get(&edge.address()).unwrap_or(&empty);
-            same = same && new.ptr_eq(edge);
-            if edge.twist().is_some() || edge.observe().is_some() || want.len() == slots.len() {
-                operands.push(new);
-                params.extend(slots.iter().copied());
-                continue;
-            }
-            same = false;
-            if !want.is_empty() {
-                let names: Vec<Name> = edge
-                    .exposes()
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| want.contains(i))
-                    .map(|(_, n)| *n)
+    /// The edges `node` keeps: each operand some parameter of which it reads, or that exposes a stored name, with the
+    /// components of it taken here.
+    fn taken(node: &Fold, stored: &HashSet<Name>) -> Vec<(Fold, Vec<Name>, HashSet<usize>)> {
+        let (read, (_, slots, _)) = (reads(node), binds(node));
+        (slots.into_iter().zip(node.operands()))
+            .map(|(slot, edge)| {
+                let here = (slot.iter().zip(edge.exposes()).enumerate())
+                    .filter(|(_, (param, name))| read.contains(param) || stored.contains(name))
+                    .map(|(at, _)| at)
                     .collect();
-                operands.push(new.exposing(&names)?);
-                let mut indices: Vec<usize> = want.iter().copied().collect();
-                indices.sort_unstable();
-                params.extend(indices.iter().map(|&i| slots[i]));
+                (edge.clone(), slot, here)
+            })
+            .collect()
+    }
+    let order = readers_first(root);
+    // Each term as its readers want it. A term no reader keeps an edge to has none.
+    let mut cut: HashMap<usize, Fold> = HashMap::from([(root.address(), root.clone())]);
+    let mut wanted: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for node in &order {
+        if let Some(want) = wanted.get(&node.address()) {
+            let names: Vec<Name> = (node.exposes().iter().enumerate())
+                .filter(|(at, _)| want.contains(at))
+                .map(|(_, name)| *name)
+                .collect();
+            cut.insert(node.address(), node.exposing(&names)?);
+        }
+        let Some(node) = cut.get(&node.address()) else {
+            continue;
+        };
+        for (edge, _, here) in taken(node, stored) {
+            if !here.is_empty() {
+                wanted.entry(edge.address()).or_default().extend(here);
             }
         }
-        let rebuilt = if same {
-            node.clone()
-        } else {
-            let mut all = lead;
-            all.extend(params);
-            all.extend(trailing);
-            with_lift(node, Some(operands), Some(all), false)?
-        };
-        done.insert(node.address(), rebuilt.clone());
-        Ok(rebuilt)
     }
-    let mut pruned = visit(root, stored, &kept, &mut done)?;
+    let mut done: HashMap<usize, Fold> = HashMap::new();
+    for term in order.iter().rev() {
+        let Some(node) = cut.get(&term.address()) else {
+            continue;
+        };
+        let (mut params, _, trailing) = binds(node);
+        let mut operands = Vec::new();
+        for (edge, slot, here) in taken(node, stored) {
+            if here.is_empty() {
+                continue;
+            }
+            let new = done[&edge.address()].clone();
+            let whole = new.exposes().len() == slot.len();
+            params.extend(
+                (slot.iter().enumerate())
+                    .filter(|(at, _)| whole || wanted[&edge.address()].contains(at))
+                    .map(|(_, param)| *param),
+            );
+            operands.push(new);
+        }
+        params.extend(trailing);
+        let same = operands.len() == node.operands().len()
+            && (operands.iter().zip(node.operands())).all(|(new, old)| new.ptr_eq(old));
+        let pruned = match same {
+            true => node.clone(),
+            false => with_lift(node, Some(operands), Some(params), false)?,
+        };
+        done.insert(term.address(), pruned);
+    }
+    let mut pruned = done[&root.address()].clone();
     // The root answers to the stores alone: a zero-axis root none of whose own components a store writes collapses
     // onto the operand carrying them.
     while pruned.axis().is_none()
@@ -275,14 +265,19 @@ fn share_common_cones(root: &Fold) -> Result<Fold> {
         }
         false
     }
-    fn visit(node: &Fold, kept: &mut Kept, seen: &mut HashMap<usize, Fold>) -> Result<Fold> {
+    fn visit(
+        node: &Fold,
+        kept: &mut Kept,
+        seen: &mut HashMap<usize, Fold>,
+        compared: &mut Same,
+    ) -> Result<Fold> {
         if let Some(found) = seen.get(&node.address()) {
             return Ok(found.clone());
         }
         let operands: Vec<Fold> = node
             .operands()
             .iter()
-            .map(|edge| visit(edge, kept, seen))
+            .map(|edge| visit(edge, kept, seen, compared))
             .collect::<Result<_>>()?;
         let changed = operands
             .iter()
@@ -295,11 +290,8 @@ fn share_common_cones(root: &Fold) -> Result<Fold> {
         };
         let held = kept.entry(current.exposes().to_vec()).or_default();
         let mut prior = None;
-        // One table for both, and no axis declared in it: two folds bind one axis where they name one, and are
-        // not told to be one where they name two.
-        let none: &[std::sync::Arc<emmy_ir::axis::Axis>] = &[];
         for other in held.iter() {
-            if !inside(&current, other) && told(same(other, &current, [none, none], &[]))? {
+            if told(compared.terms(other, &current, &[]))? && !inside(&current, other) {
                 prior = Some(other.clone());
                 break;
             }
@@ -311,7 +303,15 @@ fn share_common_cones(root: &Fold) -> Result<Fold> {
         seen.insert(node.address(), prior.clone());
         Ok(prior)
     }
-    visit(root, &mut Kept::new(), &mut HashMap::new())
+    // One comparison for the whole tree, over one table for both with no axis declared in it: two folds bind one axis
+    // where they name one, and are not told to be one where they name two.
+    let none: &[std::sync::Arc<emmy_ir::axis::Axis>] = &[];
+    visit(
+        root,
+        &mut Kept::new(),
+        &mut HashMap::new(),
+        &mut Same::of([none, none]),
+    )
 }
 
 impl Fold {

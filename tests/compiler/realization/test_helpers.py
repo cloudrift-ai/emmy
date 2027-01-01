@@ -4,14 +4,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
+from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.pipeline.search.golden import GoldenFile
 from tests.compiler.realization import helpers, regen
 
 
 def test_built_assembles_every_kernel_for_the_target_its_text_names(monkeypatch) -> None:
-    from emmy.compiler.ir.cuda import CudaOp
-
     graph = SimpleNamespace(
         nodes={
             "plain": SimpleNamespace(op=CudaOp(kernel_source=".target sm_90\n", kernel_name="k_plain")),
@@ -56,8 +56,6 @@ def test_regenerate_refuses_a_row_that_would_lose_a_key() -> None:
     a schedule nobody authored."""
     from dataclasses import replace
 
-    import pytest
-
     document = GoldenFile.load(helpers.CASES_DIR / "fused/gdn-recurrence-state-kv.json")
     (row,) = document.rows
     nested = max((key for key in row.knobs if key.startswith("TILE@")), key=len).partition("@")[2]
@@ -83,3 +81,16 @@ def test_a_case_past_its_limit_is_refused_and_holds_no_other() -> None:
     assert regen._apart(path, True, 0.01) == ("refused", "not restamped in 0 s")
     assert path.read_bytes() == before
     assert regen._apart(path, False, 120.0)[0] in ("stale", "current")
+
+
+@pytest.mark.parametrize("case_id", ["matmul/f16-wgmma-ss-tma-sm90.json", "matmul/fp8-wgmma-tma-sm90.json"])
+def test_the_live_card_looks_a_case_up_under_the_case_s_regime(monkeypatch, case_id) -> None:
+    """GPU-free, with the declared card in the place of the live one and the opposite setting live. ``correct`` made its
+    context under the process's setting: every case of the other one found no evidence and failed before it ran, which a
+    machine with no such card never showed."""
+    case = helpers.load_case(helpers.CASES_DIR / case_id)
+    monkeypatch.setenv("EMMY_FAST_MATH", "0" if case.regime["FAST_MATH"] else "1")
+    monkeypatch.setattr(helpers.Context, "probe", classmethod(lambda cls: cls.from_target(case.compute_cap)))
+    graph, _taken = helpers.lowered(case, case.live_context())
+    (kernel,) = (node.op for node in graph.nodes.values() if isinstance(node.op, CudaOp))
+    assert kernel.knobs["TILE"] == case.row.knobs["TILE"]
