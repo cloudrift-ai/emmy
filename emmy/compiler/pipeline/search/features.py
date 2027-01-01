@@ -771,10 +771,8 @@ def _geom_feats(
     ``#CTAs = M·N / tile_area · SPLITK`` (needs only the product the
     ``S_*`` features carry, not the per-axis split). ``BN``/``BM`` are the OFF
     sentinel ``0`` on a warp row. ``covered`` in the slice corrects that count to the launch's, which rounds each
-    side up: 512 rows under a tile of 192 take three blocks and not 2.67. The K-chunk ``bk`` is a live knob on the warp
-    tier only today (the ``TILE`` codec's ``k<n>``, atom_k multiples — the scalar
-    codec spells no K token, so the scalar ``D_l2_bk`` stays 0), riding
-    tier-split features (``D_l2_bk`` scalar vs ``D_w_l2_bk`` warp)."""
+    side up: 512 rows under a tile of 192 take three blocks and not 2.67. The K-chunk ``bk`` is a knob of the
+    warp tier alone (the ``TILE`` codec's ``k<n>``, atom_k multiples)."""
 
     def l2(x: float) -> float:
         return math.log2(max(float(x), 1.0))
@@ -800,10 +798,6 @@ def _geom_feats(
         "D_l2_bn": l2(bn),
         "D_l2_bm": l2(bm),
         "D_bn_ge_bm": 1.0 if bn > 0 and bn >= bm else 0.0,
-        # BK bands are tier-specific: the scalar tile wants deep K-chunks (BK≥32)
-        # while the warp / TMA tile wants a shallow pipelined BK≈2 — opposite
-        # directions, so they ride separate features (one weight can't serve both).
-        "D_l2_bk": 0.0 if warp else l2(bk),
         "D_w_l2_bk": l2(bk) if warp else 0.0,
         "D_splitk": float(splitk),
         # Cross-CTA finalize fold (the REDUCE codec ``c`` field's letter): 1.0 = deferred
@@ -942,8 +936,7 @@ def _tile_features(knobs: dict) -> dict[str, float]:
     par_n, reg_n, par_m, reg_m = slots  # (BN, FN, BM, FM)
     d = _reduce_decomp(knobs)
     # The scalar ``TILE`` codec spells no K-chunk (the smem slab's K granularity is derived
-    # fit-to-smem at stage resolution, never a knob), so ``bk`` is structurally 1 here and the
-    # scalar ``D_l2_bk`` stays 0 until the codec grows a K token.
+    # fit-to-smem at stage resolution, never a knob), so ``bk`` is 1 here.
     bn, bm, fm, fn, br, bk, splitk = par_n, par_m, reg_m, reg_n, d.coop, 1, d.cta
     return _geom_feats(
         knobs,
