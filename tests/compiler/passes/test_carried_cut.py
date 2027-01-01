@@ -123,7 +123,6 @@ def test_the_cut_kernels_match_eager_on_the_gpu() -> None:
 
     graph, _, (module, example, _) = graph_from_code(_WALK)
     walk, seams, state = _walk(graph)
-    # No split across the sequence, which would part the walk itself into kernels of its own.
     state = {**state, "REDUCE": "", "FAST_MATH": "off"}
     with pinned_knobs({**state, f"PLACE@{walk.op.name}": "fuse"}):
         _, fused = compile_with_kernels(graph)

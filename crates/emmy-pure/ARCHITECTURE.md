@@ -48,7 +48,7 @@ and a view are values: they compare by what they hold.
   for it (`applied_range` spells it as the operand result, as `applied` does the lift): the tree's pruning and the
   lowering's demand walk count that read, so the operand stays bound and is placed ahead of the loop.
 - `readings.rs` — the derived readings: `exposing`, `based`, `roles`, the bilinear channels and the contraction they
-  read as, `tiles_whole`, `chunked`, `per_state`, the reduction, slab and affine readings, `merge`, `step`.
+  read as, `tiles_whole`, `chunked`, `per_state`, the reduction and slab readings, `merge`, `step`.
 - `rewrite.rs` — `Fold::rewrite`: a term renamed, substituted and axis-mapped the way a statement is, the
   substitution hygienic about the axis each term binds and folded under a range context when it carries one.
 - `fuse.rs` — `Fold::fuse`: the one generic algorithm over the recipes. It finds the pivot among the term's operands,

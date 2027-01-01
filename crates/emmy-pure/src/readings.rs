@@ -1,6 +1,6 @@
 //! The derived readings of a [`Fold`]: its restriction to some results, the lift seen in base coordinates, the
 //! recipe roles it spells, its bilinear channels and the contraction they read as, whether a tier folds it whole, the
-//! term per carried state, its reduction and affine readings, and the statements its step and merge render to. Every
+//! term per carried state, its reduction reading, and the statements its step and merge render to. Every
 //! one is read off the stored term, never stored on it, and computed once per term.
 
 use std::collections::{HashMap, HashSet};
@@ -10,7 +10,7 @@ use emmy_ir::body::Body;
 use emmy_ir::elementwise::ElementwiseOp;
 use emmy_ir::expr::{Expr, ExprClass, Expression};
 use emmy_ir::normalize::{AffineTerms, affine_sum, affine_terms, unranked};
-use emmy_ir::statement::{Accum, Assign, PURE, Statement};
+use emmy_ir::statement::{Accum, Assign, Statement};
 use emmy_ir::{Error, Name, Result};
 
 use crate::fold::{Fold, Parts, Seed};
@@ -73,15 +73,6 @@ pub struct Reduction {
     pub other: Vec<Name>,
     pub terms: Vec<Name>,
     pub ops: Option<Vec<ElementwiseOp>>,
-}
-
-/// A carried state's step read as affine in the state and column-wise: the position the loads of the state mix, and
-/// the own position a probe packs basis vectors along (both `None` for a diagonal map).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Affine {
-    pub state: Name,
-    pub mixed: Option<usize>,
-    pub kept: Option<usize>,
 }
 
 /// A reduce op's canonical combine: `sum` is `add`, `amax` is `maximum`; any other name is itself.
@@ -728,70 +719,6 @@ impl Fold {
         })
     }
 
-    /// The affine reading of this step in the carried `state` its loads read one step back, or `None`: `value` is
-    /// the state's next value among what the term exposes, `cells` the axes of the state's cell, and `row` the cell
-    /// a probe packs along, which the caller names by what the step does with it. Where the reads mix a cell, the
-    /// map must not vary with the row; a step that mixes a cell and has no row is not read.
-    pub fn affine(
-        &self,
-        state: Name,
-        cells: &[Name],
-        value: Name,
-        row: Option<Name>,
-    ) -> Result<Option<Affine>> {
-        let mut reads: Vec<Arc<Statement>> = Vec::new();
-        let classes = affine_classes(self, state, &mut reads, &mut HashMap::new(), None)?;
-        // A value the reading does not find is not read as free of the state: nothing is known of it.
-        let Some((kind, _)) = classes.get(&value).copied() else {
-            return Ok(None);
-        };
-        if !matches!(kind, Kind::Affine | Kind::Free) || reads.is_empty() {
-            return Ok(None);
-        }
-        let own: Vec<Expression> = cells.iter().map(|c| Expression::var(c)).collect();
-        let mut mixed: HashSet<usize> = HashSet::new();
-        for read in &reads {
-            let Statement::Load(load) = &**read else {
-                continue;
-            };
-            for (position, expression) in load.index.iter().skip(1).enumerate() {
-                if own.get(position) != Some(expression) {
-                    mixed.insert(position);
-                }
-            }
-        }
-        if mixed.is_empty() {
-            return Ok(Some(Affine {
-                state,
-                mixed: None,
-                kept: None,
-            }));
-        }
-        if mixed.len() != 1 {
-            return Ok(None);
-        }
-        let position = *mixed.iter().next().expect("one mixed position");
-        let kept = row.and_then(|row| cells.iter().position(|cell| *cell == row));
-        let Some(kept) = kept.filter(|&kept| kept != position) else {
-            return Ok(None);
-        };
-        let varies = affine_classes(
-            self,
-            state,
-            &mut Vec::new(),
-            &mut HashMap::new(),
-            Some((cells[kept], kept)),
-        )?;
-        if varies.get(&value).is_none_or(|c| c.1) {
-            return Ok(None);
-        }
-        Ok(Some(Affine {
-            state,
-            mixed: Some(position),
-            kept: Some(kept),
-        }))
-    }
-
     /// The combine APPLIED at `(state, other)` — a second, fully reduced state named `other` — as loop-IR statements:
     /// the combine's temps renamed onto `other`'s spelling, then one in-place `Accum` per state component (a rescaled
     /// old state its `base`).
@@ -1012,186 +939,4 @@ fn accum(
         axes: axis.into_iter().collect::<Vec<_>>().into(),
         base,
     }))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Free,
-    Affine,
-    Non,
-}
-
-type Classes = HashMap<Name, (Kind, bool)>;
-
-/// How every value `term` exposes, and every value its own lift computes, depends on the carried `state` — free,
-/// affine or neither — beside whether it varies with the kept cell coordinate `kept` (its name and position). The
-/// loads of the state met are collected.
-fn affine_classes(
-    term: &Fold,
-    state: Name,
-    reads: &mut Vec<Arc<Statement>>,
-    memo: &mut HashMap<usize, Classes>,
-    kept: Option<(Name, usize)>,
-) -> Result<Classes> {
-    if let Some(found) = memo.get(&term.address()) {
-        return Ok(found.clone());
-    }
-    let (kept_name, position) = match kept {
-        Some((n, p)) => (Some(n), Some(p)),
-        None => (None, None),
-    };
-    let mut env: Classes = HashMap::new();
-    for b in term.bindings() {
-        let edge = &term.operands()[b.operand];
-        let classes = affine_classes(edge, state, reads, memo, kept)?;
-        env.insert(
-            b.param,
-            classes
-                .get(&edge.exposes()[b.component])
-                .copied()
-                .unwrap_or((Kind::Free, false)),
-        );
-    }
-    let of = |env: &Classes, value: &Name| -> (Kind, bool) {
-        env.get(value)
-            .copied()
-            .unwrap_or((Kind::Free, Some(*value) == kept_name))
-    };
-    fn combine(op: &str, args: &[(Kind, bool)]) -> (Kind, bool) {
-        let kinds: Vec<Kind> = args.iter().map(|a| a.0).collect();
-        if kinds.iter().all(|k| *k == Kind::Free) {
-            return (Kind::Free, args.iter().any(|a| a.1));
-        }
-        if kinds.contains(&Kind::Non) {
-            return (Kind::Non, false);
-        }
-        let affine_varies = args.iter().any(|a| a.0 == Kind::Affine && a.1);
-        match op {
-            "add" | "subtract" | "copy" | "negative" => (Kind::Affine, affine_varies),
-            "multiply" if kinds.iter().filter(|k| **k == Kind::Affine).count() == 1 => {
-                (Kind::Affine, args.iter().any(|a| a.1))
-            }
-            "divide" if kinds == [Kind::Affine, Kind::Free] => {
-                (Kind::Affine, args.iter().any(|a| a.1))
-            }
-            _ => (Kind::Non, false),
-        }
-    }
-    fn classify(
-        env: &Classes,
-        expression: &Expression,
-        of: &dyn Fn(&Classes, &Name) -> (Kind, bool),
-    ) -> (Kind, bool) {
-        match &**expression {
-            Expr::Var(n) => of(env, n),
-            Expr::Literal(_) => (Kind::Free, false),
-            Expr::Apply(op, args) => {
-                let classes: Vec<(Kind, bool)> =
-                    args.iter().map(|a| classify(env, a, of)).collect();
-                combine(op.name(), &classes)
-            }
-            _ => (Kind::Non, false),
-        }
-    }
-    for stmt in term.lift().body().stmts() {
-        match &**stmt {
-            Statement::Assign(a) => {
-                let class = classify(&env, &a.value, &of);
-                env.insert(a.name, class);
-            }
-            // A load of the state reads it one step back, at the cell past the step.
-            Statement::Load(load) if load.input == state => {
-                reads.push(stmt.clone());
-                let varies = kept.is_some()
-                    && load.index.iter().skip(1).enumerate().any(|(i, e)| {
-                        Some(i) != position && kept_name.is_some_and(|n| e.free_vars().contains(&n))
-                    });
-                env.insert(load.names[0], (Kind::Affine, varies));
-            }
-            Statement::Load(load) => {
-                let coordinates: Vec<(Kind, bool)> = load
-                    .index
-                    .iter()
-                    .flat_map(|e| e.free_vars())
-                    .map(|v| of(&env, &v))
-                    .collect();
-                let class = if coordinates.iter().any(|c| c.0 != Kind::Free) {
-                    (Kind::Non, false)
-                } else {
-                    (Kind::Free, coordinates.iter().any(|c| c.1))
-                };
-                env.insert(load.names[0], class);
-            }
-            Statement::Select(select) => {
-                let branches: Vec<(Kind, bool)> =
-                    select.branches.iter().map(|b| of(&env, &b.value)).collect();
-                let predicates: Vec<(Kind, bool)> = select
-                    .branches
-                    .iter()
-                    .flat_map(|b| b.select.free_vars())
-                    .map(|v| of(&env, &v))
-                    .collect();
-                let class = if predicates.iter().any(|c| c.0 != Kind::Free) {
-                    (Kind::Non, false)
-                } else {
-                    let (kind, varies) = combine("add", &branches);
-                    (kind, varies || predicates.iter().any(|c| c.1))
-                };
-                env.insert(select.name, class);
-            }
-            other => {
-                let class = if other.flags().contains(PURE) && other.deps().is_empty() {
-                    (Kind::Free, false)
-                } else {
-                    (Kind::Non, false)
-                };
-                for defined in other.defines() {
-                    env.insert(defined, class);
-                }
-            }
-        }
-    }
-    let mut out: Classes = HashMap::new();
-    match term.base() {
-        None => {
-            for (exposed, own) in term.exposes().iter().zip(term.lift().results()) {
-                out.insert(*exposed, of(&env, own));
-            }
-        }
-        Some(base) => {
-            let ops = base.components();
-            for (index, (exposed, own)) in
-                base.results().iter().zip(term.lift().results()).enumerate()
-            {
-                let (kind, varies) = of(&env, own);
-                let folded = kind == Kind::Free
-                    || (kind == Kind::Affine
-                        && ops.as_ref().is_some_and(|ops| ops[index].name() == "add"));
-                out.insert(
-                    *exposed,
-                    if folded {
-                        (kind, varies)
-                    } else {
-                        (Kind::Non, false)
-                    },
-                );
-            }
-            let n = base.results().len();
-            for (exposed, own) in term
-                .exposes()
-                .iter()
-                .skip(n)
-                .zip(term.lift().results().iter().skip(n))
-            {
-                out.insert(*exposed, of(&env, own));
-            }
-        }
-    }
-    // What the term computes and does not expose is classed too: the state's next value is what a store of the
-    // kernel reads, whether or not it is the value the term passes on.
-    for (name, class) in env {
-        out.entry(name).or_insert(class);
-    }
-    memo.insert(term.address(), out.clone());
-    Ok(out)
 }

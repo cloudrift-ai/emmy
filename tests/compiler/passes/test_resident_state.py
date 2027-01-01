@@ -121,7 +121,7 @@ for a0 in 0..{_STEPS}:
 
 
 def _row(n: int, atom: str = "mma_m16n8k16_f16_f32", **layout) -> dict:
-    """A register row of the kernel whole: no cut, and no split across the sequence, whose pieces hold no state."""
+    """A register row of the kernel whole."""
     pins = {"FAST_MATH": True, "PLACE": "fuse", "WORK": "w2x1", "TILE": f"{atom}/f1x{n // 8}/k4"}
     return {**pins, **state_pins(_graph(n, **layout), {"REDUCE": "", "STAGE": "d1/reg"}, pins=pins)}
 

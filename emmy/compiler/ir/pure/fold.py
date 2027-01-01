@@ -63,7 +63,6 @@ Fold = _ir.Fold
 SlabView = _ir.SlabView
 ContractionView = _ir.ContractionView
 ReductionView = _ir.ReductionView
-AffineView = _ir.AffineView
 declare(
     Fold,
     (
@@ -95,7 +94,6 @@ def _rewrite(self: Fold, rename, sigma: Sigma = Sigma.IDENTITY, axis_fn=None) ->
 Fold.rewrite = _rewrite
 
 __all__ = [
-    "AffineView",
     "ContractionView",
     "Fold",
     "ReductionView",

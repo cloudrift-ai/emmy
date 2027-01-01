@@ -26,7 +26,7 @@ optional ``workers: WarpSpec | None`` root field (``None`` = uniform SIMT), a pr
 **The codec values are SITE-LOCAL**: a kernel's worker inventory is spelled exactly once, in the
 ``WORK`` family (:class:`Work`), so a ``TILE`` value carries no unit widths
 (``<atom>/f<FM>x<FN>[/k<bk>]`` warp | ``f<fn>[x<fm>]`` scalar) and a ``REDUCE`` value no coop width
-(``[g<n>[a|k[<p>]]][/coop[-t]][/r<n>]``). Both therefore ``parse`` **against** a :class:`Work` and are
+(``[g<n>[a|k]][/coop[-t]][/r<n>]``). Both therefore ``parse`` **against** a :class:`Work` and are
 hand-written here. The empty ``TILE`` is only the per-cell choice; a parallel unit-register thread
 tile spells ``f1``, so the site value and ``WORK`` decode without cross-family inference. There is
 no second, self-contained reading — the retired embedded-worker grammar
@@ -118,16 +118,11 @@ class ReduceStage:
     ``finalize`` is meaningful only at ``GRID``: how ``030_cut`` realizes the cross-CTA
     combine — ``"atomic"`` (the partial kernel ``atomicAdd``\\ s into the output, one kernel,
     additive carriers only) or ``"kernel"`` (a deferred sibling combine kernel over a
-    workspace, the only legal arm for a twisted carrier). The ``g<n>[a|k]`` codec letter.
-
-    ``pairs`` is meaningful only under the kernel finalize of a carried state's split: how many times
-    the parts' affine maps are composed pairwise, each a product kernel over half the maps of the one
-    before, ahead of the kernel that walks what is left. The ``g<n>k<p>`` codec digits."""
+    workspace, the only legal arm for a twisted carrier). The ``g<n>[a|k]`` codec letter."""
 
     level: Level
     width: int = 1
     finalize: str = "kernel"  # GRID only: "atomic" | "kernel" (the g<n> finalize letter)
-    pairs: int = 0  # GRID + kernel finalize only: pairwise compositions of the parts' maps (``g<n>k<p>``)
     # BLOCK only (the ``coop-t`` codec token): swap the cooperative thread mapping for a
     # k-major B operand — warp lanes sweep the OUTPUT axis (contiguous B loads at every k
     # step) and the k partition rides the upper thread bits; the combine becomes the
@@ -152,8 +147,6 @@ class ReduceStage:
             raise ValueError(f"ReduceStage finalize must be atomic or kernel, got {self.finalize!r}")
         if self.level is not Level.GRID and self.finalize != "kernel":
             raise ValueError("only a GRID ReduceStage can select atomic finalization")
-        if type(self.pairs) is not int or self.pairs < 0 or (self.pairs and (self.level is not Level.GRID or self.finalize != "kernel")):
-            raise ValueError(f"ReduceStage pairs must be a count of compositions under a GRID kernel finalize, got {self.pairs!r}")
         if type(self.transposed) is not bool:
             raise TypeError("ReduceStage transposed must be a bool")
         if self.level is not Level.BLOCK and self.transposed:
@@ -220,7 +213,6 @@ class Reduce:
         coop: int = 1,
         reg: int = 1,
         finalize: str = "kernel",
-        pairs: int = 0,
         coop_transposed: bool = False,
         columns: int = 1,
         output_lanes: int = 32,
@@ -242,9 +234,7 @@ class Reduce:
             raise ValueError("Reduce output lanes are meaningful only when coop > 1")
         stages: list[ReduceStage] = []
         if cta > 1:
-            stages.append(ReduceStage(Level.GRID, cta, finalize=finalize, pairs=pairs))
-        elif pairs:
-            raise ValueError("Reduce pairwise composition is meaningful only when cta > 1")
+            stages.append(ReduceStage(Level.GRID, cta, finalize=finalize))
         if coop > 1:
             stages.append(ReduceStage(Level.BLOCK, coop, transposed=coop_transposed, columns=columns, output_lanes=output_lanes))
         if reg > 1:
@@ -254,14 +244,14 @@ class Reduce:
     def spell(self) -> str:
         """The ``REDUCE`` codec value for this plan — the pipeline coarse→fine, SITE-LOCAL: the
         coop WIDTH lives in the kernel's ``WORK`` inventory, never here, so the value is
-        ``[g<n>[a|k[<p>]]][/coop[-t][/n8][/v<n>]][/r<n>]``. ``""`` for the scalar serial fold (the per-thread
+        ``[g<n>[a|k]][/coop[-t][/n8][/v<n>]][/r<n>]``. ``""`` for the scalar serial fold (the per-thread
         serial remainder is never spelled — it derives as ``ceil(extent / parallel)``). The GRID
         finalize letter IS kept: ``a``/``k`` is the atomic-vs-deferred finalize MODE, a site-local
         fact — ``g4a`` and ``g2k`` are semantically different rows, both live in the golden
         corpus."""
         parts: list[str] = []
         if self.cta > 1:
-            parts.append(f"g{self.cta}{'a' if self.finalize == 'atomic' else 'k'}{self.pairs or ''}")
+            parts.append(f"g{self.cta}{'a' if self.finalize == 'atomic' else 'k'}")
         if self.coop > 1:
             parts.append("coop-t" if self.coop_transposed else "coop")
         if self.coop_output_lanes != 32:
@@ -280,15 +270,11 @@ class Reduce:
         raises, so a width-carrying spelling (the retired ``b<n>`` embedded-worker grammar) is a
         loud error, not a silent second reading."""
         s = (spec or "").strip()
-        cta, coop, reg, finalize, pairs, transposed, columns, output_lanes = 1, 1, 1, "kernel", 0, False, 1, 32
+        cta, coop, reg, finalize, transposed, columns, output_lanes = 1, 1, 1, "kernel", False, 1, 32
         for t in s.split("/") if s else ():
             if t.startswith("g"):
-                body, letter, composed = t[1:].partition("k")
-                if letter and composed:
-                    pairs = _codec_width(composed, tok=t, codec="REDUCE")
-                elif body.endswith("a"):
-                    finalize, body = "atomic", body[:-1]
-                cta = _codec_width(body, tok=t, codec="REDUCE")
+                finalize = "atomic" if t.endswith("a") else "kernel"
+                cta = _codec_width(t[1:].removesuffix("a" if t.endswith("a") else "k"), tok=t, codec="REDUCE")
             elif t in ("coop", "coop-t"):
                 if work is None or work.kind != "thread":
                     raise ValueError(f"REDUCE {spec!r}: 'coop' requires a thread WORK inventory (t<N>)")
@@ -304,7 +290,7 @@ class Reduce:
                     raise ValueError(f"REDUCE {spec!r}: 'v<n>' follows 'coop' or 'coop-t'")
                 columns = _codec_width(t[1:], tok=t, codec="REDUCE")
             else:
-                raise ValueError(f"REDUCE {spec!r}: unknown token {t!r} (expect g<n>[a|k[<p>]] / coop[-t][/n8][/v<n>] / r<n>)")
+                raise ValueError(f"REDUCE {spec!r}: unknown token {t!r} (expect g<n>[a|k] / coop[-t][/n8][/v<n>] / r<n>)")
         return _canonical_choice(
             "REDUCE",
             spec,
@@ -313,7 +299,6 @@ class Reduce:
                 coop=coop,
                 reg=reg,
                 finalize=finalize,
-                pairs=pairs,
                 coop_transposed=transposed,
                 columns=columns,
                 output_lanes=output_lanes,
@@ -358,11 +343,6 @@ class Reduce:
             if s.level is Level.GRID:
                 return s.finalize
         return "kernel"
-
-    @property
-    def pairs(self) -> int:
-        """The GRID stage's pairwise compositions of a carried state's part maps (0 if none)."""
-        return next((s.pairs for s in self.stages if s.level is Level.GRID), 0)
 
     @property
     def reg(self) -> int:

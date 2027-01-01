@@ -19,7 +19,6 @@ from typing import NamedTuple
 
 from emmy.compiler.dim import Dim
 from emmy.compiler.ir.address import digits_of
-from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import (
     BinaryExpression,
@@ -39,7 +38,6 @@ from emmy.compiler.ir.loop.assembly import (
     loops_apart,
     next_step,
     over_shared_loops,
-    recurrence,
     recurrences,
     seeded,
     seeds_stored,
@@ -63,7 +61,6 @@ from emmy.compiler.ir.stmt import (
     Statement,
     Subroutine,
     Write,
-    optimize_body,
     read_where_used,
     state_step,
     steps_written_out,
@@ -925,21 +922,6 @@ def carried(tile: TileOp) -> tuple[Body, dict[str, State]]:
     return tile.stored_body, {spec.write.output: State(spec.write, spec.seed) for spec in tile.states}
 
 
-def as_recurrences(body: Body, seeds: dict[str, Subroutine]) -> Body:
-    """``body``, a storing kernel of the states ``seeds`` names, with each a recurrence (``recurrence``). A lowered
-    term defines a value where each reader stands, a scope and one inside it alike; a step computes it once, outside
-    the loops that repeat it (``optimize_body``)."""
-    body = optimize_body(written_out(body))
-    for state, seed in seeds.items():
-        body = recurrence(body, state, seed)
-    return body
-
-
-def buffer_seed(buffer: str, axes: tuple[Axis, ...]) -> Subroutine:
-    """The seed a state over the cell ``axes`` reads from ``buffer``, at the cell."""
-    return Subroutine(f"{buffer}__seed", axes, Body((Load(("seed",), buffer, tuple(Var(axis.name) for axis in axes)),)), "seed")
-
-
 def carries(loop: Loop, states: dict[str, State]) -> tuple[State, ...]:
     """The states ``loop`` is the steps of. A state of one step is stored at a number, and no loop is its steps."""
     return tuple(state for state in states.values() if state.store.index[0] == Var(loop.axis.name))
@@ -1589,8 +1571,6 @@ def _value_axes(op: Fold, name: str) -> frozenset[str]:
 __all__ = [
     "State",
     "carried",
-    "as_recurrences",
-    "buffer_seed",
     "carries",
     "fold_from_loop",
     "in_fewest_slots",

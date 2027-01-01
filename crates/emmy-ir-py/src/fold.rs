@@ -15,7 +15,7 @@ use emmy_pure::Lambda;
 use emmy_pure::fold::{Data, Fold, Parts, Seed};
 use emmy_pure::fuse::Scope;
 use emmy_pure::lower::Store;
-use emmy_pure::readings::{Affine, Contraction, Reduction};
+use emmy_pure::readings::{Contraction, Reduction};
 use emmy_pure::rewrite::TermRewrite;
 use emmy_pure::twist::{Channel, Recipe, RecipeData, Twist};
 use pyo3::IntoPyObjectExt;
@@ -627,43 +627,6 @@ impl PyReductionView {
     }
 }
 
-/// A carried state's step read as AFFINE in the state, acting column-wise: every read of the state keeps the cell's own
-/// coordinate at every position but `mixed`, so the step is `S ← A·S + b` with `A` a matrix over the mixed axis
-/// alone, and two steps compose as affine maps. `kept` is the own position a probe packs basis vectors along. A step
-/// that reads its own cell alone has no mixed position (`None`): `A` is diagonal.
-#[pyclass(frozen, module = "emmy.compiler.ir.pure", name = "AffineView")]
-pub struct PyAffineView {
-    view: Affine,
-}
-
-#[pymethods]
-impl PyAffineView {
-    #[getter]
-    fn state(&self) -> &str {
-        &self.view.state
-    }
-
-    #[getter]
-    fn mixed(&self) -> Option<usize> {
-        self.view.mixed
-    }
-
-    #[getter]
-    fn kept(&self) -> Option<usize> {
-        self.view.kept
-    }
-
-    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
-        other
-            .cast::<PyAffineView>()
-            .is_ok_and(|other| other.get().view == self.view)
-    }
-
-    fn __repr__(&self) -> String {
-        format!("{:?}", self.view)
-    }
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // Fold
 // ---------------------------------------------------------------------------------------------------------------
@@ -1117,25 +1080,6 @@ impl PyFold {
         })
     }
 
-    /// The `AffineView` of this step in the carried `state`, `value` its next value, `cells` its cell axes and
-    /// `row` the cell a probe packs along (`None` where the step names none), or `None`.
-    #[pyo3(signature = (state, cells, value, row))]
-    fn affine(
-        &self,
-        state: &Bound<'_, PyAny>,
-        cells: &Bound<'_, PyAny>,
-        value: &Bound<'_, PyAny>,
-        row: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Option<PyAffineView>> {
-        let found = self.fold.affine(
-            name_from_py(state)?,
-            &names_of(cells)?,
-            name_from_py(value)?,
-            row.map(name_from_py).transpose()?,
-        );
-        Ok(found.py()?.map(|view| PyAffineView { view }))
-    }
-
     /// Whether an atom tier could fold this term whole.
     fn tiles_whole(&self) -> PyResult<bool> {
         self.fold.tiles_whole().py()
@@ -1550,7 +1494,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySlabView>()?;
     m.add_class::<PyContractionView>()?;
     m.add_class::<PyReductionView>()?;
-    m.add_class::<PyAffineView>()?;
     m.add_class::<PyFold>()?;
     Ok(())
 }

@@ -123,7 +123,7 @@ def spelled_arm(fp, row) -> tuple[object, dict[str, str]] | None:
         if got is None:
             if want is None or not want.needs_split:
                 return option, knobs  # the row measured the kernel whole: no cross-CTA split
-        elif want is not None and want.needs_split and (got.cta, got.finalize, got.pairs) == (want.cta, want.finalize, want.pairs):
+        elif want is not None and want.needs_split and (got.cta, got.finalize) == (want.cta, want.finalize):
             return option, knobs
     return None
 
