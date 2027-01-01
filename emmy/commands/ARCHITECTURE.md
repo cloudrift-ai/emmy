@@ -412,7 +412,9 @@ qualification scopes a temporary working golden file to one target rather than g
 stage-complete artifact and runs only the later passes. JSON records whole-program end-to-end timing for multi-kernel
 rows, so promotion compares aggregate execution rather than a sum of isolated launch windows.
 `--record` (with `--golden PATH --bench`) attributes that latency to the measured row by exact name, pins, and knobs;
-a repeated name alone is never enough to choose a row. `--record-greedy` (with `--golden PATH --realization NAME
+a repeated name alone is never enough to choose a row. The times are of one round: a row whose code the compile picked
+takes the pick's time, which was taken in turn with torch, and not its own, which is taken afterwards and alone.
+`--record-greedy` (with `--golden PATH --realization NAME
 --bench`) records the OTHER side of the table — the kernel set the greedy row picked — as the DB holds it: the kernels
 it minted, one routing row per kernel-set decision the compile took, and one measured row per kernel at its own
 isolated launch, with the greedy comparison row as its `same-input-greedy` reference (`golden.record_greedy_pick`; the
