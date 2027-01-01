@@ -806,3 +806,29 @@ def test_a_place_pin_at_a_seam_and_a_bare_fuse_are_read() -> None:
     pins = {"PLACE": "fuse", "PLACE@store.1": "cut", "PLACE@k_0000000000ab/s_0123456789ab": "cut"}
     with pinned_knobs(pins):
         assert dict(family_pins("PLACE", kernels=True)) == pins
+
+
+def test_packed_reduce_ctas_and_overwide_coop_bands_featurize_distinctly() -> None:
+    """``packed_works`` (``WORK=t32x4``) stacks 4 cells in a 128-thread CTA and halves ``D_log2_ctas`` by 2 bits
+    relative to ``WORK=t32``, while ``D_coop_excess`` measures cooperative widths past ``S_ext_reduce_prod``."""
+    import math
+
+    base = {"REDUCE": "coop", "S_ext_free_prod": 327680.0, "S_ext_reduce_prod": 64.0, "H_sm_count": 142.0}
+    unpacked = knob_features({**base, "WORK": "t32"})
+    packed = knob_features({**base, "WORK": "t32x4"})
+    exact = knob_features({**base, "WORK": "t64"})
+    overwide = knob_features({**base, "WORK": "t256"})
+
+    assert unpacked["D_cells"] == 1.0 and unpacked["D_threads"] == 32.0
+    assert packed["D_cells"] == 4.0 and packed["D_threads"] == 128.0
+    assert unpacked["D_log2_ctas"] == pytest.approx(math.log2(327680.0))
+    assert packed["D_log2_ctas"] == pytest.approx(math.log2(81920.0))
+    assert tile_signature({**base, "WORK": "t32x4"}) != tile_signature({**base, "WORK": "t32"})
+
+    assert unpacked["D_coop_excess"] == 0.0
+    assert packed["D_coop_excess"] == 0.0
+    assert exact["D_coop_excess"] == 0.0
+    assert overwide["D_coop_excess"] == pytest.approx(2.0)
+
+    long_row = knob_features({"WORK": "t256", "REDUCE": "coop", "S_ext_reduce_prod": 2048.0})
+    assert long_row["D_coop_excess"] == 0.0

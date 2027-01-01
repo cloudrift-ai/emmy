@@ -44,6 +44,9 @@ Running compiled kernels requires an NVIDIA GPU and the CUDA toolkit's PTX assem
 need Rust.
 For GPUs older than Turing, use CUDA 12 and a PyTorch build that supports your GPU. Fast math is enabled by default;
 set `EMMY_FAST_MATH=0` to disable it.
+The optional CPU LLVM backend and C++ Loop reference runner are packaged separately via `pip install "emmy-ml[cpu]"`.
+On Ubuntu 24.04 (Python 3.12), install `python3.12-dev` first (`sudo apt-get install -y python3.12-dev`) so
+`cpycppyy` can build against `Python.h`.
 
 You can also compile a custom module:
 

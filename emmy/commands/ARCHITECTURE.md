@@ -156,9 +156,9 @@ and Emmy always rebuild the same module and example inputs. Reference-free runs 
 Inductor compiles with
 `fullgraph=True, mode="max-autotune-no-cudagraphs"`; the harness captures each backend's calibrated batch into one
 graph before its event window, then submits one replay. Reference samples exclude the same dynamically extended
-warmup as Emmy. A capture failure at any batch size re-runs every backend uncaptured. Inductor output must match eager
-on the same inputs at `rtol=atol=1e-3` before its latency is accepted. `run --strict` makes every requested backend,
-captured timing, exact pin, and direct
+warmup as Emmy. A backend whose capture fails has no time: the table and the JSON record give the reason in its place,
+and a record stores the other sides' times. Inductor output must match eager on the same inputs at `rtol=atol=1e-3`
+before its latency is accepted. `run --strict` makes every requested backend, captured timing, exact pin, and direct
 Emmy-vs-eager proof authoritative. It changes what is checked and never what is timed: eager and `torch.compile` are
 timed with Torch's defaults, with `--strict` and without. `--strict-evidence` (`run`, `compile`, `serve`;
 `EMMY_STRICT_EVIDENCE`) is the deploy-side strictness: a fork no measured row decides raises `EvidenceError` naming the
