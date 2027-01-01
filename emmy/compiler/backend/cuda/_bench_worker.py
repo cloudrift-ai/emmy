@@ -92,8 +92,8 @@ def _hung(exc: BaseException) -> bool:
 
 async def _run_job(req: dict) -> dict:
     """Run one bench job; return ``{"result": BenchmarkResult, "results": dict|None,
-    "torch_available": bool, "captured": bool}`` (``captured``: timings came from
-    CUDA-graph-captured windows; False = the all-or-nothing uncaptured fallback ran).
+    "torch_available": bool, "captured": bool}`` (``captured``: Emmy's timing came from
+    CUDA-graph-captured windows; a side without one has its reason in ``results``).
 
     ``req["torch_spec"]`` picks the work — a pure emmy bench is just the comparison with a
     no-op torch request:
