@@ -341,8 +341,8 @@ def composition(walk: Walk) -> list[tuple[Body, tuple[str, ...]]]:
         raise ValueError("the step does not sum over every row above its own, or the kernel does not store its cells one for one")
     seed, out = _seed_number(walk.carry), write.output
     adds = triangular and seed != 0.0
-    # A row no step defines has no matrix, and starts from the seed: two values, which no level tells apart where the
-    # row passes its own on through a row below (row 2 the first that does, as row 3 takes it).
+    # A row no step defines has no matrix, and starts from the seed: two values. One buffer does where such rows are the
+    # first two at most, since no level reads the matrix of a row of the first part.
     merge = _one_value(walk, column) and not adds and first <= 2
     # Row ``r`` is the step ``r - first``'s, and a row no step defines keeps the seed.
     moved = {step: Var(row) - _int(first)} if first else {step: Var(row)}
@@ -351,8 +351,8 @@ def composition(walk: Walk) -> list[tuple[Body, tuple[str, ...]]]:
 
     def held(started: list[Statement], terms: list[str], where: list[Expression], seeded: bool, suffix: str, name: str) -> list[Statement]:
         """One buffer of the first kernel: ``terms`` at the cells a step writes; elsewhere the seed where the buffer
-        is what the rows start from (``seeded``), and zero where it is a matrix, or right of ``where`` the seed is
-        added to the rows that read it."""
+        is what the rows start from (``seeded``), and zero where it is a matrix. Where the rows below have the
+        seed right of ``where`` added (``adds``), it is zero there too."""
         value: Expression = Var(terms[0])
         for found in terms[1:]:
             value = value + Var(found)
