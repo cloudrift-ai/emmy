@@ -294,6 +294,23 @@ v3 = exp(v2)",
     }
 
     #[test]
+    fn a_body_expands_under_the_same_names_every_time() {
+        // A subroutine of several loops: its own names are numbered in the order its statements bind them.
+        let summed = "sub summed(row in 0..3) -> sum:
+  for a in 0..2:
+    for b in 0..2:
+      for c in 0..2:
+        for d in 0..2:
+          xv = load x[row, a, b, c, d]
+          sum <- add(sum, xv) over a, b, c, d
+value = call summed[x](1)
+out[0] = value";
+        let expanded = || text(&expand_calls(&body(summed)).unwrap());
+        let first = expanded();
+        assert!((0..16).all(|_| expanded() == first), "{first}");
+    }
+
+    #[test]
     fn a_statement_that_reads_a_buffer_the_body_stores_stays_where_the_call_stood() {
         // The first cell of the state is stored by the first trip of the loops. It reads no coordinate, and read
         // ahead of the loops it would be read before it is stored.
