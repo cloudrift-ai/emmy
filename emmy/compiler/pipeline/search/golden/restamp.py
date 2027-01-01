@@ -914,7 +914,8 @@ def carried(
 def tally(document: GoldenFile, fresh: GoldenFile, report: Report, lost: Mapping[int, str]) -> dict[str, int]:
     """What a restamp of ``document`` to ``fresh`` leaves, counted: its kernels, the measured rows that keep their
     time, become proposals and are dropped, by reason, its decisions the same way, its latencies, and the groups (a
-    kernel at one set of sizes in one regime) that hold a measurement. ``lost`` is :func:`carried`'s reasons."""
+    kernel at one set of sizes in one regime) that hold a measurement; and what the file holds of kernels no program of
+    it leads to, which a restamp keeps as they are. ``lost`` is :func:`carried`'s reasons."""
 
     def groups(file: GoldenFile) -> int:
         return len({(row.kernel, knobs_json(row.bindings), knobs_json(regime_pins(row.pins))) for row in file.rows if row.measured})
@@ -923,8 +924,12 @@ def tally(document: GoldenFile, fresh: GoldenFile, report: Report, lost: Mapping
         return sum(len(row.latency or {}) for row in file.rows)
 
     before = sum(row.measured for row in document.rows)
+    reached = {ref for target in document.targets() for ref in document.kernel_set(target.ref)}
     out = Counter(
         {
+            "kernels no program leads to": sum(kernel.ref not in reached for kernel in document.kernels),
+            "decisions on them": sum(route.parent not in reached for route in document.routing),
+            "measured rows on them": sum(row.measured and row.kernel not in reached for row in document.rows),
             "kernels": len(document.kernels),
             "kernels after": len(fresh.kernels),
             "kernels re-keyed": len(report.rekeyed),

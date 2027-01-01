@@ -26,12 +26,20 @@ nested calls inside the same process don't deadlock against themselves.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from emmy import config
 
 _LOCK_CACHE: dict[str, object] = {}
+
+#: Told ``True`` when this process starts to wait for a lock another one holds, ``False`` once it has it. The bench
+#: worker passes both on to its parent, whose time limit stands still in between.
+on_wait: Callable[[bool], None] | None = None
+
+
+class GpuLockTimeout(RuntimeError):
+    """A bench was ended while it waited for the GPU lock: its kernels never ran, so nothing is recorded of them."""
 
 
 def _device_scoped(path: str) -> str:
@@ -78,5 +86,30 @@ def gpu_lock() -> Iterator[None]:
     if lock is None:
         yield
         return
-    with lock:
+    from filelock import Timeout  # noqa: PLC0415 — optional dep, deferred
+
+    try:
+        lock.acquire(blocking=False)
+    except Timeout:
+        if on_wait is not None:
+            on_wait(True)
+        lock.acquire()
+        if on_wait is not None:
+            on_wait(False)
+    try:
         yield
+    finally:
+        lock.release()
+
+
+@contextlib.contextmanager
+def torch_gpu_lock() -> Iterator[None]:
+    """The lock for PyTorch's own launches, which return before they end: released once they have. What PyTorch runs
+    outside a bench's event windows (a reference forward, Inductor's autotune and warmup) slows another process's bench
+    like any other launch, and Inductor picks its kernels by timing them."""
+    import torch  # noqa: PLC0415
+
+    with gpu_lock():
+        yield
+        if torch.cuda.is_initialized():
+            torch.cuda.synchronize()

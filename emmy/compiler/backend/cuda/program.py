@@ -41,6 +41,7 @@ from emmy.compiler.backend import BenchmarkResult, LaunchTime, RunResult
 from emmy.compiler.backend.binding import host_bindings, is_device_tensor, resolve_symbolic, with_generated_constants
 from emmy.compiler.backend.cuda import ptxas
 from emmy.compiler.backend.cuda.device import device, torch_module
+from emmy.compiler.backend.gpu_lock import GpuLockTimeout
 from emmy.compiler.backend.plan import BufferSpec as _Buffer
 from emmy.compiler.backend.plan import ExecutionPlan, KernelSpec, plan_from_graph, plan_to_dict
 from emmy.compiler.backend.plan import LaunchSpec as _Launch
@@ -1019,6 +1020,11 @@ def _samples_to_result(
 # ---------------------------------------------------------------------------
 
 
+#: How long a worker may wait for the GPU lock: longer than several benches ahead of it take, each within its own limit,
+#: and an end to the wait behind a worker whose parent is gone.
+_LOCK_WAIT_S = 3600.0
+
+
 class BenchWorkerJobError(RuntimeError):
     """A worker job that ran and failed (``ok: False`` response — the child is alive).
     ``cache_miss`` marks the one retryable kind: a job referenced a ``run_inputs_key``
@@ -1056,7 +1062,8 @@ class _AsyncBenchWorker:
     row — share one persistent instance.
 
     The wall-clock cap is :func:`asyncio.wait_for`; on overrun the child is
-    SIGKILLed and respawned on the next bench."""
+    SIGKILLed and respawned on the next bench. The cap stands still while the child waits for the
+    GPU lock, which has a limit of its own (:data:`_LOCK_WAIT_S`)."""
 
     _WORKER_MODULE = "emmy.compiler.backend.cuda._bench_worker"
     _STDERR_TAIL_CHARS = 4000
@@ -1202,7 +1209,8 @@ class _AsyncBenchWorker:
         error. A response-side EOF (the child went down mid-job without answering) respawns
         and retries ONCE after a short drain grace — see the handler for why. A response
         flagged ``_retire_worker`` (a hung kernel or a poisoned context in the child) retires
-        the child first — SIGKILL + reap — so the next request respawns clean."""
+        the child first — SIGKILL + reap — so the next request respawns clean. The time the child waits
+        for the GPU lock does not count; a wait past ``_LOCK_WAIT_S`` raises :class:`GpuLockTimeout`."""
         request = self._encode(request_obj)
         frame = len(request).to_bytes(8, "little") + request
         deadline = _time_module.perf_counter() + wall_timeout_s
@@ -1230,18 +1238,22 @@ class _AsyncBenchWorker:
                 logger.info("[bench-worker] stale async worker on send (%s) — respawning", exc)
                 continue
 
+            waiting = False
             try:
-                remaining = deadline - _time_module.perf_counter()
-                if remaining <= 0:
-                    raise TimeoutError
-                header = await asyncio.wait_for(proc.stdout.readexactly(8), timeout=remaining)
-                n = int.from_bytes(header, "little")
-                remaining = deadline - _time_module.perf_counter()
-                if remaining <= 0:
-                    raise TimeoutError
-                body = await asyncio.wait_for(proc.stdout.readexactly(n), timeout=remaining)
+                while True:
+                    asked = _time_module.perf_counter()
+                    limit = _LOCK_WAIT_S if waiting else deadline - asked
+                    resp = self._decode(await asyncio.wait_for(self._read_frame(proc), timeout=limit))
+                    if "waiting" not in resp:
+                        break
+                    if waiting:
+                        deadline += _time_module.perf_counter() - asked
+                    waiting = resp["waiting"]
+                    logger.info("[bench-worker] %s the GPU lock", "waits for" if waiting else "holds")
             except TimeoutError as exc:
                 await self.aclose()
+                if waiting:
+                    raise GpuLockTimeout(f"bench worker waited {_LOCK_WAIT_S:.0f}s for the GPU lock and never ran") from exc
                 raise RuntimeError(
                     f"bench worker exceeded {wall_timeout_s:.1f}s wall budget — SIGKILL'd, stream cleaned{self._tail_suffix()}"
                 ) from exc
@@ -1263,7 +1275,6 @@ class _AsyncBenchWorker:
                 await asyncio.sleep(min(2.0, max(0.0, deadline - _time_module.perf_counter() - 1.0)))
                 continue
 
-            resp = self._decode(body)
             if resp.pop("_retire_worker", False):
                 # The child's verdict that its context is done for: a hung kernel (a watchdog
                 # failure, or a greedy timing that hung after its same-input reference completed)
@@ -1288,6 +1299,10 @@ class _AsyncBenchWorker:
                 )
             return resp
         raise RuntimeError("bench worker unreachable")  # both attempts exhausted (defensive)
+
+    @staticmethod
+    async def _read_frame(proc) -> bytes:
+        return await proc.stdout.readexactly(int.from_bytes(await proc.stdout.readexactly(8), "little"))
 
     def _tail_suffix(self) -> str:
         """The drained stderr tail as an error-message suffix ('' when the child was quiet)."""
