@@ -214,7 +214,7 @@ def test_every_offered_tile_reads_a_slab_at_the_type_it_holds(a, b):
     assert picks
     for plan, stage in picks.values():
         work = Work(kind="warp", units=plan.units)
-        with pinned_knobs({"TILE": plan.spell(), "WORK": work.spell(), "STAGE": stage.spell(), "REDUCE": ""}):
+        with pinned_knobs({"PLACE": "fuse", "TILE": plan.spell(), "WORK": work.spell(), "STAGE": stage.spell(), "REDUCE": ""}):
             _, kernels = compile_with_kernels(product(), ctx=ctx)
         slabs = {slab.name: slab.dtype.name for slab in statements(kernels, Smem)}
         fragments = {fragment.name: fragment.dtype.name for fragment in statements(kernels, RegFragment)}

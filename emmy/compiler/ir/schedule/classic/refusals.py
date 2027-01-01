@@ -417,6 +417,7 @@ def _atom_refusal(
     a_step,
     a_is_load: bool,
     stored: tuple,
+    b_along_k: bool,
     tail: list,
     free: tuple,
     shapes: dict,
@@ -428,6 +429,8 @@ def _atom_refusal(
         # A 1-byte operand is staged verbatim and only the mma.sync fragment loads convert it: a wgmma
         # descriptor would read the bytes as 16-bit values.
         return f"warp TILE: a 1-byte operand stays a byte slab until its fragment loads convert it, which {atom.name} does not load"
+    if atom.is_wgmma and atom.operand_dtype("b").nbytes == 1 and not b_along_k:
+        return f"warp TILE: {atom.name} has no transpose bit, so it reads no B stored along N"
     if a_is_load and not converting and (a_step is None or a_step[0] != 1 or (a_step[1] and a_step[1] % atom.atom_k)):
         motion = "unknown" if a_step is None else f"{a_step[0]} elements per column"
         return (
@@ -437,8 +440,8 @@ def _atom_refusal(
     return _split_store_refusal(tail, free, atom.shape, shapes)
 
 
-def _atom_families(tile: TileOp, target, node, tail: list, packed: tuple = (None, None)) -> tuple[str, ...]:
-    """Project every tensor-core atom allowed by static node and target facts."""
+def _atom_facts(tile: TileOp, node, tail: list) -> tuple:
+    """What :func:`_atom_refusal` asks of ``node``, whichever the atom."""
     from emmy.compiler.ir.tile.ops import edge_dtypes  # noqa: PLC0415 — tile.ops reads this package; module level would cycle
 
     a_edge = node.operands[0]
@@ -447,12 +450,17 @@ def _atom_families(tile: TileOp, target, node, tail: list, packed: tuple = (None
     a_step = gmem_axis_step(a_edge.as_slab().load, node.axis, tile.loaded) if a_is_load else None
     edges = (("a", a_edge), *(("b", edge) for _, edge in node.bilinear_channels()))
     stored = tuple((role, edge_dtypes(edge, tile.loaded)[0]) for role, edge in edges if edge.as_slab() is not None)
-    shapes = {**tile.inputs, **tile.outputs}
     # The axes the fragment's (m, n) land on, trailing last: the grid's, or the sweep's (:meth:`Sched.swept_pair`).
     landing = tile.grid_sched.swept_pair(node) if tile.grid_sched.swept(node) else tile.place.free
+    return dtype, a_step, a_is_load, stored, node.as_contraction().b_trans, tail, landing, {**tile.inputs, **tile.outputs}
+
+
+def _atom_families(tile: TileOp, target, node, tail: list, packed: tuple = (None, None)) -> tuple[str, ...]:
+    """Project every tensor-core atom allowed by static node and target facts."""
+    facts = _atom_facts(tile, node, tail)
+    dtype = facts[0]
 
     def bindable(names: tuple[str, ...]) -> tuple[str, ...]:
-        facts = (dtype, a_step, a_is_load, stored, tail, landing, shapes)
         return tuple(name for name in names if _atom_refusal(ATOM_REGISTRY[name], *facts) is None)
 
     # The CHUNK tier hands its weight to the expectation's mma as a register repack of the score's
@@ -562,14 +570,15 @@ def _contraction_plans(tile: TileOp, target, node, facts: ContractionFacts, atom
     yield from _warp_plans(tile, target, node, facts, atoms)
 
 
-def _contraction_plan_refusal(node, facts: ContractionFacts, atoms: tuple[str, ...], plan: Tile) -> str | None:
+def _contraction_plan_refusal(tile: TileOp, node, facts: ContractionFacts, atoms: tuple[str, ...], plan: Tile) -> str | None:
     """Why one parsed contraction plan is not a value the catalog would have offered, or ``None``."""
     if not plan.is_warp:
         if _uniform_extras(node):
             return None if plan in _scalar_catalog() else "not a scalar tile of the catalog"
         return None if plan == Tile() else "this contraction takes no scalar register tile"
     if plan.atom.name not in atoms:
-        return f"atom {plan.atom.name} is not offered here (offered: {', '.join(atoms) or 'none'})"
+        why = _atom_refusal(plan.atom, *_atom_facts(tile, node, _fragment_projection(tile, node)[0] or []))
+        return f"atom {plan.atom.name} is not offered here (offered: {', '.join(atoms) or 'none'}){f': {why}' if why else ''}"
     if (why := _kstep_refusal(facts.k_axis, plan) or _wgmma_refusal(plan) or _wgmma_width_refusal(node, plan)) is not None:
         return why
     if not _warp_plan_ok(node, facts, plan):
@@ -781,7 +790,8 @@ def _wgmma_refusal(plan: Tile, stage: Stage | None = None) -> str | None:
     if plan.reg_m != 1 or plan.reg_n % atom.cells_per_instruction:
         return "wgmma issues whole m64nN instructions: the fragment grid must be f1x<C> with C a multiple of N/8"
     if atom.atom_k * plan.bk * atom.operand_dtype("a").nbytes != 128:
-        return "wgmma reads one 128-byte swizzle row per descriptor: the K chunk must be 64 elements (k4)"
+        elems = 128 // atom.operand_dtype("a").nbytes
+        return f"wgmma reads one 128-byte swizzle row per descriptor: the K chunk must be {elems} elements (k4)"
     if stage is not None and stage.is_direct:
         return "wgmma reads its operands through shared-memory descriptors: a direct stage cannot feed it"
     return None
@@ -834,7 +844,8 @@ def _wgmma_register_refusal(node: Fold, plan: Tile) -> str | None:
     if not (plan.is_warp and plan.atom.is_wgmma):
         return None
     channels = max(1, len(node.bilinear_channels()))
-    required = channels * plan.reg_m * plan.reg_n * plan.atom.accumulator_registers_per_lane + _WGMMA_LIVE_REGISTERS
+    sums = channels * (2 if plan.atom.sums_in_parts else 1)  # a partial sum beside each total
+    required = sums * plan.reg_m * plan.reg_n * plan.atom.accumulator_registers_per_lane + _WGMMA_LIVE_REGISTERS
     available = _register_envelope(plan.block_threads)
     if required <= available:
         return None
@@ -852,7 +863,12 @@ def _plan_node_refusal(tile_op, node: Fold, plan: Tile, placed: PlacedTile, fact
         reads = {name for bound in node.range for name in bound.free_vars()}
         if any(side is not None and side.reg > 1 and side.axis.name in reads for side in placed.mn):
             return "a scalar tile's loop walks one range, so it holds one register cell along an axis the range reads"
-    refusal = _kstep_refusal(facts.k_axis, plan) or _wgmma_refusal(plan) or _wgmma_width_refusal(node, plan) or _wgmma_register_refusal(node, plan)
+    refusal = (
+        _kstep_refusal(facts.k_axis, plan)
+        or _wgmma_refusal(plan)
+        or _wgmma_width_refusal(node, plan)
+        or _wgmma_register_refusal(node, plan)
+    )
     if refusal is not None or not _needs_fill(tile_op, node, plan):
         return refusal
     if tile_op.packed_reading(node)[0] is None and (refusal := staging.fill_chunk_refusal(plan, facts.k_axis)) is not None:
