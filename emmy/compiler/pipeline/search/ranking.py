@@ -557,7 +557,12 @@ def walk_placement(
             # positive seams, the walk follows that one.
             arm = spelled_arm(fp, _decision_on(root, pool, decisions))
             followed = next((i for i in positives if arm is not None and leaves[i] is arm[0]), followed)
-        positives = _judged(fp, leaves, positives, followed, _decision_on(root, pool, decisions), _on_kernel(root, pool, priced) or ())
+        recorded_here, known = _decision_on(root, pool, decisions), _on_kernel(root, pool, priced) or ()
+        positives = _judged(fp, leaves, positives, followed, recorded_here, known if len(known) > 1 else ())
+        if not recorded_here and not known and not leaves[followed].structural:
+            # The golden cut its way to this kernel and holds neither a time nor a decision of it: nothing says that
+            # keeping it whole is right, or that it finishes.
+            return leaves[followed]
         pick = followed if prior is None else min(range(len(leaves)), key=prior.mean_scores_features(feats).__getitem__)
         forks.append(PlacementFork(tier, ShapeKey.from_s_features(features.stamps(root)).is_dyn, feats, labels, positives, pick))
         if tier == "place" and carved[followed] is not None:
@@ -583,9 +588,9 @@ def placement_decisions(pools: Sequence[GoldenPool], like: GoldenPool) -> dict[o
 
 
 def priced_arms(pools: Sequence[GoldenPool], like: GoldenPool) -> dict[object, tuple[GoldenRow, ...]]:
-    """The priced arms (``GoldenPool.priced``) of every kernel two or more are known of, in ``like``'s card, precision
+    """The priced arms (``GoldenPool.priced``) of every kernel one is known of, in ``like``'s card, precision
     regime and sizes, by what tells the kernel, as :func:`placement_decisions`."""
-    return _by_kernel(pools, like, lambda pool: pool.priced if len(pool.priced) > 1 else None)
+    return _by_kernel(pools, like, lambda pool: pool.priced or None)
 
 
 def _by_kernel(pools: Sequence[GoldenPool], like: GoldenPool, of: Callable) -> dict:
