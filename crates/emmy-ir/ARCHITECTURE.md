@@ -191,12 +191,17 @@ named. So two spellings may be two bodies.
 
 **The roll** (`normalize/roll.rs`). Fusion joins an unrolled recurrence as subroutines that call each other. A link is
 a state written with what stands between it and the state before expanded, so that it calls that state and, beside it,
-only what is computed of none, or of the value the chain starts from: every row of a substitution may read a row of
-its matrix. A state may be a value the kernel stores: the last one often is. A run of links is a recurrence where they
-are one body with one whole number in it: their texts are the same once every name is replaced by the order it is
-first met in and every whole number on a coordinate by a hole, and the numbers of each hole move by one stride. An
-index with no number beside its terms has the number zero. The step is that body, the seed the state ahead of the run,
-and a call of the k-th link a call at step k.
+only what is computed of none. A state may be a value the kernel stores: the last one often is. A run of links is a
+recurrence where they are one body with one whole number in it: their texts are the same once every name is replaced
+by the order it is first met in and every whole number on a coordinate by a hole, and the numbers of each hole move by
+one stride. An index with no number beside its terms has the number zero. The step is that body, the seed the state
+ahead of the run, and a call of the k-th link a call at step k.
+
+A link may also call older values beside that state: every row of a substitution may read a row of the matrix it
+starts from, and a chunk of the keys may have the shape of the state by chance. Such links are asked for only where no
+other chain is left, and only where the chain would compute a state more than once. The state before is then the
+nearest subroutine of the same parameters. Links of one text read the same older values, since a text names what its
+link reads that is older than the state before.
 
 The ends of a run are often written another way: the first row of a triangle is one cell and has no loop. Such a link
 belongs to the run where the step at its place is the same kernel, told by the key. The key does not tell which cells

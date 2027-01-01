@@ -1459,11 +1459,11 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
     np.testing.assert_allclose(_run(pieces, arrays)[placed].reshape(reference.shape), reference, rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.parametrize("tokens", [16, 32])
-def test_chunks_of_four_rows_are_one_recurrence(tokens: int) -> None:
+@pytest.mark.parametrize(("chunk", "tokens"), [(4, 16), (4, 32), (8, 64)])
+def test_the_chunks_are_one_recurrence_at_small_sizes(chunk: int, tokens: int) -> None:
     """The first chunk's step is told by the key of its kernel. Loops of few trips are run whole for a key, so a chunk of 4 rows
-    takes more work than one of 8, and the chunks are one recurrence all the same."""
-    chunk = 4
+    takes more work than one of 8. Eight chunks of 8 rows at width 8 are inputs with the shape of the state. The chunks are one
+    recurrence all the same."""
     graph, _, (module, _, _) = graph_from_code(
         _GATED_DELTA_RULE.replace("chunk_size=4", f"chunk_size={chunk}").replace("16, 2", f"{tokens}, 2")
     )
