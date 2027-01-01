@@ -828,9 +828,8 @@ def _wgmma_register_refusal(node: Fold, plan: Tile) -> str | None:
     if not (plan.is_warp and plan.atom.is_wgmma):
         return None
     channels = max(1, len(node.bilinear_channels()))
-    sums = channels * (2 if plan.atom.sums_in_parts else 1)  # a partial sum beside each total
-    required = sums * plan.reg_m * plan.reg_n * plan.atom.accumulator_registers_per_lane + _WGMMA_LIVE_REGISTERS
-    available = _register_envelope(plan.block_threads)
+    required = channels * plan.reg_m * plan.reg_n * plan.atom.sum_registers + _WGMMA_LIVE_REGISTERS
+    available = register_envelope(plan.block_threads)
     if required <= available:
         return None
     return (
@@ -1186,7 +1185,7 @@ def _paired_registers(node: Fold, producer: Fold, placed: PlacedTile, stage: Res
     return max(consumer, consumer_c + producer_regs)
 
 
-def _register_envelope(block_threads: int) -> int:
+def register_envelope(block_threads: int) -> int:
     """The registers each of ``block_threads`` threads may hold: the card's register file shared out over the block,
     at most what one thread can address."""
     from emmy.compiler.ir.schedule.catalog import MAX_REGISTERS_PER_THREAD  # noqa: PLC0415
@@ -1203,7 +1202,7 @@ def chunk_partial_columns(node: Fold, producer: Fold | None, placed: PlacedTile,
     row = placed.reg_n
     if not node.chunked() or producer is None or stage is None or stage.bk_elems % placed.atom.atom_n:
         return row
-    return row if _paired_registers(node, producer, placed, stage, row) <= _register_envelope(placed.block_threads) else min(row, 2)
+    return row if _paired_registers(node, producer, placed, stage, row) <= register_envelope(placed.block_threads) else min(row, 2)
 
 
 def _paired_budget_refusal(node: Fold, producer: Fold | None, placed: PlacedTile, stage: ResolvedStage | None) -> str | None:
@@ -1212,7 +1211,7 @@ def _paired_budget_refusal(node: Fold, producer: Fold | None, placed: PlacedTile
     if stage.bk_elems % placed.atom.atom_n:
         return None
     required = _paired_registers(node, producer, placed, stage, chunk_partial_columns(node, producer, placed, stage))
-    available = _register_envelope(placed.block_threads)
+    available = register_envelope(placed.block_threads)
     if required <= available:
         return None
     return (

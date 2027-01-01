@@ -475,6 +475,8 @@ class Featurizer:
             base["D_state_shared"] = float(knobs[key] == "d1/smem")
             base["D_state_reg"] = float(knobs[key] == "d1/reg")
             knobs = {name: value for name, value in knobs.items() if name != key}
+        if pieces is None and (fill := self.register_fill(kernel, knobs)):
+            base["D_register_fill"] = fill
         left = [(kernel, None)] if pieces is None else kernel_pieces(pieces)
         of_pieces = piece_features(left)
         if base.get("S_ext_trips"):
@@ -504,6 +506,30 @@ class Featurizer:
                 sites = {key: knobs.get(key, values[0]) for key, values in offers.items() if key in knobs or len(values) == 1}
                 return {**{key: value for key, value in knobs.items() if key not in offers}, **sites}
         return knobs
+
+    def register_fill(self, kernel: Op, knobs: Mapping) -> float:
+        """How full the fragments of a tensor-core tile make the registers its threads may hold (``register_envelope``):
+        the accumulators and the operand of every product the kernel sums at the tile's site, and the operand they
+        share once. The products of one kernel are live together, so a tile that fits one product spills where the
+        kernel holds two, and no other column joins the tile with their number. The fullest tile's where a kernel has
+        several; 0 without one."""
+        from emmy.compiler.ir.schedule.classic.refusals import register_envelope  # noqa: PLC0415
+        from emmy.compiler.ir.schedule.classic.schedule import classic_node_key  # noqa: PLC0415
+        from emmy.compiler.pipeline.passes.tile._row import kernel_offers  # noqa: PLC0415
+
+        tile = kernel_tile(kernel)
+        if tile is None or tile.op is None or self.ctx is None or self.ctx.backend_name == "cpu":
+            return 0.0
+        fill = 0.0
+        for term, _ in kernel_offers(tile, self.ctx):
+            for site in term.tile.family_sites["TILE"]:
+                plan = _tile_plan({"TILE": knobs.get(classic_node_key(term.tile, "TILE", site)) or "", "WORK": knobs.get("WORK") or ""})
+                if plan is not None and plan.is_warp:
+                    a, b, c = (plan.atom.fragment_registers(role) for role in "abc")
+                    products = len(term.tile.sites[site].node.bilinear_channels())
+                    held = plan.reg_m * a + products * (plan.reg_n * b + plan.reg_m * plan.reg_n * c)
+                    fill = max(fill, held / register_envelope(plan.block_threads))
+        return fill
 
     def warp_eligible(self, kernel: Op) -> bool:
         """Whether the classic schedule space of ``kernel`` holds a warp plan on this card — the scheduling
