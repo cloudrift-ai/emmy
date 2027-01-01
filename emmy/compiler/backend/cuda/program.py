@@ -30,7 +30,7 @@ import os as _os
 import pickle
 import sys as _sys
 import time as _time_module
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -822,9 +822,8 @@ def benchmark_program(
     the zero-elapsed degenerate-launch guard and the hung-kernel watchdog
     probing real launches before any graph is built. A capture failure is
     non-fatal: the bench logs a warning and continues uncaptured, reporting it
-    via ``BenchmarkResult.captured`` — callers pairing this result with peer
-    torch timings (``bench_lowered_vs_torch`` / the e2e comparison) use that
-    flag to re-run all-or-nothing so one table never mixes semantics, and the
+    via ``BenchmarkResult.captured`` and ``capture_error`` — a comparison with
+    torch then shows the reason in place of Emmy's time, and the
     tune sweep persists it on each ``perf`` row (captured measurements
     supersede wall-semantics ones on write — see ``SearchDB.record_perf``).
 
@@ -876,11 +875,15 @@ def benchmark_program(
         prev_call_ms = None  # the previous iter's per-call time (the ramp check)
         total_gpu_ms = 0.0  # all-iter GPU time (incl. warmup), for the run-stage budget
 
+        capture_error = None
+
         def _try_capture(sizes: list[int]) -> bool:
             """Best-effort capture; a failure logs + continues uncaptured."""
+            nonlocal capture_error
             try:
                 prog.capture_launch_graphs(sizes)
             except GraphCaptureError as exc:
+                capture_error = str(exc)
                 logger.warning("[cuda] %s — continuing with uncaptured (dispatch-inclusive) timing", exc)
                 return False
             return True
@@ -946,6 +949,7 @@ def benchmark_program(
                     try:
                         prog.capture_program_graph(e2e_replays)
                     except GraphCaptureError as exc:
+                        capture_error = str(exc)
                         logger.warning("[cuda] %s — skipping whole-program e2e timing", exc)
                         measure_e2e = False
                 if measure_e2e:
@@ -957,7 +961,8 @@ def benchmark_program(
             if auto and cumulative_gpu_ms >= target_total_ms:
                 break
 
-    return _samples_to_result(samples, prog.plan.launches, captured=capture_graphs, e2e_samples=e2e_samples)
+    result = _samples_to_result(samples, prog.plan.launches, captured=capture_graphs, e2e_samples=e2e_samples)
+    return replace(result, capture_error=capture_error)
 
 
 def _resolve_iter_budget(num_iters: int | str) -> tuple[float, int, bool]:
