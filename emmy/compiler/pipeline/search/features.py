@@ -263,7 +263,7 @@ def node_slices(knobs: dict, covered: Mapping[str, float] = MappingProxyType({})
     non-classic ``@`` scopes retain their literal grouping for the schema-agnostic feature
     tools. A bare group represents an analytical branch prefix; complete
     runtime schedule rows remain exact-site only. ``covered`` says by scope how far the blocks of a site's tile
-    reach over the output (:meth:`Featurizer.tile_facts`); its slice carries it as ``covered``.
+    reach over the output (:func:`_tile_facts`); its slice carries it as ``covered``.
     """
     groups: list[str] = []
     keys_by_group: dict[str, list[str]] = {}
@@ -472,20 +472,18 @@ class Featurizer:
         """One candidate's feature row. ``kernel`` is the kernel the fork decides; ``knobs`` the candidate's own row;
         ``pieces`` the kernels it leaves (a cut's fragment ``Graph`` or the fused op; ``None``: the kernel itself)."""
         base = {**self.base, **stamps(kernel)}
-        if pieces is None and self.warp_eligible(kernel):
+        terms = self.terms(kernel) if pieces is None else ()
+        if any(term.warp_eligible for term, _ in terms):
             base["S_warp_eligible"] = 1.0
-        if pieces is None:
-            knobs = self.schedule(kernel, knobs)
+        knobs = _at_sites(terms, knobs)
         if (key := _state_key(kernel, knobs)) is not None:
             # A carried state's storage is no operand fill: the row prices it as its own facts.
             base["D_state_shared"] = float(knobs[key] == "d1/smem")
             base["D_state_reg"] = float(knobs[key] == "d1/reg")
             knobs = {name: value for name, value in knobs.items() if name != key}
-        covered: Mapping = MappingProxyType({})
-        if pieces is None:
-            fill, covered = self.tile_facts(kernel, knobs)
-            if fill:
-                base["D_register_fill"] = fill
+        fill, covered = _tile_facts(terms, knobs)
+        if fill:
+            base["D_register_fill"] = fill
         left = [(kernel, None)] if pieces is None else kernel_pieces(pieces)
         of_pieces = piece_features(left)
         if base.get("S_ext_trips"):
@@ -497,72 +495,70 @@ class Featurizer:
             of_pieces["P_varying_ratio"] = of_pieces["P_sum_ext_varying_trips"] / base["S_ext_varying_trips"]
         return {**knob_features({**base, **knobs}, covered), **of_pieces}
 
-    def schedule(self, kernel: Op, knobs: Mapping) -> Mapping:
-        """``knobs``, a schedule row of ``kernel``, read at the sites of the kernel's walk (``_row.kernel_offers``): at
-        each, the value the row takes there, which is the row's where it spells the site's key and the site's one value
-        where the site spells none. The row's term is the one whose states take the storage it names. A key the row
-        spells that names no site of the walk (a row spelled before the walk) is read as it is spelled. A kernel no
-        classic schedule stands behind, and a featurizer given no card, keep the row as it is."""
-        from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys  # noqa: PLC0415
+    def terms(self, kernel: Op) -> tuple:
+        """The terms the classic schedule offers ``kernel`` on, with their sites' offers (``_row.kernel_offers``): what a
+        schedule row is read against. Empty for a kernel no tile stands behind, on a CPU, and for a featurizer given no
+        context."""
         from emmy.compiler.pipeline.passes.tile._row import kernel_offers  # noqa: PLC0415
 
         tile = kernel_tile(kernel)
         if tile is None or tile.op is None or self.ctx is None or self.ctx.backend_name == "cpu":
-            return knobs
-        row = {str(key): str(value) for key, value in knobs.items()}
-        for term, offers in kernel_offers(tile, self.ctx):
-            if all(row[key] in {stage.spell() for stage in term.state_stages} for key in classic_state_keys(term.tile) if key in row):
-                sites = {key: knobs.get(key, values[0]) for key, values in offers.items() if key in knobs or len(values) == 1}
-                return {**{key: value for key, value in knobs.items() if key not in offers}, **sites}
-        return knobs
-
-    def tile_facts(self, kernel: Op, knobs: Mapping) -> tuple[float, dict[str, float]]:
-        """What the tiles of a schedule row make of the kernel they stand on, which the row does not say.
-
-        How full the fragments of a tensor-core tile make the registers its threads may hold (``register_envelope``): the
-        accumulators and the operand of every product the kernel sums at the tile's site, and the operand they share
-        once. The products of one kernel are live together, so a tile that fits one product spills where the kernel
-        holds two. The fullest tile's where a kernel has several; 0 without one.
-
-        And by the scope of each ``TILE`` key, the output cells the launch's blocks cover over those there are
-        (``Side.blocks``): above 1 where the tile does not divide a side, since the last block stands whole."""
-        from emmy.compiler.ir.schedule.classic.refusals import register_envelope  # noqa: PLC0415
-        from emmy.compiler.ir.schedule.classic.schedule import classic_node_key  # noqa: PLC0415
-        from emmy.compiler.pipeline.passes.tile._row import kernel_offers  # noqa: PLC0415
-
-        fill, covered = 0.0, {}
-        tile = kernel_tile(kernel)
-        if tile is None or tile.op is None or self.ctx is None or self.ctx.backend_name == "cpu":
-            return fill, covered
-        for term, _ in kernel_offers(tile, self.ctx):
-            for site in term.tile.family_sites["TILE"]:
-                key = classic_node_key(term.tile, "TILE", site)
-                plan = _tile_plan({"TILE": knobs.get(key) or "", "WORK": knobs.get("WORK") or ""})
-                if plan is None or not plan.is_tiled:
-                    continue
-                node = term.tile.sites[site].node
-                if plan.is_warp:
-                    a, b = (plan.atom.fragment_registers(role) for role in "ab")
-                    product = plan.reg_n * b + plan.reg_m * plan.reg_n * plan.atom.sum_registers
-                    held = plan.reg_m * a + len(node.bilinear_channels()) * product
-                    fill = max(fill, held / register_envelope(plan.block_threads))
-                if (sides := term.tile.grid_sched.mn_of(node)) is not None:
-                    covered[axis_of(key) or ""] = math.prod(
-                        _covered(axis.hint_extent, width) for axis, width in zip(sides, (plan.tile_m, plan.tile_n), strict=True)
-                    )
-        return fill, covered
+            return ()
+        return kernel_offers(tile, self.ctx)
 
     def warp_eligible(self, kernel: Op) -> bool:
         """Whether the classic schedule space of ``kernel`` holds a warp plan on this card — the scheduling
         problem's own answer, whatever the precision pins are. A schedule row reads it: a scalar tile on such a
-        kernel competes against tensor cores. ``False`` for a kernel no tile stands behind and for a featurizer
-        given no context."""
-        from emmy.compiler.pipeline.passes.tile._row import kernel_offers  # noqa: PLC0415
+        kernel competes against tensor cores."""
+        return any(term.warp_eligible for term, _ in self.terms(kernel))
 
-        tile = kernel_tile(kernel)
-        if tile is None or tile.op is None or self.ctx is None:
-            return False
-        return any(term.warp_eligible for term, _ in kernel_offers(tile, self.ctx))
+
+def _at_sites(terms: tuple, knobs: Mapping) -> Mapping:
+    """``knobs``, a schedule row, read at the sites of its kernel's ``terms`` (:meth:`Featurizer.terms`): at each, the
+    value the row takes there, which is the row's where it spells the site's key and the site's one value where the
+    site spells none. The row's term is the one whose states take the storage it names. A key the row spells that
+    names no site of the walk (a row spelled before the walk) is read as it is spelled."""
+    from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys  # noqa: PLC0415
+
+    row = {str(key): str(value) for key, value in knobs.items()}
+    for term, offers in terms:
+        if all(row[key] in {stage.spell() for stage in term.state_stages} for key in classic_state_keys(term.tile) if key in row):
+            sites = {key: knobs.get(key, values[0]) for key, values in offers.items() if key in knobs or len(values) == 1}
+            return {**{key: value for key, value in knobs.items() if key not in offers}, **sites}
+    return knobs
+
+
+def _tile_facts(terms: tuple, knobs: Mapping) -> tuple[float, dict[str, float]]:
+    """What the tiles of a schedule row make of the kernel they stand on (its ``terms``), which the row does not say.
+
+    How full the fragments of a tensor-core tile make the registers its threads may hold (``register_envelope``): the
+    accumulators and the operand of every product the kernel sums at the tile's site, and the operand they share
+    once. The products of one kernel are live together, so a tile that fits one product spills where the kernel
+    holds two. The fullest tile's where a kernel has several; 0 without one.
+
+    And by the scope of each ``TILE`` key, the output cells the launch's blocks cover over those there are
+    (``Side.blocks``): above 1 where the tile does not divide a side, since the last block stands whole."""
+    from emmy.compiler.ir.schedule.classic.refusals import register_envelope  # noqa: PLC0415
+    from emmy.compiler.ir.schedule.classic.schedule import classic_node_key  # noqa: PLC0415
+
+    fill, covered = 0.0, {}
+    for term, _ in terms:
+        for site in term.tile.family_sites["TILE"]:
+            key = classic_node_key(term.tile, "TILE", site)
+            plan = _tile_plan({"TILE": knobs.get(key) or "", "WORK": knobs.get("WORK") or ""})
+            if plan is None or not plan.is_tiled:
+                continue
+            node = term.tile.sites[site].node
+            if plan.is_warp:
+                a, b = (plan.atom.fragment_registers(role) for role in "ab")
+                product = plan.reg_n * b + plan.reg_m * plan.reg_n * plan.atom.sum_registers
+                held = plan.reg_m * a + len(node.bilinear_channels()) * product
+                fill = max(fill, held / register_envelope(plan.block_threads))
+            if (sides := term.tile.grid_sched.mn_of(node)) is not None:
+                covered[axis_of(key) or ""] = math.prod(
+                    _covered(axis.hint_extent, width) for axis, width in zip(sides, (plan.tile_m, plan.tile_n), strict=True)
+                )
+    return fill, covered
 
 
 def stamps(op: Op) -> dict[str, float]:
