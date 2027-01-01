@@ -39,7 +39,13 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
 from emmy.compiler.pipeline.pipeline import ForkPoint, Run, _is_structural_option, _structural_domain
 from emmy.compiler.pipeline.search.db import RoutingRow, cell_text
 from emmy.compiler.pipeline.search.golden import Measurements, Row, mint, restamp
-from emmy.compiler.pipeline.search.pins import pinned_knobs, spelled_arm, tracking_place_keys, unmatched_place_pins
+from emmy.compiler.pipeline.search.pins import (
+    pinned_knobs,
+    spelled_arm,
+    tracking_place_keys,
+    unmatched_place_pins,
+    unreproducible_pin_flag,
+)
 from tests.compiler.helpers import case_target_tile, direct_classic_leaf, inventory_document, requires_cuda
 from tests.compiler.terms import contraction, slab
 
@@ -688,6 +694,28 @@ def test_a_piece_a_pinned_cut_mints_takes_its_own_fork() -> None:
         result, _ = Run(Pipeline.build(["tile/cut"]), _CTX).resolve(graph, cut_whatever_is_offered)
     assert producer.name in offered, "the piece is offered its own seams"
     assert len(_piece_ops(result)) > 2
+
+
+def test_a_bare_fuse_beside_a_named_cut_keeps_every_piece_whole() -> None:
+    """Beside named cuts a bare ``PLACE=fuse`` means those cuts and no other: each piece is offered one arm, the whole
+    kernel, and the check of the pins finds both of them realized."""
+    parent, producer = _codes_child()
+    pins = {**parent, "PLACE": "fuse"}
+    graph, root = _requant_kernel()
+    graph.inputs, graph.outputs = list(root.inputs), list(root.buffer_names())
+    offered: dict[str, int] = {}
+
+    def decide(fork):
+        if _structural_domain(fork.options) == ("PLACE",):
+            offered[fork.root_op.name] = len(fork.options)
+        return fork.options[0]
+
+    with pinned_knobs(pins):
+        result, trace = Run(Pipeline.build(["tile/cut"]), _CTX).resolve(graph, decide)
+    assert offered[producer.name] == 1 and set(offered.values()) == {1}
+    assert len(_piece_ops(result)) == 2 and _cuts(trace) == [parent]
+    receipts = [dict(decision.knob_delta) for decision in trace]
+    assert unreproducible_pin_flag(pins, [{}], placement_knobs=receipts) is None
 
 
 def test_the_piece_left_on_the_cut_kernels_node_takes_its_own_fork() -> None:

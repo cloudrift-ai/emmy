@@ -189,13 +189,15 @@ def unreproducible_pin_flag(
     can omit knob stamps. Declared OFF values mean not-applicable rather than a
     conflicting realization; a bare fuse or folded pin also accepts a trace that
     records no other placement or layout (a kernel with no seam, or no weight to read
-    another way, stamps none).
+    another way, stamps none). A decision another pin asks for is none against a bare fuse.
     ``reject_conflicts`` additionally rejects any matching child scope that decided
     a different non-OFF value, even when another child realized the requested pin.
     """
     if not any(kernel_knobs) and not any(placement_knobs or []):
         return None
     misses: list[str] = []
+    # Each named PLACE pin by the key its receipt carries, which is local to the kernel a kernel pin names.
+    asked = {f"PLACE@{axis_of(key).rpartition('/')[2]}": want for key, want in pinned.items() if family_of(key) == "PLACE" and axis_of(key)}
     for label, want in pinned.items():
         fam = family_of(label)
         # A kernel pin is its family's bare pin, asked of the kernels it names (``kernel_names``, launch
@@ -244,7 +246,7 @@ def unreproducible_pin_flag(
         for raw in realized_knobs:
             hit = hit or (site and carries(raw, name) and realizes(raw, name, probe))
             for key, got in raw.items():
-                if family_of(key) != fam:
+                if family_of(key) != fam or (label == "PLACE" and asked.get(key) == got):
                     continue
                 same_scope = pin_key_matches(name, key)
                 if same_scope and values_equal(name, probe, got):
