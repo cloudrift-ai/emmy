@@ -1327,8 +1327,9 @@ beside that schedule (`pins.held_whole`): no cut, and no split where the row lea
 offers one value. `golden realize`, `candidates realize`, the PTX check of a restamp, `run --kernel --realization` and
 the pinned rows of a bench all take their pins there. A replay of the kernel alone also reads each weight as the stored
 kernel does (`realize.isolated_pins`); in a whole target the layout stays the program's. A row without a schedule, or
-with none for a site that offers several values, leaves the kernel's forks open there. A compile and a serve hold
-nothing: they take the kernel set the evidence says.
+with none for a site that offers several values, leaves the kernel's forks open there. So does a target's row whose
+schedule is empty and that has no measurement: it names the target, as a row that holds its whole time does. A compile
+and a serve hold nothing: they take the kernel set the evidence says.
 
 When a row is dropped, restamp rechecks the surviving rows against their remaining siblings until no further row is
 lost. A kernel set missing a member loses its verified state even if it has a stored measurement. Kept and demoted
