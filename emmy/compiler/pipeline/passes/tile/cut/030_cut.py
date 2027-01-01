@@ -57,9 +57,9 @@ class _CutContext(ScheduleContext[DeferredFork, object, object]):
 
 def _placement_pins(tile: TileOp, piece: bool) -> tuple[tuple[tuple[str, str], ...], dict[str, str]]:
     """The PLACE pins this kernel reads, by their local key, and the original key of each kernel pin among them: the
-    kernel pins naming it (``PLACE@<name>``, ``PLACE@<name>/<seam>`` with the seam spelled by its own key), else —
-    for a kernel no cut minted (``piece``) — the pins every kernel reads. A piece of a cut is a new kernel: the pins
-    its parent read never address it."""
+    kernel pins naming it (``PLACE@<name>``, ``PLACE@<name>/<seam>`` with the seam spelled by its own key), else the
+    pins every kernel reads. A piece of a cut (``piece``) is a new kernel, so of those it reads the bare one alone: a
+    pin that names a seam of its parent never cuts it again."""
     own = {
         "PLACE" + ("@" + site if site else ""): (key, value)
         for key, value in family_pins("PLACE", kernels=True)
@@ -68,7 +68,7 @@ def _placement_pins(tile: TileOp, piece: bool) -> tuple[tuple[tuple[str, str], .
     }
     if own:
         return tuple((local, value) for local, (_, value) in own.items()), {local: key for local, (key, _) in own.items()}
-    return (() if piece else family_pins("PLACE")), {}
+    return tuple((key, value) for key, value in family_pins("PLACE") if not piece or key == "PLACE"), {}
 
 
 def _pinned(tile: TileOp, seams, piece: bool) -> dict[str, str] | None:
@@ -79,7 +79,8 @@ def _pinned(tile: TileOp, seams, piece: bool) -> dict[str, str] | None:
     another kernel of the graph, and this one takes its own fork. A bare ``PLACE=fuse`` fuses every kernel no pin
     names a seam of; a pin that names no seam at ``cut`` or ``keep`` is refused where it is read
     (:func:`~emmy.compiler.pipeline.knob.family_pins`). A pin decides the
-    forks it names: every piece a pinned cut mints takes its own fork, which a pin naming the piece decides."""
+    forks it names: every piece a pinned cut mints takes its own fork, which a pin naming the piece or the bare one
+    decides."""
     scoped_pins, source_keys = _placement_pins(tile, piece)
     pins = [(name, value) for name, value in scoped_pins if family_of(name) == "PLACE"]
     named = {seam.spelling: seam for seam in seams}

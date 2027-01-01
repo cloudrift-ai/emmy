@@ -26,6 +26,7 @@ use std::sync::Arc;
 use super::extend_simplify_ctx;
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Seed, Subroutine};
+use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{ExprClass, Expression, SimplifyCtx, parse};
 use crate::field::{Exprs, SubroutineRef};
@@ -166,7 +167,7 @@ fn plus(sum: Expression, offset: &Expression) -> Expression {
 }
 
 /// What a call of a step is read as, given its arguments: `None` for one that stays the call it is.
-type Read<'a> = &'a dyn Fn(&Call, &[Expression]) -> Option<Statement>;
+pub(super) type Read<'a> = &'a dyn Fn(&Call, &[Expression]) -> Option<Statement>;
 
 /// `written` as a step: each whole number on a coordinate what `number` gives for that hole, in the order the holes are met,
 /// and each call what `read` makes of it. `extent` gives a loop its extent and, where that moves with the step, the end of
@@ -248,13 +249,13 @@ fn mark(which: usize, name: Name, args: &[Expression]) -> Statement {
 }
 
 /// A subroutine's text with every hole empty, and the numbers of its holes.
-type Shape = (String, Vec<i64>);
+pub(super) type Shape = (String, Vec<i64>);
 
 /// What tells two links apart but for their whole numbers: the parameters of `sub` and the statements `written` read as a
 /// step with every hole empty, its names by the order they are first met in; and the numbers of its holes, those of the
 /// extents of its loops among them. A call of what `marked` gives a number is told by that number. `cells` says whether the extents of the
 /// parameters are part of the text: what stands between two states may grow with the step, as the rows of a triangle do.
-fn shape(
+pub(super) fn shape(
     sub: &Arc<Subroutine>,
     written: &Body,
     cells: bool,
@@ -276,14 +277,22 @@ fn shape(
     let mut names = HashSet::new();
     crate::identity::named(&read, &mut names, &mut HashSet::new());
     names.extend(sub.params());
+    names.insert(sub.result);
+    // Its text holds the subroutines it calls: a name of its own is told apart from the same name inside one of those.
+    let own: HashMap<Name, Name> = (names.into_iter())
+        .map(|name| (name, Name::new(&format!("{name}__own"))))
+        .collect();
+    let read = (read.stmts().iter()).map(|stmt| Statement::rename(stmt, &own));
+    let read = Body::new(read.collect());
     let params: Vec<String> = (sub.axes.iter())
         .map(|axis| match cells {
-            true => format!("{} in {}", axis.name, axis.extent.expression.text()),
-            false => axis.name.to_string(),
+            true => format!("{} in {}", own[&axis.name], axis.extent.expression.text()),
+            false => own[&axis.name].to_string(),
         })
         .collect();
     let text = crate::text::body_text(&read).ok()?;
-    let text = format!("({}) -> {}\n{text}", params.join(", "), sub.result);
+    let text = format!("({}) -> {}\n{text}", params.join(", "), own[&sub.result]);
+    let names = own.into_values().collect();
     Some((
         crate::identity::renamed(&text, &names, &[]).0,
         numbers.into_inner(),
@@ -292,7 +301,7 @@ fn shape(
 
 /// The start and the stride of each hole of the bodies `shapes`, the first of them at place zero; `None` where they are no one body
 /// whose numbers move by one stride each.
-fn strides(shapes: &[Shape]) -> Option<Vec<(i64, i64)>> {
+pub(super) fn strides(shapes: &[Shape]) -> Option<Vec<(i64, i64)>> {
     let [(text, first), (_, second), ..] = shapes else {
         return None;
     };
@@ -305,7 +314,7 @@ fn strides(shapes: &[Shape]) -> Option<Vec<(i64, i64)>> {
 }
 
 /// Whether the body of `shape` is the one of `text`, its numbers `strides` at the place `at`.
-fn moved(shape: &Shape, text: &str, strides: &[(i64, i64)], at: usize) -> bool {
+pub(super) fn moved(shape: &Shape, text: &str, strides: &[(i64, i64)], at: usize) -> bool {
     let (other, numbers) = shape;
     other == text
         && numbers.len() == strides.len()
@@ -316,10 +325,10 @@ fn moved(shape: &Shape, text: &str, strides: &[(i64, i64)], at: usize) -> bool {
 /// One body taken at several places in a row: `written` as it is at the first of them, which is the place `base`, and
 /// where each hole starts there and how it moves.
 #[derive(Clone)]
-struct Taken {
-    written: Body,
-    strides: Vec<(i64, i64)>,
-    base: i64,
+pub(super) struct Taken {
+    pub(super) written: Body,
+    pub(super) strides: Vec<(i64, i64)>,
+    pub(super) base: i64,
 }
 
 impl Taken {
@@ -335,7 +344,7 @@ impl Taken {
 
     /// The body over the coordinate `place`, which takes `count` places from zero. `None` where a loop cannot hold an
     /// extent that moves.
-    fn over(&self, place: Name, count: usize, read: Read) -> Option<Body> {
+    pub(super) fn over(&self, place: Name, count: usize, read: Read) -> Option<Body> {
         let next = std::cell::RefCell::new(self.holes());
         let next = || (next.borrow_mut())();
         let moving = |start: i64, stride: i64| {
@@ -368,7 +377,7 @@ impl Taken {
     }
 
     /// The body at the one place `at`, each read of the state before and of a value of the step marked.
-    fn at(&self, at: i64, read: Read) -> Option<Body> {
+    pub(super) fn at(&self, at: i64, read: Read) -> Option<Body> {
         let next = std::cell::RefCell::new(self.holes());
         let next = || {
             let (start, stride) = (next.borrow_mut())();
@@ -463,10 +472,10 @@ fn stored(body: &Body) -> Result<Vec<Stored>> {
             continue;
         };
         if let Some((value, at)) = super::plain::stored_subroutine(body, write.output)? {
-            let twin = told(&value).and_then(|told| held.get(&told).cloned());
+            let same = told(&value).and_then(|told| held.get(&told).cloned());
             out.push(Stored {
                 output: write.output,
-                value: twin.unwrap_or(value),
+                value: same.unwrap_or(value),
                 at,
             });
         }
@@ -1044,8 +1053,14 @@ impl Chains {
         let start = run.seed.clone();
         let step = run.step.clone();
         let seed = (start.buffers.iter()).find_map(|buffer| {
+            // The step computes at the type the start is read at: a sum of two f16 values is no f32 one.
+            let dtype = (start.body.iter_stmts().iter()).find_map(|stmt| match &**stmt {
+                Statement::Load(load) if load.input == *buffer => load.dtype,
+                _ => None,
+            });
             let load = |call: &Call, args: &[Expression]| {
-                Arc::ptr_eq(&call.target.0, &step_state).then(|| load_of(*buffer, call.name, args))
+                Arc::ptr_eq(&call.target.0, &step_state)
+                    .then(|| load_of(*buffer, call.name, args, dtype))
             };
             let read = step.at(-1, &load)?;
             let every = read.iter_stmts().iter().any(|stmt| match &**stmt {
@@ -1058,7 +1073,7 @@ impl Chains {
                 let cell: Vec<Expression> = (owner.params().iter())
                     .map(|name| Expression::var(name.as_str()))
                     .collect();
-                let body = Body::new(vec![Arc::new(load_of(*buffer, name, &cell))]);
+                let body = Body::new(vec![Arc::new(load_of(*buffer, name, &cell, dtype))]);
                 Subroutine::new(name, owner.axes.clone(), body, name, None).ok()
             })?
         });
@@ -1072,15 +1087,15 @@ impl Chains {
 const BACK: &str = "_back";
 
 fn back(name: Name, args: &[Expression]) -> Statement {
-    load_of(Name::from(BACK), name, args)
+    load_of(Name::from(BACK), name, args, None)
 }
 
-fn load_of(buffer: Name, name: Name, args: &[Expression]) -> Statement {
+fn load_of(buffer: Name, name: Name, args: &[Expression], dtype: Option<DType>) -> Statement {
     Statement::Load(Load {
         names: Arc::from([name]),
         input: buffer,
         index: args.to_vec().into(),
-        dtype: None,
+        dtype,
         carried: Name::from(""),
     })
 }
@@ -1094,7 +1109,10 @@ fn reads_every_cell(load: &Load, sub: &Arc<Subroutine>) -> bool {
 }
 
 /// The key of the value `written` computes over the cells of `sub`, as a kernel that stores it.
-fn value_key(sub: &Arc<Subroutine>, written: Body) -> Option<crate::fingerprint::Fingerprint> {
+pub(super) fn value_key(
+    sub: &Arc<Subroutine>,
+    written: Body,
+) -> Option<crate::fingerprint::Fingerprint> {
     /// How much work the key of one step may take.
     const LIMIT: u64 = 200_000;
     let written = super::plain::expand_calls_but(&written, HashSet::new()).ok()?;
@@ -1220,6 +1238,105 @@ fn values(body: &Body, run: &Run) -> Option<(Taken, Vec<Value>)> {
         });
     }
     Some((step, out))
+}
+
+/// The subroutines of `body` that are `value` of the steps of `run` at a place no link of the run is written at, each with that
+/// place: behind the last link, where a reader takes the value from the state the steps leave, and at the first, which reads what
+/// the chain starts from. One is told by its key, as the ends of a run are ([`Chains::extend`]).
+fn at_the_ends(body: &Body, run: &Run, value: &Value) -> Vec<(Arc<Subroutine>, i64)> {
+    let found = reached(body);
+    let mut known = HashMap::new();
+    let mut upto = |sub: &Arc<Subroutine>| {
+        let mut all = (*reach(sub, &found, &mut known)).clone();
+        all.insert(key(sub));
+        all
+    };
+    // The value with all it computes of the state before written into it.
+    let mut whole = None;
+    let mut shapes = Vec::new();
+    for (at, sub) in run.written.clone().zip(&value.at) {
+        let before = run.before(at);
+        let read = |called: &Arc<Subroutine>| Arc::ptr_eq(called, before).then_some(0);
+        let Ok(written) = super::plain::expand_calls_but(&sub.body, upto(before)) else {
+            return Vec::new();
+        };
+        let Some(shape) = shape(sub, &written, true, &read) else {
+            return Vec::new();
+        };
+        shapes.push(shape);
+        whole.get_or_insert(written);
+    }
+    let (Some(written), Some(strides)) = (whole, strides(&shapes)) else {
+        return Vec::new();
+    };
+    let base = run.written.start as i64;
+    let whole = Taken {
+        written,
+        strides,
+        base,
+    };
+    let one = &value.at[0];
+    let state = run.before(run.written.start);
+    let links: HashSet<usize> = run.links.iter().map(key).collect();
+    let last = &run.links[run.links.len() - 1];
+    let of_state = |state: &Arc<Subroutine>| {
+        let state = state.clone();
+        move |call: &Call, args: &[Expression]| {
+            Arc::ptr_eq(&call.target.0, &state).then(|| back(call.name, args))
+        }
+    };
+    let behind = (whole.at(run.links.len() as i64, &of_state(state)))
+        .and_then(|written| value_key(one, written));
+    let from_the_start = |call: &Call, args: &[Expression]| {
+        Arc::ptr_eq(&call.target.0, state).then(|| {
+            Statement::Call(Call {
+                name: call.name,
+                target: SubroutineRef(run.seed.clone()),
+                args: args.to_vec().into(),
+                recur: None,
+            })
+        })
+    };
+    let first = (run.written.start > 0)
+        .then(|| whole.at(0, &from_the_start))
+        .flatten()
+        .and_then(|written| value_key(one, written));
+    let buffers =
+        |sub: &Arc<Subroutine>| -> HashSet<Name> { sub.buffers.iter().copied().collect() };
+    let mut out = Vec::new();
+    let mut subs: Vec<_> = found
+        .values()
+        .map(|(sub, _, place)| (*place, sub))
+        .collect();
+    subs.sort_by_key(|(place, _)| *place);
+    for (_, sub) in subs {
+        let extents = |sub: &Arc<Subroutine>| -> Vec<Dim> {
+            sub.axes.iter().map(|axis| axis.extent.clone()).collect()
+        };
+        if !plain(sub)
+            || links.contains(&key(sub))
+            || value.at.iter().any(|held| Arc::ptr_eq(held, sub))
+            || extents(sub) != extents(one)
+            || buffers(sub) != buffers(one)
+        {
+            continue;
+        }
+        let reads = upto(sub);
+        let (asked, kept, at) = match reads.contains(&key(last)) {
+            true => (&behind, upto(last), run.links.len() as i64),
+            false if reads.is_disjoint(&links) => (&first, HashSet::new(), 0),
+            false => continue,
+        };
+        let Some(asked) = asked else { continue };
+        let mut same = |trips| Some((trips, None));
+        let told = (super::plain::expand_calls_but(&sub.body, kept).ok())
+            .and_then(|written| as_step(&written, &of_state(last), &mut Expression::int, &mut same))
+            .and_then(|written| value_key(sub, written));
+        if told.as_ref() == Some(asked) {
+            out.push((sub.clone(), at));
+        }
+    }
+    out
 }
 
 /// What a call of a subroutine becomes: a call of `target` with the number `at` put in ahead of the argument `behind`, naming the
@@ -1493,7 +1610,7 @@ fn one_copy(
 }
 
 /// `name`, or it with a number, that is no name of `bodies` or parameter of `sub`.
-fn fresh(name: &str, bodies: &[&Body], sub: &Arc<Subroutine>) -> Name {
+pub(super) fn fresh(name: &str, bodies: &[&Body], sub: &Arc<Subroutine>) -> Name {
     let mut taken: HashSet<Name> = sub.params().into_iter().collect();
     for body in bodies {
         taken.extend(body.defined().iter().copied());
@@ -1522,16 +1639,16 @@ fn rolled(body: &Body, run: &Run, turn: usize) -> Result<Option<Body>> {
     if (values.iter()).any(|value| value.at[0].params().contains(&place)) {
         return Ok(None);
     }
-    let axis = Axis::new(place.as_str(), Dim::static_(count as i64), None);
+    let axis = |count: usize| Axis::new(place.as_str(), Dim::static_(count as i64), None);
     let one_back = parse(&format!("{place} - 1"))?;
-    let over = |sub: &Arc<Subroutine>| {
-        std::iter::once(axis.clone())
+    let over = |sub: &Arc<Subroutine>, count: usize| {
+        std::iter::once(axis(count))
             .chain(sub.axes.iter().cloned())
             .collect::<Vec<_>>()
     };
     // Each value ahead of what reads it.
     let mut made: Vec<Arc<Subroutine>> = Vec::new();
-    let written = |taken: &Taken, made: &[Arc<Subroutine>]| {
+    let written = |taken: &Taken, made: &[Arc<Subroutine>], count: usize| {
         let read = |call: &Call, args: &[Expression]| {
             let with = |first: &Expression| -> Exprs {
                 std::iter::once(first).chain(args).cloned().collect()
@@ -1553,26 +1670,32 @@ fn rolled(body: &Body, run: &Run, turn: usize) -> Result<Option<Body>> {
         };
         taken.over(place, count, &read)
     };
+    // A value read behind the last step has a place more than the recurrence has steps, and so has what it reads.
+    let ends: Vec<Vec<(Arc<Subroutine>, i64)>> = (values.iter())
+        .map(|value| at_the_ends(body, run, value))
+        .collect();
+    let past = (ends.iter().flatten()).any(|(_, at)| *at == count as i64);
     for (which, value) in values.iter().enumerate() {
-        let Some(body) = written(&value.step, &made) else {
+        let count = count + usize::from(past);
+        let Some(body) = written(&value.step, &made, count) else {
             return Ok(None);
         };
         let name = Name::new(&format!("_value_{turn}_{which}"));
         let sub = &value.at[0];
         made.push(Subroutine::new(
             name,
-            over(sub).into(),
+            over(sub, count).into(),
             body,
             sub.result,
             None,
         )?);
     }
-    let Some(own) = written(&step, &made) else {
+    let Some(own) = written(&step, &made, count) else {
         return Ok(None);
     };
     let walk = Subroutine::new(
         Name::new(&format!("_walk_{turn}")),
-        over(owner).into(),
+        over(owner, count).into(),
         own,
         owner.result,
         Some(Seed::Value(run.seed.clone())),
@@ -1587,11 +1710,12 @@ fn rolled(body: &Body, run: &Run, turn: usize) -> Result<Option<Body>> {
         };
         places.insert(key(link), place);
     }
-    for (value, made) in values.iter().zip(&made) {
-        for (at, sub) in run.written.clone().zip(&value.at) {
+    for ((value, made), ends) in values.iter().zip(&made).zip(&ends) {
+        let written = (run.written.clone().zip(&value.at)).map(|(at, sub)| (sub, at as i64));
+        for (sub, at) in written.chain(ends.iter().map(|(sub, at)| (sub, *at))) {
             let place = Place {
                 target: made.clone(),
-                at: Some(at as i64),
+                at: Some(at),
                 behind: 0,
                 recur: Some(walk.clone()),
             };
@@ -1716,6 +1840,27 @@ mod tests {
             rolled.contains("(t in 0..4, i in 0..8) -> v seed s0[B]:"),
             "{rolled}"
         );
+    }
+
+    /// The first step is a step where the type its start is read at says what it computes, as a sum of two f16 values.
+    #[test]
+    fn a_chain_over_an_f16_buffer_starts_at_it() {
+        let step = |at: usize, before: &str| {
+            let first = match at {
+                1 => "  f16 a = load B[i]\n  f16 b = load B[7 - i]\n".to_string(),
+                _ => format!("  a = call {before}(i)\n  b = call {before}(7 - i)\n"),
+            };
+            format!(
+                "{first}  f16 x = load X[{at}, i]\n  f32 p = a * b\n  f16 u = p * x\n  v = a + u\n"
+            )
+        };
+        let text = chain(4, true, &step).replace("  v = load B[i]", "  f16 v = load B[i]");
+        let rolled = body_text(&chains_rolled(&body(&text), &|| false).unwrap()).unwrap();
+        assert!(
+            rolled.contains("(t in 0..4, i in 0..8) -> v seed"),
+            "{rolled}"
+        );
+        assert!(rolled.contains("f16 _start = load B[i]"), "{rolled}");
     }
 
     /// A step of two subroutines whose loop grows and whose test names the step is one recurrence: what stands

@@ -142,10 +142,13 @@ def _random_source_values(rng, shape, dtype, *, name: str | None = None, coded: 
     return rng.standard_normal(shape, dtype=np.float32) * 0.02
 
 
-def _random_input_values(rng, shape, dtype, *, name: str | None = None):
-    """Return random runtime values, preserving bit carriers and finite E8M0 scales."""
+def _random_input_values(rng, shape, dtype, *, name: str | None = None, scaled: bool = True):
+    """Return random runtime values, preserving bit carriers and finite E8M0 scales. An 8-bit float is drawn as its codes
+    where the program scales it (``scaled``), and else as the codes of ordinary values: uniform codes reach 448, and a 16-bit
+    sum of a few thousand products of two of them overflows, so a check of it would compare NaN with NaN."""
     import numpy as np  # noqa: PLC0415
 
+    from emmy.compiler.dtype import encode_f8  # noqa: PLC0415
     from emmy.compiler.dtype import get as get_dtype  # noqa: PLC0415
     from emmy.compiler.trace.huggingface import EXPERT_WEIGHT_INPUTS  # noqa: PLC0415
     from emmy.serving.lora import WEIGHT_INPUTS  # noqa: PLC0415
@@ -155,6 +158,8 @@ def _random_input_values(rng, shape, dtype, *, name: str | None = None):
         return rng.integers(0, 2, shape, dtype=np.uint8).astype(np.float32)
     if name in WEIGHT_INPUTS:
         return rng.standard_normal(shape, dtype=np.float32) * 0.02
+    if canonical in {"f8e4m3", "f8e5m2"} and not scaled:
+        return encode_f8(rng.standard_normal(shape, dtype=np.float32), canonical)
     if canonical in QUANTIZED_FORMATS:
         return _random_source_values(rng, shape, dtype, name=name)
     if canonical == "u8" and name is not None and "scale" in name:
@@ -442,18 +447,20 @@ async def bench_lowered_vs_torch(
     computed = {name for program in ahead for name in program.outputs}
     inputs = {nid: node for program in programs for nid, node in program.nodes.items() if isinstance(node.op, InputOp)}
     scale_leaves = scale_input_leaves({nid: node.output.dtype for nid, node in inputs.items()})
+    scaled = bool(scale_leaves) or any("scale" in path for path in sources)
     scatter_rows = _scatter_index_inputs(graphs)
     for nid, node in inputs.items():
         if nid not in computed:
-            # The checkpoint key's leaf is what names a weight's scale to the draw of a source.
-            draw, name = (_random_source_values, scale_leaves[nid]) if nid in scale_leaves else (_random_input_values, nid)
             shape = _static(node.output.shape)
             if nid in scatter_rows:
                 arr = _distinct_rows(rng, shape[0], min(_static(scatter_rows[nid])))
             elif nid in integers:
                 arr = integer_values(shape, node.output.dtype, integers[nid])
+            elif nid in scale_leaves:
+                # The checkpoint key's leaf is what names a weight's scale to the draw of a source.
+                arr = _random_source_values(rng, shape, node.output.dtype, name=scale_leaves[nid])
             else:
-                arr = draw(rng, shape, node.output.dtype, name=name)
+                arr = _random_input_values(rng, shape, node.output.dtype, name=nid, scaled=scaled)
             if nid in placed:
                 arr = np.full(arr.shape, placed[nid])
             # Keep the ndarray shape (no flatten) — a symbolic graph's launch

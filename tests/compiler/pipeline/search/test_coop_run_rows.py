@@ -7,6 +7,8 @@ weight row reads as one vector load per lane, the fastest rows of every width-1 
 
 from __future__ import annotations
 
+import pytest
+
 from emmy.compiler.context import Context
 from emmy.compiler.ir.schedule import Reduce, Work
 from emmy.compiler.ir.schedule.catalog import COOP_RUNS
@@ -35,6 +37,7 @@ def test_the_featurizer_tells_a_run_from_its_plain_band():
     )
 
 
+@pytest.mark.usefixtures("room_for_workers")
 def test_the_schedule_space_and_its_scores_are_the_same_on_forked_workers(monkeypatch):
     """A tune walks the schedule space and featurizes its rows on ``EMMY_WORKERS`` forked processes: the rows, their
     order and the prior's scores are the ones a single process gives."""

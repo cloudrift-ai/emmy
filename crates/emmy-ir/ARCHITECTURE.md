@@ -204,12 +204,21 @@ its ends look like.
 
 A run inside the step of another is rolled first. The recurrences it leaves, one in each outer step, are then merged
 into one with the outer step among its cells, and the outer steps are one body again. A value a step computes beside
-its state that something outside the steps reads is a subroutine of its own, a value of the step.
+its state that something outside the steps reads is a subroutine of its own, a value of the step. A reader behind the
+last step, or one at the first, may compute that value from the state the steps leave or start from: it calls the
+value too, which then has one place more than the recurrence has steps.
 
 Which runs are rolled follows from what they compute. A run is a recurrence where writing it out would compute a state
 more than once: a step reads the state before twice or at a cell that is not its own, or something beside the next
 step reads a state. Any other run is the operations it is, a sum of four terms among them, and is rolled only where
 the body does not end written out.
+
+**Copies under a test.** The outputs of a chain's steps, stacked, are a choice that takes one copy at each trip of a
+loop. Where the copies are one body with a whole number that moves by one stride (`normalize/stacked.rs`), they are
+that body at the trip, and the choice goes. The first copy may read what a recurrence starts from where the others
+read its state: that is the recurrence a step ahead of its first, as everywhere. Each trip must have a copy of its
+own, so a choice between blocks of a flat coordinate stays, and so does one where a copy is another computation. It
+takes copies away and adds no work.
 
 **A bound on writing out.** A body written out may hold 256 statements (`WRITTEN_OUT_RATIO`) for each statement of the
 kernel and of the subroutines it reaches, a long place a subroutine is called at counting as statements too. Past it the
@@ -226,7 +235,7 @@ it is first met in: a process holds one object for one content, and the names of
 later kernel follow what the process lowered before. One content at two expected sizes of a symbolic axis is two
 objects, for the same reason: a kernel reads its features, and the sizes its rows are stored at, off the axes. Two
 subroutines that are one value over the same cells, as a value of a recurrence's step and the same value behind the
-steps, are one (`normalize/twins.rs`): the text of the value written out, its parameters named in the order it reads
+steps, are one (`normalize/one_value.rs`): the text of the value written out, its parameters named in the order it reads
 them, says so. A value over some of the cells of another one stays a cut of its own. `loops_in_their_digits` returns the
 body as it is. None of them is a step of the body a kernel is written as, and no identity reads one.
 

@@ -19,6 +19,7 @@ from emmy.compiler.ir.address import gmem_axis_step, split_addressable
 from emmy.compiler.ir.atom import ATOM_REGISTRY, AtomKind, atoms_for, wide_accumulate
 from emmy.compiler.ir.pure.fold import Fold, binding_extents
 from emmy.compiler.ir.schedule.catalog import (
+    CELLS_PER_ROW_STORE,
     COLUMNS_PER_LOAD,
     STAGE_DEPTHS,
     coop_reduce_moves,
@@ -514,7 +515,7 @@ def _atom_policy_ok(atom: AtomKind, problem: ClassicProblem) -> bool:
 
 
 def _warp_plan_ok(node, facts: ContractionFacts, plan: Tile) -> bool:
-    if _kstep_refusal(facts.k_axis, plan) is not None or _wgmma_refusal(plan) is not None:
+    if (_kstep_refusal(facts.k_axis, plan) or _wgmma_refusal(plan) or _wgmma_width_refusal(node, plan)) is not None:
         return False
     chunk = plan.atom.atom_k * plan.bk
     return not node.chunked() or (chunk >= plan.atom.atom_n and chunk % plan.atom.atom_n == 0)
@@ -537,8 +538,12 @@ def _fitted_plans(tile: TileOp, target, node, plan: Tile) -> Iterator[Tile]:
         return
     m, n = (axis.hint_extent for axis in pair)
     blocks = math.prod(axis.hint_extent for axis in grid[:-2]) * -(-m // plan.tile_m)
-    step = plan.atom.cells_per_instruction if plan.atom.is_wgmma else COLUMNS_PER_LOAD
+    cells = plan.atom.cells_per_instruction
+    between = plan.atom.is_wgmma and bool(cells & (cells - 1))  # a width no power of two gives: one instruction, where it fits
+    step = CELLS_PER_ROW_STORE if between else cells if plan.atom.is_wgmma else COLUMNS_PER_LOAD
     for fn in fitted_columns(blocks, -(-n // plan.tile_n), target.sm_count, step):
+        if between and fn != cells:
+            continue
         fitted = replace(plan, regs=(plan.reg_m, fn))
         if warp_tile_in_catalog(fitted):
             yield fitted
@@ -574,7 +579,7 @@ def _contraction_plan_refusal(tile: TileOp, node, facts: ContractionFacts, atoms
     if plan.atom.name not in atoms:
         why = _atom_refusal(plan.atom, *_atom_facts(tile, node, _fragment_projection(tile, node)[0] or []))
         return f"atom {plan.atom.name} is not offered here (offered: {', '.join(atoms) or 'none'}){f': {why}' if why else ''}"
-    if (why := _kstep_refusal(facts.k_axis, plan) or _wgmma_refusal(plan)) is not None:
+    if (why := _kstep_refusal(facts.k_axis, plan) or _wgmma_refusal(plan) or _wgmma_width_refusal(node, plan)) is not None:
         return why
     if not _warp_plan_ok(node, facts, plan):
         return f"the chunk width {plan.atom.atom_k * plan.bk} is not a multiple of the atom's N ({plan.atom.atom_n})"
@@ -792,6 +797,17 @@ def _wgmma_refusal(plan: Tile, stage: Stage | None = None) -> str | None:
     return None
 
 
+def _wgmma_width_refusal(node: Fold, plan: Tile) -> str | None:
+    """Why a warp-group tile of this width cannot read ``node``'s B, or ``None``: a B with N along its rows is a stack of
+    128-byte swizzle atoms, and a tile takes whole ones."""
+    if not (plan.is_warp and plan.atom.is_wgmma) or node.as_contraction().b_trans:
+        return None
+    atom = 128 // plan.atom.operand_dtype("b").nbytes
+    if plan.tile_n % atom == 0:
+        return None
+    return f"wgmma reads a B with N along its rows in whole swizzle atoms, and the tile is no multiple of {atom} columns wide"
+
+
 def _wgmma_slab_refusal(node: Fold, plan: Tile, inputs) -> str | None:
     """Why a warp-group cell cannot read ``node``'s operands from the slabs its kernel root stages, or ``None``. The
     root copies the query (the A operand) into a slab of 128-byte swizzle rows on cp.async, once
@@ -846,7 +862,12 @@ def _plan_node_refusal(tile_op, node: Fold, plan: Tile, placed: PlacedTile, fact
         reads = {name for bound in node.range for name in bound.free_vars()}
         if any(side is not None and side.reg > 1 and side.axis.name in reads for side in placed.mn):
             return "a scalar tile's loop walks one range, so it holds one register cell along an axis the range reads"
-    refusal = _kstep_refusal(facts.k_axis, plan) or _wgmma_refusal(plan) or _wgmma_register_refusal(node, plan)
+    refusal = (
+        _kstep_refusal(facts.k_axis, plan)
+        or _wgmma_refusal(plan)
+        or _wgmma_width_refusal(node, plan)
+        or _wgmma_register_refusal(node, plan)
+    )
     if refusal is not None or not _needs_fill(tile_op, node, plan):
         return refusal
     if tile_op.packed_reading(node)[0] is None and (refusal := staging.fill_chunk_refusal(plan, facts.k_axis)) is not None:

@@ -80,6 +80,21 @@ def test_random_input_values_bound_u8_scale_codes_without_changing_adjacent_inpu
     assert fp8.dtype == np.uint8 and np.isfinite(decode_f8(fp8, "f8e4m3")).all()
 
 
+def test_an_fp8_input_no_scale_multiplies_holds_ordinary_values():
+    """The products of two such inputs stay in the range of f16 over thousands of steps, so a strict check compares numbers.
+    Where a scale multiplies the codes, they are drawn over their whole range."""
+    import numpy as np
+
+    from emmy.compiler.backend.cuda.compare import _random_input_values
+    from emmy.compiler.dtype import decode_f8
+
+    rng = np.random.default_rng(7)
+    x, w = (decode_f8(_random_input_values(rng, (16, 5120), "f8e4m3", name=name, scaled=False), "f8e4m3") for name in "xw")
+    assert 0.9 < float(x.std()) < 1.1
+    assert float(np.abs(x.astype(np.float32) @ w.astype(np.float32).T).max()) < 1000
+    assert float(np.abs(decode_f8(_random_input_values(rng, (4096,), "f8e4m3", name="w"), "f8e4m3")).max()) == 448
+
+
 def test_a_native_chunk_is_benched_last_in_the_window_it_is_priced_at():
     """A causal chunk reads keys only up to its rows, and a random draw puts its rows at the cache's start: a bench
     gives native's attention the position of the window's last chunk, so its time is the window's."""
@@ -1415,6 +1430,14 @@ def test_unreproducible_pin_flag(monkeypatch):
     assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"TILE": "f2"}], placement_knobs=[]) is None
     assert unreproducible_pin_flag({"PLACE@s_0123456789ab": "fuse"}, [{"TILE": "f2"}], placement_knobs=[])
     assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"TILE": "f2"}], placement_knobs=[{"PLACE@s_0123456789ab": "cut"}])
+    # Beside a named cut it prohibits every other one, whichever way the cut is named.
+    for named in ("PLACE@s_0123456789ab", "PLACE@k_ba9876543210/s_0123456789ab"):
+        pins, taken = {"PLACE": "fuse", named: "cut"}, {"PLACE@s_0123456789ab": "cut"}
+        assert unreproducible_pin_flag(pins, [{}], placement_knobs=[taken], applied_place_pins={named: "cut"}) is None
+        other = unreproducible_pin_flag(
+            pins, [{}], placement_knobs=[taken, {"PLACE@s_ffffffffffff": "cut"}], applied_place_pins={named: "cut"}
+        )
+        assert other == "unreproducible pin: PLACE=fuse realized PLACE@s_ffffffffffff=cut"
     # A trace holding only another family's receipt (a layout decision) took no cut either.
     assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"TILE": "f2"}], placement_knobs=[{"LAYOUT@w": "source"}]) is None
     # A bare folded layout reads alike: a kernel with no layout to choose reads every weight as it is.
@@ -2995,6 +3018,7 @@ def test_run_checks_a_bf16_output_by_its_values(run_cli, tmp_path, monkeypatch):
     assert rc == 0, stderr
 
 
+@pytest.mark.usefixtures("room_for_workers")
 def test_pinned_rows_compile_the_same_on_forked_workers(monkeypatch):
     """The rows of a pinned bench are compiled side by side on forked workers (``EMMY_WORKERS``): each row builds the
     kernel its own pins name, the same code as when one process compiles them one after another, and no pin is
@@ -3031,6 +3055,7 @@ def test_pinned_rows_compile_the_same_on_forked_workers(monkeypatch):
         assert any(all(str(kernel.get(k)) == str(v) for k, v in row.items()) for kernel in knobs)
 
 
+@pytest.mark.usefixtures("room_for_workers")
 def test_a_pinned_row_that_does_not_compile_keeps_its_place_on_forked_workers(monkeypatch):
     """A row whose lowering raises on a worker comes back as the error's text, in its own position."""
     from types import SimpleNamespace

@@ -307,8 +307,9 @@ value keeps it. The unpinned fork offers the fused kernel, one arm per seam and 
 the order `kernel_seams` lists them. Any other decision is no arm of the ballot: a pin, a recorded route or the policy
 asks `arm` for it, and nothing registers it anywhere. A measured one is still picked with no pin: its routing row and its
 pieces' rows price it at the fork (`_route_candidates`). A cut leaves only pieces, each a new kernel of its own name, which
-the pins its parent read never address. `cut` and `keep` name their seam, so a bare `PLACE=cut` or `PLACE=keep`, and a
-kernel pin `PLACE@k_<hash>=cut` with no seam, are refused by name.
+the pins that name its parent's seams never address. A bare `PLACE=fuse` reads on every kernel, the pieces among them:
+beside named cuts it means those cuts and no other. `cut` and `keep` name their seam, so a bare `PLACE=cut` or
+`PLACE=keep`, and a kernel pin `PLACE@k_<hash>=cut` with no seam, are refused by name.
 Unpinned recursive placement converges in practice — pieces collapse onto shared identities as the kernel shrinks —
 rather than being cut off by any count or depth guard.
 Scoped `PLACE@<seam>=cut` pins are authoritative and COMPOSE: every pin that names a seam of one kernel joins a single
@@ -338,8 +339,8 @@ of its exact identity (`pipeline/ARCHITECTURE.md`), and a KERNEL pin `FAMILY@k_<
 name, matched by equality (`knob.kernel_pin`, `knob.pinned_kernel`). A `PLACE` kernel pin may name a seam of that
 kernel after a slash: `PLACE@k_3f2a1b9c04de/v_5f848d94b6da=cut` cuts only kernels of that name, and the other children
 take their own forks. A kernel with kernel pins of its own reads
-only those; a plain pin (`PLACE`, `PLACE@<seam>`) applies only to kernels no cut minted, which carry no `cut.piece`
-node hint. To pin a piece anywhere down a chain of cuts, pin it by its own name, read off a dump or a first compile.
+only those; a plain `PLACE@<seam>` applies only to kernels no cut minted, which carry no `cut.piece` node hint, and a
+plain `PLACE=fuse` to every kernel. To pin a piece anywhere down a chain of cuts, pin it by its own name, read off a dump or a first compile.
 A kernel pin no kernel resolves is rejected by the realized-pin audit. A scoped pin whose seam is none of a kernel's
 addresses another kernel of the graph: a seam's key is its value's. It says nothing about this kernel, which
 takes its own fork as with no pin. Newly fused producers and pieces of unpinned cuts can
@@ -567,9 +568,9 @@ the exact per-cell node site; a tiled plan offers nothing under it, while a seri
 **The pointwise register strip is a `TILE` value materialized as a term variant.** The pure pointwise ROOT cell is the
 one zero-axis `TILE` site (`path.family_sites`); the `map_tile_moves` ladder offers `f<r>` beside the flat per-cell
 tile wherever `r` divides the static inner free extent (a masked overhang is refused because the slid last cell is no
-longer a provably aligned affine base, which defeats the load/store vectorizers the strip exists to feed — measured,
-see `_strip_refusal`), and a row whose root `TILE` names a width unrolls the cell into `r` grouped loads · computes ·
-writes at materialization — a different term, hence a different structural identity and the variant key
+longer a provably aligned affine base, which defeats the load/store vectorizers the strip exists to feed — measured),
+and a row whose root `TILE` names a width unrolls the cell into `r` grouped loads · computes · writes at
+materialization — a different term, hence a different structural identity and the variant key
 (`identity_key(with_io=True, with_knobs=True)`).
 
 **`RASTER` leads the walk as its own fork level.** The CTA launch-order codec is kernel-global with nothing for
@@ -850,7 +851,7 @@ reading — an axis's unit step moves its INNERMOST carrying dim (the `%` dim of
 output-ordering positions an axis at that dim (under the permuted store the quotient dim sits outside another
 axis entirely, and positioning there would make the fused axis the row and the stride-`Q` axis the column);
 the mma `RegStore` derives physical M/N strides from unit steps in the complete output index, including coefficients
-that pack a row and head into one tensor dimension; an epilogue load's per-dim role (`_warp_roles`) moves only that dim;
+that pack a row and head into one tensor dimension; an epilogue load's role moves only its own dim;
 and `080_vectorize_stores` re-reads a run its per-dim matching declines by the row-major flat address when a
 div/mod residue is present, so a row-major split store keeps its vectorized transactions (the permuted one
 stores scalar on the scalar tiers — exact, unvectorized). The warp tier's fragment store evaluates the cell
@@ -1046,9 +1047,9 @@ Both forms keep their uncut or unsplit sibling addressable. Evidence chooses amo
 schedule enumeration may hide a legal kernel set.
 
 The atom spec is subtyped by kind (`ir/atom.py`: `AtomKind` is the fixed mma cell selected by name; `ScalarAtom`
-is the plain scalar fma cell). The contraction binder (`bind_bilinear`) reads any lifted fold, so a nested
-contraction reached through a composed edge binds through the same path (`_bound_producer`) — a tier is a node
-gaining a `Tile`, never a new path.
+is the plain scalar fma cell). The kernel binder reads any lifted fold, so a nested
+contraction reached through a composed edge binds through the same path — a tier is a node gaining a `Tile`, never a new
+path.
 
 An atom's logical cell and PTX instruction shape are separate. The Volta `mma_m8n8k4_f16_f32` atom is one logical
 16×16×4 warp cell because one instruction performs four independent 8×8×4 operations; its fragment layout maps those
@@ -1074,7 +1075,7 @@ accumulator and the lowering promote-folds the packed f16 partials into f32 shad
 (`FragmentPromote` — the staged bk slab is the cadence; gmem-direct promotes every `_atom._F16ACC_STEPS` steps plus a
 final fold). Precision-gated enumeration — an explicit `EMMY_F16_MMA_F32_ACC=1` admits it on
 any target where the atom is statically available, while the `EMMY_FAST_MATH` umbrella admits it on the consumer-die
-ccs only (`_F16ACC_CCS`). The policy filters the catalog; an authored `TILE` row bypasses it.
+ccs only. The policy filters the catalog; an authored `TILE` row bypasses it.
 The realized fork is identified by the `TILE`
 codec's atom token and priced by the `MMA_acc_bits` feature; f16 only (mma.sync has no bf16-accumulate form).
 

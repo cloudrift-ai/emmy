@@ -2587,3 +2587,25 @@ def test_a_program_appended_at_two_sizes_replays_at_each(monkeypatch, tmp_path):
     monkeypatch.setattr(run_mod, "_handle_run_once", run_once)
     run_mod._run_golden_targets(_args(path, realization=None, ir=None, json=None))
     assert sorted(sizes) == [4096, 131072]
+
+
+def test_a_pinned_decision_is_on_the_benched_kernel_alone():
+    """The kernels ahead of a benched one are compiled with none of the decisions pinned for it, which would change one of
+    them unseen or be reported as unused. The precision the bench runs under holds for them too."""
+    import os
+    from types import SimpleNamespace
+
+    from emmy.commands.run import _compiled_ahead
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    def live() -> dict:
+        return {
+            key: value for key, value in os.environ.items() if key.startswith("EMMY_") and ("PLACE" in key + value or "FAST_MATH" in key)
+        }
+
+    seen = []
+    backend = SimpleNamespace(compile=lambda program: seen.append(live()) or program)
+    with pinned_knobs({"PLACE@v_0123456789ab.1": "cut", "FAST_MATH": False}):
+        pinned = live()
+        assert _compiled_ahead(backend, (Graph(),)) and live() == pinned
+    assert seen == [{key: value for key, value in pinned.items() if "FAST_MATH" in key}] != [pinned]

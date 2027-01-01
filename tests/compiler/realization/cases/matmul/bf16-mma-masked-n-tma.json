@@ -1,0 +1,30 @@
+{"compute_cap": [12, 0],
+ "programs": [
+  {"inputs":["a","b"],"outputs":["o"],"nodes":[
+   {"id":"a","op":"input","outputs":[["a","bf16",[128,128]]]},
+   {"id":"b","op":"input","outputs":[["b","bf16",[128,192]]]},
+   {"id":"o","op":"torch.matmul","inputs":["a","b"],"outputs":[["o","bf16",[128,192]]]}
+  ]}
+ ],
+ "kernels": [
+  {"loop_ir":{"inputs":["a","b"],"outputs":["o"],"nodes":[
+   {"id":"a","op":"input","outputs":[["a","bf16",[128,128]]]},
+   {"id":"b","op":"input","outputs":[["b","bf16",[128,192]]]},
+   {"id":"o","op":"loop","attrs":{"body":[
+    "for a0 in 0..128:",
+    "  for a2 in 0..192:",
+    "    for a1 in 0..128:",
+    "      bf16 in0__2__c1 = load a[a0, a1]",
+    "      bf16 in1__2__c2 = load b[a1, a2]",
+    "      in0__3 = in0__2__c1 * in1__2__c2",
+    "      acc__3 <- add(acc__3, in0__3) over a1",
+    "    o[a0, a2] = acc__3"
+   ]},"inputs":["a","b"],"outputs":[["o","bf16",[128,192]]]}
+  ]},"formed":true,"traced":0,"origins":["o"]}
+ ],
+ "rows": [
+  {"name":"k_matmul_masked_n",
+   "kernel":0,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"WORK":"w2x2","TILE":"mma_m16n8k16_bf16_f32/f4x8/k2","REDUCE":"","STAGE":"d2/smem-tma"}}
+ ]}
