@@ -80,6 +80,21 @@ def test_random_input_values_bound_u8_scale_codes_without_changing_adjacent_inpu
     assert fp8.dtype == np.uint8 and np.isfinite(decode_f8(fp8, "f8e4m3")).all()
 
 
+def test_an_fp8_input_no_scale_multiplies_holds_ordinary_values():
+    """The products of two such inputs stay in the range of f16 over thousands of steps, so a strict check compares numbers.
+    Where a scale multiplies the codes, they are drawn over their whole range."""
+    import numpy as np
+
+    from emmy.compiler.backend.cuda.compare import _random_input_values
+    from emmy.compiler.dtype import decode_f8
+
+    rng = np.random.default_rng(7)
+    x, w = (decode_f8(_random_input_values(rng, (16, 5120), "f8e4m3", name=name, scaled=False), "f8e4m3") for name in "xw")
+    assert 0.9 < float(x.std()) < 1.1
+    assert float(np.abs(x.astype(np.float32) @ w.astype(np.float32).T).max()) < 1000
+    assert float(np.abs(decode_f8(_random_input_values(rng, (4096,), "f8e4m3", name="w"), "f8e4m3")).max()) == 448
+
+
 def test_a_native_chunk_is_benched_last_in_the_window_it_is_priced_at():
     """A causal chunk reads keys only up to its rows, and a random draw puts its rows at the cache's start: a bench
     gives native's attention the position of the window's last chunk, so its time is the window's."""
