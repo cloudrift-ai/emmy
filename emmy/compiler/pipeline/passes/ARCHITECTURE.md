@@ -305,11 +305,12 @@ kernel can also keep it, it takes all three. A decision is a map of
 seams to values, and `arm` realizes any one of them: it cuts what the decision cuts, then the piece that holds a kept
 value keeps it. The unpinned fork offers the fused kernel, one arm per seam and value, and the full-projection cut, in
 the order `kernel_seams` lists them. Any other decision is no arm of the ballot: a pin, a recorded route or the policy
-asks `arm` for it, and nothing registers it anywhere. A measured one is still picked with no pin: its routing row and its
-pieces' rows price it at the fork (`_route_candidates`). A cut leaves only pieces, each a new kernel of its own name, which
-the pins that name its parent's seams never address. A bare `PLACE=fuse` reads on every kernel, the pieces among them:
-beside named cuts it means those cuts and no other. `cut` and `keep` name their seam, so a bare `PLACE=cut` or
-`PLACE=keep`, and a kernel pin `PLACE@k_<hash>=cut` with no seam, are refused by name.
+asks `arm` for it, and nothing registers it anywhere. A measured one is still picked with no pin: its routing row and
+its pieces' rows price it at the fork (`_route_candidates`). A pin leaves its own arm alone on the ballot, and no
+measured decision joins it. A cut leaves only pieces, each a new kernel of its own name, which the pins that name its
+parent's seams never address. A bare `PLACE=fuse` reads on every kernel, the pieces among them: beside named cuts it
+means those cuts and no other. `cut` and `keep` name their seam, so a bare `PLACE=cut` or `PLACE=keep`, and a kernel pin
+`PLACE@k_<hash>=cut` with no seam, are refused by name.
 Unpinned recursive placement converges in practice — pieces collapse onto shared identities as the kernel shrinks —
 rather than being cut off by any count or depth guard.
 Scoped `PLACE@<seam>=cut` pins are authoritative and COMPOSE: every pin that names a seam of one kernel joins a single

@@ -74,12 +74,13 @@ def spelled_arm(fp, row) -> tuple[object, dict[str, str]] | None:
     At a placement fork the row's ``PLACE`` keys are one decision of the kernel: the ballot's arm of the same
     decision where the ballot holds one, else the arm that takes it (:func:`~emmy.compiler.pipeline.passes.tile.
     _subroutine.arm`), and nothing where a key names no seam of this kernel — a stale spelling, or another kernel's
-    seam. A row that cuts and keeps nothing, a schedule row with no ``PLACE`` key among them, says the kernel it
-    decorates ran fused. A decision the kernel cannot take, a value kept beside a cut that changed what it reads,
-    decides nothing either. At a split fork it spells the offered plan whose cross-CTA half equals its ``REDUCE``
-    value's, and the unsplit arm when that value carries no such half or the row carries no ``REDUCE`` at all — a
-    schedule row measured the kernel whole. One reading for every consumer: the deploy's evidence pick reads every
-    measured row of the kernel through it, and the golden replay follows a record's route and knobs through it.
+    seam — or where a pin took another decision, so the ballot is that one arm. A row that cuts and keeps nothing, a
+    schedule row with no ``PLACE`` key among them, says the kernel it decorates ran fused. A decision the kernel cannot
+    take, a value kept beside a cut that changed what it reads, decides nothing either. At a split fork it spells the
+    offered plan whose cross-CTA half equals its ``REDUCE`` value's, and the unsplit arm when that value carries no such
+    half or the row carries no ``REDUCE`` at all — a schedule row measured the kernel whole. One reading for every
+    consumer: the deploy's evidence pick reads every measured row of the kernel through it, and the golden replay
+    follows a record's route and knobs through it.
     Nothing is installed on the kernel; the pieces an arm mints are brand-new kernels whose own forks consult their
     own rows."""
     from emmy.compiler.pipeline.fork import leaf_knobs  # noqa: PLC0415
@@ -100,7 +101,7 @@ def spelled_arm(fp, row) -> tuple[object, dict[str, str]] | None:
         if not taken:
             return next(((option, knobs) for option, knobs in arms if knobs.get("PLACE") == "fuse"), None)
         offered = next(((option, knobs) for option, knobs in arms if dict(decided(knobs)) == taken), None)
-        if offered is not None:
+        if offered is not None or len(arms) == 1:  # one arm: a pin took the decision
             return offered
         built = arm(fp.match.root, taken)
         if built is None:
