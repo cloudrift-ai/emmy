@@ -1,0 +1,109 @@
+# A fold that runs on across a nest of loops, and the loop the nest stands for. The inner loop does not start the fold
+# again, so the trips come in the order of the one loop and nothing is grouped anew. The two are one kernel whatever
+# the number of blocks.
+
+# A sum over 16 blocks of 4. A total of each block is another kernel, and so is a nest whose steps are not digits.
+# kernel
+for element in 0..64:
+  x = load X[element]
+  total <- add(total, x) over element
+O[] = total
+# same
+for block in 0..16:
+  for place in 0..4 seed=false:
+    x = load X[4 * block + place]
+    total <- add(total, x) over block, place
+O[] = total
+# apart
+for block in 0..16:
+  for place in 0..4:
+    x = load X[4 * block + place]
+    total <- add(total, x) over place
+  O[block] = total
+# apart
+for block in 0..16:
+  for place in 0..4 seed=false:
+    x = load X[3 * block + place]
+    total <- add(total, x) over block, place
+O[] = total
+
+# A maximum runs on as a sum does.
+# kernel
+for element in 0..36:
+  x = load X[element]
+  most <- maximum(most, x) over element
+O[] = most
+# same
+for block in 0..12:
+  for place in 0..3 seed=false:
+    x = load X[3 * block + place]
+    most <- maximum(most, x) over block, place
+O[] = most
+
+# Three loops are one loop, joined from the innermost out.
+# kernel
+for element in 0..96:
+  x = load X[element]
+  total <- add(total, x) over element
+O[] = total
+# same
+for outer in 0..12:
+  for block in 0..4 seed=false:
+    for place in 0..2 seed=false:
+      x = load X[8 * outer + 2 * block + place]
+      total <- add(total, x) over outer, block, place
+O[] = total
+
+# Two sums over one range, one of them scaled by a value of its block: both run on in the one nest, and the value of
+# the block stands beside the inner loop.
+# kernel
+for row in 0..4:
+  for element in 0..192:
+    x = load X[row, element]
+    scale = load S[row, element / 16]
+    scaled = x * scale
+    weighted <- add(weighted, scaled) over element
+  for again in 0..192:
+    y = load X[row, again]
+    plain <- add(plain, y) over again
+  ratio = weighted / plain
+  O[row] = ratio
+# same
+for row in 0..4:
+  for block in 0..12:
+    scale = load S[row, block]
+    for place in 0..16 seed=false:
+      x = load X[row, 16 * block + place]
+      scaled = x * scale
+      weighted <- add(weighted, scaled) over block, place
+      plain <- add(plain, x) over block, place
+  ratio = weighted / plain
+  O[row] = ratio
+
+# The number of blocks may be a named size.
+# kernel
+for element in 0..16 * blocks:
+  x = load X[element]
+  total <- add(total, x) over element
+O[] = total
+# same
+for block in 0..blocks:
+  for place in 0..16 seed=false:
+    x = load X[16 * block + place]
+    total <- add(total, x) over block, place
+O[] = total
+
+# The nest may stand inside the loops of a store.
+# kernel
+for row in 0..3:
+  for element in 0..60:
+    x = load X[row, element]
+    total <- add(total, x) over element
+  O[row] = total
+# same
+for row in 0..3:
+  for block in 0..20:
+    for place in 0..3 seed=false:
+      x = load X[row, 3 * block + place]
+      total <- add(total, x) over block, place
+  O[row] = total
