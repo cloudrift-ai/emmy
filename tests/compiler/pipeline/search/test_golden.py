@@ -657,6 +657,7 @@ def test_dropping_a_program_takes_what_only_it_reaches(tmp_path) -> None:
     shared.dump(tmp_path / "shared.json", repository=True)
 
 
+@pytest.mark.usefixtures("room_for_workers")
 def test_a_files_identities_are_the_same_on_forked_workers(monkeypatch) -> None:
     """A loaded file's kernel identities are computed on ``EMMY_WORKERS`` forked processes and kept on the kernels:
     the same identities one process computes, under the same refs."""
@@ -670,6 +671,7 @@ def test_a_files_identities_are_the_same_on_forked_workers(monkeypatch) -> None:
     assert all(kernel.__dict__["exact_identity"] == serial[kernel.ref] for kernel in document.kernels)
 
 
+@pytest.mark.usefixtures("room_for_workers")
 def test_a_record_stores_the_same_kernels_on_forked_workers(monkeypatch) -> None:
     """``add_kernel`` finds a stored kernel through the file's identities, computed once on ``EMMY_WORKERS`` forked
     processes: a kernel the file stores, added again from its wire alone, is the stored one under its ref; a kernel
