@@ -728,12 +728,13 @@ def _one_product_summed_twice():
     program = document.kernels[0].loop_ir
     node = program["nodes"][-1]
     nest = node["attrs"]["body"].splitlines()
+    total = nest[-1].split()[-1]
     again = [re.sub(r"\b((?:in|idx|acc)\w*__\w+)\b", r"\1_b", line) for line in nest[2:-1]]
-    node["attrs"]["body"] = "\n".join([*nest, *again, "    half = 0.5 * acc__23_b", "    halved[a0, a2] = half"])
+    node["attrs"]["body"] = "\n".join([*nest, *again, f"    half = 0.5 * {total}_b", "    halved[a0, a2] = half"])
     node["outputs"].append(["halved", *node["outputs"][0][1:]])
     program["outputs"].append("halved")
     twice = Graph.from_wire(program)
-    for name in once.nodes.keys() - {"linear"}:  # the constants as the program binds them, the pair tables' values among them
+    for name in once.nodes.keys() - {"linear"}:  # the constants as the program binds them
         twice.nodes[name].op = once.nodes[name].op
     twice.inputs = list(once.inputs)
     return once, twice
