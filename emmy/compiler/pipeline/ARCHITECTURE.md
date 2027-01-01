@@ -632,9 +632,10 @@ offered split or cut that no routing row names is priced the same way, from its 
 measured a split's partial and finalize (and wrote no routing row) still puts that split on the ballot. Pricing an
 arm from its pieces builds them, so the pick asks the DB whether the regime holds any clean row before it prices the
 offered arms, and computes a piece's exact identity only where a kernel's measured variants have failed; a fresh
-card's compile skips both. Nor does it build a cut that no measured kernel can price: one that stores one value adds a
-buffer, which a piece writes and another reads, so kernels the DB can price must write and read a buffer of that shape
-(`SearchDB.cells`), and the shape is known ahead of the build (`DeferredFork.cell`).
+card's compile skips both. Nor does it build a cut that no measured kernel can price: a kernel is a stored one only over
+buffers of the same shapes, and what the kernels of a cut of one value or one output region write, and which of them read
+the value, is known ahead of the build (`DeferredFork.leaves_kernels`). Each has to be the shapes of a kernel the DB can
+price (`SearchDB.shapes`, `can_price`).
 `greedy._route_candidates` maps measured rows and priced decisions to the pass's OWN arms (`pins.spelled_arm`).
 A schedule row prices fused / unsplit. A later layout decision prices fuse at a placement fork so replay reaches
 that layout; it does not price a later split fork. A cut route prices the arm of its decision (`pins.spelled_arm`): the

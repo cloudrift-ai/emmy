@@ -215,6 +215,9 @@ pub(super) fn simplify_binary(
             {
                 return Ok(Expression::binary(Operation::Divide, left, right));
             }
+            if let Some((whole, _)) = digits_by_a_size(&left, &right, ctx) {
+                return whole.simplify_as(ctx, class);
+            }
             if let Some(cancelled) = cancel_common_factors(op, &left, &right, ctx) {
                 return Ok(cancelled);
             }
@@ -232,6 +235,9 @@ pub(super) fn simplify_binary(
                 && let Some(below) = mod_below_divisor(&left, &right, ctx)?
             {
                 return Ok(below);
+            }
+            if let Some((_, rest)) = digits_by_a_size(&left, &right, ctx) {
+                return Ok(rest);
             }
             if let Some(cancelled) = cancel_common_factors(op, &left, &right, ctx) {
                 return Ok(cancelled);
@@ -478,6 +484,86 @@ pub(super) fn cancel_common_factors(
         });
     }
     Some(Expression::binary(op, new_left, new_right))
+}
+
+/// `factors` without each of `taken`, or `None` where one of those is not among them.
+fn without(factors: &[Expression], taken: &[Expression]) -> Option<Vec<Expression>> {
+    let mut left = factors.to_vec();
+    for factor in taken {
+        left.remove(left.iter().position(|held| held == factor)?);
+    }
+    Some(left)
+}
+
+/// The quotient and the remainder of the sum `left` by `right`, a product that holds a symbolic size, where the ranges
+/// prove both: the terms that are whole multiples of `right` leave it, and the others are the digits of a number below
+/// it, each digit below its base. `(i * (4 * n) + 4 * j + k) / (4 * n)` is `i` where `j` is below `n` and `k` below 4.
+fn digits_by_a_size(
+    left: &Expression,
+    right: &Expression,
+    ctx: &SimplifyCtx,
+) -> Option<(Expression, Expression)> {
+    let (mut base, mut number) = multiplicative_factors(right);
+    if base.is_empty() || number <= 0 {
+        return None;
+    }
+    let mut terms = Vec::new();
+    signed_terms(left, 1, &mut terms);
+    let (mut whole, mut rest, mut digits) = (Vec::new(), Vec::new(), Vec::new());
+    for (by, term) in terms {
+        let (factors, held) = multiplicative_factors(&term);
+        let taken = by.checked_mul(held)?;
+        match without(&factors, &base).filter(|_| taken % number == 0) {
+            Some(factors) => whole.push((taken / number, rebuild_product(&factors, 1))),
+            None => {
+                rest.push((by, term));
+                digits.push((taken, factors));
+            }
+        }
+    }
+    // The highest digit first: what is below it is below its weight, which is then the base of the others.
+    let places = |base: &[Expression], number: i64, (by, factors): &(i64, Vec<Expression>)| {
+        factors.iter().enumerate().find_map(|(at, digit)| {
+            let mut weight = factors.clone();
+            weight.remove(at);
+            if *by <= 0 || !non_negative(digit, ctx) {
+                return None;
+            }
+            let bound = digit.as_var().and_then(|name| ctx.bounds.get(name));
+            let below = bound.is_some_and(|bound| {
+                let (factors, held) = multiplicative_factors(bound);
+                let over = without(base, &factors).and_then(|left| without(&left, &weight));
+                over.is_some_and(|left| left.is_empty())
+                    && by.checked_mul(held).is_some_and(|top| top <= number)
+            });
+            let under = || {
+                let top = (digit.range(ctx)?.hi + 1).checked_mul(i128::from(*by))?;
+                let same = base.len() == weight.len() && without(base, &weight).is_some();
+                (same && top <= i128::from(number)).then_some(())
+            };
+            (below || under().is_some()).then_some(weight)
+        })
+    };
+    while !base.is_empty()
+        && let Some((at, weight)) = (digits.iter().enumerate())
+            .filter_map(|(at, digit)| Some((at, places(&base, number, digit)?)))
+            .max_by_key(|(at, weight)| (weight.len(), digits[*at].0))
+    {
+        (base, number) = (weight, digits.remove(at).0);
+    }
+    let low: Vec<(i64, Expression)> = (digits.iter())
+        .map(|(by, factors)| (*by, rebuild_product(factors, 1)))
+        .collect();
+    let range = sum_range(&low, ctx)?;
+    // A size above a coordinate that is not negative is one at least.
+    let size = |factor: &Expression| {
+        is_positive(factor, ctx)
+            || (ctx.bounds.iter()).any(|(name, bound)| {
+                bound == factor && non_negative(&Expression::var(name.as_str()), ctx)
+            })
+    };
+    (range.lo >= 0 && range.hi < i128::from(number) && base.iter().all(size))
+        .then(|| (summed(whole), summed(rest)))
 }
 
 /// Whether the ranges prove that no value of `e` is negative, and so that it is an integer.
