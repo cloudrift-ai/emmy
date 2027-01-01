@@ -375,6 +375,20 @@ for a0 in 0..2:
     out[a0, a1] = v1
 """
 
+# The same running sum of exp(x), read by sums over its steps, one for each row of B.
+_SUMS_OF_RUNNING = (
+    _RUNNING_SUM[: _RUNNING_SUM.index("for a0")]
+    + """for a0 in 0..2:
+  for b in 0..3:
+    for a1 in 0..4:
+      f32 y = load B[b, a1]
+      v1 = call s_5b3ece1a9092[x](a1, a0)
+      w = y * v1
+      acc <- add(acc, w) over a1
+    out[a0, b] = acc
+"""
+)
+
 # name: (one-loop spelling, input shapes, output shapes, whether a store reads the running state)
 CASES = {
     "plain": (_PLAIN, {"S": (4, 16)}, {"W": (4, 16), "Y": (4,)}, False),
@@ -707,3 +721,20 @@ def test_a_running_sum_beside_a_store_stays_a_recurrence() -> None:
         io["outputs"] = {n: Tensor(n, s) for n, s in outputs.items() if f"{n}[" in text}
         tile = lift_loop_op(LoopOp(body=body, **io), body=body)
         assert (not tile.own_buffers, bool(_observers(tile)), bool(running_sums(body)[1])) == (scan, scan, scan)
+
+
+def test_a_running_sum_another_sum_reads_stays_a_recurrence() -> None:
+    """A reduction adds up values of its own step and reads no running state of its loop, so a running sum that another
+    sum reads stays a chain of steps. The kernel lifts and computes what the body says."""
+    body = parse_body(_SUMS_OF_RUNNING)
+    assert not running_sums(body)[1]
+    shapes = {"x": (2, 4), "B": (3, 4)}
+    tile = _tile(one_kernel(body, shapes, {"out": (2, 3)}))
+    (own,) = tile.own_buffers
+    kernel = LoopOp(body=tile.loop_body)
+    rng = np.random.default_rng(0)
+    data = {name: rng.standard_normal(shape).astype(np.float32) for name, shape in shapes.items()}
+    stored = {"out": (2, 3), own: (5, 2)}
+    got = execute_loop_op_cpp(kernel, data, {name: stored[name] for name in kernel.outputs})
+    got = dict(zip(kernel.outputs, got, strict=True))["out"]
+    np.testing.assert_allclose(got, np.cumsum(np.exp(data["x"]), axis=1) @ data["B"].T, rtol=1e-5)

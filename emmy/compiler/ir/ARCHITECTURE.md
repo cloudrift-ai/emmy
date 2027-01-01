@@ -925,7 +925,8 @@ A `Write` that observes an `Accum` inside that accumulator's own reduce scope is
 refuses that shape whether it is the merged root or a producer edge: no merged body keeps its order, and every prefix
 value would become the final reduction. No Loop pass writes it: a running sum is a recurrence over its own axis, its
 step the sum one step back plus the element (`025_lower_scan`), which the join calls as any recurrence. Only the Tile
-lift writes the observed form, for a running sum the kernel calls at its own steps alone (`running_sums`).
+lift writes the observed form, for a running sum the kernel calls at its own steps alone and no other reduction of
+the loop reads (`running_sums`).
 
 Before splicing, `loop/lowering/090_spell_store_rounding` turns a public store that narrows an `Accum` into an ordinary
 typed `copy` statement. It reads the kernel written out: the kernel's own store reads a call of the subroutine of what
