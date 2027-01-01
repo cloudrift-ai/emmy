@@ -7,9 +7,8 @@ delinearizes into the input coordinate space using input strides.
 
 from __future__ import annotations
 
-from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph, Node, Tensor
-from emmy.compiler.ir.expression import BinaryExpression, Literal, SimplifyCtx, Var, placeholder
+from emmy.compiler.ir.expression import BinaryExpression, Literal, SimplifyCtx, placeholder
 from emmy.compiler.ir.frontend.ir import ReshapeOp
 from emmy.compiler.pipeline import Match, Pattern
 from emmy.compiler.pipeline.passes.frontend.decomposition._helpers import open_fragment, single_indexmap
@@ -41,7 +40,7 @@ def _reshape_coord_map(in_shape: tuple, out_shape: tuple):
         stride_simplified = out_stride.simplify(SimplifyCtx.empty())
         term = placeholder(d) if _is_one(stride_simplified) else BinaryExpression("*", placeholder(d), stride_simplified)
         flat = term if flat is None else BinaryExpression("+", term, flat)
-        out_stride = BinaryExpression("*", out_stride, _to_expression(out_shape[d]))
+        out_stride = BinaryExpression("*", out_stride, out_shape[d].expression)
 
     if flat is None:
         flat = Literal(0, "int")
@@ -51,27 +50,13 @@ def _reshape_coord_map(in_shape: tuple, out_shape: tuple):
     for j in range(in_ndim - 1, -1, -1):
         stride_j = in_stride.simplify(SimplifyCtx.empty())
         coord = flat if _is_one(stride_j) else BinaryExpression("/", flat, stride_j)
-        dim_j = _to_expression(in_shape[j])
+        dim_j = in_shape[j].expression
         if j > 0:
             coord = BinaryExpression("%", coord, dim_j)
         coords.insert(0, coord.simplify(SimplifyCtx.empty()))
         in_stride = BinaryExpression("*", in_stride, dim_j)
 
     return tuple(coords)
-
-
-def _to_expression(d) -> object:
-    """Pull the ``Expression`` out of a shape element. ``Tensor.shape`` is always
-    ``tuple[Dim, ...]`` so ``d.expression`` is the common path; bare ``int`` /
-    ``str`` only show up for the un-coerced literal-shape passed via
-    ``ReshapeOp.shape``."""
-    if isinstance(d, Dim):
-        return d.expression
-    if isinstance(d, int):
-        return Literal(d, "int")
-    if isinstance(d, str):
-        return Var(d)
-    raise TypeError(f"_to_expression: unexpected shape element {d!r}")
 
 
 def _is_one(e) -> bool:
@@ -81,7 +66,8 @@ def _is_one(e) -> bool:
 def rewrite(match: Match, root: Node, inp_x: Node, out: Tensor) -> Graph | None:
     graph = match.graph
     in_shape = tuple(inp_x.output.shape)
-    out_shape = root.op.infer_output_shape([in_shape])
+    # The declared shape: the operation's own, read back from a file, names a symbol without the size it stands for.
+    out_shape = tuple(out.shape)
 
     coord_map = _reshape_coord_map(in_shape, out_shape)
 

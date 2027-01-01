@@ -47,21 +47,22 @@ def _family(names: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def test_family_is_offered_on_hopper_only_and_moves_no_option_0() -> None:
-    for dtype, tag in ((F16, "k16_f16"), (BF16, "k16_bf16"), (F8E4M3, "k32_e4m3")):
+    halves = (64, 128, 256, 96, 160, 224)
+    for dtype, tag, widths in ((F16, "k16_f16", halves), (BF16, "k16_bf16", halves), (F8E4M3, "k32_e4m3", (64, 128))):
         offered = atoms_for(dtype, ctx=Context.from_target((9, 0)))
         assert offered[0] == f"mma_m16n8{tag}_f32"
-        assert _family(offered) == tuple(f"wgmma_m64n{n}{tag}_f32" for n in (64, 128, 256))
+        assert _family(offered) == tuple(f"wgmma_m64n{n}{tag}_f32" for n in widths)
         for cap in ((8, 0), (8, 9), (10, 0), (12, 0)):
             assert _family(atoms_for(dtype, ctx=Context.from_target(cap))) == (), cap
     assert atoms_for(F16) == ("mma_m16n8k16_f16_f32",)
 
 
 def test_cell_is_the_warp_sub_cell_of_its_instruction() -> None:
-    assert len(WGMMA) == 9
+    assert len(WGMMA) == 14
     for name in WGMMA:
         atom = ATOM_REGISTRY[name]
         assert atom.shape[:2] == (16, 8) and atom.atom_k * atom.operand_dtype("a").nbytes == 32 and atom.is_wgmma
-        assert atom.cells_per_instruction == atom.ptx_shape[1] // 8 in (8, 16, 32)
+        assert atom.cells_per_instruction == atom.ptx_shape[1] // 8 in (8, 12, 16, 20, 28, 32)
         assert atom.accumulator_registers_per_lane == 4
         assert atom.c_to_a_repack == (atom.atom_k == 16)
         assert wide_accumulate(atom) is atom
@@ -125,7 +126,7 @@ def test_a_weight_stored_as_bytes_is_no_16_bit_operand_of_a_descriptor(b_trans: 
     descriptor reads as 16-bit values, twice as far as the slab goes: such a kernel ended in an illegal address on an H100."""
     target = Context.from_target((9, 0))
     wide, stored = (_matmul(b_trans, b_dtype=dtype) for dtype in ("bf16", "f8e4m3"))
-    assert len(_family(classic._warp_atoms(wide, target, wide.op))) == 3
+    assert len(_family(classic._warp_atoms(wide, target, wide.op))) == 6
     assert classic._warp_atoms(stored, target, stored.op) == ("mma_m16n8k16_bf16_f32",)
 
 
@@ -134,7 +135,7 @@ def test_bytes_take_the_warp_group_cell_only_where_both_operands_are_stored_alon
     """The FP8 form of the instruction has no transpose bit, so a weight stored along N keeps the ``mma.sync`` cell."""
     tile = _matmul(b_trans, "f8e4m3", "f8e4m3")
     atoms = classic._warp_atoms(tile, Context.from_target((9, 0)), tile.op)
-    assert atoms[0] == "mma_m16n8k32_e4m3_f32" and len(_family(atoms)) == (3 if b_trans else 0)
+    assert atoms[0] == "mma_m16n8k32_e4m3_f32" and len(_family(atoms)) == (2 if b_trans else 0)
 
 
 def test_a_slab_of_bytes_a_descriptor_reads_has_no_pad() -> None:
@@ -181,8 +182,37 @@ def test_domain_offers_only_group_aligned_wgmma_rows_and_stages_them(monkeypatch
     picks = tuple(context.extensions())
     staged = {pick.nodes[site].tile.atom.name for pick in picks if all(not choice.stage.is_direct for choice in pick.edges.values())}
     direct = {pick.nodes[site].tile.atom.name for pick in picks if any(choice.stage.is_direct for choice in pick.edges.values())}
-    assert {name for name in WGMMA if name.endswith("_bf16_f32")} <= staged
+    assert {f"wgmma_m64n{n}k16_bf16_f32" for n in (64, 128, 256)} <= staged
     assert not set(WGMMA) & direct and "mma_m16n8k16_bf16_f32" in direct
+
+
+@pytest.mark.parametrize(
+    ("columns", "b_trans", "widths"),
+    [
+        (3072, True, {(96, 12)}),
+        (12288, True, {(64, 24), (96, 12)}),
+        (28672, True, {(64, 24), (224, 28)}),
+        (8192, True, set()),
+        (3072, False, set()),
+    ],
+)
+def test_a_width_between_is_offered_where_it_fills_the_card(columns: int, b_trans: bool, widths: set[tuple[int, int]]) -> None:
+    """Four rows of blocks of a 512-row output on the H100's 132 SMs: 96 columns make 128 blocks of 3072, 192 make 256 of
+    12288, and a power of two fills the card at 8192. Such a width is one instruction, and a B with N along its rows, a
+    stack of swizzle atoms of 64 columns, is not cut inside one."""
+    m, n, k = Axis("m", 512), Axis("n", columns), Axis("k", 3072)
+    a, b = parse_body(f"a_e = load a[m, k]\nb_e = load b[{'n, k' if b_trans else 'k, n'}]")
+    tile = TileOp(
+        op=contraction(k, a, (b, "acc")),
+        place=Placement(free=(m, n)),
+        axes=(m, n, k),
+        inputs={"a": Tensor("a", (512, 3072), "f16"), "b": Tensor("b", (columns, 3072) if b_trans else (3072, columns), "f16")},
+        outputs={"out": Tensor("out", (512, columns), "f16")},
+    )
+    problem = ClassicProblem(tile, Context.from_target((9, 0), gpu_name="NVIDIA H100 80GB"))
+    plans = [choice.tile for choice in problem.node_site(tile.node_sites[0]).nodes if isinstance(choice, ReductionSchedule)]
+    found = {(plan.atom.ptx_shape[1], plan.reg_n) for plan in plans if plan.is_warp and plan.atom.is_wgmma and plan.units == (8, 1)}
+    assert {(wide, cells) for wide, cells in found if cells & (cells - 1)} == widths
 
 
 def test_a_row_past_the_register_envelope_is_not_offered(monkeypatch) -> None:

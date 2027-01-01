@@ -251,7 +251,7 @@ def test_f8_atoms_are_the_gated_k32_family():
     the ``FP8_MMA``-gated enumeration — so an f8 operand still never selects a 16-bit (k16)
     tensor-core cell, and the W8A16 path's picks are untouched."""
     f8 = {name: atom for name, atom in ATOM_REGISTRY.items() if any(dt.name.startswith("f8") for _r, dt in atom.operand_dtypes)}
-    wgmma = {f"wgmma_m64n{n}k32_e4m3_f32" for n in (64, 128, 256)}
+    wgmma = {f"wgmma_m64n{n}k32_e4m3_f32" for n in (64, 128)}
     assert set(f8) == {"mma_m16n8k32_e4m3_f32", "mma_m16n8k32_e5m2_f32", *wgmma}
     assert all(atom.shape == (16, 8, 32) and atom.operand_dtype("c") is F32 for atom in f8.values())
 
