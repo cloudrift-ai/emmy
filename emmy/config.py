@@ -479,10 +479,9 @@ def pack_dir() -> Path | None:
 
 def pool_draw() -> int:
     """``EMMY_POOL_DRAW`` — the complete rows a greedy compile draws from a schedule pool too large to walk
-    (default 8192). Seeded uniform descents cover every level's values, unlike an emission-order prefix; a descent
-    costs its depth, never a frontier. On two 5090 matmul pieces the prior's best drawn score stopped improving
-    near 8K rows; the test suite sets 512, which its prior reproduction gate draws too."""
-    return max(1, int_env(POOL_DRAW, 8192))
+    (default 1024), the start of its search near the best of them (``greedy._near``). Seeded uniform descents cover every
+    level's values, unlike an emission-order prefix; a descent costs its depth, never a frontier."""
+    return max(1, int_env(POOL_DRAW, 1024))
 
 
 def set_workers(count: int) -> None:

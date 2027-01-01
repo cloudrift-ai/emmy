@@ -485,26 +485,25 @@ def parallel_leaf_rows(options: Iterable[Op | Graph | Fork], *, workers: int = 1
     return [row for chunk in chunks for row in chunk]
 
 
-def leaf_for(options: Sequence[Op | Graph | Fork], row: Mapping, *, skip: Callable[[dict], bool] | None = None):
-    """The first leaf a (possibly partial) knob ``row`` vouches for, as ``(leaf, its knobs)``, or
-    ``None``. A schedule root is first narrowed to the row (:meth:`Fork.narrow`), so its
-    enumeration offers the row's values at the sites the row names and the descent below it is
-    one path; every branch is descended only when it admits the row (:meth:`Fork.admits`).
-    ``skip`` drops a leaf by its knobs (a blocklisted tile). The one descent the evidence pick,
-    the decision memo's replay and the golden replay share."""
+def leaves_for(options: Sequence[Op | Graph | Fork], row: Mapping) -> Iterator[tuple[Op | Graph | Fork, dict]]:
+    """The leaves a (possibly partial) knob ``row`` vouches for, each as ``(leaf, its knobs)``. A schedule root is
+    first narrowed to the row (:meth:`Fork.narrow`), so its enumeration offers the row's values at the sites the row
+    names; every branch is descended only when it admits the row (:meth:`Fork.admits`)."""
     for option in options:
         if isinstance(option, Fork) and not option.is_leaf:
             if option.admits(row):
-                found = leaf_for(option.narrow(row).expand(), row, skip=skip)
-                if found is not None:
-                    return found
+                yield from leaves_for(option.narrow(row).expand(), row)
             continue
         knobs = leaf_knobs(option)
-        if skip is not None and skip(knobs):
-            continue
         if evidence_row_vouches({key: str(value) for key, value in knobs.items()}, row):
-            return option, knobs
-    return None
+            yield option, knobs
+
+
+def leaf_for(options: Sequence[Op | Graph | Fork], row: Mapping, *, skip: Callable[[dict], bool] | None = None):
+    """The first of :func:`leaves_for` whose knobs ``skip`` does not drop (a blocklisted tile), or ``None``. A complete
+    row's descent is one path. The one descent the evidence pick, the decision memo's replay and the golden replay
+    share."""
+    return next((found for found in leaves_for(options, row) if skip is None or not skip(found[1])), None)
 
 
 def leaf_knobs(leaf: Op | Graph | Fork) -> dict:
