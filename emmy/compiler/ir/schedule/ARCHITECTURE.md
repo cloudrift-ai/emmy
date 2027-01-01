@@ -191,8 +191,9 @@ nodes the binder builds the kernel around — the roots it peels from the root p
 contraction's root, every one of them for a multi-output kernel, else the first operand) and the folds those roots'
 cones close over (`ops.chain_members`, which the binder's chain arm strides around one shared lane axis). A reduce
 NESTED under one of those lowers serially inside its reader, so it carries the serial fold only, as does a node whose
-reduce reads a boundary store's output sweep. A sweep the grid does not bind is a loop of the block, and a contraction
-whose output rides it takes the grid tile there, walked by that loop (`Sched.swept`), a tile over a sweep: its cells are
+reduce, or a projection the binder peels it out from under, reads a boundary store's output sweep. A sweep the grid
+does not bind is a loop of the block, and a contraction whose output rides it takes the grid tile there, walked by
+that loop (`Sched.swept`), a tile over a sweep: its cells are
 the block's threads, inside the loop of steps where the kernel runs its recurrences itself. Each side tiles the one
 sweep coordinate of its own operand (`Sched.mn_of`): one sweep axis, or several that every index entry of the operand
 reading any of them reads as the digits of one coordinate (`address.digits_of`: each once, the lowest at a multiple of
