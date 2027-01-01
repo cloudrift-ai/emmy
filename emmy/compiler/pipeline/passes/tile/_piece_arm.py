@@ -174,33 +174,28 @@ def _parted(tile, pieces: Sequence, offered: Mapping, outputs: Mapping, count: i
 
 def _chosen(cuts: list[tuple[int, Named]], offered: Mapping) -> Iterator[list[tuple[int, str, Subroutine | None]]]:
     """Which seam of the parent each value of ``cuts`` is, as its piece's place, its key and its subroutine, in every
-    way the names leave open. Of several alike values of the parent a piece's is the one that reads its buffers; a
-    piece with the names of another decision may be any of them."""
+    way the names leave open. Of several alike values of the parent a piece's is the one that reads its buffers, which
+    goes first; a piece with the names of another decision may be any of them."""
     settled: list[tuple[int, str, Subroutine | None]] = []
     ways: list[list[list[tuple[int, str, Subroutine | None]]]] = []
     for name in dict.fromkeys(named.name for _, named in cuts):
         places = [(at, named) for at, named in cuts if named.name == name]
-        group = [seam for _, seam in offered.get(name, [])]
+        group = offered.get(name, [])
         if not group:
             settled.extend((at, f"PLACE@{name}", None) for at, _ in places)
         elif len(places) >= len(group):  # every one of them is cut, and a value stored twice is cut once
-            settled.extend((places[at][0], seam.spelling, seam.target) for at, seam in enumerate(group))
+            settled.extend((places[at][0], seam.spelling, seam.target) for at, (_, seam) in enumerate(group))
         else:
-            left = []
-            for at, named in places:
-                alike = [seam for own, seam in offered[name] if seam in group and set(own.buffers) == set(named.buffers)]
-                if len(alike) == 1:
-                    settled.append((at, alike[0].spelling, alike[0].target))
-                    group.remove(alike[0])
-                else:
-                    left.append(at)
-            if left:
-                ways.append(
-                    [
-                        [(at, seam.spelling, seam.target) for at, seam in zip(left, taken, strict=True)]
-                        for taken in permutations(group, len(left))
-                    ]
-                )
+
+            def others(taken, places=places) -> int:
+                return sum(set(own.buffers) != set(named.buffers) for (_, named), (own, _) in zip(places, taken, strict=True))
+
+            ways.append(
+                [
+                    [(at, seam.spelling, seam.target) for (at, _), (_, seam) in zip(places, taken, strict=True)]
+                    for taken in sorted(permutations(group, len(places)), key=others)
+                ]
+            )
     for way in product(*ways):
         yield [*settled, *(each for part in way for each in part)]
 
@@ -212,7 +207,11 @@ def _mints(tile, keys: list[str], pieces: Sequence) -> bool:
         return False
     [fragment] = taken.expand()
     minted = [node.op.with_io(fragment, node) for node in fragment.nodes.values() if isinstance(node.op, TileOp)]
-    return Counter(KernelKey.of(op).key for op in minted) == Counter(KernelKey.of(op).key for op in pieces)
+
+    def told(op) -> str:
+        return KernelKey.of(op).key or op.identity_key(with_io=True)
+
+    return Counter(map(told, minted)) == Counter(map(told, pieces))
 
 
 def _held(owned: list[tuple[int, str | Named]], outputs: Mapping) -> dict[int, set[str]]:
