@@ -110,10 +110,10 @@ class DeferredFork(Fork):
     #: match the parent never sees — reconnects the kernel's buffers like one built in process.
     #: ``None`` for an op rebind, and for a builder that sets the match's output itself.
     output: dict[str, str] | None = None
-    #: The shape of the buffer a cut that stores one value adds, which one kernel it leaves writes and another reads
-    #: (``SearchDB.cells``): a pick reads it to know, ahead of the build, that no measured kernel can price the cut.
-    #: ``None`` for any other arm.
-    cell: Callable[[], tuple] | None = None
+    #: The kernels a cut leaves, as the shapes of buffers each writes and of those it reads that the cut adds: a pick
+    #: reads them to know, ahead of the build, that no measured kernel can price the cut (``db.can_price``). ``None`` for
+    #: an arm whose kernels are not known so.
+    leaves_kernels: Callable[[], tuple] | None = None
     is_leaf = True
 
     def expand(self) -> list[Op | Graph | Fork]:

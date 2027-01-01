@@ -453,6 +453,49 @@ def _batched_dynamic_case(batch: int, run_seqs: tuple[int, ...]):
                 np.testing.assert_allclose(out[b], ref[b], rtol=1e-3, atol=1e-3, err_msg=f"batch row {b} at seq_len {s}")
 
 
+def test_a_small_trunk_of_two_requests_matches_eager_at_a_symbolic_length():
+    """A layer of two requests reshapes across the axis above the symbolic length, so its indexes cut flat coordinates
+    by multiples of that length. Each is read as the digit it is, and the layer is one Loop kernel that gives each
+    request its own values at any length."""
+    import torch
+
+    from emmy.compiler.ir.base import ConstantOp
+    from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
+    from emmy.compiler.loader.binder import bind_constants
+    from emmy.compiler.pipeline import LOOP_PASSES
+    from emmy.compiler.specialize import specialize_program
+    from emmy.compiler.trace.dynamic import build_torch_dynamic_shapes, parse_position_specs
+    from emmy.compiler.trace.huggingface import build_causal_mask, build_full_model_wrapper
+    from emmy.compiler.trace.torch import trace_module
+
+    config = qwen3_embedding_config()
+    config.hidden_size = config.intermediate_size = 8
+    config.num_attention_heads, config.num_key_value_heads, config.head_dim = 2, 1, 4
+    config.vocab_size = 32
+    hint, dtype = 32, torch.float32
+    wrapper = build_full_model_wrapper(qwen3_embedding_model(config), hint, dtype, dynamic=True)
+    specs = parse_position_specs(["seq_len@input_ids:1", "seq_len@attention_mask:2", "seq_len@attention_mask:3", "seq_len@position_ids:1"])
+    example = (torch.zeros((2, hint), dtype=torch.long), build_causal_mask(hint, dtype), torch.arange(hint).expand(2, hint).contiguous())
+    fused = Pipeline.build(LOOP_PASSES).run(trace_module(wrapper, example, dynamic_shapes=build_torch_dynamic_shapes(specs)))
+
+    tensors = [*wrapper.named_parameters(remove_duplicate=False), *wrapper.named_buffers(remove_duplicate=False)]
+    sources = {path: tensor.detach().numpy().astype(np.float32) for path, tensor in tensors}
+    for length in (1, 5):
+        bound = specialize_program(fused, {"seq_len": length})
+        (kernel,) = (node.op for node in bound.nodes.values() if isinstance(node.op, LoopOp))
+        ids = np.stack([(np.arange(length, dtype=np.int64) * 7 + first) % config.vocab_size for first in (1, 14)])
+        positions = np.tile(np.arange(length, dtype=np.int64), (2, 1))
+        mask = build_causal_mask(length, dtype)
+        arrays = {**bind_constants(bound, sources), **dict(zip(bound.inputs, (ids, mask.numpy(), positions), strict=True))}
+        for node in bound.nodes.values():
+            if isinstance(node.op, ConstantOp) and node.op.value is not None:
+                arrays[node.output.name] = np.full([dim.as_static() for dim in node.output.shape], node.op.value, dtype=np.float32)
+        with torch.no_grad():
+            want = wrapper(torch.from_numpy(ids), mask, torch.from_numpy(positions)).numpy()
+        got = execute_loop_op_cpp(kernel, arrays, {bound.outputs[0]: want.shape})
+        np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want, rtol=1e-4, atol=1e-5)
+
+
 @requires_cuda
 @pytest.mark.skip(reason="Qwen dynamic accuracy is blocked by eager interface-group products in Tile scheduling")
 def test_qwen_batched_dynamic_matches_eager_b2():

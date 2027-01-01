@@ -504,16 +504,23 @@ _SLOW = pytest.mark.sweep  # minutes each: the offer of a 16-bit product holds h
         pytest.param(_BF16, None, True, marks=_SLOW),
         pytest.param(_F16, None, True, marks=_SLOW),
         pytest.param(_FP8, None, True, marks=_SLOW),
-        pytest.param(_TWO, None, True, marks=_SLOW),
-        pytest.param(_SHARED, None, True, marks=_SLOW),
     ],
-    ids=["f32", "heads", "one-row", "batch", "sum", "bf16", "f16", "fp8", "two", "shared-operand"],
+    ids=["f32", "heads", "one-row", "batch", "sum", "bf16", "f16", "fp8"],
 )
 def test_every_offered_tile_over_the_sweep_binds(code: str, placed: dict[str, str] | None, tiled: bool) -> None:
     """What a site offers, the binder builds: every offered row with a tile over the sweep binds, with no refusal and
     no name its kernel reads unbound."""
     _, keep, cut, node = _cut(code, placed=placed)
     assert _refused_rows(cut, node, keep) == ([], tiled)
+
+
+@pytest.mark.parametrize("work", ["w1x2", "t16x8"])
+@pytest.mark.parametrize("code", [_TWO, _SHARED], ids=["two", "shared-operand"])
+def test_every_offered_pair_of_tiles_over_the_sweep_binds(code: str, work: str) -> None:
+    """The same of two tiles in one kernel, under one inventory of each tier: the offer holds every pair of the two
+    products' tiles, hours to walk under every inventory. The test above walks one product under each."""
+    _, keep, cut, node = _cut(code)
+    assert _refused_rows(cut, node, {**keep, "WORK": work}) == ([], True)
 
 
 @requires_cuda
