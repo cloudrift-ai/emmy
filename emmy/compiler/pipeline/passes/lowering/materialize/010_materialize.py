@@ -28,10 +28,10 @@ from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.expression import BinaryExpression, Literal, Var
 from emmy.compiler.ir.kernel import KernelOp, Smem
 from emmy.compiler.ir.kernel.ir import ELEM_COL, ELEM_ROW, FRAG_COL, FRAG_ROW, THREAD_COORDS
+from emmy.compiler.ir.loop.shared import loops_shared
 from emmy.compiler.ir.pure.fold import EXTENTS
 from emmy.compiler.ir.schedule.packing import copied_reading, pair_tables
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.loop.shared import loops_shared
 from emmy.compiler.ir.stmt import Body, Load, Loop, Write, exposed_defines, free_names, optimize_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, reduce_plan, sched_of

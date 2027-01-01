@@ -43,6 +43,7 @@ LIMIT = 2_000_000  # the statements a run of the key may take
 IDENT = re.compile(r"(?<!\w)[A-Za-z_]\w*")
 OWN = "__stored"  # behind the name of a buffer the kernel stores: what the kernel loads from it
 EACH = "__each"  # behind the name of a buffer stored in every trip of a loop its place does not name, and how many
+QUOTED = "__quoted"  # behind a name that stands in quotes in the text of a body
 STORE = "store"  # of an operation: it is a store under a test, which stands in all of its loops and names no value
 
 
@@ -226,8 +227,6 @@ def read(body, told: dict | None = None) -> Graph:
         for name in dict.fromkeys(IDENT.findall(text)):
             if name in running:
                 raise Skip("a fold read ahead of its update in a trip")
-            if name in g.so_far and name not in env:
-                raise Skip("a fold read both while its loop runs and behind it")
             if name in env:
                 fid, args = env[name]
                 at = []
@@ -367,7 +366,7 @@ def read(body, told: dict | None = None) -> Graph:
                 g.so_far.add(st.name)
         walk(ahead, frames, env, rename, running | names, here, ids)
         by_name = {v: k for k, v in ids.items()}
-        for acc in own:
+        for acc in folds:  # One that is read while its loop runs may be read behind it too, as the total it is then.
             axes = tuple(ids[a] for a in acc.axes)
             if axes != tuple(v for v, _ in frames[-len(axes) :]):
                 raise Skip("a fold over loops that are not the innermost ones")
@@ -376,7 +375,7 @@ def read(body, told: dict | None = None) -> Graph:
             match = re.fullmatch(rf"{re.escape(acc.name)} <- (\w+)\({re.escape(acc.name)}, (.*)\) over (.*)", line)
             if not match or match.group(2) != value:
                 raise Skip(f"a fold written as `{line}`")
-            if value in names:
+            if value in {s.name for s in folds}:
                 raise Skip("a fold of a fold of the same loop")
             term = env[value] if value in env else op_node(value, "", env, rename, running | names)
             bound = {axis: f"__b{i}__" for i, axis in enumerate(axes)}
@@ -657,10 +656,17 @@ class Writer:
                     asked.setdefault(rng, {}).setdefault(id(d), (d, []))[1].append((var, cls))
             order = list(asked)
             pick = min(order, key=lambda rng: (-len(asked[rng]), -first[rng], order.index(rng)))
-            # A demand with several loops of that range gives the one whose axis the most of them are of.
+
+            def shared_with(d: Demand, var: str) -> int:
+                """How many of the others have a loop that may be one with the loop `var` of `d`."""
+                others = [(e, mine) for e, mine in asked[pick].values() if e is not d]
+                return sum(any(self.may_be_one((d, var), (e, at), bound_set) for at, _ in mine) for e, mine in others)
+
+            # A demand with several loops of that range gives the one that may be one loop with the most of them, then
+            # the one whose axis the most of them are of.
             axes = Counter(cls for _, mine in asked[pick].values() for _, cls in mine)
             for d, mine in asked[pick].values():
-                var, cls = max(mine, key=lambda at: axes[at[1]])
+                var, cls = max(mine, key=lambda at: (len(mine) > 1 and shared_with(d, at[0]), axes[at[1]]))
                 loops.append({"members": [(d, var)], "cls": {cls}, "rng": pick})
                 left.remove(d)
 
@@ -967,11 +973,13 @@ def loops_shared(body: Body) -> Body:
     """``body`` with its loops written from what it computes (the module's note), or ``body`` itself where it has no
     key, holds what the writer does not read, or the key does not take what was written for the same kernel. Nothing
     that names a kernel reads it."""
-    subroutines, text = spelled(str(body))
+    # A name that is a word of the text stands in quotes there.
+    subroutines, text = spelled(re.sub(r"`(\w+)`", rf"\1{QUOTED}", str(body)))
     # What a kernel loads of a buffer it stores is read as a buffer of its own, which the key tells. That a load still
     # stands behind the store of its cell is then asked of what was written.
     stores = Counter(write.output for write in body.iter_of_type(Write))
     own = {load.input for load in body.iter_of_type(Load)} & set(stores)
+    own -= set(re.findall(rf"(\w+){QUOTED}\b", text))
     text = re.sub(r"(= load )(\w+)(?=\[)", lambda m: m.group(0) + (OWN if m.group(2) in own else ""), text)
     text = each_trip_apart(text, {name for name, count in stores.items() if count == 1} - own)
     # The key tells no kernel with a number its type does not hold. Each number is read as a cell nothing is known of
@@ -994,6 +1002,7 @@ def loops_shared(body: Body) -> Body:
             return body
         back = lambda m: f"let {m.group(1)} {m.group(2)} = {numbers[int(m.group(3))]}"  # noqa: E731
         found = re.sub(r"(\w+) (\w+) = load number__(\d+)\[0\]", back, str(made)).replace(f"{OWN}[", "[")
+        found = re.sub(rf"(\w+){QUOTED}\b", r"`\1`", found)
         made = parse_body(re.sub(rf"{EACH}(\d+)\[(.*)\] = ", lambda m: f"[{', '.join(m[2].split(', ')[int(m[1]) :])}] = ", found))
         try:
             return made if not own or written_out(made) else body
