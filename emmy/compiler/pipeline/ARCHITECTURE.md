@@ -683,9 +683,10 @@ At deploy a golden is tune DB rows, nothing more (`golden.evidence.import_rows`)
 each routing entry the `routing` row of the decision it records, each measured row the `perf` row of its kernel, with
 the golden's digest as its source. A file stores no identity, so the import computes it: each stored kernel's exact
 identity and its key, from its Loop IR (`GoldenFile.identities` — a lift per formed kernel, once per loaded file, on
-`EMMY_WORKERS` forked processes), and the rows are filed under it. A record finds a kernel already stored through the
-same identities (`GoldenFile.add_kernel`). A stored kernel whose body no longer lowers is skipped with a warning, and
-its rows are no evidence. An import writes in one transaction (`SearchDB.transaction`): the tune DB otherwise commits
+`EMMY_WORKERS` forked processes), and the rows are filed under it. A kernel the DB stores word for word takes both from
+there (`SearchDB.recall`), so a changed file lifts only its new kernels. A record finds a kernel already stored through
+the same identities (`GoldenFile.add_kernel`). A stored kernel whose body no longer lowers is skipped with a warning,
+and its rows are no evidence. An import writes in one transaction (`SearchDB.transaction`): the tune DB otherwise commits
 each statement on its own, and a working golden is imported again whenever it changed. Whether a file still describes
 what the compiler builds is the restamp's question (Part 7): a stale file is one `emmy golden restamp` would change.
 

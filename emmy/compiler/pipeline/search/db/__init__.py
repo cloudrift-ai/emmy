@@ -571,6 +571,19 @@ class SearchDB:
         for row in self._conn.execute(f"{_KERNEL_SEL} ORDER BY exact_identity").fetchall():
             yield _row_to_kernel(*row)
 
+    def recall(self, kernels: Iterable[KernelDef]) -> None:
+        """Give each of ``kernels`` this DB stores word for word the identity and the key it is stored with, so an import
+        lifts only the kernels it has not seen: a whole layer takes minutes. Both hold under this :data:`VERSION`, as
+        every stored row does: a file of another version is re-created, and holds no kernel."""
+        unknown: dict[tuple[str, bool], list[KernelDef]] = {}
+        for kernel in kernels:
+            unknown.setdefault((_wire_json(kernel.loop_ir), kernel.formed), []).append(kernel)
+        for row in self._conn.execute(_KERNEL_SEL).fetchall():
+            if found := unknown.get((row[1], bool(row[2]))):
+                stored = _row_to_kernel(*row)
+                for kernel in found:
+                    kernel.keyed(stored.exact_identity, stored.key)
+
     def same_as(self, op) -> Same | None:
         """The stored kernel ``op`` is (:class:`Same`), or ``None`` where there is none.
 
