@@ -1433,9 +1433,8 @@ def _check_gdn_handoff(config, block, run, prefill):
     "2",
     run=False,
     reason=(
-        "known gap (#1710, read-ahead): the fused kernel of a Gated DeltaNet chunk of two tokens reads a name ahead of its "
-        "definition, so the kernel compiler refuses it by name (ptx.compile_kernel); main compiles it. Not run: it takes "
-        "over 3 minutes"
+        "known gap (#1710, compile-time): the fused kernel of a Gated DeltaNet chunk of two tokens compiles in 10 minutes, "
+        "which took 3 before #1710. Not run for its time"
     ),
 )
 @pytest.mark.xdist_group("cuda")
@@ -1461,9 +1460,8 @@ def test_gdn_state_wrapper_cuda_handoff_and_reset(prefill):
     "4",
     run=False,
     reason=(
-        "known gap (#1710, read-ahead): the fused kernel of a Gated DeltaNet chunk of four tokens reads a name ahead of its "
-        "definition, so the kernel compiler refuses it by name (ptx.compile_kernel); main was still at it after 5 "
-        "minutes. Not run: it takes over 4 minutes"
+        "known gap (#1710, compile-time): the fused kernel of a Gated DeltaNet chunk of four tokens compiles in 27 minutes; "
+        "before #1710 it was still at it after 5. Not run for its time"
     ),
 )
 @pytest.mark.xdist_group("cuda")

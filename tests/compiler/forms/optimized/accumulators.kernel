@@ -39,6 +39,27 @@ for k in 0..8:
 O[0] = left
 O[1] = left
 
+# Where a loop ahead of that one takes the same steps too, the loop goes, and what reads either sum of it reads the first.
+# given
+for k in 0..8:
+  x = load X[k]
+  sum <- add(sum, x) over k
+O[0] = sum
+for j in 0..8:
+  y = load X[j]
+  left <- add(left, y) over j
+  z = load X[j]
+  right <- add(right, z) over j
+O[1] = left
+O[2] = right
+# optimized
+for k in 0..8:
+  x = load X[k]
+  sum <- add(sum, x) over k
+O[0] = sum
+O[1] = sum
+O[2] = sum
+
 # They are two where they add other values or fold another way, where the loop reads the second on its way, and where a
 # statement ahead of the loop reads the second.
 # given, optimized
