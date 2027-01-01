@@ -283,8 +283,10 @@ ATOM_REGISTRY: dict[str, AtomKind] = {
             fragment_layout="wgmma",
             target_feature="has_wgmma",
         )
+        # The widths between are offered where one of them fits the output to the card (``catalog.fitted_columns``).
+        for widths in ((64, 128, 256), (96, 160, 224))
         for ab, dtype in (("f16", F16), ("bf16", BF16))
-        for n in (64, 128, 256)
+        for n in widths
     },
     "mma_m16n8k32_e4m3_f32": AtomKind(
         "mma_m16n8k32_e4m3_f32",
