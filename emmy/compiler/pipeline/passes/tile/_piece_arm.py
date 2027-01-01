@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
-from itertools import islice, permutations, product
+from itertools import islice, product
 
 from emmy.compiler.graph import Node
 from emmy.compiler.ir.expression import Var
@@ -186,18 +186,26 @@ def _chosen(cuts: list[tuple[int, Named]], offered: Mapping) -> Iterator[list[tu
         elif len(places) >= len(group):  # every one of them is cut, and a value stored twice is cut once
             settled.extend((places[at][0], seam.spelling, seam.target) for at, (_, seam) in enumerate(group))
         else:
-
-            def others(taken, places=places) -> int:
-                return sum(set(own.buffers) != set(named.buffers) for (_, named), (own, _) in zip(places, taken, strict=True))
-
             ways.append(
                 [
                     [(at, seam.spelling, seam.target) for (at, _), (_, seam) in zip(places, taken, strict=True)]
-                    for taken in sorted(permutations(group, len(places)), key=others)
+                    for taken in islice(_arranged([named for _, named in places], group), CHOICES)
                 ]
             )
     for way in product(*ways):
         yield [*settled, *(each for part in way for each in part)]
+
+
+def _arranged(places: Sequence[Named], group: Sequence) -> Iterator[tuple]:
+    """Each way to give every one of ``places`` another entry of ``group``, one that reads the buffers of its place ahead of the
+    others. One way at a time: a dozen places among two dozen alike values have more ways than can be listed."""
+    if not places:
+        yield ()
+        return
+    first, *rest = places
+    for taken in sorted(group, key=lambda entry: set(entry[0].buffers) != set(first.buffers)):
+        for others in _arranged(rest, [entry for entry in group if entry is not taken]):
+            yield (taken, *others)
 
 
 def _mints(tile, keys: list[str], pieces: Sequence) -> bool:
