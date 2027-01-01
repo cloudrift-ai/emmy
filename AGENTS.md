@@ -199,7 +199,7 @@ f32 program to f32 and wants the rest of the default lane pins the gates of thos
 (`tests.compiler.helpers.F32_PRODUCTS`). The perf tests (`tests/perf`, `-m perf`) are skipped by `make test` and run
 via `make bench-kernels`. `make test` also sets `EMMY_GOLDEN_FILE=` (set, empty): no repository golden is evidence in
 the suite, because it never asks how fast a pick is and importing a card's goldens is work every worker process
-would repeat; a test that needs golden evidence scopes it itself (`--golden PATH`, `golden.records_override`). Every
+would repeat; a test that needs golden evidence scopes it itself (`--golden PATH`, `golden.evidence_scope`). Every
 pytest session, `make test` or direct, also runs on a fresh tune DB (the root `tests/conftest.py`
 points `EMMY_TUNE_DB` at one unless the caller names one), so no test picks from a machine's stored measurements; a
 test that needs a DB sets its own.

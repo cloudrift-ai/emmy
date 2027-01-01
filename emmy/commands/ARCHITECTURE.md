@@ -27,7 +27,7 @@ commands/publish ─► publish (image naming, metadata, collision and digest ga
   records so versioned JSON remains parseable, plus `ensure_plugin_logging()` — makes emmy INFO logs visible when
   nothing configured logging (a bare vLLM entrypoint; called by `emmy.serving.register()`)
 - `emmy/config.py` — the single owner of `os.environ` for all `EMMY_*` config vars. Typed getters
-  (`tune_db_path`, `debug_enabled`, `dump_dir`, `tune_patience`, `bench_backends_raw`, `cubin_cache_dir`, …) read the
+  (`tune_db_path`, `debug_enabled`, `dump_dir`, `workers`, `bench_backends_raw`, `cubin_cache_dir`, …) read the
   env live, so every callsite (CLI, programmatic, tests) shares one precedence; the thin `compile.resolve_tune_db`
   wrapper just adapts argparse to it. (Provider/secret vars stay
   with `redact.py`; the dynamic `EMMY_<KNOB>` namespace stays with `compiler/pipeline/knob.py`, which borrows
@@ -596,7 +596,7 @@ time) / `engine_warmup` (profile + KV cache + warmup, derived from vLLM's `init 
 `cuda_graph_capture`. When the engine-init line isn't present (older vLLM / SGLang) the unattributed time collapses into
 a single `other` remainder. All of these are a breakdown of `model_load_and_warmup`, so they are **excluded from
 `total`** (which would otherwise double-count). Near-zero phases
-(`container_cleanup`, health poll, system-information retrieval) are intentionally not timed, so the phases don't
+(removing the container, health poll, system-information retrieval) are intentionally not timed, so the phases don't
 fully sum to raw wall-clock.
 
 **Attribution:** provisioning runs once per `ExecutionGroup` (shared VM) but is seeded into each task's timer, so every
