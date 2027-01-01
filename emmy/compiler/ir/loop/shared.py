@@ -38,7 +38,9 @@ import re
 from collections import Counter
 
 from emmy import emmy_ir as ir
-from emmy.compiler.ir.stmt import Body, Load, Write, parse_body, written_out
+from emmy.compiler.ir.axis import Axis
+from emmy.compiler.ir.expression import BinaryExpression, Literal, Var
+from emmy.compiler.ir.stmt import Accum, Body, Load, Loop, Statement, Write, parse_body, written_out
 
 LIMIT = 2_000_000  # the statements a run of the key may take
 IDENT = re.compile(r"(?<!\w)[A-Za-z_]\w*")
@@ -83,6 +85,7 @@ class Graph:
         self.first: dict[int, tuple[str, ...]] = {}  # the arguments a function was first read at
         self.parent: dict[str, str] = {}  # classes of loops: which are one axis of the kernel
         self.vars: set[str] = set()
+        self.called: dict[str, str] = {}  # the name each loop was given
         self.roots: list[Root] = []
         self.bound_class: dict[int, list[str]] = {}
         self.loaded: set[str] = set()
@@ -197,12 +200,19 @@ class Root:
         self.buffer, self.index, self.value, self.loops = buffer, index, value, loops
 
 
-def read(body, told: dict | None = None) -> Graph:
-    """The graph of `body`. With `told`, what the key's run says of each statement by its place and name
+def loop_names(body: Body) -> list[str]:
+    """The names of the loops of `body`, in the order they stand."""
+    return re.findall(r"(?m)^ *for (\w+) in ", spelled(str(body))[1])
+
+
+def read(body, told: dict | None = None, names: list[str] | None = None) -> Graph:
+    """A loop is written under the name of one it is made of: ``names`` are what the loops were called, as they stand.
+    The graph of `body`. With `told`, what the key's run says of each statement by its place and name
     (`key_functions`), the functions the key says are one are one."""
     g = Graph()
     text = str(body)
     g.taken, g.subroutines = set(IDENT.findall(text)), spelled(text)[0]
+    given = iter(names if names and len(names) == len(loop_names(body)) else loop_names(body))
     stored: set[str] = set()
     told = told or {}
 
@@ -260,6 +270,7 @@ def read(body, told: dict | None = None) -> Graph:
                 if st.step is not None:
                     raise Skip("a loop with a step")
                 mine = g.var("V")
+                g.called[mine] = next(given)
                 rng = sub(header[len(f"for {axis} in ") : -1], {**rename, axis: "__self__"})
                 accums = [s for s in st.body if type(s).__name__ == "Accum"]
                 inner_env, inner_rename = dict(env), {**rename, axis: mine}
@@ -797,7 +808,9 @@ class Writer:
                     self.lines.append(pad + text if func[1] == STORE else f"{pad}{func[1]}{name} = {text}")
             elif kind == "loop":
                 loop = loops[what]
-                var = g.var("L")
+                called = [name for _, own in loop["members"] if (name := g.called.get(own)) and name not in g.vars]
+                var = called[0] if called else g.var("L")
+                g.vars.add(var)
                 g.parent[var] = min(loop["cls"])
                 self.lines.append(f"{pad}for {var} in {sub(loop['rng'], {'__self__': var})}:")
                 for d, own in loop["members"]:
@@ -947,15 +960,20 @@ def write(g: Graph) -> str:
 def written(body: Body) -> Body:
     """`body` with its loops written from what it computes, or itself where the writer does not read it or the key does
     not take what was written for it. A kernel with no key is refused by name (`NotTold`)."""
-    key = ir.fingerprint(body, LIMIT, True)
-    read_as, found = ir.key_functions(body, LIMIT)
+    try:
+        key = ir.fingerprint(body, LIMIT, True)
+        read_as, found = ir.key_functions(body, LIMIT)
+    except ir.NotTold:
+        raise
+    except ValueError:  # It has no value somewhere: a choice whose tests all fail.
+        return body
     at: dict = {}
     for path, name, function, loops in found:
         at.setdefault((path, name), set()).add((function, tuple(loops)))
     # A statement the run took more than once has no one function.
     told = {place: (function, dict(loops)) for place, left in at.items() if len(left) == 1 for function, loops in left}
     try:
-        made = parse_body(write(read(read_as, told)))
+        made = parse_body(write(read(read_as, told, loop_names(body))))
     except Skip:
         return body
     return made if ir.fingerprint(made, LIMIT, True) == key else body
@@ -979,47 +997,48 @@ def each_trip_apart(text: str, buffers: set[str]) -> str:
     return "\n".join(out)
 
 
-def in_blocks(text: str) -> str:
-    """The text of a body with each loop of a nest that is read by its quotient, in the place of a buffer another nest
-    loads too, as the two loops of its digits where that nest has a loop as long as the quotient: the blocks of the one
-    are the trips of the other, and the two then share them. A loop that is folded stays whole."""
-    nests = [nest for nest in re.split(r"(?m)^(?! )", text) if nest]
-    loads = [set(re.findall(r" = load (\w+)\[", nest)) for nest in nests]
-    for at, nest in enumerate(nests):
-        for var, size in re.findall(r"(?m)^ *for (\w+) in 0\.\.(\d+):$", nest):
-            blocks = {(name, int(n)) for name, n in re.findall(rf" = load (\w+)\[.*(?<!\w){var} / (\d+)", nest)}
-            sizes = {
-                n
-                for name, n in blocks
-                if int(size) % n == 0
-                and any(name in loads[k] and f" in 0..{int(size) // n}:\n" in nests[k] for k in range(len(nests)) if k != at)
+def in_blocks(body: Body) -> Body:
+    """`body` with each loop of a nest that is read by its quotient, in the place of a buffer another nest loads too, as
+    the two loops of its digits where that nest has a loop as long as the quotient: the blocks of the one are the trips
+    of the other, and the two then share them. A loop that is folded stays whole."""
+    nests = [Body((stmt,)) for stmt in body]
+    loads = [{load.input for load in nest.iter_of_type(Load)} for nest in nests]
+    sizes = [{str(loop.axis.extent) for loop in nest.iter_of_type(Loop)} for nest in nests]
+
+    def split(stmt: Statement, at: int) -> Statement:
+        nested = stmt.nested()
+        if isinstance(stmt, Loop) and stmt.range is None and stmt.step is None and stmt.axis.extent.is_static:
+            name, size, inside = stmt.axis.name, stmt.axis.extent.as_static(), Body(stmt.body)
+            blocks = {
+                int(n)
+                for load in inside.iter_of_type(Load)
+                for n in re.findall(rf"(?<!\w){name} / (\d+)", " ".join(map(str, load.index)))
+                if size % int(n) == 0
+                and any(load.input in loads[k] and str(size // int(n)) in sizes[k] for k in range(len(nests)) if k != at)
             }
-            if not sizes or re.search(rf"(?m) over .*(?<!\w){var}(?!\w)", nest):
-                continue
-            n, out, inside = min(sizes), [], None
-            for line in nest.split("\n"):
-                depth = len(line) - len(line.lstrip())
-                if inside is not None and line and depth <= inside:
-                    inside = None
-                if line.strip() == f"for {var} in 0..{size}:":
-                    inside, pad = depth, " " * depth
-                    out += [f"{pad}for {var}__block in 0..{int(size) // n}:", f"{pad}  for {var}__in in 0..{n}:"]
-                else:
-                    read = sub(line, {var: f"({n} * {var}__block + {var}__in)"}) if inside is not None else line
-                    out.append(f"  {read}" if inside is not None else line)
-            nest = nests[at] = "\n".join(out)
-    return "".join(nests)
+            if blocks and not any(name in accum.axes for accum in inside.iter_of_type(Accum)):
+                n = min(blocks)
+                high, low = Axis(f"{name}__block", size // n), Axis(f"{name}__in", n)
+                trip = BinaryExpression("+", BinaryExpression("*", Literal(n, "int"), Var(high.name)), Var(low.name))
+                inner = Body(tuple(split(each.substitute({name: trip}), at) for each in inside))
+                return stmt.replace(axis=high, body=Body((stmt.replace(axis=low, body=inner),)))
+        if not nested:
+            return stmt
+        return stmt.with_bodies(tuple(Body(tuple(split(each, at) for each in inner)) for inner in nested))
+
+    return Body(tuple(split(stmt, at) for at, stmt in enumerate(body))) if len(nests) > 1 else body
 
 
 def loops_shared(body: Body) -> Body:
     """``body`` with its loops written from what it computes (the module's note), or ``body`` itself where it has no
     key, holds what the writer does not read, or the key does not take what was written for the same kernel. Nothing
     that names a kernel reads it."""
+    given = body
+    if (blocks := in_blocks(body)) != body:
+        with contextlib.suppress(ValueError):  # Nests of states that are in no order yet.
+            body = written_out(blocks)
     # A name that is a word of the text stands in quotes there.
     subroutines, text = spelled(re.sub(r"`(\w+)`", rf"\1{QUOTED}", str(body)))
-    if (blocks := in_blocks(text)) != text:
-        with contextlib.suppress(ValueError):  # Nests of states that are in no order yet.
-            subroutines, text = spelled(str(written_out(parse_body(subroutines + blocks))))
     # What a kernel loads of a buffer it stores is read as a buffer of its own, which the key tells. That a load still
     # stands behind the store of its cell is then asked of what was written.
     stores = Counter(write.output for write in body.iter_of_type(Write))
@@ -1037,20 +1056,20 @@ def loops_shared(body: Body) -> Body:
         return f"{match.group(1)} {match.group(2)} = load number__{numbers.index(match.group(3))}[0]"
 
     unknown = re.sub(r"let (\w+) (\w+) = (-?\d[\w.+-]*)$", apart, text, flags=re.M)
-    for given in (text, unknown):
+    for spelling in (text, unknown):
         try:
-            read_as = parse_body(subroutines + given)
+            read_as = parse_body(subroutines + spelling)
             made = written(read_as)
         except ir.NotTold:
             continue
         if made is read_as:
-            return body
+            return given
         back = lambda m: f"let {m.group(1)} {m.group(2)} = {numbers[int(m.group(3))]}"  # noqa: E731
         found = re.sub(r"(\w+) (\w+) = load number__(\d+)\[0\]", back, str(made)).replace(f"{OWN}[", "[")
         found = re.sub(rf"(\w+){QUOTED}\b", r"`\1`", found)
         made = parse_body(re.sub(rf"{EACH}(\d+)\[(.*)\] = ", lambda m: f"[{', '.join(m[2].split(', ')[int(m[1]) :])}] = ", found))
         try:
-            return made if not own or written_out(made) else body
+            return made if not own or written_out(made) else given
         except ValueError:  # a load ahead of the store of its cell
-            return body
-    return body
+            return given
+    return given
