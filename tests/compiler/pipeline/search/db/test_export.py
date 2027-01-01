@@ -339,6 +339,20 @@ def test_the_right_arms_of_a_fork_are_those_within_noise_of_the_best_price():
     assert right(us / 2) == ["unsplit"], "the recorded split takes twice as long"
 
 
+def test_a_piece_nobody_timed_or_decided_teaches_nothing():
+    """A golden that cut a kernel and recorded nothing of a piece does not say that the piece is right whole: it may never
+    have finished. The cut stays a label, and so does a piece that has a time."""
+    db = tuned_db(None, (_CUT,), source="golden:case")
+    [piece] = [pool.kernel.exact_identity for pool in golden_pools(db)[0] if len(pool.kernel.op().axes) == 3]
+
+    def taught() -> list[str]:
+        return [group.tier for group in export_dataset(db, source="test", pool_sample=0, seed=0, space="placement").golden]
+
+    assert taught() == ["place", "split", "split"], "the cut, and the piece's own split fork in the walk and on its own"
+    db._conn.execute("DELETE FROM perf WHERE kernel = ?", (piece,))
+    assert taught() == ["place"]
+
+
 def test_a_layout_decision_on_another_kernel_steers_no_cut():
     """A layout decision spells several keys, like a several-seam cut, but cuts nothing: one recorded on another
     kernel of the card leaves this kernel's walk as it was."""
