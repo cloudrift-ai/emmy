@@ -2467,6 +2467,47 @@ def test_a_piece_whose_buffers_name_no_size_runs_at_each_size_of_its_target(tmp_
     assert all(combine.name in {row.name for row in rows} for rows in groups.values())
 
 
+def test_a_target_that_a_bigger_target_cuts_out_too_runs_as_itself(tmp_path):
+    """One kernel can be a traced program's own target and a piece of a bigger one: its name runs, times and groups its
+    own program, never the bigger one it is also cut from. What the file says it took stays: the import still files the
+    bigger target's decisions on the way down to the kernel's rows."""
+    from emmy.commands.compile import golden_row, resolve_golden_arg
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.golden.evidence import import_file
+    from emmy.compiler.pipeline.search.golden.working import record_latency
+
+    document = _branching_route_document()
+    [big] = document.targets()
+    minted = {child: route for route in document.routing for child in route.children}
+    nested = next(route for route in document.routing if route.parent in minted)
+    document.programs.append(_relu_graph().to_wire())  # any second program: the kernel says which one it came from
+    document.kernels[:] = [replace(kernel, traced=1) if kernel.ref == nested.parent else kernel for kernel in document.kernels]
+    small = document.kernel(nested.parent)
+    document.rows[:] = [Row(name="big", kernel=big.ref), Row(name="small", kernel=small.ref), Row(name="part", kernel=nested.children[0])]
+    path = tmp_path / "working.json"
+    document.dump(path)
+    document = GoldenFile.load(path)
+    big, small = (document.kernel(document.rows_of(name)[0].kernel) for name in ("big", "small"))
+
+    for name in ("small", "part"):
+        selection = resolve_golden_arg(_args(path, realization=name))
+        assert selection.graph.outputs == list(small.loop_ir["outputs"]), "the small target's program"
+    assert golden_row(document, document.rows_of("small")[0]).route == {}, "no decision of the bigger target"
+    assert {key[0]: {row.name for row in rows} for key, rows in document.target_rows().items()} == {
+        big.ref: {"big"},
+        small.ref: {"small", "part"},
+    }
+
+    record_latency(path, "small", hardware_id="card", emmy_us=1.0)
+    timed = GoldenFile.load(path)
+    [latency] = (timed.rows_of("small")[0].latency or {}).values()
+    assert latency.kernels == timed.kernel_set(timed.rows_of("small")[0].kernel) and big.ref not in latency.kernels
+
+    db = SearchDB()
+    import_file(db, path, "golden:test")
+    assert {kernel for _, _, kernel, *_ in db.iter_taken()} == {big.exact_identity, small.exact_identity}
+
+
 def test_a_program_appended_at_two_sizes_replays_at_each(monkeypatch, tmp_path):
     """One symbolic program appended at two sizes lowers to one kernel, with a row at each size under a name of its
     own: a whole-file walk runs the kernel at each size, never one size twice."""

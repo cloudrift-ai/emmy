@@ -129,7 +129,7 @@ def import_rows(
     for row in rows:
         if row.kernel not in identity:
             continue
-        for route in document.path_to(row.kernel):
+        for route in document.path_to(row.kernel, past_targets=True):
             sizes = symbolic_vars(document.kernel(route.parent).loop_ir)
             if (arm := arms.get((route.parent, row_text(route.arm)))) is not None and sizes <= row.bindings.keys():
                 bindings = sizes_of(route.parent, {var: row.bindings[var] for var in sizes})
@@ -163,7 +163,7 @@ def import_constants(db: SearchDB, document: GoldenFile, rows: Iterable[Row], *,
     for row in rows:
         if row.kernel not in identity:
             continue
-        path = document.path_to(row.kernel)
+        path = document.path_to(row.kernel, past_targets=True)
         root = path[0].parent if path else row.kernel
         if root not in targets:
             continue

@@ -462,17 +462,19 @@ class GoldenFile(Wire):
                 graph.inputs = [name for name in graph.inputs if name != node_id]
         return graph
 
-    def path_to(self, ref: int, preferred: Iterable[RoutingRow] = ()) -> list[RoutingRow]:
+    def path_to(self, ref: int, preferred: Iterable[RoutingRow] = (), *, past_targets: bool = False) -> list[RoutingRow]:
         """The kernel-set decisions from a target down to the kernel ``ref`` points at, in order: empty for a
         target, the minting route and its ancestors for a piece. The first route that reaches a piece is its
-        path, the ``preferred`` routes before the file's."""
+        path, the ``preferred`` routes before the file's. A target can be a piece of a bigger one too: it is run, timed
+        and recorded as itself, and only with ``past_targets`` does the path go on to the decisions that mint it."""
+        targets = set() if past_targets else {kernel.ref for kernel in self.targets()}
         parents: dict[int, RoutingRow] = {}
         for route in (*preferred, *self.routing):
             for child in route.children:
                 parents.setdefault(child, route)
         path: list[RoutingRow] = []
         seen = {ref}
-        while (route := parents.get(ref)) is not None and route.parent not in seen:
+        while ref not in targets and (route := parents.get(ref)) is not None and route.parent not in seen:
             path.insert(0, route)
             ref = route.parent
             seen.add(ref)
