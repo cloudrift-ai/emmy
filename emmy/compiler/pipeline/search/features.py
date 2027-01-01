@@ -526,6 +526,7 @@ class Featurizer:
 
         And by the scope of each ``TILE`` key, the output cells the launch's blocks cover over those there are
         (``Side.blocks``): above 1 where the tile does not divide a side, since the last block stands whole."""
+        from emmy.compiler.ir.atom import wide_accumulate  # noqa: PLC0415
         from emmy.compiler.ir.schedule.classic.refusals import register_envelope  # noqa: PLC0415
         from emmy.compiler.ir.schedule.classic.schedule import classic_node_key  # noqa: PLC0415
         from emmy.compiler.pipeline.passes.tile._row import kernel_offers  # noqa: PLC0415
@@ -543,6 +544,8 @@ class Featurizer:
                 node = term.tile.sites[site].node
                 if plan.is_warp:
                     a, b, c = (plan.atom.fragment_registers(role) for role in "abc")
+                    if (wide := wide_accumulate(plan.atom)) is not plan.atom:
+                        c += wide.fragment_registers("c")  # a 16-bit sum goes into an f32 one chunk by chunk: both are live
                     held = plan.reg_m * a + len(node.bilinear_channels()) * (plan.reg_n * b + plan.reg_m * plan.reg_n * c)
                     fill = max(fill, held / register_envelope(plan.block_threads))
                 if (sides := term.tile.grid_sched.mn_of(node)) is not None:

@@ -108,11 +108,12 @@ def test_typed_literal_operands_preserve_the_tensor_core_feature():
 
 def test_the_register_fill_counts_every_product_of_the_kernel() -> None:
     """One tile on two kernels: the sum of one product, and the sums of two that share an operand. Both sums' fragments
-    are live together, so the second fills the registers nearly twice as far; the operand they share counts once."""
+    are live together, so the second fills the registers nearly twice as far; the operand they share counts once. A cell
+    that sums at f16 holds its f32 sum beside the f16 one, so it fills more than the cell that sums at f32."""
     from emmy.commands.trace import graph_from_code
 
     matrix = "torch.randn(64, 64, dtype=torch.float16)"
-    row = {"WORK": "w4x2", "TILE": "mma_m8n8k4_f16_f32/f4x4/k8"}
+    rows = [{"WORK": "w4x2", "TILE": f"mma_m8n8k4_f16_{sums}/f4x4/k8"} for sums in ("f32", "f16")]
     ctx = Context.from_target((7, 0), gpu_name="Tesla V100-SXM2-16GB")
     fills = []
     for value in ("x @ a", "(x @ a) * (x @ b)"):
@@ -123,9 +124,10 @@ def test_the_register_fill_counts_every_product_of_the_kernel() -> None:
         with pinned_knobs({"PLACE": "fuse"}):
             graph = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph_from_code(code)[0], ctx=ctx)
         (node,) = [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]
-        fills.append(Featurizer.of(ctx).features(node.op.with_io(graph, node), row)["D_register_fill"])
-    # Of 255 registers: 4 fragments of 2 for the shared operand, and for each product 4 of 2 and 16 accumulators of 8.
-    assert fills == [(8 + 8 + 128) / 255, (8 + 2 * (8 + 128)) / 255]
+        fills += [Featurizer.of(ctx).features(node.op.with_io(graph, node), row)["D_register_fill"] for row in rows]
+    # Of 255 registers: 4 fragments of 2 for the shared operand, and for each product 4 of 2 and 16 sums, of 8 at f32 and
+    # of 4 more at f16.
+    assert fills == [(8 + n * (8 + 16 * held)) / 255 for n in (1, 2) for held in (8, 8 + 4)]
 
 
 def test_the_block_count_of_a_row_is_the_launchs() -> None:
