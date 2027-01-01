@@ -427,26 +427,49 @@ def _piece_facts(built: object, identities: bool) -> dict[str, dict]:
     return facts
 
 
-def _expand_arm(shared: tuple[Sequence[DeferredFork], bool], index: int) -> tuple[Op | Graph | Fork, dict[str, dict]]:
+class ArmLeftOut(UserWarning):
+    """An offered arm could not be built and is no candidate. That is a fault of the compiler, so the suite turns this
+    warning into an error (``pyproject.toml``); a user's compile goes on with the other arms."""
+
+
+def left_out(kernel: str, knobs: Mapping, refused: Exception | str) -> None:
+    """Warn that the arm ``knobs`` of the kernel named ``kernel`` cannot be built, for the reason ``refused``."""
+    taken = " ".join(f"{key}={value}" for key, value in knobs.items() if value != "fuse")
+    warnings.warn(ArmLeftOut(f"{kernel}: {taken} is left out, its kernels cannot be built: {refused}"), stacklevel=2)
+
+
+def _expand_arm(shared: tuple[Sequence[DeferredFork], bool], index: int) -> tuple[Op | Graph | Fork | None, dict[str, dict] | str]:
+    from emmy.compiler.ir.loop.assembly import NotSupported  # noqa: PLC0415
+
     arms, identities = shared
-    built = arms[index].expand()[0]
-    return built, _piece_facts(built, identities)
+    try:
+        built = arms[index].expand()[0]
+        return built, _piece_facts(built, identities)
+    except (NotSupported, ValueError) as refused:
+        return None, str(refused)
 
 
-def parallel_expand(arms: Sequence[DeferredFork], *, workers: int = 1, identities: bool = True) -> None:
-    """Build every unbuilt arm of ``arms`` — a kernel-set fork's cuts, each a splice of the parent kernel — on
-    up to ``workers`` forked processes, so a pick that ranks them all pays one arm's wall time per worker rather
-    than their sum. A worker returns what the arm's own expansion builds, with the facts of the kernels it leaves
+def parallel_expand(arms: Sequence[DeferredFork], *, workers: int = 1, identities: bool = True, kernel: str = "") -> list[DeferredFork]:
+    """Build every unbuilt arm of ``arms`` — a kernel-set fork's cuts, each a splice of the parent ``kernel`` — and
+    return those that can be built: one the compiler refuses is left out with a warning (:class:`ArmLeftOut`), once. An
+    arm a pin took is the only one of its fork and is not ranked, so its refusal stops the compile where it is applied.
+    They are built on up to ``workers`` forked processes, so a pick that ranks them all pays one arm's wall time per worker
+    rather than their sum. A worker returns what the arm's own expansion builds, with the facts of the kernels it leaves
     (:func:`_piece_facts`; their exact identities only where the caller reads every arm's, ``identities``), and the
     parent memoizes both exactly where :meth:`DeferredFork.expand` and the kernels' own computations would, so every
     later reader finds them. Nothing else crosses back: what the arm's splice needs besides the fragment rides the
     arm (:attr:`DeferredFork.output`)."""
-    pending = [index for index, arm in enumerate(arms) if "_built" not in arm.__dict__]
+    pending = [index for index, arm in enumerate(arms) if not arm.__dict__.keys() & {"_built", "_left_out"}]
     built = forked(_expand_arm, pending, workers, shared=(arms, identities))
     for index, (value, facts) in zip(pending, built, strict=True):
+        if value is None:
+            object.__setattr__(arms[index], "_left_out", True)
+            left_out(kernel, arms[index].knobs, facts)
+            continue
         object.__setattr__(arms[index], "_built", value)
         for node_id, known in facts.items():
             value.nodes[node_id].op.__dict__.update(known)
+    return [arm for arm in arms if "_built" in arm.__dict__]
 
 
 def iter_leaves(options: Iterable[Op | Graph | Fork]) -> Iterator[Op | Graph | Fork]:
