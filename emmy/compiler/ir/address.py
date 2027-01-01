@@ -378,8 +378,9 @@ def flat_index(index: tuple[Expression, ...], shape) -> Expression:
     flattening of an access. One index is a flat index already, and none is element zero.
 
     Where the buffer can pass ``INT_MAX`` elements (:func:`exceeds_int_range`) each coordinate is widened before it
-    meets its stride. The cast sits on the TERM, not on the finished sum: ``(long long)(a*b + c*d)`` computes the
-    whole sum in ``int`` and widens a result that already wrapped."""
+    meets its stride, and so is each symbolic size of a stride that can pass it alone. The cast sits on the TERM, not
+    on the finished sum: ``(long long)(a*b + c*d)`` computes the whole sum in ``int`` and widens a result that already
+    wrapped."""
     if len(index) < 2:
         return index[0] if index else Literal(0, "int")
     if shape is None or len(shape) != len(index):
@@ -388,8 +389,12 @@ def flat_index(index: tuple[Expression, ...], shape) -> Expression:
     sizes = [dim.expression if hasattr(dim, "expression") else Literal(int(dim), "int") for dim in shape]
     flat: Expression | None = None
     for position, coordinate in enumerate(index):
+        # A stride past the range wraps in 32 bits as the sum does, ahead of the coordinate it meets.
+        wide_stride = exceeds_int_range(shape[position + 1 :])
         stride: Expression = Literal(1, "int")
         for size in sizes[position + 1 :]:
+            if wide_stride and not isinstance(size, Literal):
+                size = CastExpression("long long", size)
             stride = BinaryExpression("*", stride, size)
         stride = stride.simplify(SimplifyCtx.empty())
         term = CastExpression("long long", coordinate) if wide else coordinate

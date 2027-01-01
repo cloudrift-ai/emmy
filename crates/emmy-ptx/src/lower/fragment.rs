@@ -1171,7 +1171,7 @@ impl Lowerer {
             let stored = elem.dtype;
             return Err(self.no_rule(format_args!("an atomic store of a fragment into {stored}")));
         }
-        let Some(exchange) = swizzle_exchange(&node.swizzle) else {
+        let Some(exchange) = swizzle_exchange(&node.swizzle, elem.bytes()) else {
             let mode = node.swizzle;
             return Err(self.no_rule(format_args!(
                 "a fragment stored to a slab laid out as {mode}"

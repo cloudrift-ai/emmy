@@ -67,6 +67,15 @@ def test_a_buffer_past_the_32_bit_range_widens_each_coordinate() -> None:
     assert str(wide) == "(long long)a0 * 1073741824 + (long long)a1 * 2097152 + (long long)a2 * 1024 + (long long)a3"
 
 
+def test_a_symbolic_stride_past_the_32_bit_range_is_taken_in_64_bits() -> None:
+    """``seq_len * 2048 * 1024`` passes the range from 1,024 on, and its 32-bit product wraps whatever it is multiplied
+    with. A stride that stays inside at the size's cap is a 32-bit product still."""
+    index = tuple(Var(f"a{n}") for n in range(4))
+    wide, narrow = (flat_index(index, (Dim(64), Dim("seq_len"), Dim(rows), Dim(1024))) for rows in (2048, 16))
+    assert str(narrow).startswith("(long long)a0 * (seq_len * 16 * 1024) + ")
+    assert str(wide).startswith("(long long)a0 * ((long long)seq_len * 2048 * 1024) + ")
+
+
 def test_a_load_and_a_write_take_one_index() -> None:
     """``(2 * i + 1, j, k)`` into a 16 x 132 x 8 buffer is one row-major element."""
     kernel = _flat("f32 x = load A[2 * i + 1, j, k]\nf32 O[i, j, k] = x", {"A": (16, 132, 8), "O": (4, 132, 8)})

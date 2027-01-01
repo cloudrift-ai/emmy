@@ -1,0 +1,35 @@
+{"compute_cap": [9, 0],
+ "note": "A product of two stored FP8 operands on the Hopper warp-group tier: two warp groups stack along M and one m64n64k32 instruction a warp row multiplies the bytes as they are stored, 128 of them along K a chunk. The weight is stored along K, since the instruction has no transpose bit at this type. Only 16-bit operands had a warp-group tile, so an FP8 product ran on mma.sync.",
+ "programs": [
+  {"inputs":["x_bits","w_bits"],"outputs":["o"],"nodes":[
+   {"id":"x_bits","op":"input","outputs":[["x_bits","f8e4m3",[256,1024]]]},
+   {"id":"w_bits","op":"input","outputs":[["w_bits","f8e4m3",[512,1024]]]},
+   {"id":"x","op":"tensor.elementwise","attrs":{"op":"from_f8e4m3"},"inputs":["x_bits"],"outputs":[["x","f16",[256,1024]]]},
+   {"id":"w","op":"tensor.elementwise","attrs":{"op":"from_f8e4m3"},"inputs":["w_bits"],"outputs":[["w","f16",[512,1024]]]},
+   {"id":"o","op":"torch.linear","inputs":["x","w"],"outputs":[["o","f16",[256,512]]]}
+  ]}
+ ],
+ "kernels": [
+  {"loop_ir":{"inputs":["x_bits","w_bits"],"outputs":["o"],"nodes":[
+   {"id":"w_bits","op":"input","outputs":[["w_bits","f8e4m3",[512,1024]]]},
+   {"id":"x_bits","op":"input","outputs":[["x_bits","f8e4m3",[256,1024]]]},
+   {"id":"o","op":"loop","attrs":{"body":[
+    "for a0 in 0..256:",
+    "  for a2 in 0..512:",
+    "    for a1 in 0..1024:",
+    "      f8e4m3 in0__2__c3 = load x_bits[a0, a1]",
+    "      f16 in0__4__c1 = from_f8e4m3(in0__2__c3)",
+    "      f8e4m3 in0__0__c4 = load w_bits[a2, a1]",
+    "      f16 in1__4__c2 = from_f8e4m3(in0__0__c4)",
+    "      f32 in0__5 = in0__4__c1 * in1__4__c2",
+    "      acc__5 <- add(acc__5, in0__5) over a1",
+    "    o[a0, a2] = acc__5"
+   ]},"inputs":["x_bits","w_bits"],"outputs":[["o","f16",[256,512]]]}
+  ]},"formed":true,"traced":0,"origins":["o","w","x"]}
+ ],
+ "rows": [
+  {"name":"k_linear",
+   "kernel":0,
+   "pins":{"FAST_MATH":true},
+   "knobs":{"WORK":"w8x1","TILE":"wgmma_m64n128k32_e4m3_f32/f1x16/k4","REDUCE":"","STAGE":"d2/smem-tma","RASTER":""}}
+ ]}
