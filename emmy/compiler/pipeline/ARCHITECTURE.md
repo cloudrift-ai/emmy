@@ -1352,16 +1352,18 @@ compiled, repeated O3 `same-input-greedy` row as its reference only when the can
 identical deterministic inputs, their outputs pass the normal accuracy policy, and the model report discloses that
 this checks compiler-configuration parity rather than independent framework correctness.
 
-**A kernel benched alone reads what its program computes.** A cut stores a value in a buffer, a sum of squares say,
-and random numbers in its place are inputs no program gives: a root of a negative sum is NaN, and a check of NaN
-proves nothing. So a bench of one piece of a cut (`run --kernel`) or a tune of one kernel of a program first runs the
-kernels ahead of it, once, on random inputs of the program (`slice.producers_graph`; for a stored piece the program is
-its target under its recorded decisions, `restamp.producing_program`), and every row of the session reads what they
-stored. The kernels ahead take measured schedules, or the prior's pick of a small draw, since nobody times them; both
-sides of the comparison read the same values, whatever they are. Where one of them does not compile, fails or hangs,
-nothing is benched and the bench names the reason: the piece earns no row, no verdict and no failure. A piece whose
-recorded decisions no longer make it, or that no decision reaches, reads random inputs and says so. The end of a range
-alone stays the bench's own, the longest walk (`compare._range_end_inputs`), since the time depends on it.
+**A kernel benched alone reads what its program computes.** A cut stores a value in a buffer, a sum of squares say, and
+random numbers in its place are inputs no program gives: a root of a negative sum is NaN, and a check of NaN proves
+nothing. So a bench of one piece of a cut (`run --kernel`) or a tune of one kernel of a program first runs the kernels
+ahead of it, once, on random inputs of the program (`slice.producers_graph`; for a stored piece the program is its
+target under its recorded decisions, `restamp.producing_program`), and every row of the session reads what they stored.
+The kernels ahead take measured schedules, or the prior's pick of a small draw, since nobody times them; both sides of
+the comparison read the same values, whatever they are. Where one of them does not compile, fails or hangs, nothing is
+benched and the bench names the reason: the piece earns no row, no verdict and no failure. A piece whose recorded
+decisions no longer make it, or that no decision reaches, reads random inputs and says so. The end of a range alone
+stays the bench's own, the longest walk (`compare._range_end_inputs`), since the time depends on it. The states a kernel
+runs are its own and no data of the program: a slice lists them neither as an output of the kernel nor as an input of
+the next, so a schedule lays them out alone as it does in the program.
 
 **A matmul golden's layout is part of what it measures.** The embedded Torch IR spells the serving Linear layout — B
 given `(N, K)`, contracted as `x @ w.T`; the traced contraction carries `b_trans`. The warp tier stages it like any
