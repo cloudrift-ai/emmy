@@ -801,7 +801,7 @@ for the operands of a sum, which have no order.
 - *From the nest to the loop* (`nest_as_loop`). Read `k / n` for the outer trip and `k % n` for the inner. Every such
   nest is one loop then, also one that reads a trip alone, and `n * (k / n) + k % n` is `k`. So a program brings all
   nests of one loop together, and cuts digits behind that where a quotient is left. The other way would have to guess
-  the blocks.
+  the blocks. The key reads a nest this way, ahead of its digits.
 - *The other spelling,* a fold of folds that starts again in each block, is the same by the laws of a sum, a product
   or a maximum (`fold_of_folds`). It is another grouping, so it costs what `groupings_cost` says.
 
