@@ -1733,6 +1733,7 @@ async def _tune_kernel_sets(backend, args, program, ctx, db, found) -> None:
     kernel alone is a program of one kernel, tuned as any: its rows are benched, checked and recorded by a bench
     session of its own."""
     from emmy.compiler.pipeline.knob import family_of  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._layout import settled, settled_layouts  # noqa: PLC0415
     from emmy.compiler.pipeline.search.autotune import ARMS, ROUNDS, START, kernel_set  # noqa: PLC0415
     from emmy.compiler.pipeline.search.db import knobs_json  # noqa: PLC0415
     from emmy.compiler.pipeline.search.inventory import record_measured_routing  # noqa: PLC0415
@@ -1786,23 +1787,27 @@ async def _tune_kernel_sets(backend, args, program, ctx, db, found) -> None:
         last = kernels
         await measure(found.kernels, found.decisions, args.tune)
         logger.warning("[tune] kernel set of %d kernel(s): %s us", len(kernels), price(op for op, _ in found.kernels))
-        forks = list(found.forks)
-        for kernel, alone, arms, taken in forks:
+        forks = [(fork, settled()) for fork in found.forks]
+        for (kernel, alone, arms, taken), layouts in forks:
             for arm in [arm for arm in arms if arm != taken][:ARMS]:
                 if (kernel, knobs_json(arm)) in explored:
                     continue
                 explored.add((kernel, knobs_json(arm)))
+                # A weight's other layout leaves the same splits open, and the best split may be the layout's whole worth:
+                # its forks are this round's too. Every other arm is explored one decision off the compiled kernel set.
+                # The halves of a split choose their layout again, so the arm's is held for them: else they would be the
+                # halves of the layout that has times already.
+                chosen = {name.partition("@")[2]: value for name, value in arm.items() if family_of(name) == "LAYOUT"}
                 try:
-                    other = kernel_set(alone.program.copy(), ctx, db, take=arm, ahead=alone.ahead)
+                    with settled_layouts({**layouts, **chosen}):
+                        other = kernel_set(alone.program.copy(), ctx, db, take=arm, ahead=alone.ahead)
                 except Exception as exc:  # noqa: BLE001 — an arm that does not lower has no price
                     logger.warning("[tune] arm %s: not measured (%s)", arm, exc)
                     continue
                 await measure(other.kernels, other.decisions, min(args.tune, START))
                 logger.warning("[tune] arm %s: %s us", arm, price(op for op, _ in other.kernels))
-                # A weight's other layout leaves the same splits open, and the best split may be the layout's whole worth:
-                # its forks are this round's too. Every other arm is explored one decision off the compiled kernel set.
-                if all(family_of(name) == "LAYOUT" for name in arm):
-                    forks += other.forks[1:]
+                if chosen:
+                    forks += [(fork, {**layouts, **chosen}) for fork in other.forks[1:]]
         found = kernel_set(program(), ctx, db)
     logger.warning("[tune] the compile now takes %d kernel(s): %s us", len(found.kernels), price(op for op, _ in found.kernels))
     for op, _ in found.kernels:

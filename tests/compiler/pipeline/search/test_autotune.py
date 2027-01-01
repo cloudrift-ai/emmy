@@ -179,7 +179,8 @@ def test_a_programs_tune_prices_an_arm_the_compile_did_not_take_from_its_kernels
 
 def test_a_programs_tune_follows_the_splits_of_both_layouts(tmp_path, monkeypatch):
     """A product whose weight may be stored either way offers the same splits in both layouts. The compile meets those of
-    the layout it takes; a round prices the other layout's too."""
+    the layout it takes; a round times the other layout's halves too, each reading the weight as its layout stores it.
+    A half's own layout is open again, so an arm that only took the split would time the halves the compile knows."""
     from emmy.commands import run
     from emmy.commands.trace import graph_from_code
     from emmy.compiler.ir.tile import TileOp
@@ -195,6 +196,8 @@ def test_a_programs_tune_follows_the_splits_of_both_layouts(tmp_path, monkeypatc
     ctx = Context.from_target((12, 0), gpu_name=CARDS[(12, 0)], precision={})
     db = SearchDB(tmp_path / "tune.db")
 
+    timed: dict[str, set[str]] = {}
+
     async def bench(*_, source, **__):
         (node,) = [node for node in source.nodes.values() if isinstance(node.op, TileOp)]
         return SimpleNamespace(rows=node.op.with_io(source, node), isolated=None)
@@ -202,6 +205,7 @@ def test_a_programs_tune_follows_the_splits_of_both_layouts(tmp_path, monkeypatc
     def record(_args, op, _isolated):
         db.record_kernel(kernel_row(op))
         db.record_perf(ctx, kernel_identity(op), bindings={}, knobs={}, status="ok", us=1.0)
+        timed[kernel_identity(op)] = set(op.inputs)
 
     monkeypatch.setattr(autotune, "ARMS", 1)
     monkeypatch.setattr(autotune, "ROUNDS", 1)
@@ -213,16 +217,11 @@ def test_a_programs_tune_follows_the_splits_of_both_layouts(tmp_path, monkeypatc
 
     with unpinned_decisions():
         found = kernel_set(program(), ctx, db)
-        ((_, alone, layouts, _),) = [fork for fork in found.forks if any("LAYOUT" in name for name in fork[2][0])]
+        ((_, _, layouts, _),) = [fork for fork in found.forks if any("LAYOUT" in name for name in fork[2][0])]
         backend = SimpleNamespace(compile=lambda graph: graph)
         asyncio.run(run._tune_kernel_sets(backend, SimpleNamespace(tune=1), program, ctx, db, found))
-        left = [
-            kernel_identity(op)
-            for layout in layouts
-            for op, _ in kernel_set(alone.program.copy(), ctx, None, take=layout, ahead=alone.ahead).kernels
-        ]
-    split = {row.parent for row in db.iter_routing() if "REDUCE" in row.arm}
-    assert len(layouts) == 2 and split == set(left)
+    halves = {child for row in db.iter_routing() if "REDUCE" in row.arm for child in row.children}
+    assert len(layouts) == 2 and {"linear_wt", "linear_wt__source"} <= set().union(*(timed[half] for half in halves & timed.keys()))
 
 
 def test_a_kernel_alone_keeps_the_paging_of_the_buffers_it_reads():

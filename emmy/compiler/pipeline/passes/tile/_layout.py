@@ -55,6 +55,11 @@ _LAYOUT = "__layout"
 _SETTLED: ContextVar[Mapping[str, str] | None] = ContextVar("settled_layouts", default=None)
 
 
+def settled() -> Mapping[str, str]:
+    """The layouts :func:`settled_layouts` holds here."""
+    return _SETTLED.get() or {}
+
+
 @contextlib.contextmanager
 def settled_layouts(layouts: Mapping[str, str]):
     """Compile with the layout of each constant in ``layouts`` (buffer name -> ``folded`` / ``source``) already
@@ -173,7 +178,7 @@ def _taken_layout(graph: Graph, root: Node, name: str) -> str | None:
         return "source"
     if any(user != root.id and not _undecided(graph.nodes[user].op, name) for user in graph.buffer_users(name)):
         return "folded"
-    return (_SETTLED.get() or {}).get(name)
+    return settled().get(name)
 
 
 def layout_forks(match: Match, root: Node) -> list[DeferredFork] | None:
