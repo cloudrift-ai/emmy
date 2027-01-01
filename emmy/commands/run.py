@@ -1190,11 +1190,12 @@ def _family_layouts(args, selection: GoldenSelection | None, explicit: bool = Tr
     family's narrower twins in the same input regime compile first, in serving's build order
     (:func:`_targets_in_build_order`), from the file's evidence through the golden replay path and with no
     hand-pinned decision, as serving compiles them, and each records the layouts it binds — the scope the walk gives
-    the target when it reaches it. Recorded alone, a wide twin would measure kernels serving never builds."""
+    the target when it reaches it. The cut pass decides the layouts, so those compiles end there and schedule nothing.
+    Recorded alone, a wide twin would measure kernels serving never builds."""
     from copy import copy  # noqa: PLC0415
 
     from emmy.commands.compile import resolve_golden_arg, resolve_tune_db  # noqa: PLC0415
-    from emmy.compiler.pipeline import Pipeline  # noqa: PLC0415
+    from emmy.compiler.pipeline import CUDA_PASSES, Pipeline  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._layout import settled_layouts  # noqa: PLC0415
     from emmy.compiler.pipeline.search.db import SearchDB  # noqa: PLC0415
     from emmy.compiler.pipeline.search.golden import evidence_scope  # noqa: PLC0415
@@ -1212,6 +1213,7 @@ def _family_layouts(args, selection: GoldenSelection | None, explicit: bool = Tr
     if scope is None:
         return contextlib.nullcontext()
     db = SearchDB.for_compile(resolve_tune_db())
+    through_cut = CUDA_PASSES[: CUDA_PASSES.index("tile/cut") + 1]
     for name, pins, ref, family in ordered:
         if ref == target:
             break
@@ -1220,12 +1222,10 @@ def _family_layouts(args, selection: GoldenSelection | None, explicit: bool = Tr
         twin = copy(args)
         twin.realization = name
         narrower = resolve_golden_arg(twin, pins=pins, explicit=False, document=document)
-        graph = narrower.graph.copy()
-        _stage, tail = _replay_stage_and_passes(graph, embedded_golden=True)
         with settled_layouts(scope.settled()), evidence_scope(narrower.scope), unpinned_decisions():
-            compiled = Pipeline.build(tail).run(graph, db=db)
+            cut = Pipeline.build(through_cut).run(narrower.graph.copy(), db=db)
         try:
-            scope.record(name.split(".", 1)[0], graph_layouts(compiled))
+            scope.record(name.split(".", 1)[0], graph_layouts(cut))
         except LayoutConflict as exc:
             raise CommandError(f"{name}: {exc}") from exc
     if scope.layouts:
