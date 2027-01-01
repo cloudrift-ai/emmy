@@ -904,7 +904,7 @@ whose pieces hold rows stored as a routing row. Nothing new decides: the compile
 the same forks through the same measured pick (Part 3), and an arm with an unmeasured piece stays off the measured
 ballot. The arms are ranked by the placement prior (`policy/greedy.kernel_set_ranking`, the ranking whose first is
 the greedy pick), which only orders what is measured first and bounds how many arms a fork has measured; it prices
-nothing. A kernel alone is the slice of the live graph at its fork (`slice.single_node_graph`), so its rows land
+nothing. A kernel alone is the slice of the live graph at its fork (`slice.KernelAlone`), so its rows land
 under the identity the whole program's compile asks for. The search is local: arms one decision off the compiled
 kernel set, round after round while the set changes.
 
@@ -1339,6 +1339,17 @@ no frontend callable; such a target may use a separately
 compiled, repeated O3 `same-input-greedy` row as its reference only when the candidate and reference execute on
 identical deterministic inputs, their outputs pass the normal accuracy policy, and the model report discloses that
 this checks compiler-configuration parity rather than independent framework correctness.
+
+**A kernel benched alone reads what its program computes.** A cut stores a value in a buffer, a sum of squares say,
+and random numbers in its place are inputs no program gives: a root of a negative sum is NaN, and a check of NaN
+proves nothing. So a bench of one piece of a cut (`run --kernel`) or a tune of one kernel of a program first runs the
+kernels ahead of it, once, on random inputs of the program (`slice.producers_graph`; for a stored piece the program is
+its target under its recorded decisions, `restamp.producing_program`), and every row of the session reads what they
+stored. The kernels ahead take measured schedules, or the prior's pick of a small draw, since nobody times them; both
+sides of the comparison read the same values, whatever they are. Where one of them does not compile, fails or hangs,
+nothing is benched and the bench names the reason: the piece earns no row, no verdict and no failure. A piece whose
+recorded decisions no longer make it, or that no decision reaches, reads random inputs and says so. The end of a range
+alone stays the bench's own, the longest walk (`compare._range_end_inputs`), since the time depends on it.
 
 **A matmul golden's layout is part of what it measures.** The embedded Torch IR spells the serving Linear layout — B
 given `(N, K)`, contracted as `x @ w.T`; the traced contraction carries `b_trans`. The warp tier stages it like any

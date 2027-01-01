@@ -87,7 +87,7 @@ def _hung(exc: BaseException) -> bool:
     parent's SIGKILL (``_retire_worker``) ends the context that holds the kernel."""
     from emmy.compiler.backend.cuda.program import HungKernelError
 
-    return isinstance(exc, HungKernelError)
+    return isinstance(exc, HungKernelError) or isinstance(exc.__cause__, HungKernelError)
 
 
 async def _run_job(req: dict) -> dict:
@@ -170,6 +170,7 @@ async def _run_job(req: dict) -> dict:
                     sym_env_out=sym_envs,
                     strict_accuracy=req.get("strict_accuracy", False),
                     return_reference=want_reference,
+                    ahead=req.get("ahead", ()),
                 )
                 results, bench, avail, captured, accuracy_error = response[:5]
                 if want_reference:
@@ -311,7 +312,7 @@ def main() -> None:
             dirty = bool(result.get("_retire_worker", False))
             resp = {"ok": True, **result}
         except BaseException as exc:  # noqa: BLE001 — surface every failure mode to the parent
-            from emmy.compiler.backend.cuda.program import CompileBudgetExceeded
+            from emmy.compiler.backend.cuda.program import CompileBudgetExceeded, KernelAheadError
 
             # A bare ``SystemExit`` repr hides the cause (a CLI-style ``sys.exit`` after a
             # logged error) — point the parent at the traceback + stderr, where it lives.
@@ -327,6 +328,7 @@ def main() -> None:
                 "traceback": traceback.format_exc(),
                 "cache_miss": isinstance(exc, InputsCacheMissError),
                 "compile_budget": isinstance(exc, CompileBudgetExceeded),
+                "ahead": isinstance(exc, KernelAheadError),
                 # The parent retires a dirty child itself (SIGKILL + reap): the ``return`` below
                 # cannot end a hung kernel's context — the interpreter's CUDA teardown blocks
                 # behind the resident kernel, and a request sent to that zombie wedged the next
