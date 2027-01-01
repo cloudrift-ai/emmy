@@ -132,9 +132,10 @@ def _kept(code: str, ctx=CTX):
     return graph, keep, node, cut.nodes[node].op
 
 
-def _cut(code: str, ctx=CTX, placed: dict[str, str] | None = None):
-    """:func:`_kept`, with the graph the cut leaves in place of the kernel; ``placed`` pins its seams instead."""
-    graph = graph_from_code(code)[0]
+def _cut(code, ctx=CTX, placed: dict[str, str] | None = None):
+    """:func:`_kept`, with the graph the cut leaves in place of the kernel; ``placed`` pins its seams instead. ``code``
+    may be a program already traced."""
+    graph = graph_from_code(code)[0] if isinstance(code, str) else code
     (walk,) = [
         node for node in Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph, ctx=ctx).nodes.values() if isinstance(node.op, TileOp)
     ]
@@ -636,40 +637,24 @@ def test_a_tile_that_seeds_a_state_matches_its_steps_on_the_gpu() -> None:
     np.testing.assert_allclose(squares, (y * y).numpy(), rtol=1e-6)
 
 
-# Golden program 7's arm that leaves one kernel running both of its Gated DeltaNet recurrences: the cuts of what
-# FlashInfer's kernel takes as inputs, and the values that read the recurrences kept.
-_PROGRAM_7_ARM = dict(
-    pin.split("=")
-    for pin in (
-        "PLACE@s_7f186568b49d=cut,PLACE@s_e1db3ee622b3=cut,PLACE@s_b228028b6ede=cut,PLACE@s_2de635798e88=cut,"
-        "PLACE@s_92b115fb672a.1=cut,PLACE@s_70eaf026222d=cut,PLACE@s_16e2514968c5=cut,PLACE@s_53f5275d1ff7=cut,"
-        "PLACE@s_dffde2a1b851=cut,PLACE@s_2992e273b359=cut,PLACE@s_4fdc97db0869=cut,PLACE@s_92b115fb672a.2=cut,"
-        "PLACE@s_2cbcd47f4e1e=cut,PLACE@s_f6a4080eb9b4=cut,PLACE@store.1=cut,PLACE@s_9163bb792db3=keep,"
-        "PLACE@s_6dea92b181e5=keep,PLACE@s_f834f62ac577=keep,PLACE@s_f73693a6d8b2=keep,PLACE@s_176f8ceda344=keep,"
-        "PLACE@s_991851a5eeb1=keep,PLACE@s_4110eeae4d03=keep,PLACE@s_d09c752432bb=keep,PLACE@s_15c0a712305f=keep,"
-        "PLACE@s_efec9009ad78=keep,PLACE@s_9cbd71e3e943=keep,PLACE@s_a7bc417f5c28=keep,PLACE@s_9f4795592e4e=keep,"
-        "PLACE@s_ea295cbbc2d4=keep,PLACE@s_aa1bd1062f9d=keep,PLACE@s_353dd3045051=keep,PLACE@s_b568d1dd261a=keep"
-    ).split(",")
-)
-
-
 @_SLOW
 def test_every_offered_tile_over_the_sweep_of_program_7_binds() -> None:
-    """The same of the recurrence kernel of golden program 7 (Qwen3.8's Gated DeltaNet layer)."""
+    """The same of the kernel of golden program 7 that runs both recurrences of Qwen3.8's Gated DeltaNet layer, its
+    steps' values kept and nothing cut, under one inventory: every inventory would take hours."""
     from emmy.compiler.pipeline.search.golden import GoldenFile  # noqa: PLC0415
 
-    graph = GoldenFile.load("recipes/Qwen3.8-27B-NVFP4/golden/rtx5090_sm120.json").program(7)
-    with pinned_knobs(_PROGRAM_7_ARM):
-        cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph, ctx=CTX)
-    (node,) = [node for node, n in cut.nodes.items() if isinstance(n.op, TileOp) and n.op.op is not None and n.op.own_buffers]
-    assert _refused_rows(cut, node, _PROGRAM_7_ARM) == ([], True)
+    golden = GoldenFile.load("recipes/Qwen3.8-27B-NVFP4/golden/rtx5090_sm120.json")
+    (layer,) = (kernel for kernel in golden.targets() if kernel.traced == 7 and "pad" in kernel.loop_ir["outputs"])
+    _, keep, cut, node = _cut(layer.program({}))
+    assert _refused_rows(cut, node, {**keep, "WORK": "w1x2"}) == ([], True)
 
 
 def _refused_rows(cut, node, pins: dict) -> tuple[list[str], bool]:
     """The refusal of the first offered row of ``cut``'s kernel ``node`` with a tile over the sweep that the binder
     refuses, if there is one, and whether any row had one. A row stands for every row that agrees with it on what the
     binder's walk of the tiles reads: each tile's atom and units, the kernel's ``WORK`` and its operands' stages. The
-    rest is register counts."""
+    rest is register counts. One decline is no refusal here: a copy past the edge of its source that is narrower than
+    16 bytes, which the lowering leaves to the pick's next row."""
     root = cut.nodes[node]
     piece = root.op
     sites = sorted(piece.swept_sites)
@@ -682,6 +667,12 @@ def _refused_rows(cut, node, pins: dict) -> tuple[list[str], bool]:
             if not any(tiles) or key in seen:
                 continue
             seen.add(key)
-            if (refusal := binder_refusal(leaf, root)) is not None:
+            try:
+                refusal = binder_refusal(leaf, root)
+            except RuleSkipped as declined:
+                if "bytes at once, and only a copy of 16 zeros" not in str(declined):
+                    raise
+                continue
+            if refusal is not None:
                 return [refusal], True
     return [], bool(seen)

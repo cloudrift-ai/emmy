@@ -315,7 +315,11 @@ mark on anything else silently drops it from `make test` even on GPU machines (t
 correctness pins for a while). GPU correctness tests guard themselves with `requires_cuda` / `importorskip` instead.
 
 The `sweep` marker is gated the same way. It holds the tests that put every f32 bit pattern through a math function
-of the PTX compiler on the card (`tests/compiler/ptx/test_math.py`); the default suite samples the same functions.
+of the PTX compiler on the card (`tests/compiler/ptx/test_math.py`; the default suite samples the same functions), and
+those that bind every offered schedule of a tile over a store's sweep in 16-bit operands
+(`tests/compiler/passes/test_sweep_tile.py`, minutes each, no card). No CI lane runs them: run them by hand for a change
+to that tile. A run asks for a marker only where its `-m` expression takes tests because of it, so `-m "not goldens"`
+asks for none (`tests/off_lane.py`).
 
 A lane whose torch has no CUDA hides the device from the compiler as well (`tests/conftest.py` empties
 `CUDA_VISIBLE_DEVICES`). The CI runners carry a GTX 1080 Ti that CPU-only torch cannot use, yet the runtime reached

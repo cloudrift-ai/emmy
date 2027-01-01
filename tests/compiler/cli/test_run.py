@@ -3010,6 +3010,7 @@ def test_run_checks_a_bf16_output_by_its_values(run_cli, tmp_path, monkeypatch):
     assert rc == 0, stderr
 
 
+@pytest.mark.usefixtures("room_for_workers")
 def test_pinned_rows_compile_the_same_on_forked_workers(monkeypatch):
     """The rows of a pinned bench are compiled side by side on forked workers (``EMMY_WORKERS``): each row builds the
     kernel its own pins name, the same code as when one process compiles them one after another, and no pin is
@@ -3046,6 +3047,7 @@ def test_pinned_rows_compile_the_same_on_forked_workers(monkeypatch):
         assert any(all(str(kernel.get(k)) == str(v) for k, v in row.items()) for kernel in knobs)
 
 
+@pytest.mark.usefixtures("room_for_workers")
 def test_a_pinned_row_that_does_not_compile_keeps_its_place_on_forked_workers(monkeypatch):
     """A row whose lowering raises on a worker comes back as the error's text, in its own position."""
     from types import SimpleNamespace
