@@ -85,7 +85,6 @@ class Graph:
         self.first: dict[int, tuple[str, ...]] = {}  # the arguments a function was first read at
         self.parent: dict[str, str] = {}  # classes of loops: which are one axis of the kernel
         self.vars: set[str] = set()
-        self.called: dict[str, str] = {}  # the name each loop was given
         self.roots: list[Root] = []
         self.bound_class: dict[int, list[str]] = {}
         self.loaded: set[str] = set()
@@ -200,19 +199,12 @@ class Root:
         self.buffer, self.index, self.value, self.loops = buffer, index, value, loops
 
 
-def loop_names(body: Body) -> list[str]:
-    """The names of the loops of `body`, in the order they stand."""
-    return re.findall(r"(?m)^ *for (\w+) in ", spelled(str(body))[1])
-
-
-def read(body, told: dict | None = None, names: list[str] | None = None) -> Graph:
-    """A loop is written under the name of one it is made of: ``names`` are what the loops were called, as they stand.
-    The graph of `body`. With `told`, what the key's run says of each statement by its place and name
+def read(body, told: dict | None = None) -> Graph:
+    """The graph of `body`. With `told`, what the key's run says of each statement by its place and name
     (`key_functions`), the functions the key says are one are one."""
     g = Graph()
     text = str(body)
     g.taken, g.subroutines = set(IDENT.findall(text)), spelled(text)[0]
-    given = iter(names if names and len(names) == len(loop_names(body)) else loop_names(body))
     stored: set[str] = set()
     told = told or {}
 
@@ -270,7 +262,6 @@ def read(body, told: dict | None = None, names: list[str] | None = None) -> Grap
                 if st.step is not None:
                     raise Skip("a loop with a step")
                 mine = g.var("V")
-                g.called[mine] = next(given)
                 rng = sub(header[len(f"for {axis} in ") : -1], {**rename, axis: "__self__"})
                 accums = [s for s in st.body if type(s).__name__ == "Accum"]
                 inner_env, inner_rename = dict(env), {**rename, axis: mine}
@@ -343,8 +334,8 @@ def read(body, told: dict | None = None, names: list[str] | None = None) -> Grap
     def fold_so_far(acc, frames, env, rename, running) -> tuple:
         """The fold ``acc`` behind its update in a trip of its loop: a function of what its term reads and of the trip."""
         line, value, trip = str(acc), str(acc.value), frames[-1][0]
-        match = re.fullmatch(rf"{re.escape(acc.name)} <- (\w+)\({re.escape(acc.name)}, (.*)\) over (\w+)", line)
-        if not match or match.group(2) != value or rename.get(match.group(3)) != trip:
+        match = re.fullmatch(rf"{re.escape(acc.name)} <- (\w+)\({re.escape(acc.name)}, (.*)\)(?: over (\w+))?", line)
+        if not match or match.group(2) != value or (match.group(3) and rename.get(match.group(3)) != trip):
             raise Skip("a fold read while its loop runs, over more than that loop")
         term = env[value] if value in env else op_node(value, "", env, rename, running)
         params: list[str] = []
@@ -380,12 +371,14 @@ def read(body, told: dict | None = None, names: list[str] | None = None) -> Grap
         walk(ahead, frames, env, rename, running | names, here, ids)
         by_name = {v: k for k, v in ids.items()}
         for acc in folds:  # One that is read while its loop runs may be read behind it too, as the total it is then.
-            axes = tuple(ids[a] for a in acc.axes)
+            # A fold that names no loop is over the one it stands in.
+            over = acc.axes or (loop.axis.name,)
+            axes = tuple(ids[a] for a in over)
             if axes != tuple(v for v, _ in frames[-len(axes) :]):
                 raise Skip("a fold over loops that are not the innermost ones")
             line = str(acc)
             value = str(acc.value)
-            match = re.fullmatch(rf"{re.escape(acc.name)} <- (\w+)\({re.escape(acc.name)}, (.*)\) over (.*)", line)
+            match = re.fullmatch(rf"{re.escape(acc.name)} <- (\w+)\({re.escape(acc.name)}, (.*)\)(?: over (.*))?", line)
             if not match or match.group(2) != value:
                 raise Skip(f"a fold written as `{line}`")
             if value in {s.name for s in folds}:
@@ -808,9 +801,7 @@ class Writer:
                     self.lines.append(pad + text if func[1] == STORE else f"{pad}{func[1]}{name} = {text}")
             elif kind == "loop":
                 loop = loops[what]
-                called = [name for _, own in loop["members"] if (name := g.called.get(own)) and name not in g.vars]
-                var = called[0] if called else g.var("L")
-                g.vars.add(var)
+                var = g.var("L")
                 g.parent[var] = min(loop["cls"])
                 self.lines.append(f"{pad}for {var} in {sub(loop['rng'], {'__self__': var})}:")
                 for d, own in loop["members"]:
@@ -973,7 +964,7 @@ def written(body: Body) -> Body:
     # A statement the run took more than once has no one function.
     told = {place: (function, dict(loops)) for place, left in at.items() if len(left) == 1 for function, loops in left}
     try:
-        made = parse_body(write(read(read_as, told, loop_names(body))))
+        made = parse_body(write(read(read_as, told)))
     except Skip:
         return body
     return made if ir.fingerprint(made, LIMIT, True) == key else body
@@ -1016,7 +1007,7 @@ def in_blocks(body: Body) -> Body:
                 if size % int(n) == 0
                 and any(load.input in loads[k] and str(size // int(n)) in sizes[k] for k in range(len(nests)) if k != at)
             }
-            if blocks and not any(name in accum.axes for accum in inside.iter_of_type(Accum)):
+            if blocks and not any(name in accum.axes or not accum.axes for accum in inside.iter_of_type(Accum)):
                 n = min(blocks)
                 high, low = Axis(f"{name}__block", size // n), Axis(f"{name}__in", n)
                 trip = BinaryExpression("+", BinaryExpression("*", Literal(n, "int"), Var(high.name)), Var(low.name))

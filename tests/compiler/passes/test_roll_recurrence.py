@@ -1493,7 +1493,7 @@ def test_a_compile_passes_a_tile_beside_which_a_block_owns_no_state() -> None:
 
     code, _, buffers = _HELD["gated"]
     pins, ctx = {**_held_pins("gated", tiled=True), "PLACE": "fuse"}, Context.from_target((12, 0))
-    refused = {"TILE@map.5/map.2/inner": "f1", "STAGE@map.5/map.2/inner": "d1/smem", "TILE@map.5/map.3/inner": ""}
+    refused = {"TILE@map.7/map.1/inner": "f1", "STAGE@map.7/map.1/inner": "d1/smem", "TILE@map.7/map.2/inner": ""}
     with pinned_knobs({**pins, **refused}), pytest.raises(LoweringError, match="does not own the buffers"):
         Pipeline.build(CUDA_PASSES).run(graph_from_code(code)[0], ctx=ctx)
     with pinned_knobs(pins):

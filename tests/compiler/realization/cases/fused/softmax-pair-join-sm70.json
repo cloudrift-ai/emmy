@@ -341,7 +341,7 @@
   {"name":"k_4e49427a7797.k_9b466fe37897",
    "kernel":1,
    "pins":{"FAST_MATH":false},
-   "knobs":{"REDUCE@map.1/twist":"coop","WORK":"t64","RASTER":""}},
+   "knobs":{"REDUCE@map.2/twist":"coop","WORK":"t64","RASTER":""}},
   {"name":"k_4e49427a7797.k_b4d9f52bc85d",
    "kernel":2,
    "pins":{"FAST_MATH":false},
