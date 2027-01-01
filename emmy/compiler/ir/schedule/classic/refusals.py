@@ -249,6 +249,18 @@ def _f32_as_bf16_atoms(tile: TileOp, target, node) -> tuple[str, ...]:
     return atoms_for(BF16, ctx=target) if _f32_product(tile, target, node) else ()
 
 
+def _rounding_state_atoms(tile: TileOp, target) -> tuple[str, ...]:
+    """The atoms of 16-bit operands that would round a product in the step of ``tile``, whose state registers hold as
+    f32: the type is not the one that product takes its cells of (:func:`_family_dtype`), which for f32 operands alone
+    is f32. Registers run every product of the step with one atom."""
+    from emmy.compiler.ir.tile.ops import edge_dtypes  # noqa: PLC0415 — tile.ops reads this package; module level would cycle
+
+    nodes = [tile.sites[site].node for site in tile.contractions]
+    families = {_family_dtype(tile, node, target, edge_dtypes(node.operands[0], tile.loaded)[0]) for node in nodes}
+    rounding = [dtype for dtype in (F16, BF16) if families - {dtype, None}]
+    return tuple(name for dtype in rounding for acc in (F32, dtype) for name in atoms_for(dtype, acc=acc, ctx=target))
+
+
 def _fragment_rows_refusal(tile: TileOp) -> str | None:
     """Why the M rows of a C fragment would have nowhere to land.
 
