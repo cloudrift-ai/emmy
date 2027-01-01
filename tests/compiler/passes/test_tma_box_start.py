@@ -65,7 +65,7 @@ def _graph(at: tuple[str, ...]) -> Graph:
 def _compiled(at: tuple[str, ...], stage: str, ctx=None) -> Graph:
     """The product staged by ``stage``, its boxes 128 columns and 128 steps of ``k`` wide: two atoms each."""
     tile = {"WORK": "w1x4", "TILE": "mma_m16n8k16_f16_f32/f2x4/k8"}
-    with pinned_knobs({"FAST_MATH": False, "PLACE": "fuse", "STAGE": stage, **tile}):
+    with pinned_knobs({"FAST_MATH": False, "PLACE": "fuse", "REDUCE": "", "STAGE": stage, **tile}):
         return Pipeline.build(CUDA_PASSES).run(_graph(at), ctx=ctx)
 
 

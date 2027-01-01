@@ -114,6 +114,7 @@ def import_rows(
     row says its kernel is in the file under ``ctx`` at its sizes, so every decision on the way down to it
     (:meth:`GoldenFile.path_to`) is one the file took there. ``arms`` are the decisions' arms (:func:`arms_by_key`),
     where the caller has them."""
+    db.recall(document.kernels)
     identity = document.identities(keys=True)
     arms = arms_by_key(document) if arms is None else arms
     kernels = {kernel.ref: kernel for kernel in document.kernels if kernel.ref in identity}

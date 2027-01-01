@@ -892,6 +892,56 @@ def test_the_schedules_of_one_kernel_start_from_bytes_made_once_outside_the_gpu_
             launch(None)
 
 
+def test_a_kernel_alone_reads_what_the_kernels_ahead_store() -> None:
+    """One kernel of a program is benched on what the kernels ahead of it computed: one draw of an input both read, and no
+    value of their buffers drawn. Where one of them hangs, nothing of the kernel ran, and the worker's context is lost."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from emmy.compiler.backend.cuda._bench_worker import _hung
+    from emmy.compiler.backend.cuda.compare import bench_lowered_vs_torch
+    from emmy.compiler.backend.cuda.program import HungKernelError, KernelAheadError
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.ir.tensor.ir import ElementwiseOp
+    from emmy.compiler.tensor import Tensor
+
+    def program(reads: tuple[str, ...], out: str) -> Graph:
+        graph = Graph()
+        for name in reads:
+            graph.add_node(InputOp(), [], Tensor(name, (8,)), node_id=name)
+        graph.add_node(ElementwiseOp("multiply"), [reads[0], reads[-1]], Tensor(out, (8,)), node_id=out)
+        graph.inputs, graph.outputs = list(reads), [out]
+        return graph
+
+    ran: list[dict] = []
+
+    class Backend:
+        def run(self, graph, *, input_data, taps=()):
+            ran.append(input_data)
+            a, b = (input_data[name] for name in graph.nodes[graph.outputs[0]].inputs)
+            return SimpleNamespace(outputs={graph.outputs[0]: a * b}, taps={}, time_ms=1.0), None
+
+    def bench(backend):
+        ahead, alone = program(("x",), "squares"), program(("squares", "x"), "out")
+        kwargs = {"seed": 0, "do_bench": False, "warmup": 0, "iters": 1, "bench_backends": "emmy", "ahead": (ahead,)}
+        asyncio.run(bench_lowered_vs_torch(None, alone, backend, **kwargs))
+
+    bench(Backend())
+    (first, second) = ran
+    assert first.keys() == {"x"} and second.keys() == {"squares", "x"}
+    assert second["x"] is first["x"] and np.array_equal(second["squares"], first["x"] ** 2)
+
+    class Hanging(Backend):
+        def run(self, graph, **kwargs):
+            raise HungKernelError("kernel 'ahead' did not complete")
+
+    with pytest.raises(KernelAheadError, match="'ahead' did not complete") as hung:
+        bench(Hanging())
+    assert _hung(hung.value)
+
+
 @requires_cuda
 def test_compare_times_torch_compile_on_a_quantized_twin_after_emmy() -> None:
     """A twin that rounds a computed value into a quantized format holds torch.compile to no elementwise verdict (two
