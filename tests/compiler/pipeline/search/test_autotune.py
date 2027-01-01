@@ -1,7 +1,9 @@
 """The autotuner's proposals: the prior's best rows first, then rows near what measured fast, never a row twice; and
 its candidates: every schedule row crossed with the arms of the forks the kernel lowering opens afterwards."""
 
+import asyncio
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -173,6 +175,54 @@ def test_a_programs_tune_prices_an_arm_the_compile_did_not_take_from_its_kernels
         assert identities(kernel_set(case.program(), ctx, db)) == identities(first)
         measure(other, 1.0)
         assert identities(kernel_set(case.program(), ctx, db)) == identities(other), "the measured arm must be taken"
+
+
+def test_a_programs_tune_follows_the_splits_of_both_layouts(tmp_path, monkeypatch):
+    """A product whose weight may be stored either way offers the same splits in both layouts. The compile meets those of
+    the layout it takes; a round prices the other layout's too."""
+    from emmy.commands import run
+    from emmy.commands.trace import graph_from_code
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline.search import autotune
+    from emmy.compiler.pipeline.search.autotune import kernel_set
+    from emmy.compiler.pipeline.search.bench_record import kernel_row
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.pins import unpinned_decisions
+    from emmy.compiler.wire import kernel_identity
+    from tests.compiler.pipeline.search.helpers import CARDS
+
+    product = "import torch\ntorch.nn.Linear(256, 64, bias=False, dtype=torch.float16)(torch.randn(1, 32, 256, dtype=torch.float16))"
+    ctx = Context.from_target((12, 0), gpu_name=CARDS[(12, 0)], precision={})
+    db = SearchDB(tmp_path / "tune.db")
+
+    async def bench(*_, source, **__):
+        (node,) = [node for node in source.nodes.values() if isinstance(node.op, TileOp)]
+        return SimpleNamespace(rows=node.op.with_io(source, node), isolated=None)
+
+    def record(_args, op, _isolated):
+        db.record_kernel(kernel_row(op))
+        db.record_perf(ctx, kernel_identity(op), bindings={}, knobs={}, status="ok", us=1.0)
+
+    monkeypatch.setattr(autotune, "ARMS", 1)
+    monkeypatch.setattr(autotune, "ROUNDS", 1)
+    monkeypatch.setattr(run, "_bench_session", bench)
+    monkeypatch.setattr(run, "_record_bench_evidence", record)
+
+    def program():
+        return graph_from_code(product)[0]
+
+    with unpinned_decisions():
+        found = kernel_set(program(), ctx, db)
+        ((_, alone, layouts, _),) = [fork for fork in found.forks if any("LAYOUT" in name for name in fork[2][0])]
+        backend = SimpleNamespace(compile=lambda graph: graph)
+        asyncio.run(run._tune_kernel_sets(backend, SimpleNamespace(tune=1), program, ctx, db, found))
+        left = [
+            kernel_identity(op)
+            for layout in layouts
+            for op, _ in kernel_set(alone.program.copy(), ctx, None, take=layout, ahead=alone.ahead).kernels
+        ]
+    split = {row.parent for row in db.iter_routing() if "REDUCE" in row.arm}
+    assert len(layouts) == 2 and split == set(left)
 
 
 def test_a_kernel_alone_keeps_the_paging_of_the_buffers_it_reads():

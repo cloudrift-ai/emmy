@@ -489,8 +489,9 @@ changes, four at most. Each kernel alone is a program of one kernel with a bench
 checked against its own greedy outputs and recorded as any tune's are, and the session of the whole program reports the
 kernel set and its price after each round (`[tune]` lines) and adds no row to its table. An arm is explored one decision
 off the compiled kernel set: a kernel set two unmeasured decisions away is reached only when the first is measured
-faster. A layout arm of a weight several kernels read is measured for the fork's kernel only, and stays unpriced until
-the other readers are. A pin that leaves a fork one arm leaves nothing to explore there.
+faster. The other layout of a weight is the exception: it leaves the same splits open, so the forks of the kernel it
+leaves are that round's too. A layout arm of a weight several kernels read is measured for the fork's kernel only, and
+stays unpriced until the other readers are. A pin that leaves a fork one arm leaves nothing to explore there.
 
 `--kernel NAME` (with `--golden PATH`) selects a file-local kernel reference (`Kernel.ref`, which can distinguish
 kernels sharing one C name) and runs that kernel alone. A formed kernel uses its stored body, its weights and computed

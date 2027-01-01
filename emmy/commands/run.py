@@ -1732,6 +1732,7 @@ async def _tune_kernel_sets(backend, args, program, ctx, db, found) -> None:
     forks from measured arms, and a round on its kernel set follows while that set changes, ``ROUNDS`` at most. A
     kernel alone is a program of one kernel, tuned as any: its rows are benched, checked and recorded by a bench
     session of its own."""
+    from emmy.compiler.pipeline.knob import family_of  # noqa: PLC0415
     from emmy.compiler.pipeline.search.autotune import ARMS, ROUNDS, START, kernel_set  # noqa: PLC0415
     from emmy.compiler.pipeline.search.db import knobs_json  # noqa: PLC0415
     from emmy.compiler.pipeline.search.inventory import record_measured_routing  # noqa: PLC0415
@@ -1785,7 +1786,8 @@ async def _tune_kernel_sets(backend, args, program, ctx, db, found) -> None:
         last = kernels
         await measure(found.kernels, found.decisions, args.tune)
         logger.warning("[tune] kernel set of %d kernel(s): %s us", len(kernels), price(op for op, _ in found.kernels))
-        for kernel, alone, arms, taken in found.forks:
+        forks = list(found.forks)
+        for kernel, alone, arms, taken in forks:
             for arm in [arm for arm in arms if arm != taken][:ARMS]:
                 if (kernel, knobs_json(arm)) in explored:
                     continue
@@ -1797,6 +1799,10 @@ async def _tune_kernel_sets(backend, args, program, ctx, db, found) -> None:
                     continue
                 await measure(other.kernels, other.decisions, min(args.tune, START))
                 logger.warning("[tune] arm %s: %s us", arm, price(op for op, _ in other.kernels))
+                # A weight's other layout leaves the same splits open, and the best split may be the layout's whole worth:
+                # its forks are this round's too. Every other arm is explored one decision off the compiled kernel set.
+                if all(family_of(name) == "LAYOUT" for name in arm):
+                    forks += other.forks[1:]
         found = kernel_set(program(), ctx, db)
     logger.warning("[tune] the compile now takes %d kernel(s): %s us", len(found.kernels), price(op for op, _ in found.kernels))
     for op, _ in found.kernels:

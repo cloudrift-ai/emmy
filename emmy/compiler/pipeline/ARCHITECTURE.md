@@ -907,7 +907,7 @@ ballot. The arms are ranked by the placement prior (`policy/greedy.kernel_set_ra
 the greedy pick), which only orders what is measured first and bounds how many arms a fork has measured; it prices
 nothing. A kernel alone is the slice of the live graph at its fork (`slice.KernelAlone`), so its rows land
 under the identity the whole program's compile asks for. The search is local: arms one decision off the compiled
-kernel set, round after round while the set changes.
+kernel set, and the splits behind a weight's other layout, round after round while the set changes.
 
 ## Part 6: Persistence and keys
 
