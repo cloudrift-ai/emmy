@@ -88,12 +88,14 @@ def record_bench_failure(db_path: Path | str, ctx: Context, compiled, exc, fail_
     """Persist a compiled graph's failed bench as ``bench_fail`` perf rows for the kernels the
     failure blames — the kernel a watchdog named, or a one-kernel graph's only kernel — so the next
     compile's evidence pick disqualifies the arm that hung instead of electing it again. A
-    compile-budget overrun measured nothing and records nothing. Returns the blamed kernel names."""
+    compile-budget overrun measured nothing and records nothing, and neither does a bench ended while
+    it waited for the GPU lock. Returns the blamed kernel names."""
     from emmy.compiler.backend.cuda.program import compile_budget_overrun  # noqa: PLC0415
+    from emmy.compiler.backend.gpu_lock import GpuLockTimeout  # noqa: PLC0415
     from emmy.compiler.ir.cuda.ir import CudaOp  # noqa: PLC0415
     from emmy.compiler.pipeline.search.db import SearchDB  # noqa: PLC0415
 
-    if compile_budget_overrun(exc):
+    if compile_budget_overrun(exc) or isinstance(exc, GpuLockTimeout):
         return []
     nodes = [compiled.nodes[nid] for nid in compiled.topological_order() if isinstance(compiled.nodes[nid].op, CudaOp)]
     db = SearchDB(Path(db_path))

@@ -26,6 +26,7 @@ from emmy.compiler.backend.correctness import (
     to_cuda_kwargs,
     to_cuda_tensor,
 )
+from emmy.compiler.backend.gpu_lock import torch_gpu_lock
 from emmy.compiler.loader.binder import flatten_tensors
 from emmy.compiler.loader.synthesize import scale_input_leaves
 
@@ -517,32 +518,33 @@ async def bench_lowered_vs_torch(
     # Build the torch reference from the frontend snapshot, fed the same inputs.
     torch_fn = torch_inputs = accuracy_error = correctness = reference = None
     if frontend is not None:
-        try:
-            torch_fn, torch_inputs = torch_ref.build_callable(frontend, input_tensors)
-            exact = None
-            if strict_accuracy:
-                correctness, eager_values, exact_values = strict_eager_proof(
-                    frontend, input_tensors, result_outputs, lowered, result.taps if quantized else {}
-                )
-                if correctness["status"] != "pass":
-                    accuracy_error = f"strict eager correctness failed: {correctness.get('error', 'tolerance exceeded')}"
-                if ref_out is not None or return_reference:
-                    exact = exact_values()  # the pinned rows weigh their own strict failures against it
-            else:
-                with torch.no_grad(), reference_precision():
-                    eager_values = eager_outputs_by_name(result_outputs, torch_fn(*torch_inputs), lowered)
-                accuracy_error = check_accuracy(result_outputs, eager_values)
-            reference = (input_data, eager_values) if exact is None else (input_data, eager_values, exact)
-            if ref_out is not None:
-                ref_out.append(reference)
-            if accuracy_error is not None:
-                qualifier = "fatal when strict correctness is requested" if strict_accuracy else "non-fatal (random-input reproducer)"
-                logger.warning("%s — %s; benching anyway", accuracy_error, qualifier)
-        except Exception as exc:  # noqa: BLE001 — torch ref is best-effort
-            reference_kind = "strict eager correctness" if strict_accuracy else "torch reference"
-            accuracy_error = f"{reference_kind} unavailable: {type(exc).__name__}: {exc}"
-            logger.warning("%s — skipping vs-torch comparison", accuracy_error)
-            torch_fn = None
+        with torch_gpu_lock():
+            try:
+                torch_fn, torch_inputs = torch_ref.build_callable(frontend, input_tensors)
+                exact = None
+                if strict_accuracy:
+                    correctness, eager_values, exact_values = strict_eager_proof(
+                        frontend, input_tensors, result_outputs, lowered, result.taps if quantized else {}
+                    )
+                    if correctness["status"] != "pass":
+                        accuracy_error = f"strict eager correctness failed: {correctness.get('error', 'tolerance exceeded')}"
+                    if ref_out is not None or return_reference:
+                        exact = exact_values()  # the pinned rows weigh their own strict failures against it
+                else:
+                    with torch.no_grad(), reference_precision():
+                        eager_values = eager_outputs_by_name(result_outputs, torch_fn(*torch_inputs), lowered)
+                    accuracy_error = check_accuracy(result_outputs, eager_values)
+                reference = (input_data, eager_values) if exact is None else (input_data, eager_values, exact)
+                if ref_out is not None:
+                    ref_out.append(reference)
+                if accuracy_error is not None:
+                    qualifier = "fatal when strict correctness is requested" if strict_accuracy else "non-fatal (random-input reproducer)"
+                    logger.warning("%s — %s; benching anyway", accuracy_error, qualifier)
+            except Exception as exc:  # noqa: BLE001 — torch ref is best-effort
+                reference_kind = "strict eager correctness" if strict_accuracy else "torch reference"
+                accuracy_error = f"{reference_kind} unavailable: {type(exc).__name__}: {exc}"
+                logger.warning("%s — skipping vs-torch comparison", accuracy_error)
+                torch_fn = None
 
     if strict_accuracy and frontend is None:
         accuracy_error = "strict eager correctness unavailable: frontend IR is not runnable"
@@ -571,8 +573,8 @@ async def bench_lowered_vs_torch(
         results, bench, captured = await timed(torch_fns)
         if deferred:
             try:
+                # A device-side assert in the twin surfaces in this call, as torch.compile's failure.
                 torch_fns = _build_torch_fns(torch_fn, torch_inputs, {}, warmup, backends={"tcompile"}, check=False)
-                torch.cuda.synchronize()  # a device-side assert in the twin surfaces here, as torch.compile's failure
                 compiled = torch_fns["torch.compile"]
                 results["torch.compile"] = (
                     compiled if isinstance(compiled, BackendFailure) else (await timed(torch_fns))[0]["torch.compile"]
@@ -746,10 +748,11 @@ class BackendFailure(str):
 CAPTURE_FAILED = "no time, its CUDA graph capture failed"
 
 
+@torch_gpu_lock()
 def _build_torch_fns(module, args, kwargs, warmup, *, backends: set[str], check: bool = True):
     """Pre-build the per-backend ``torch_fns`` dict, including the
     ``torch.compile`` JIT step when requested: the JIT (mostly Inductor CPU work plus a few warmup launches)
-    runs here, before the measurement iterations.
+    runs here, before the measurement iterations. The GPU lock is held throughout.
 
     ``check`` holds the compiled output to eager on the dtype-scaled verdict; a quantized twin
     (:func:`quantized_twin`) is timed without it, as Emmy's row is.

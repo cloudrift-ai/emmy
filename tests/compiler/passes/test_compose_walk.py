@@ -25,7 +25,7 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline.passes.tile import _compose_walk as compose_walk
 from emmy.compiler.pipeline.passes.tile._fromloop import State, buffer_seed, carried, stored_form
 from emmy.compiler.pipeline.passes.tile._row import one_step
-from tests.compiler.helpers import recurrent, requires_cuda, state_pins
+from tests.compiler.helpers import host_kernel, recurrent, requires_cuda, state_pins
 
 
 def _walk_body(batch: int, rows: int, start: str | None = None, whole: bool = False, batch_last: bool = False) -> Body:
@@ -127,7 +127,7 @@ def _run(graph, arrays: dict[str, np.ndarray], out: str = "out") -> np.ndarray:
     for node_id in graph.topological_order():
         node = graph.nodes[node_id]
         if isinstance(node.op, LoopOp | TileOp):
-            loop = LoopOp(body=node.op.loop_body) if isinstance(node.op, TileOp) else node.op
+            loop = host_kernel(node) if isinstance(node.op, TileOp) else node.op
             shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
             result = execute_loop_op_cpp(loop, arrays, shapes)
             arrays.update(zip(loop.outputs, result if isinstance(result, tuple) else (result,), strict=True))
@@ -199,6 +199,86 @@ def test_a_step_under_a_loaded_gate_is_not_told_and_no_guess_is_made() -> None:
     """The gate of an earlier step is another loaded value, so whether that step wrote the row is not known."""
     with pytest.raises(NotTold, match="whether an earlier step changed the cell"):
         compose_walk.walk_of(*_launched_step("new when i == s + 1 && gate < 1.0\n        old when true"))
+
+
+def _solve_graph(batch: int, rows: int, first: int = 1, past: int = 0) -> Graph:
+    """A forward substitution whose state starts from its own matrix ``a``, as a traced row loop leaves it: the rows
+    from ``first`` on, but the last ``past``, are defined left of the diagonal from every row above. Every other cell
+    keeps what ``a`` holds there, and a row reads those cells as well."""
+    body = recurrent(
+        f"""
+for s in 0..{rows - first - past}:
+  for b in 0..{batch}:
+    for i in 0..{rows}:
+      for j in 0..{rows}:
+        for k in 0..s + {first} of {rows}:
+          f32 c = load state[s - 1, b, s + {first}, k]
+          f32 x = load state[s - 1, b, k, j]
+          p = c * x
+          acc <- add(acc, p) over k
+        f32 own = load state[s - 1, b, s + {first}, j]
+        new = acc + own
+        f32 old = load state[s - 1, b, i, j]
+        v = select:
+          new when i == s + {first} && j < s + {first}
+          old when true
+        state[s, b, i, j] = v
+        out[b, i, j] = v
+""",
+        {"state": "a"},
+    )
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("a", (batch, rows, rows), F32), node_id="a")
+    out = Tensor("out", (batch, rows, rows), F32)
+    graph.add_node(replace(LoopOp(body=body), outputs={"out": out}), ["a"], outputs=(out,), node_id="out")
+    graph.inputs, graph.outputs = ["a"], ["out"]
+    return graph
+
+
+def _solve(a: np.ndarray, first: int = 1, past: int = 0) -> np.ndarray:
+    """What :func:`_solve_graph` stores, in double precision."""
+    state = a.astype(np.float64)
+    for i in range(first, a.shape[-1] - past):
+        state[..., i, :i] = a[..., i, :i] + (a[..., i, :i, None] * state[..., :i, :i]).sum(-2)
+    return state
+
+
+@pytest.mark.parametrize(("rows", "first", "past"), [(8, 1, 0), (64, 1, 0), (64, 2, 1)])
+def test_the_composition_is_exact_where_the_matrix_holds_cells_above_its_diagonal(rows: int, first: int, past: int) -> None:
+    """A step reads the rows above at every column, so the cells no step writes count: they hold the matrix itself,
+    and nothing in the kernel says they are zero."""
+    graph, arrays = _solve_graph(2, rows, first, past), _inputs(2, rows)
+
+    whole, composed = _run(graph, arrays), _run(_composed(graph), arrays)
+
+    want = _solve(arrays["a"], first, past)
+    np.testing.assert_allclose(whole, want, rtol=1e-4, atol=1e-5 * np.abs(want).max())
+    np.testing.assert_allclose(composed, want, rtol=1e-4, atol=1e-5 * np.abs(want).max())
+
+
+def test_the_split_matches_the_whole_kernel_on_a_full_matrix_of_sixty_four_rows() -> None:
+    """The arm a pin takes, through the cut: the matrix holds numbers on and above its diagonal, as a bench draws them."""
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, arrays = _solve_graph(2, 64, 2, 1), _inputs(2, 64)
+    got = []
+    for pin in ("", "g61k6"):
+        with pinned_knobs({"PLACE": "fuse", **state_pins(graph, {"REDUCE": pin})}):
+            cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(_solve_graph(2, 64, 2, 1))
+        assert any(_carries(node.op) for node in _kernels(cut)) == (pin == "")
+        got.append(_run(cut, arrays))
+
+    np.testing.assert_allclose(got[1], got[0], rtol=1e-4, atol=1e-5 * np.abs(got[0]).max())
+
+
+@pytest.mark.parametrize("first", [3, 5])
+def test_a_row_no_step_defines_passes_nothing_on_as_a_map(first: int) -> None:
+    """The rows ahead of the first step keep what they start from, whatever stands above them: their part of a map is
+    nothing, while what they start from is not. That holds on a strictly lower matrix too."""
+    graph, arrays = _solve_graph(2, 16, first), {"a": np.tril(_inputs(2, 16)["a"], -1)}
+
+    np.testing.assert_allclose(_run(_composed(graph), arrays), _solve(arrays["a"], first), rtol=1e-4, atol=1e-5)
 
 
 @pytest.mark.parametrize("rows", [8, 16, 64])

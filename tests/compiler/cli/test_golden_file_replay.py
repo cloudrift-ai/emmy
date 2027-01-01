@@ -498,6 +498,19 @@ def test_a_row_replays_its_kernel_whole_everywhere(tmp_path):
     assert held_whole(document, row, derived) == {"PLACE": "fuse"}, "a kernel stored as its derived body"
 
 
+def test_a_target_with_neither_schedule_nor_time_runs_as_the_evidence_cuts_it():
+    """A target nobody timed has a row with an empty schedule, as one whose whole time a restamp cleared is left. It names
+    the target: held whole, it would be benched as one kernel where the file's evidence cuts it."""
+    from emmy.commands.compile import golden_row
+
+    document = _branching_route_document()
+    [target] = document.targets()
+    assert any(route.parent == target.ref for route in document.routing)
+    empty = Row(name="target", kernel=target.ref, knobs={})
+    assert golden_row(document, empty).route == {}
+    assert golden_row(document, replace(empty, measurements=Measurements(emmy_us=1.0))).route["PLACE"] == "fuse"
+
+
 def test_a_kernel_replayed_alone_reads_a_weight_as_it_is_stored():
     """A weight the program transposes can be read folded, as the stored kernel reads it, or from its source layout by
     another kernel. No row names a layout, so a replay of the kernel alone has to: nothing measured is asked for one."""
@@ -1871,6 +1884,83 @@ def test_isolated_record_fills_only_the_named_proposal_without_target_latency(mo
     assert [r for r in after.rows if r.name != row.name] == [r for r in document.rows if r.name != row.name]
 
 
+@pytest.mark.parametrize(
+    ("distance", "exact_error", "record", "refused"),
+    [
+        ({"mean_error": 1.04, "max_error": 1.2}, 0.0, True, None),
+        ({"mean_error": 1.04, "max_error": 1.2}, 0.3, True, "the same cuts without fast math: strict eager correctness failed"),
+        ({"mean_error": 1.04, "max_error": 1.6}, None, True, "too far"),
+        ({"codes": 0.004}, None, True, None),
+        ({"codes": 0.02}, None, True, "too far"),
+        (None, None, True, "strict eager correctness failed: too wrong"),
+        ({"mean_error": 1.04, "max_error": 1.2}, None, False, "where the same cuts pass without fast math"),
+    ],
+)
+def test_a_time_beyond_strict_is_recorded_with_a_mark(monkeypatch, tmp_path, caplog, distance, exact_error, record, refused):
+    """A pick that fails the strict check keeps its time, marked with how far off it is, where the same cuts pass without
+    fast math, or where inner codes alone are off. ``exact_error`` is how far off the exact version is; ``None`` says
+    it must not run. Every other failure is refused as ever, with what was measured in the message."""
+    import numpy as np
+
+    from emmy.commands import run
+    from emmy.commands.compile import resolve_golden_arg, selected_regime
+    from emmy.compiler import target
+
+    path = tmp_path / "working.json"
+    document = inventory_document(_norm_matmul_graph(), (8, 9))
+    [row] = document.rows
+    replace(document, rows=[replace(row, name="working.fast", pins={"FAST_MATH": True})]).dump(path, overwrite=True)
+    before = path.read_bytes()
+    args = _run_args(path, realization="working.fast", record=record, record_greedy=False, strict_correctness=True)
+    selection = resolve_golden_arg(args)
+    values = np.arange(1.0, 33.0).reshape(1, 2, 16)
+    compiled = {}
+
+    class Backend(_TimedBackend):
+        def compile(self, graph):
+            return Pipeline.build(CUDA_PASSES).run(graph, ctx=Context.from_target((8, 9)), db=None)
+
+        async def benchmark_compare_async(self, graph, **kwargs):
+            compiled["picked"] = graph
+            return {
+                **await super().benchmark_compare_async(graph, **kwargs),
+                "results": {"Emmy": 5.0, "torch.compile": 3.0, "Eager PyTorch": 4.0},
+                "torch_available": True,
+                "accuracy_error": "strict eager correctness failed: too wrong",
+                "correctness": {"status": "fail", "error": "too wrong", **({"beyond_strict": distance} if distance else {})},
+                "run_io": ({}, {"y": values}, {"y": values}),
+            }
+
+        async def bench_pinned_async(self, graph, **_kwargs):
+            bench = replace(_timed(graph), e2e_min_ms=1.0)
+            if precision_pins() != precision_pins({}):
+                return bench, {"y": values}  # the file's own row
+            assert exact_error is not None, "nothing to prove"
+            compiled["exact"] = graph
+            return bench, {"y": values + exact_error}
+
+    monkeypatch.setattr(run, "_bench_greedy_isolated", _fake_isolated)
+    monkeypatch.setattr(run, "_print_kernel_stats", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(run, "_record_bench_evidence", lambda *_args, **_kwargs: None)
+    monkeypatch.setenv("EMMY_WORKERS", "1")
+    target.set_target((8, 9))
+    try:
+        with pinned_knobs({**selected_regime(selection), **_cut()}):
+            code = _exit_code(lambda: run._handle_run_ir(args, Backend, _FakeDump, selection))
+    finally:
+        target.set_target(None)
+
+    if exact_error is not None:
+        assert len(_cuda_nodes(compiled["exact"])) == len(_cuda_nodes(compiled["picked"])) > 1, "the same cut"
+    if refused is not None:
+        assert code == 1 and path.read_bytes() == before
+        assert refused in caplog.text
+        return
+    assert code == 0
+    [latency] = GoldenFile.load(path).rows_of("working.fast")[0].latency.values()
+    assert latency.emmy_us == 5.0 and latency.beyond_strict == distance
+
+
 @pytest.mark.parametrize("captured", [False, True])
 def test_strict_isolated_record_requires_captured_comparison_before_write(monkeypatch, tmp_path, captured):
     import numpy as np
@@ -2579,7 +2669,7 @@ def test_a_target_that_a_bigger_target_cuts_out_too_runs_as_itself(tmp_path):
         small.ref: {"small", "part"},
     }
 
-    record_latency(path, "small", hardware_id="card", emmy_us=1.0)
+    record_latency(path, "small", hardware_id="card", latency=Latency(emmy_us=1.0))
     timed = GoldenFile.load(path)
     [latency] = (timed.rows_of("small")[0].latency or {}).values()
     assert latency.kernels == timed.kernel_set(timed.rows_of("small")[0].kernel) and big.ref not in latency.kernels

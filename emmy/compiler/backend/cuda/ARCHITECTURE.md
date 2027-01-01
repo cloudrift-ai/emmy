@@ -325,7 +325,9 @@ sweep's wall sat ~2 s above compile+run, which meant any compile slower than tha
 and the wide register-tile family that motivates the budget is exactly the family that overruns it. The pinned path
 therefore derives its wall as `compile + run + 60 s`; the 60 s of headroom is what lets the per-launch watchdog's
 first-iter grace fire in-child, which is what actually catches hangs. The wall is a backstop for a wedged worker, not
-a per-variant budget.
+a per-variant budget. It stands still while the worker waits for the GPU lock (`EMMY_GPU_LOCK`): the worker reports
+when it starts to wait and when it holds the lock. A wait of an hour ends the bench with `GpuLockTimeout`, which no
+recorder files, since the kernel never ran.
 
 The one-shot comparison result includes the worker's non-fatal `accuracy_error` beside timings, reference
 availability, and capture state. `run --bench` reports that verdict per row instead of treating a successful timing
