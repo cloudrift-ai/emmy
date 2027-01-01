@@ -124,7 +124,8 @@ fn either(left: Expression, right: Expression) -> Expression {
 }
 
 /// The shift and the row mask of a swizzle mode's exchange of 16-byte chunks: `e ^ (((e >> shift) & mask) << 3)`
-/// over the index of a 16-bit element. `B128`, `B64` and `B32` exchange among 8, 4 and 2 chunks; `<mode>@<shift>`
+/// over the index of a 16-bit element. `B128`, `B64` and `B32` exchange among 8, 4 and 2 chunks, all at a shift of 6: a
+/// row of the exchange is 128 bytes in each. `<mode>@<shift>`
 /// states the shift of a slab whose row is not one swizzle row. `None` for a mode that is none of them.
 pub(super) fn swizzle_exchange(mode: &str) -> Option<Option<(i64, i64)>> {
     if mode == "NONE" {

@@ -226,7 +226,7 @@ it is first met in: a process holds one object for one content, and the names of
 later kernel follow what the process lowered before. One content at two expected sizes of a symbolic axis is two
 objects, for the same reason: a kernel reads its features, and the sizes its rows are stored at, off the axes. Two
 subroutines that are one value over the same cells, as a value of a recurrence's step and the same value behind the
-steps, are one (`normalize/twins.rs`): the text of the value written out, its parameters named in the order it reads
+steps, are one (`normalize/one_value.rs`): the text of the value written out, its parameters named in the order it reads
 them, says so. A value over some of the cells of another one stays a cut of its own. `loops_in_their_digits` returns the
 body as it is. None of them is a step of the body a kernel is written as, and no identity reads one.
 

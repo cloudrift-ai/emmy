@@ -7,7 +7,7 @@ from emmy.compiler.context import Context
 from emmy.compiler.dtype import F16
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Literal
-from emmy.compiler.ir.kernel.ir import pack_smem, swizzle_xor
+from emmy.compiler.ir.kernel.ir import pack_smem
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.stmt import Assign, Body, Load, parse_body
 from emmy.compiler.ir.tile.ops import cone_stat
@@ -144,10 +144,6 @@ def test_software_swizzle_shifts_by_the_slab_row_not_the_atom() -> None:
     assert software_swizzle(256, 2) == "B128@8"
     assert software_swizzle(96, 2) == "B64"  # not a power of two — no row bit to shift by
     assert software_swizzle(4, 2) == "NONE"  # no atom fits
-
-    assert swizzle_xor("B128") == (6, 0x7)
-    assert swizzle_xor("B128@7") == (7, 0x7)  # the override moves the shift, never the row mask
-    assert swizzle_xor("NONE") is None
 
 
 def test_a_staged_slab_aligns_to_its_fill_chunk_not_its_element() -> None:

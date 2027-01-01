@@ -163,11 +163,6 @@ class AtomKind:
         return self.c_to_a_repack or self.operand_dtype("a") == F32
 
     @property
-    def c_to_b_repack(self) -> bool:
-        """Whether an FP32 C fragment can feed this atom's B operand through register shuffles."""
-        return self.ab_dtype == "f16" and self.fragment_layout in ("m16n8k16", "m8n8k4")
-
-    @property
     def is_wgmma(self) -> bool:
         """Whether this is the Hopper warp-group cell: its PTX instruction spans four warps' rows."""
         return self.fragment_layout == "wgmma"

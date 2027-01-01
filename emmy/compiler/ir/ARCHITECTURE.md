@@ -49,7 +49,7 @@ no private spelling of anything the statements already carry:
   counters see them with no special `deps()` channel to keep complete.
 
 While that combine travelled as one opaque renderable stmt it needed both, and both were subtly
-wrong: its temps were invisible to `rename_ssa_sequential` (patched by a uniquifying overlay in the
+wrong: its temps were invisible to the renaming of a body's names (patched by a uniquifying overlay in the
 rewrite handler) and its seed was a second placement path that `_lift` stripped. The flash
 cross-CTA finalize was numerically wrong as a result, and became correct when the combine started
 arriving as ordinary statements.
@@ -60,10 +60,6 @@ canonical form — are memoized on the crate's term, so a structural copy that k
 walk over a large fused tree stays linear instead of re-deriving every subtree per ancestor. Transport pickles the
 stored params only: every memo recomputes on the far side. A memo holds only values derivable from the term — never
 decisions, never mutable policy.
-
-The `structural.instance_memo` tables are a holdout predating that rule, not a second sanctioned
-form. STYLE.md forbids the undeclared memo slot they stash into; new derived reads take a declared
-member, and the remaining table (the path spellings) is to be converted to one.
 
 **Tile IR stores terms, not statements.** `TileOp` holds the `Fold` term; the typed classic
 schedule, materialization, output specifications, and knobs belong to `TileOp`, not the term. So `Fold` lives in
@@ -199,8 +195,7 @@ kernel it produced went on to read.
   (dynamic `seq_len`) is supported — the strided `Loop`'s `< seq_len`
   bound is the runtime-extent mask (idle lanes fold the identity; no
   ceil-div / clamp) and the `Dim` name is threaded as a runtime `int`
-  arg. Cross-CTA reduction splits are structural choices in `030_cut`. A symbolic FREE axis
-  (dynamic grid), strided rows, and the tensor-core `warp_tile` are reserved future tiers.
+  arg. Cross-CTA reduction splits are structural choices in `030_cut`.
 - **Kernel → PTX** (after `lowering/cuda`): `KernelOp` replaced by `CudaOp` carrying the kernel's PTX, from the
   Kernel IR to PTX compiler (`kernel/ptx.py`, the Python entry of the `emmy-ptx` crate). A statement or an operation
   it has no rule for is an error.
@@ -219,8 +214,8 @@ input/output maps to the graph ports after body normalization, Loop execution re
 copies every port onto Tile IR, and Kernel/CUDA lowering renders every `OutputSpec` and output pointer. The order of
 sibling writes in a body changes no ABI.
 
-`Op.source` is the rewrite-chain predecessor — the engine's
-`_apply_one` stamps it on every 1:1 in-place rebind, so a fully
+`Op.source` is the rewrite-chain predecessor — the engine
+stamps it on every 1:1 in-place rebind, so a fully
 lowered `CudaOp` carries the full chain back to its originating
 `LoopOp` (`cuda.source.source.source`) without any rule needing to
 pass it explicitly. The base-class field is keyword-only and
@@ -790,8 +785,7 @@ safe together only for a whole-subtree renumbering. When the rename instead come
 dedup, CSE — an inner scope that merely re-uses the dropped name's spelling is a different variable, and renaming it
 both redeclares the survivor inside the scope and rewires the inner arithmetic to the outer value. σ has the same hazard
 with axis names, which collide across a tree by design (a cone statistic's axis may spell the same as the enclosing
-contraction's): `fold.subst_free(stmt, sigma)` is σ's hygienic form — it stops at a `Loop` / reducing `Fold` binder that
-re-binds a substituted name, and is what the smem compute fill substitutes cell coordinates through.
+contraction's).
 
 ### Body normalization — `emmy-ir`'s `normalize/`
 

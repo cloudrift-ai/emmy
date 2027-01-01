@@ -635,7 +635,7 @@ class Operand:
     # bank-conflict fix for padded slabs, whose drains are not plain ldmatrix rows; the mma matmul
     # tier uses the software ``swizzle`` above instead (zero smem growth). Mutually exclusive with
     # a non-NONE ``swizzle`` (the XOR's atom derivation assumes dense rows). The fill's logical
-    # (row, col) writes stride the padded decl automatically (``render_index`` flattens against
+    # (row, col) writes stride the padded decl automatically (``address.flat_index`` flattens against
     # it), and the drain's ``ldm`` carries the padded stride. Data cells only — a chunk never
     # straddles the pad.
     pad_cols: int = 0

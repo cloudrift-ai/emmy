@@ -36,7 +36,7 @@ shift, a mask or a multiply-high: the Kernel IR keeps `/` and `%`, which the sim
 
 `010_materialize` is a thin wrapper: after the split-survivor assert it makes **one** call to
 `_factor.factorize(tile, root)`, the entry to the recursive emitter, and builds the `KernelOp` from the finished body.
-Operand cones splice INDEPENDENTLY (`Fold.spliced_step`), so two sibling cones reading one shared broadcast constant
+Operand cones splice INDEPENDENTLY, so two sibling cones reading one shared broadcast constant
 each carry their own copy of its `buf[0]` `Load`, under the same SSA name and at the same address, and a cone that
 derives a value from one carries its own copy of the `Assign`. The body's optimization (below) is what makes that one
 declaration: a name bound twice reads lexically, the two bindings are one value, and the value is held once. A name
@@ -179,7 +179,7 @@ together rather than one global-load latency per trip, and the cross-warp combin
 warp 0's butterfly behind one barrier),
 its per-cell reduce loop taken from the node's own lowering; an UNTILED root whose cones close over other reduces
 (its CHAIN MEMBERS, `ops.chain_members`: reached through zero-axis operand edges and the axis-invariant reduce
-operands members hoist ahead of their loops) binds through the chain arm (`_tile_chain_members`) when a member
+operands members hoist ahead of their loops) binds through the chain arm (`_factor._bind`) when a member
 carries a partition — a contraction reaches this arm too whenever nothing tiles its output, which is where a fused
 norm-linear's own row statistic stops being evaluated once per thread — every partitioned member's hoisted loop and
 the root's own stride around ONE lane axis in body order, the segments between them per cell on every lane, and a
@@ -453,7 +453,7 @@ such a sum — a tile base the IR spells (a fragment's row block and K step, a c
 row offset) plus the lane's own offset the PTX compiler adds — and a base whose row is a multiple of the lane's row span
 and whose column clears the lane's column bits shares no bit with it. So the drain reads
 `(swz(lane) ^ swz(col)) + row·ldm` and an evenly striped cp.async fill, unrolled per stripe, writes
-`swz(lane) + base` (`swizzled_slab_index`): the lane's swizzle is one hoisted per-lane value, the column's a constant
+`swz(lane) + base`: the lane's swizzle is one hoisted per-lane value, the column's a constant
 the compiler folds, the row an immediate of the load. Re-applying the swizzle to every load's whole index had the kernel
 recompute the XOR from `threadIdx` per load — a fifth of an attention chunk's instructions on the A100, and the spills
 that came with holding the results. A base the reading cannot prove keeps the whole-index form.
@@ -601,8 +601,8 @@ sized at its OWN element width (the mixed-dtype seam the scalar tier already had
 16-element chunks. ldmatrix is b16-only below sm_100a, so the drain is a **cooperative byte gather** instead
 (a staged `FragmentLoad`): the gmem fragment loaders' lane→element map pointed at the slab — under a 16-bit
 atom (W8A16, the fp8-B mul-hoist form) converting per element, with the transposed-B slab's contiguous (k, k+1)
-pair loading as ONE fp8x2 and converting with one hardware `cvt.rn.f16x2.e4m3x2` (`emmy_mma_load_b_smem_trans_f8_f16`);
-under the fp8 k32 atoms (W8A8) repacking raw bytes, contiguous-K lanes as single u32 loads (`_smem_b8v`). Staged is
+pair loading as ONE fp8x2 and converting with one hardware `cvt.rn.f16x2.e4m3x2`;
+under the fp8 k32 atoms (W8A8) repacking raw bytes, contiguous-K lanes as single u32 loads. Staged is
 BIT-identical to gmem-direct (same converts, same K order). Byte slabs are NONE-swizzle by construction (the
 ldmatrix XOR is b16-indexed); the cp.async byte slab instead pads each row by `_stage.BYTE_SLAB_PAD` (16 B — keeps
 every chunk 16 B-aligned and takes the drain from 4-way bank conflicts to ≤ 2-way per the lane→bank oracle), and a
@@ -689,8 +689,8 @@ prior shared-memory accesses before the copy. The CTA barriers at each slab's la
 before the elected thread refills it; a CTA barrier alone does not cross the proxy boundary.
 
 **Warp specialization (the producer band → `TileOp.workers`; rows spell it as `WORK`'s `+p<n>` suffix, which is also
-how it is pinned — the `WSPEC` key is retired).** A resolved `WarpSpec` splits the SAME staged phases across two
-warp bands instead of software-pipelining them in-warp (`_stage._wspec_kloop` — the workers arm of `staged_kloop`,
+how it is pinned).** A resolved `WarpSpec` splits the SAME staged phases across two
+warp bands instead of software-pipelining them in-warp (`_producer_band_kloop` — the workers arm of `staged_kloop`,
 TMA transport only per the scheduler's legality): the **producer** band rides at the TAIL of the thread block
 (`blockDim = block_threads + 32·aux_warps`; the `Tile` decode wraps `threadIdx.x % block_threads`, so the compute
 warps' cell decode is untouched, an aux thread gets correct BLOCK coords for the tile origin, and the transport's

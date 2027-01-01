@@ -477,7 +477,6 @@ def test_qwen_batched_dynamic_matches_eager_b32():
 
 
 @requires_cuda
-@pytest.mark.skip(reason="Qwen dynamic accuracy is blocked by eager interface-group products in Tile scheduling")
 def test_qwen_layer_dynamic_compiles_and_matches_eager():
     """Single decoder layer (random-weight Qwen3 trunk) traced through
     ``build_layer_wrapper`` with dynamic seq_len — the per-layer

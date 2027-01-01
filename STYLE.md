@@ -7,7 +7,7 @@
 - `snake_case` for functions, variables, and modules.
 - `PascalCase` for classes.
 - `UPPER_SNAKE_CASE` for module-level constants.
-- Prefix private/internal helpers with underscore (e.g., `_ssh_base_args`).
+- Prefix private/internal helpers with underscore (e.g., `_bench_args`).
 
 ### Logging
 
@@ -92,25 +92,19 @@ Style rules are enforced by [Ruff](https://docs.astral.sh/ruff/), configured in 
 The test-duration baseline keeps one JSON entry per line, alphabetized by full node ID. `make format` normalizes
 its formatting without re-measuring tests, and `make lint` checks it.
 
-### IR statements must be frozen dataclasses
+### IR statements and ops are immutable
 
-Every concrete `Statement` subclass — Loop-IR (`Loop`, `StridedLoop`, `Cond`, leaves), Tile-IR (`GridTile`,
-`ThreadTile`, `RegisterTile`, `SerialTile`, `StridedTile`, `Stage`, `StageBundle`, `AsyncWait`), Kernel-IR (`Smem`,
-`Sync`, `CpAsyncCopy`, `TmaDescriptor`, `TmaLoad`, `MbarrierInit`, …) — must be declared `@dataclass(frozen=True)`.
-`Body` is an immutable sequence of statements, so freezing every Statement makes the entire body tree hashable
-end-to-end.
+Every statement type is declared in the `emmy-ir` crate and is immutable, and so is `Body`, a sequence of statements:
+the entire body tree is hashable end-to-end.
 
 Why: an immutable body can safely own cached structural keys and def-use readings. It can also be used as a cache key
 when a position-independent structural lookup genuinely needs one. A single mutable Statement anywhere in the tree
 breaks both guarantees, and the surrounding code cannot degrade gracefully without losing the optimization.
 
-If you need to "edit" a frozen Statement, return a new instance via `stmt.replace(field=value)`; outside `ir/stmt/`,
+If you need to "edit" a Statement, return a new instance via `stmt.replace(field=value)`; outside `ir/stmt/`,
 `dataclasses.replace` is not called on a statement. The pure terms are the same: a `Lambda` or a `Fold` changes
-through its own `replace(field=value)`, which forms and checks the new term. If a
-`__post_init__` needs to coerce a field (e.g. `tuple → Body`), use `object.__setattr__(self, "field", coerced)` —
-that's the standard pattern for frozen dataclasses that still need light normalization at construction time. Don't
-add `try/except TypeError` fallbacks around structural caches to tolerate unhashable stmts; fix the unhashable stmt
-instead.
+through its own `replace(field=value)`, which forms and checks the new term. Don't add `try/except TypeError` fallbacks
+around structural caches to tolerate unhashable stmts; fix the unhashable stmt instead.
 
 Every `Op` dataclass is `frozen=True` as well (an architecture test ratchets it), and its maps (`knobs`,
 `inputs`, `outputs`, a `TileOp`'s `schedule`) land as `frozendict` via `Op.__post_init__` — a rewrite is always a

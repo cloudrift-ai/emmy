@@ -167,18 +167,17 @@ def _register_ring_order(body) -> tuple[int, int, int, int]:
 @pytest.mark.parametrize(
     ("cc", "caps"),
     [
-        ((7, 0), (True, False, False, False, False, False)),
-        ((7, 5), (True, True, False, False, False, False)),
-        ((8, 0), (False, True, True, False, True, False)),
-        ((8, 9), (False, True, True, False, True, True)),
-        ((9, 0), (False, True, True, True, True, True)),
+        ((7, 0), (True, False, False, False, False)),
+        ((7, 5), (True, False, False, False, False)),
+        ((8, 0), (False, True, False, True, False)),
+        ((8, 9), (False, True, False, True, True)),
+        ((9, 0), (False, True, True, True, True)),
     ],
 )
 def test_context_instruction_capabilities(cc, caps) -> None:
     ctx = Context(compute_capability=cc)
     assert (
         ctx.has_volta_mma,
-        ctx.has_ldmatrix,
         ctx.has_cp_async,
         ctx.has_tma,
         ctx.has_bf16_mma,
@@ -192,7 +191,7 @@ def test_volta_atom_separates_logical_and_instruction_shapes() -> None:
     assert atom.ptx_shape == (8, 8, 4)
     assert tuple(atom.fragment_registers(role) for role in ("a", "b", "c")) == (2, 2, 8)
     assert atom.fragment_layout == "m8n8k4"
-    assert atom.sync_copy_staging and atom.c_to_a_repack and atom.c_to_b_repack
+    assert atom.sync_copy_staging and atom.c_to_a_repack
 
     # The PTX C-fragment map covers the logical 16x16 output exactly once.
     coords = []
