@@ -92,4 +92,14 @@ example : (shared 1).value polynomials (fun _ => 1) ≠ (shared 2).value polynom
   have := congrArg (on fun c => c.place.headD 0) h
   norm_num [shared, row, sum, Body.value, Fold.value, total, Multiset.range_succ, update] at this
 
+/-- **The number goes in for the coordinate, and not for a loop that has its number.** `i == 1 ? (the sum over two trips c of X[c]) : 0`, where `i` is 0
+and the loop `c` has the number 0 too, since it does not read `i`. In the finished key the two look alike, and to put 1 for both is wrong. -/
+noncomputable def inner (i : MvPolynomial ℕ ℤ) : B := .choose (row 1) (sum 2 2 (.load 0 [i])) (.lit 0)
+example : let ν (a : ℕ) := if a = 2 then 0 else a
+    (inner (X 2)).Right polynomials ν ∧ (inner (X 2)).key polynomials ν = (Body.choose (row 1) (sum 2 0 (.load 0 [X 0])) (.lit 0) : B).key polynomials ν := by
+  constructor <;> simp [inner, sum, Body.key, Body.Right, Body.reads]
+example : (inner (X 2)).value polynomials (fun _ => 1) ≠ (inner 1).value polynomials (fun _ => 1) := fun h => by
+  have := congrArg (on fun c => c.place.headD 0) h
+  norm_num [inner, row, sum, Body.value, Fold.value, total, Multiset.range_succ, update] at this
+
 end NormalForm.Core.FreeTrips

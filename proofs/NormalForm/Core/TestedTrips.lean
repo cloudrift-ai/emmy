@@ -9,7 +9,7 @@ written, so it has two texts for each. Two laws bring them together, and both ar
 right where it is read** (`Alike`), that is inside the ranges of the loops around it and under the tests around it.
 
 - `pinned`, `pinned_times`, `pinned_choice`: under a test that holds one trip at one number, that trip is that number, in all that the test picks between.
-- `one_test`: a test is told by the trips that it holds on. `spelled_once` has one spelling for each set of trips that a test against a number has.
+- `one_test`, `other_test`: a test is told by the trips that it holds on. `range_end` is the case that a key meets, and `spelled_once` has one spelling for each set of trips that a test against a number has.
 - `alike_choose`, `alike_fold`, `alike_between`, `alike_recurrence` take such a value through the kernel, and `alike_key` to the key.
 - `put_right`: the numbers of the loops stay right, if what is put in reads no name that shares its number with a loop. A number reads none.
 
@@ -179,6 +179,14 @@ end Pinned
 theorem one_test {I : Type} {F : Formulas I} {C : Set Trips} {t u : I} (one : ∀ e ∈ C, 0 < F.at_ t e ↔ 0 < F.at_ u e) (x y : Body I) (s : State) :
     ∀ e ∈ C, (Body.choose t x y).run F s e = (Body.choose u x y).run F s e :=
   fun e he => by simp only [Body.run, one e he]
+
+/-- And one that holds where the other does not is the other with the arms swapped. -/
+theorem other_test {I : Type} {F : Formulas I} {C : Set Trips} {t u : I} (one : ∀ e ∈ C, 0 < F.at_ t e ↔ ¬0 < F.at_ u e) (x y : Body I) (s : State) :
+    ∀ e ∈ C, (Body.choose t x y).run F s e = (Body.choose u y x).run F s e :=
+  fun e he => by simp only [Body.run, one e he, ite_not]
+/-- **A test that turns at the end of its range asks for one number.** `x` is any whole number of trips, coordinates and sizes: no more than 0, or no
+less than -1. Where it is both, either will do. -/
+theorem range_end (x : ℤ) : (x ≤ 0 → (x < 0 ↔ ¬x = 0)) ∧ (-1 ≤ x → (x < 0 ↔ x + 1 = 0)) := by omega
 
 /-- A test of a trip against a number, or that it is never so. -/
 inductive TripTest
