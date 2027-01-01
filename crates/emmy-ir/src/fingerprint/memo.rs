@@ -196,6 +196,9 @@ fn around(
     }
 }
 
+/// A function, and the order of the symbols it is closed over.
+type Closed = (String, Vec<u64>);
+
 /// The most symbols a function is closed over: a parameter takes a number between those of the trips and of the cells.
 const MOST: usize = (CELLS - PARAM) as usize;
 
@@ -230,7 +233,7 @@ pub fn functions(body: &Body, limit: u64) -> Result<(Body, Vec<Computed>)> {
         ran?;
         let mut found: Vec<Computed> = Vec::new();
         // Of a table entry at a type: the function, and the order of the symbols it is closed over.
-        let mut closed_of: HashMap<(u32, u64), Option<(String, Vec<u64>)>> = HashMap::new();
+        let mut closed_of: HashMap<(u32, u64), Option<Closed>> = HashMap::new();
         for (stmt, name, value, ty, held) in log {
             let Some((open, path)) = loops.get(&stmt) else {
                 continue;
