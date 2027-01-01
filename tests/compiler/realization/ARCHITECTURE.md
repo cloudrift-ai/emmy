@@ -236,8 +236,9 @@ Four rules make it load-bearing:
 3. **Refuse to write when the verdict contradicts the filename.** If one commit re-keys a kernel and breaks
    realization, regeneration fixes the first and must not let the second ride along; a gap that closed is a file to
    rename. The restamped case is what is judged — a stale route spelling makes the stored half unreplayable, which says
-   nothing about the case. It names the affected cases and exits non-zero; resolving them is a review conversation,
-   not a mechanical step.
+   nothing about the case. A case whose restamp drops every row is refused too: an open case does not realize without
+   its rows either, so the verdict would not tell. It names the affected cases and exits non-zero; resolving them is a
+   review conversation, not a mechanical step.
 4. **Keep the note.** A case's evidence citation is the file's `note` field, not a comment, so a regeneration and
    every dump carry it.
 

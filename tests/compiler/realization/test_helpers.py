@@ -67,6 +67,21 @@ def test_regenerate_refuses_a_row_that_would_lose_a_key() -> None:
     assert helpers.regenerate(document) == document
 
 
+def test_an_open_case_whose_restamp_drops_every_row_is_not_written(tmp_path, monkeypatch) -> None:
+    """Without its rows an open case still does not realize, which is what its name expects, so the verdict alone would
+    let the regen write a case nothing can load."""
+    from dataclasses import replace
+
+    document = GoldenFile.load(helpers.CASES_DIR / "matmul" / "f16-mma-splitk-unit-output.json")
+    path = replace(document, note="Evidence: a test").dump(tmp_path / "gone_xfail_realized.json")
+    stored = path.read_text()
+    monkeypatch.setattr(helpers, "regenerate", lambda document: replace(document, rows=[]))
+
+    outcome, why = regen.restamped(path, write=True)
+
+    assert (outcome, path.read_text()) == ("refused", stored) and "drops every row" in why
+
+
 def test_a_regenerated_case_keeps_its_note(tmp_path) -> None:
     """The note is a field of the file, not a comment the dump drops: regeneration and a dump carry it."""
     case = helpers.load_case(helpers.CASES_DIR / "reduce/singleton-softmax-unsqueeze.json")
