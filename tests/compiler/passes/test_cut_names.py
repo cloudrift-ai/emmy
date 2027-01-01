@@ -128,7 +128,7 @@ def test_a_decision_of_several_cuts_leaves_the_same_pieces_whatever_order_names_
     is read in the order of its kernel's statements, so the pieces may not follow the order of the names."""
     tile = _tile(_KERNEL)
     keys = list(_reads(tile))
-    pieces = [[piece.exact_identity for piece in _cut(tile, *named)] for named in (keys, keys[::-1], sorted(keys), keys[2:] + keys[:2])]
+    pieces = [[piece.name for piece in _cut(tile, *named)] for named in (keys, keys[::-1], sorted(keys), keys[2:] + keys[:2])]
     assert len(pieces[0]) > 2 and all(found == pieces[0] for found in pieces)
 
 
