@@ -533,6 +533,19 @@ def test_a_piece_a_new_program_lowers_to_whole_becomes_its_target() -> None:
     assert not report.changed, "\n".join(report.lines())
 
 
+def test_a_timed_row_of_a_repository_golden_names_the_sizes_of_its_kernel() -> None:
+    """A time holds at the size it was taken at, so a row that leaves one out is no evidence and the file is refused. A
+    row with no time is a proposal and may."""
+    document = GoldenFile.load(_RECORDS_DIR / "v100_sm70.json")
+    index = next(index for index, row in enumerate(document.rows) if row.measured and row.bindings)
+    timed = document.rows[index]
+    document.rows[index] = replace(timed, bindings={})
+    with pytest.raises(ValueError, match=rf"rows\[{index}\].* names no {next(iter(timed.bindings))}"):
+        document.check(repository=True)
+    document.rows[index] = replace(timed, bindings={}, measurements=None)
+    document.check(repository=True)
+
+
 def test_restamp_drops_what_the_fresh_lowering_no_longer_writes(tmp_path) -> None:
     """A target no fresh kernel writes is dropped with its rows; a kernel whose body changed keeps its rows as
     proposals; a decision whose parent is gone goes with it. Staged on the smallest hardware golden."""

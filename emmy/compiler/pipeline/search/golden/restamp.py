@@ -716,6 +716,7 @@ def restamp(
     # The carried kernels that are ones this restamp built a tile of.
     shapes = {definition(tile).written_shapes for tile in tiles.values()} if traced is not None else ()
     built = {kernel.ref for kernel in kernels if _written_shapes(kernel) in shapes and _identity(kernel) in tiles}
+    standing = {kernel.ref: kernel for kernel in kernels}
     rows: list[Row] = []
     report.stored_as = stored_as
     for source, row in enumerate(document.rows):
@@ -726,7 +727,9 @@ def restamp(
         retired = [key for key in row.knobs or {} if knob_of(family_of(key)) is None]
         report.retired_keys.extend(f"{row.name} {key}" for key in retired)
         knobs = None if row.knobs is None else {key: value for key, value in row.knobs.items() if key not in retired}
-        fresh_row = replace(row, kernel=stored_as[row.kernel], knobs=knobs)
+        # Where two kernels of the file are one now, the row names its sizes as that one does too.
+        sizes = standing[stored_as[row.kernel]].sizes_beside(document.kernel(row.kernel), row.bindings)
+        fresh_row = replace(row, kernel=stored_as[row.kernel], bindings=sizes, knobs=knobs)
         # The keys of a kernel this restamp built, and of one it carries where the rows it carries are spelled too.
         spelled_here = row.kernel in scope or traced is None or fresh_row.kernel in built
         tile = tile_of(fresh_row.kernel, fresh_row.bindings) if fresh_row.knobs and spelled_here else None

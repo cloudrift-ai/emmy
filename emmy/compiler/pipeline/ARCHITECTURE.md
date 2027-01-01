@@ -578,8 +578,8 @@ At a **schedule fork** (one kernel's row):
 
 1. the **evidence index** (`SearchDB.measured`): the fastest row of the same kernel — rows are keyed by the
    exact identity of the kernel they measured and the sizes they were measured at, and the fork asks the DB for its
-   own (`wire.kernel_identity`, `wire.kernel_bindings`; a row that names no size, recorded before rows named one,
-   answers at every size) — that an offered leaf realizes, whether it came from the tune DB or from a golden file.
+   own (`wire.kernel_identity`, `wire.kernel_bindings`) — that an offered leaf realizes, whether it came from the
+   tune DB or from a golden file.
    A leaf realizes a row when it carries every schedule knob the row names at the row's value (`knob.realizes`, the
    reading `unreproducible_pin_flag` holds a pinned row to before a bench or `golden realize` keeps it). A row that
    names a schedule at a site the kernel does not carry, because the lift moved the site and kept the kernel's

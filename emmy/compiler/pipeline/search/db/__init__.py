@@ -72,16 +72,16 @@ import json
 import logging
 import sqlite3
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from emmy.compiler.pipeline.knob import family_of
-from emmy.compiler.pipeline.search.dataset.kernel import KernelDef, KernelKey, role_types
+from emmy.compiler.pipeline.search.dataset.kernel import KernelDef, KernelKey, role_types, sizes_as
 from emmy.compiler.structural import digest
-from emmy.compiler.wire import Wire, kernel_bindings, name_of
+from emmy.compiler.wire import Wire, kernel_bindings, name_of, symbolic_vars
 
 if TYPE_CHECKING:
     from emmy.compiler.context import Context
@@ -515,11 +515,13 @@ class SearchDB:
     # Kernel
     # ------------------------------------------------------------------
 
-    def record_kernel(self, row: KernelDef) -> None:
-        """Store a kernel's definition under its exact identity, with its key (``KernelDef.key``). A kernel already
-        stored keeps its row (the definition is the same), and its key is not computed again."""
-        if self._conn.execute("SELECT 1 FROM kernel WHERE exact_identity = ?", (row.exact_identity,)).fetchone():
-            return
+    def record_kernel(self, row: KernelDef) -> dict[str, str]:
+        """Store a kernel's definition under its exact identity, with its key (``KernelDef.key``), and return each size of
+        ``row`` under the name the stored definition gives it (:meth:`_sizes_as_stored`), which the rows on the kernel
+        name it by. A kernel already stored keeps its row: the definition is the same but for the names."""
+        names = self._sizes_as_stored(row.exact_identity, symbolic_vars(row.loop_ir), lambda: row.key)
+        if names is not None:
+            return names
         self._conn.execute(
             "INSERT OR IGNORE INTO kernel (exact_identity, loop_ir, formed, key, key_text, labels, sizes) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
@@ -532,6 +534,13 @@ class SearchDB:
                 json.dumps(row.key.sizes),
             ),
         )
+        return {}
+
+    def _sizes_as_stored(self, identity: str, sizes: Collection[str], key: Callable[[], KernelKey]) -> dict[str, str] | None:
+        """:func:`~emmy.compiler.pipeline.search.dataset.kernel.sizes_as` of the stored kernel ``identity``, or ``None``
+        where the DB holds no such kernel."""
+        found = self._conn.execute("SELECT sizes FROM kernel WHERE exact_identity = ?", (identity,)).fetchone()
+        return None if found is None else sizes_as(json.loads(found[0]), sizes, key)
 
     def kernel(self, exact_identity: str) -> KernelDef | None:
         """The stored definition of the kernel ``exact_identity`` names, or ``None``."""
@@ -555,8 +564,11 @@ class SearchDB:
         What becomes of a kernel with no row of its own is counted (:attr:`matched`). A stored kernel with no key is
         found by its exact identity alone."""
         own = op.identity_key(with_io=True)
-        if own is None or self._conn.execute("SELECT 1 FROM kernel WHERE exact_identity = ?", (own,)).fetchone():
-            return None if own is None else Same(own, {}, True)
+        if own is None:
+            return None
+        sizes = self._sizes_as_stored(own, kernel_bindings(op), lambda: self._key_of(own, op))
+        if sizes is not None:
+            return Same(own, sizes, True)
         if self._conn.execute("SELECT 1 FROM kernel WHERE key IS NOT NULL LIMIT 1").fetchone() is None:
             return None
         mine = self._key_of(own, op)
@@ -789,14 +801,13 @@ class SearchDB:
         the kernel's symbolic dims to, as ``(schedule row, µs)`` — this instance's own rows and the golden rows
         imported among them. A row measured at other sizes timed another run of the kernel: native's attention,
         priced per range of windows, is one kernel measured at two windows, and its unsplit fold at 131,072 must
-        not rank at its 4,096 time. A row that names no size (a dynamic kernel's, recorded before rows named one)
-        stays evidence at every size. Rows another card, regime or backend measured are of another context. None for a
+        not rank at its 4,096 time. Rows another card, regime or backend measured are of another context. None for a
         kernel the asker is in another order (:attr:`Same.in_order`): a place a row names may be another there."""
         if not in_order:
             return []
         rows = self._conn.execute(
-            "SELECT schedule, us FROM perf WHERE context = ? AND kernel = ? AND bindings IN (?, '{}') AND status = 'ok' AND us > 0 "
-            "ORDER BY bindings = '{}', schedule",
+            "SELECT schedule, us FROM perf WHERE context = ? AND kernel = ? AND bindings = ? AND status = 'ok' AND us > 0 "
+            "ORDER BY schedule",
             (self._context_of(ctx), kernel, knobs_json(bindings)),
         )
         return [(json.loads(schedule), us) for schedule, us in rows]
@@ -805,14 +816,6 @@ class SearchDB:
         """The fastest time ``kernel`` ran whole in, of the rows :meth:`measured` reads, or ``None``: a price to compare
         a cut of it with, whatever order the asker's body is in. It says nothing of the schedule."""
         return min((us for _, us in self.measured(ctx, kernel, bindings=bindings)), default=None)
-
-    def sizes(self, ctx: Context, kernel: str) -> list[dict]:
-        """Every set of sizes ``kernel`` has a clean measurement at under ``ctx``, in content order."""
-        rows = self._conn.execute(
-            "SELECT DISTINCT bindings FROM perf WHERE context = ? AND kernel = ? AND status = 'ok' ORDER BY bindings",
-            (self._context_of(ctx), kernel),
-        )
-        return [json.loads(bindings) for [bindings] in rows]
 
     def failed(self, ctx: Context) -> set[str]:
         """The kernels whose every measured variant under ``ctx`` failed. A failed row is evidence a ranker cannot
@@ -870,7 +873,8 @@ class SearchDB:
     def priced_arms(self, ctx: Context, kernel: str, *, bindings: dict, in_order: bool = True) -> list[tuple[dict, float]]:
         """Every kernel-set decision stored on ``kernel`` that ``ctx`` can price, as ``(arm, us)``: the sum
         of its pieces' best times there, each piece at its own projection of ``bindings`` onto the symbolic
-        dims it kept, all-or-nothing — a piece with no price leaves that decision out. A piece is priced the
+        dims it kept, all-or-nothing — a piece with no price leaves that decision out. The one size of a parent is the
+        one size of its piece, whatever the program the piece was stored from calls it. A piece is priced the
         way its parent is (:meth:`best_per_op_time`): from its own rows when it compiled, from its own pieces
         when it was cut again, so a nested cut prices through and no cut piece needs a row. A decision has no
         measurement of its own; this is its price wherever one is read. For a kernel the asker is in another order
@@ -891,7 +895,10 @@ class SearchDB:
         for arm, children in pieces.items():
             total: float | None = 0.0
             for child, wire in children:
-                projected = {v: bindings[v] for v in symbolic_vars(json.loads(wire)) if v in bindings}
+                sizes = symbolic_vars(json.loads(wire))
+                projected = {v: bindings[v] for v in sizes if v in bindings}
+                if len(sizes) == len(bindings) == 1:
+                    projected = dict(zip(sizes, bindings.values(), strict=True))
                 us = self.best_per_op_time(ctx, child, bindings=projected)
                 if us is None:
                     total = None
