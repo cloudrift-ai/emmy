@@ -17,6 +17,7 @@ import yaml
 
 from emmy import gpu
 from tests import stale_goldens
+from tests.off_lane import asked_for
 
 # Cross-process GPU lock for CUDA tests. Set on conftest import so every
 # xdist worker (and any subprocess it spawns) coordinates on the same
@@ -412,7 +413,7 @@ def pytest_configure(config):
     """On the controller of an xdist run that runs the reproduction gate: count the gate's pools once
     (``test_reproduction.pool_counts``), which every worker would otherwise count in its own collection, building
     every hardware golden's pools each time."""
-    if hasattr(config, "workerinput") or "goldens" not in (config.getoption("-m") or ""):
+    if hasattr(config, "workerinput") or not asked_for(config, "goldens"):
         return
     if not config.pluginmanager.hasplugin("xdist") or not config.getoption("numprocesses", None):
         return
@@ -436,10 +437,9 @@ def pytest_collection_modifyitems(config, items):
     # ``tests/perf/conftest.py`` — so the gate holds for ANY ``tests/``
     # collection (e.g. ``pytest tests/serving/``), not only runs that happen
     # to collect ``tests/perf/`` and load its conftest.
-    selected = config.getoption("-m") or ""
     _OFF_LANE_ITEMS.update(i.nodeid for i in items if any(m in i.keywords for m in _OFF_LANE_MARKERS))
     for marker in _OFF_LANE_MARKERS:
-        if marker in selected:
+        if asked_for(config, marker):
             continue
         skip = pytest.mark.skip(reason=f"{marker} marker not selected; run with `pytest -m {marker}`")
         for item in items:
