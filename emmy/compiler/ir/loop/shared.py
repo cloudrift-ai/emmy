@@ -929,7 +929,15 @@ def write(g: Graph) -> str:
     w = Writer(g)
     if any((root.buffer, root.index) in w.own_places(g.resolve(root.value)) for root in g.roots):
         raise Skip("an update in place")
-    stores = [Demand("store", r.value, list(r.loops), {}, False, at=at, buffer=r.buffer, index=r.index) for at, r in enumerate(g.roots)]
+
+    def loops(root: Root) -> list[tuple[str, str]]:
+        """The loops of a store in the order its place names them, whatever order they were given in. In a kernel that
+        loads what it stores they stay: the loop over the steps of a state stands where it is."""
+        named = [] if carried else list(dict.fromkeys(IDENT.findall(" ".join(root.index))))
+        return sorted(root.loops, key=lambda loop: named.index(loop[0]) if loop[0] in named else len(named))
+
+    carried = any(g.own_loads(root.value[0]) for root in g.roots)
+    stores = [Demand("store", r.value, loops(r), {}, False, at=at, buffer=r.buffer, index=r.index) for at, r in enumerate(g.roots)]
     w.place(stores, [], {}, 0)
     return g.subroutines + "\n".join(w.lines) + "\n"
 
