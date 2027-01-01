@@ -139,6 +139,25 @@ order its passes wrote. The same rule holds for those steps: no knob, pin or evi
 The IR `ARCHITECTURE.md` owns the design; `tests/architecture/test_layering.py` guards the module's entry points
 and the `ir/` → pipeline import boundary.
 
+## Compiler Invariant: Loop IR States Facts, Tile IR Takes Decisions
+
+Loop IR says what is computed: which values there are and which are one value, what each reads, how they are combined
+and by which laws, what is stored. Tile IR picks how it is run. Only facts cross the boundary, and each fact opens a
+set of decisions: a monoid opens the order and the blocks of a reduction, a value's own coordinates open where it is
+computed and how long it is kept.
+
+- **Tile IR derives no fact.** It does not decide that two values are one (the key does), it knows no law by the name
+  of an operation or the shape of an expression (the table of operations states the laws), and the order of the
+  statements and loops it is handed is not information.
+- **Loop IR states no decision.** No loop order but the one the computation fixes, no subroutine made for cost, no
+  form picked for speed.
+- **The Loop side gives the Tile side readings and writers, and both lists are pinned.** A reading answers a question
+  about a kernel. A writer writes the kernel a decision asks for, such as the pieces of a cut. A new entry is a change
+  to the boundary.
+
+The IR `ARCHITECTURE.md` owns the contract and says where the code still breaks it;
+`tests/architecture/test_layering.py` pins the entries and names each such place.
+
 ## Compiler Invariant: Kernel Facts Are Computed, Never Stored
 
 A source of truth — an op, a golden file, a corpus case — holds inputs only: the body, the io, the decisions, the

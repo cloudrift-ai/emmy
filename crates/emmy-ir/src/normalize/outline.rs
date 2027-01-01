@@ -1269,7 +1269,8 @@ fn read_together(
         let name = term.as_var().filter(|name| extents.contains_key(*name))?;
         Some((*name, times(*by)?))
     };
-    let (mut loops, rest): (Vec<_>, Vec<_>) = (form.terms.iter().cloned()).partition(|term| of_a_loop(term).is_some());
+    let (mut loops, rest): (Vec<_>, Vec<_>) =
+        (form.terms.iter().cloned()).partition(|term| of_a_loop(term).is_some());
     let longer = |name: &Name, than: i64| extents[name].is_none_or(|extent| extent > than);
     let read: Vec<(Name, i64)> = loops.iter().filter_map(of_a_loop).collect();
     let twice = read.iter().enumerate().any(|(place, (one, by))| {
@@ -1388,16 +1389,31 @@ mod tests {
             "{out}"
         );
         assert_eq!(lines[1..3], ["  f32 v0 = load X[p0]", "  v1 = exp(v0)"]);
-        assert!(lines[5].starts_with("    v1 = call s_") && lines[5].ends_with("[X](v0 + p0)"), "{out}");
+        assert!(
+            lines[5].starts_with("    v1 = call s_") && lines[5].ends_with("[X](v0 + p0)"),
+            "{out}"
+        );
         // A window that moves four cells a trip and is eight wide reads each cell twice.
-        let strided = window.replace("0..62", "0..15").replace("0..3", "0..8").replace("i + w", "4 * i + w");
+        let strided = window
+            .replace("0..62", "0..15")
+            .replace("0..3", "0..8")
+            .replace("i + w", "4 * i + w");
         let out = body_text(&reductions_outlined(&body(&strided)).unwrap()).unwrap();
-        assert!(out.contains("(p0 in 0..64) -> v1:") && out.contains("[X](v0 + 4 * p0)"), "{out}");
+        assert!(
+            out.contains("(p0 in 0..64) -> v1:") && out.contains("[X](v0 + 4 * p0)"),
+            "{out}"
+        );
         let digits = "for b in 0..4:\n  for r in 0..16:\n    f32 a = load X[16 * b + r]\n    fa = exp(a)\n    f32 c = load K[r]\n    t = fa * c\n    O[b, r] = t";
-        assert_eq!(body_text(&reductions_outlined(&body(digits)).unwrap()).unwrap(), digits);
+        assert_eq!(
+            body_text(&reductions_outlined(&body(digits)).unwrap()).unwrap(),
+            digits
+        );
         let summed = "for i in 0..62:\n  for w in 0..3:\n    f32 a = load X[i + w]\n    s <- add(s, a) over w\n  y = exp(s)\n  for j in 0..5:\n    f32 c = load K[j]\n    t = y * c\n    O[i, j] = t";
         let out = body_text(&reductions_outlined(&body(summed)).unwrap()).unwrap();
-        assert!(out.contains("(p0 in 0..62) -> v1:\n  v0 = call s_"), "{out}");
+        assert!(
+            out.contains("(p0 in 0..62) -> v1:\n  v0 = call s_"),
+            "{out}"
+        );
     }
 
     /// A total a later loop goes on with is not cut out rounded by the reader behind both.

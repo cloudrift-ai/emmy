@@ -157,8 +157,10 @@ one place, with no search:
   at each of the others (a row's norm at every cell of the row), and one that goes into two computations. A key head's
   value read by two query heads is a subroutine over the key heads, called at half the query head's index, and its
   workspace is stored once per key head. One projection read at several columns is one subroutine over its own columns,
-  called at each. A Loop kernel names no such value: the cut makes it a subroutine where it reads the kernel
-  (`outlined`), and one entry of the crate gives them all as calls (`reductions_outlined`).
+  called at each. A value read through a window, at a sum of two loops that takes one number at several of their
+  trips (`x[i + w]`), is a subroutine over the cells the window reaches, called at the sum: each cell is computed
+  once and not once per tap. A Loop kernel names no such value: the cut makes it a subroutine where it reads the
+  kernel (`outlined`), and one entry of the crate gives them all as calls (`reductions_outlined`).
 - **Each reduction**, one inside another included. A reduction read once is no repeated work, and it is a seam all the
   same: the boundary between two kernels. It is the value its reader takes: where a rounding is the reduction's one
   reader, the seam is the rounded reduction, so a reduction and its rounding are never two seams over the same cells.
