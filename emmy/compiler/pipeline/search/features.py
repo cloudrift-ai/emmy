@@ -89,11 +89,10 @@ CTX_PREFIX = "H_"
 # kernel at 512 tokens and at 131,072 had one feature row. And it counts a loop over a range at the steps it takes: a
 # split's partial, whose blocks each walk their share of the sum, had the work of a whole sum per block. Earlier
 # datasets and weights must be rebuilt.
-# Version 19 reads the blocks, the threads and the split of a schedule row off the kernel's launch. Before, every node of
-# the kernel that carries a schedule counted its own and the counts were added up, no side was rounded up to whole
-# blocks, and a block of scalar cells counted as one cell. The threads that share a loop the block runs had no column.
-# Five columns that were 0 on every row are gone.
-# Earlier datasets and weights must be rebuilt.
+# Version 19 reads the blocks, the threads and the split of a schedule row with a tile off the kernel's launch. Before,
+# every node of the kernel that carries a schedule counted its own and the counts were added up, no side was rounded up
+# to whole blocks, and a block of scalar cells counted as one cell. ``D_register_fill`` says how full a tile makes the
+# registers. Five columns that were 0 on every row are gone. Earlier datasets and weights must be rebuilt.
 FEATURIZER_VERSION = 19
 
 # The features that name a candidate's regime rather than describe it — the ``S_ext_n_symbolic_axis`` stamp a
@@ -492,7 +491,8 @@ class Featurizer:
         row = knob_features({**base, **knobs})
         if terms:
             tiled = [list(_tiled_nodes(term.tile, knobs)) for term, _ in terms]
-            row.update(_launch_features(terms[0][0].tile, tiled[0], knobs, base))
+            if tiled[0]:
+                row.update(_launch_features(terms[0][0].tile, tiled[0], knobs, base))
             if fill := _register_fill(tiled):
                 row["D_register_fill"] = fill
         row.update(_whole(kernel) if pieces is None else piece_features(kernel, kernel_pieces(pieces)))
@@ -558,46 +558,42 @@ def _register_fill(tiled: list) -> float:
     return fill
 
 
-def _launch(tile, tiled: list, knobs: Mapping) -> tuple[int, int, int]:
-    """The blocks the kernel ``tile`` is launched with under the schedule row ``knobs``, the threads of one, and the
-    blocks a cell's sum is split over. One launch runs the whole kernel, whatever number of places of it carry a
-    schedule: its cells are those of the free axes the grid binds, and the tile on two of them divides their sides,
-    the last block standing whole. A loop the block runs (a store's sweep) is no cell, nor is a tile inside another
-    sum the grid's. With no tile a block holds the cells its sum packs, and with no threads named a block of
-    ``BLOCK_SIZE`` takes one cell a thread: of a kernel with fewer cells the other threads have no work, and do not
-    count."""
+def _launch(tile, tiled: list, split: int) -> tuple[int, int]:
+    """The blocks the kernel ``tile`` is launched with under a schedule row that tiles the nodes ``tiled``, each cell's
+    sum split over ``split`` blocks, and the threads of one. One launch runs the whole kernel, whatever number of places
+    of it carry a schedule: its cells are those of the free axes the grid binds, and the tile on two of them divides
+    their sides, the last block standing whole. A loop the block runs (a store's sweep) is no cell, nor is a tile inside
+    another sum the grid's. With no threads named a block of ``BLOCK_SIZE`` takes one cell a thread: of a kernel with
+    fewer cells the other threads have no work, and do not count."""
     from emmy.compiler.ir.kernel.ir import BLOCK_SIZE  # noqa: PLC0415
 
-    spelled = str(knobs.get("WORK") or "")
-    work, free = _parsed_work(spelled), {axis.name: axis.hint_extent for axis in tile.place.free}
-    sums = [plan for key, value in knobs.items() if value and family_of(key) == "REDUCE" and (plan := _parsed_reduce(str(value), spelled))]
-    split = math.prod(plan.cta for plan in sums)
-    threads, held = work.count if work.kind == "thread" else 1, 1
-    for plan in sums:
-        if plan.coop > 1:  # a transposed sum reads a run of cells in each lane of a warp
-            held = plan.coop_output_lanes * plan.coop_columns if plan.coop_transposed else work.units[1]
-    cells = math.prod(free.values())
+    free = {axis.name: axis.hint_extent for axis in tile.place.free}
+    cells, threads = math.prod(free.values()) * split, tiled[0][1].block_threads
     for node, plan in tiled:
         sides = tile.grid_sched.mn_of(node)
         if sides is None and len(free) == 1:
-            cells, held = -(-cells // (plan.tile_m * plan.tile_n)), 1
+            cells = -(-math.prod(free.values()) // (plan.tile_m * plan.tile_n)) * split
         elif sides is None or not {side.name for side in sides} <= free.keys():
             continue
         else:
             grid = free | {side.name: -(-side.hint_extent // width) for side, width in zip(sides, (plan.tile_m, plan.tile_n), strict=True)}
-            cells, held = math.prod(grid.values()), 1
-        threads = plan.block_threads
+            cells = math.prod(grid.values()) * split
         break
-    if threads == 1:
-        threads, held = min(cells * split, BLOCK_SIZE), BLOCK_SIZE
-    return -(-cells * split // held), threads, split
+    if threads > 1:
+        return cells, threads
+    return -(-cells // BLOCK_SIZE), min(cells, BLOCK_SIZE)
 
 
 def _launch_features(tile, tiled: list, knobs: Mapping, base: Mapping) -> dict[str, float]:
-    """The ``D_*`` columns of a schedule row's launch (:func:`_launch`), in place of those :func:`knob_features` sums
-    over the nodes of a row with no kernel at hand: summed, a node with no tile counted a block for every output cell
-    beside the tiled one's, and three nodes of one kernel made 2^54 blocks of 448."""
-    blocks, threads, split = _launch(tile, tiled, knobs)
+    """The ``D_*`` columns of the launch of a row with a tile, in place of those :func:`knob_features` sums over the nodes
+    of a row with no kernel at hand. Summed, a node with no tile counted a block for every output cell beside the tiled
+    one's, and three nodes of one kernel made 2^54 blocks of 448. A row that tiles nothing keeps the sums: with its
+    launch in their place the model chose worse on the kernels without tiles that no fit had seen."""
+    spelled = str(knobs.get("WORK") or "")
+    split = math.prod(
+        plan.cta for key, value in knobs.items() if value and family_of(key) == "REDUCE" and (plan := _parsed_reduce(str(value), spelled))
+    )
+    blocks, threads = _launch(tile, tiled, split)
     return {
         "D_splitk": float(split),
         **_threads(threads),
@@ -880,8 +876,8 @@ def _geom_feats(
     product (``S_ext_free_prod``); when present the occupancy terms are added —
     ``#CTAs ≈ M·N / tile_area · SPLITK`` (ceil-free, needs only the product the
     ``S_*`` features carry, not the per-axis split). ``BN``/``BM`` are the OFF
-    sentinel ``0`` on a warp row. A schedule row of a kernel takes the launch's own count instead
-    (:func:`_launch_features`). The K-chunk ``bk`` is a knob of the warp tier alone (the ``TILE`` codec's ``k<n>``,
+    sentinel ``0`` on a warp row. A kernel's row with a tile takes the launch's own count
+    instead (:func:`_launch_features`). The K-chunk ``bk`` is a knob of the warp tier alone (the ``TILE`` codec's ``k<n>``,
     atom_k multiples)."""
 
     def l2(x: float) -> float:
