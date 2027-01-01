@@ -28,7 +28,7 @@ use crate::axis::{Axis, Dim};
 use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
-use crate::expr::{ExprClass, Expression, SimplifyCtx, parse};
+use crate::expr::{ExprClass, Expression, Interval, SimplifyCtx, parse};
 use crate::field::{Exprs, SubroutineRef};
 use crate::statement::*;
 use crate::{Name, Result};
@@ -437,6 +437,45 @@ fn reads_its_cells(link: &Arc<Subroutine>, written: &Body, before: &Arc<Subrouti
         .map(|axis| (axis.name, &axis.extent))
         .collect();
     within(written, &ctx, &axes, before)
+}
+
+/// The cells the loads of `body` read under the loops `axes`: along each dimension of a buffer the least and the greatest.
+fn cells_read(body: &Body, axes: &[Arc<Axis>]) -> HashMap<(Name, usize), Interval> {
+    fn read(body: &Body, ctx: &SimplifyCtx, out: &mut HashMap<(Name, usize), Interval>) {
+        for stmt in body.stmts() {
+            match &**stmt {
+                Statement::Load(load) => {
+                    for (at, index) in load.index.iter().enumerate() {
+                        if let Some(range) = index.range(ctx) {
+                            let held = out.entry((load.input, at)).or_insert(range);
+                            *held = held.hull(range);
+                        }
+                    }
+                }
+                Statement::Loop(l) => read(&l.body, &extend_simplify_ctx(ctx, &l.axis), out),
+                _ => (stmt.nested().iter()).for_each(|inner| read(inner, ctx, out)),
+            }
+        }
+    }
+    let ctx = (axes.iter()).fold(SimplifyCtx::empty(), |ctx, axis| {
+        extend_simplify_ctx(&ctx, axis)
+    });
+    let mut out = HashMap::new();
+    read(body, &ctx, &mut out);
+    out
+}
+
+/// Whether every cell `body` reads is one its buffer has, by those that `others` read, each under the loops `axes`: none is below
+/// nought, or below theirs, and none is past theirs. A load runs where a test throws its value away too, and the key of a kernel does
+/// not tell which cells it reads.
+pub(super) fn reads_cells_there_are(body: &Body, others: &[&Body], axes: &[Arc<Axis>]) -> bool {
+    let known: Vec<_> = others.iter().map(|other| cells_read(other, axes)).collect();
+    cells_read(body, axes).iter().all(|(at, range)| {
+        (known.iter().filter_map(|cells| cells.get(at)))
+            .copied()
+            .reduce(Interval::hull)
+            .is_some_and(|held| range.lo >= held.lo.min(0) && range.hi <= held.hi)
+    })
 }
 
 /// A value the kernel stores: its buffer, the value as a subroutine of its cell, and the cell it is stored at. The last
@@ -1020,7 +1059,9 @@ impl Chains {
             if links.is_empty() {
                 return None;
             }
-            let asked = value_key(&owner, step.at(at, &step_reads)?)?;
+            let taken = step.at(at, &step_reads)?;
+            let next = step.at(if at < 0 { at + 1 } else { at - 1 }, &step_reads)?;
+            let asked = value_key(&owner, taken.clone())?;
             links.into_iter().find(|[link, before]| {
                 let mut same = |trips| Some((trips, None));
                 let read = of_state(before.clone());
@@ -1029,6 +1070,7 @@ impl Chains {
                         .and_then(|body| value_key(link, body))
                         .is_some_and(|told| told == asked)
                         && reads_its_cells(link, &written, before)
+                        && reads_cells_there_are(&taken, &[&next, &written], &owner.axes)
                 })
             })
         };
@@ -1067,7 +1109,10 @@ impl Chains {
                 Statement::Load(load) => load.input == *buffer && reads_every_cell(load, &owner),
                 _ => false,
             });
-            let same = every && value_key(&owner, read)? == value_key(&start, start.body.clone())?;
+            let first = step.at(0, &load)?;
+            let same = every
+                && reads_cells_there_are(&read, &[&first, &start.body], &owner.axes)
+                && value_key(&owner, read)? == value_key(&start, start.body.clone())?;
             same.then(|| {
                 let name = Name::new("_start");
                 let cell: Vec<Expression> = (owner.params().iter())
@@ -1285,8 +1330,8 @@ fn at_the_ends(body: &Body, run: &Run, value: &Value) -> Vec<(Arc<Subroutine>, i
             Arc::ptr_eq(&call.target.0, &state).then(|| back(call.name, args))
         }
     };
-    let behind = (whole.at(run.links.len() as i64, &of_state(state)))
-        .and_then(|written| value_key(one, written));
+    let keyed = |written: Body| Some((value_key(one, written.clone())?, written));
+    let behind = (whole.at(run.links.len() as i64, &of_state(state))).and_then(keyed);
     let from_the_start = |call: &Call, args: &[Expression]| {
         Arc::ptr_eq(&call.target.0, state).then(|| {
             Statement::Call(Call {
@@ -1300,7 +1345,7 @@ fn at_the_ends(body: &Body, run: &Run, value: &Value) -> Vec<(Arc<Subroutine>, i
     let first = (run.written.start > 0)
         .then(|| whole.at(0, &from_the_start))
         .flatten()
-        .and_then(|written| value_key(one, written));
+        .and_then(keyed);
     let buffers =
         |sub: &Arc<Subroutine>| -> HashSet<Name> { sub.buffers.iter().copied().collect() };
     let mut out = Vec::new();
@@ -1327,10 +1372,13 @@ fn at_the_ends(body: &Body, run: &Run, value: &Value) -> Vec<(Arc<Subroutine>, i
             false if reads.is_disjoint(&links) => (&first, HashSet::new(), 0),
             false => continue,
         };
-        let Some(asked) = asked else { continue };
+        let Some((asked, there)) = asked else {
+            continue;
+        };
         let mut same = |trips| Some((trips, None));
         let told = (super::plain::expand_calls_but(&sub.body, kept).ok())
             .and_then(|written| as_step(&written, &of_state(last), &mut Expression::int, &mut same))
+            .filter(|own| reads_cells_there_are(there, &[&whole.written, own], &one.axes))
             .and_then(|written| value_key(sub, written));
         if told.as_ref() == Some(asked) {
             out.push((sub.clone(), at));
@@ -1964,6 +2012,45 @@ mod tests {
             "{rolled}"
         );
         assert!(rolled.contains("call rows[X](t + 1, i)"), "{rolled}");
+    }
+
+    /// The key of an end does not tell which cells the step would read there. A first step with no load is by its key the step at the
+    /// row minus one, whose test no cell passes, and a last one is the step a row past the end. The step is not taken there.
+    #[test]
+    fn an_end_where_the_step_reads_a_cell_outside_its_buffer_is_no_step() {
+        // Every link but `plain` reads the row `at + row`, for the one cell of that number.
+        let steps = |plain: usize, row: i64| {
+            let given = stepped_chain("", 6, "B, X", &|at| {
+                let bound = match (at - 1, plain) {
+                    (0, _) | (1, 1) => "B",
+                    _ => "B, X",
+                };
+                let before = format!("s{}[{bound}]", at - 1);
+                let of = at as i64 + row;
+                let added = match at == plain {
+                    true => "  let f32 v = 0.0\n  v__ = u + v\n".replace("v__", "w"),
+                    false => format!(
+                        "  x = load X[{of}, i]\n  let f32 v = 0.0\n  p = select:\n    x when i == {of}\n    v when true\n  w = u + p\n"
+                    ),
+                };
+                format!(
+                    "sub s{at}(i in 0..8) -> w:\n  a = call {before}(i)\n  b = call {before}(7 - i)\n  u = a + b\n{added}"
+                )
+            });
+            let rolled = body_text(&chains_rolled(&given, &|| false).unwrap()).unwrap();
+            (0..8).find(|steps| rolled.contains(&format!("(t in 0..{steps}, i in 0..8)")))
+        };
+        assert_eq!(steps(0, -1), Some(6), "every link reads its row");
+        assert_eq!(
+            steps(1, -2),
+            Some(5),
+            "the step at the first link reads the row -1"
+        );
+        assert_eq!(
+            steps(6, 2),
+            Some(5),
+            "the step at the last link reads the row past the others'"
+        );
     }
 
     /// Two steps that read two inputs of their chain are two steps, however alike the reads are: the state they start

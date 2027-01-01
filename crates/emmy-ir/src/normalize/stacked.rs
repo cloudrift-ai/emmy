@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::roll::{Shape, Taken, fresh, shape, strides, value_key};
+use super::roll::{Shape, Taken, fresh, reads_cells_there_are, shape, strides, value_key};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Seed, Subroutine};
 use crate::elementwise::Operation;
@@ -257,8 +257,9 @@ fn is_the_first(sub: &Arc<Subroutine>, one: &Taken, first: &Arc<Subroutine>, own
     };
     one.at(0, &started).is_some_and(|at_nought| {
         text(sub, &at_nought).is_some_and(|asked| text(first, own) == Some(asked))
-            || value_key(sub, at_nought)
-                .is_some_and(|asked| value_key(first, own.clone()) == Some(asked))
+            || reads_cells_there_are(&at_nought, &[&one.written, own], &sub.axes)
+                && value_key(sub, at_nought)
+                    .is_some_and(|asked| value_key(first, own.clone()) == Some(asked))
     })
 }
 

@@ -198,9 +198,10 @@ one stride. An index with no number beside its terms has the number zero. The st
 ahead of the run, and a call of the k-th link a call at step k.
 
 The ends of a run are often written another way: the first row of a triangle is one cell and has no loop. Such a link
-belongs to the run where the step at its place is the same kernel, told by the key. A first step that reads a buffer
-where the others read the state starts the recurrence from that buffer. So a chain starts at the same link whatever
-its ends look like.
+belongs to the run where the step at its place is the same kernel, told by the key. The key does not tell which cells
+a kernel reads, and a load runs where a test throws its value away too, so the step is taken there only if it reads no
+cell outside those its neighbour or the link itself reads. A first step that reads a buffer where the others read the
+state starts the recurrence from that buffer. So a chain starts at the same link whatever its ends look like.
 
 A run inside the step of another is rolled first. The recurrences it leaves, one in each outer step, are then merged
 into one with the outer step among its cells, and the outer steps are one body again. A value a step computes beside
