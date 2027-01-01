@@ -12,6 +12,7 @@ from dataclasses import replace
 
 import pytest
 
+from emmy.compiler.context import Context
 from emmy.compiler.pipeline.search.db import SearchDB
 from emmy.compiler.pipeline.search.golden import evidence_scope, import_rows, regime_live
 from emmy.compiler.pipeline.search.golden.evidence import evidence_db
@@ -76,6 +77,24 @@ def test_a_row_is_evidence_in_its_own_regime_only() -> None:
         assert regime_live({"FAST_MATH": False}) and not regime_live({"FAST_MATH": True})
     with pinned_knobs({"FAST_MATH": True}):
         assert regime_live({"FAST_MATH": True}) and not regime_live({"FAST_MATH": False})
+
+
+def test_a_row_is_filed_under_the_regime_it_was_measured_in_whatever_is_live(tmp_path) -> None:
+    """A context holds the regime it was made under. One made ahead of the pins and used inside them once filed the rows
+    of the live regime as evidence of its own."""
+    _, document = _case("fused/norm-linear-f16-scalar-reduce.json")
+    contexts = {}
+    for fast_math in (True, False):
+        with pinned_knobs({"FAST_MATH": fast_math}):
+            contexts[fast_math] = Context.from_target(tuple(document.compute_cap))
+    [row] = document.rows
+    db, measured = SearchDB(tmp_path / "tune.db"), bool(row.pins["FAST_MATH"])
+    with pinned_knobs({"FAST_MATH": measured}), evidence_scope([document]):
+        evidence_db(db, contexts[not measured])
+        assert not list(db.iter_perf_rows())
+        evidence_db(db, contexts[measured])
+        [stored] = db.iter_perf_rows()
+    assert stored.precision == contexts[measured].precision_pins()
 
 
 def test_a_compile_imports_its_scope_once_and_lets_a_re_recorded_files_rows_go(tmp_path) -> None:

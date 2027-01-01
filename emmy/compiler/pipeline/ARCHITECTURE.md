@@ -1240,9 +1240,9 @@ the arm its routing row spells through the same `pins.spelled_arm` the deploy re
 splice watcher). The watcher matches fresh children to stored references by exact identity before replaying the
 next decision; unmatched children pair in relative order for re-keying. A reordered child keeps its measured rows,
 and a changed child identity cannot close its placement fork. Where the stored path has no decision,
-the replay keeps the piece fused, and compiles under the path's recorded layouts settled (`settled_layouts`, the
-one carrier serving and the bench walk use), so an earlier sibling cannot default to a conflicting layout. A reader
-fixed in the other layout outranks a settled layout and still refuses the path. What it keeps is
+the replay keeps the piece fused and takes the layouts the path recorded, so an earlier sibling cannot default to a
+conflicting one. A kernel the path decides takes no layout but its own: one split first is split as it was recorded,
+and a piece of it may read the weight another way. A reader fixed in the other layout still refuses the path. What it keeps is
 decided per entry, never guessed: a kernel that kept its identity
 keeps its entry, and its stored body where that is the fresh one up to its buffers' names (one identity can be minted
 by several parents, each spelling the body's buffers its own way; an identity is of a body written out, so a stored
