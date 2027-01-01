@@ -246,7 +246,7 @@ def _proxy_build(node: int) -> tuple[list, list, list[str]]:
     wanted = {pool.kernel.exact_identity for pool in share}
 
     def root(row):
-        path = document.path_to(row.kernel)
+        path = document.path_to(row.kernel, past_targets=True)
         return path[0].parent if path else row.kernel
 
     import_constants(db, document, [row for row in document.rows if identity.get(root(row)) in wanted], source=source)

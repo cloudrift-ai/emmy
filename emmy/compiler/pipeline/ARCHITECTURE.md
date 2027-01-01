@@ -1151,7 +1151,8 @@ Loop IR body and `formed`), plus, for a target, the traced program it came from
 `RoutingRow` of every kernel-set decision — the parent, the arm, the pieces it minted; and `rows`, one `Row` per
 `perf` row — the kernel, the sizes its symbolic dims were benched at, the input regime (`pins`), the
 schedule row (`knobs`), the measurement, and a `name` a command selects it by. A piece a decision minted has no
-program of its own: a routing row reaches it from its parent (`GoldenFile.path_to`). A row with no measurement is a
+program of its own: a routing row reaches it from its parent (`GoldenFile.path_to`). A target that a bigger target's
+decisions mint too is still a target: its name runs its own program. A row with no measurement is a
 proposal, not evidence; a row with no schedule is a target that has only been traced. Every object writes its own
 wire (`emmy/compiler/wire.py`: one mixin, one walker, a field at its default omitted), `GoldenFile.check` holds the
 cross-object rules (every reference resolves to one kernel, a row spells a schedule and never a kernel-set
