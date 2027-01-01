@@ -207,7 +207,9 @@ a number. `reductions_outlined` (`normalize/outline.rs`) is the kernel a cut rea
 reads fewer coordinates than its reader or goes into two computations, a call of a subroutine over what its body reads.
 A subroutine is named by a hash of its text (`normalize/subroutines.rs`), so two spellings of one value are two
 subroutines. What it defines is named by the order it is first met in: a process holds one object for one content, and
-the names of the first body it met would make every later kernel follow what the process lowered before.
+the names of the first body it met would make every later kernel follow what the process lowered before. One content at
+two expected sizes of a symbolic axis is two objects, for the same reason: a kernel reads its features, and the sizes
+its rows are stored at, off the axes.
 `loops_in_their_digits` returns the body as it is. None of them is a step of the body a kernel is written as, and no
 identity reads one.
 
