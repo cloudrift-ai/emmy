@@ -29,10 +29,8 @@ from emmy.compiler.ir.schedule.choices import Stage, Tile, Work
 from emmy.compiler.ir.schedule.classic import ClassicProblem
 from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys
 from emmy.compiler.ir.schedule.classic.sites import site_offers
-from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import Body, Load, Loop, Statement, Write, loops_shared
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.ir.tile.ops import UnbindableProjection, output_regions
 from emmy.compiler.ir.tile.path import sites
 from emmy.compiler.pipeline.passes.tile._free_axes import canonical_free_axes
 from emmy.compiler.pipeline.passes.tile._fromloop import (
@@ -45,7 +43,6 @@ from emmy.compiler.pipeline.passes.tile._fromloop import (
     shared_state_bytes,
 )
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
-from emmy.compiler.structural import form
 from emmy.compiler.wire import formed_from, symbolic_bindings
 
 ROW_AXIS = "_row"
@@ -404,126 +401,6 @@ def _orients_by_nest(tile: TileOp) -> bool:
     )
 
 
-def _align_owned_sweeps(piece: TileOp) -> TileOp:
-    """Give independent, equal-domain output sweeps common coordinates before re-forming the piece."""
-    op = piece.op
-    if piece.schedule is not None or len(piece.output_specs) < 2 or not isinstance(op, Fold) or op.axis is not None:
-        return piece
-    try:
-        regions = output_regions(op, piece.output_specs)
-    except UnbindableProjection:
-        return piece
-    if len(regions) < 2 or any(tail or len(stores) != 1 or not stores[0].sweep for _, tail, stores in regions):
-        return piece
-    sweeps = tuple(stores[0].sweep for _, _, stores in regions)
-    anchor = next((sweep for sweep in sweeps if len(sweep) == 1), sweeps[0])
-    axes = tuple(axis for sweep in sweeps for axis in sweep)
-    names = {axis.name for axis in axes}
-    outputs = tuple(stores[0].write.output for _, _, stores in regions)
-    if len(names) != len(axes) or len(set(outputs)) != len(outputs) or names & {axis.name for axis in piece.place.free}:
-        return piece
-    if len(anchor) == 1 and all(len(sweep) == 1 for sweep in sweeps):
-        if any(sweep[0].extent != anchor[0].extent or form(sweep[0].window) != form(anchor[0].window) for sweep in sweeps):
-            return piece
-    elif any(axis.window is not None or not axis.extent.is_static for axis in axes):
-        return piece
-    for (region, _, stores), sweep in zip(regions, sweeps, strict=True):
-        owned = {axis.name for axis in sweep}
-        store_axes = {name for index in stores[0].write.index for name in index.free_vars()}
-        if region.free_axes & names != owned or store_axes & names != owned:
-            return piece
-        bound = set().union(
-            *(
-                {
-                    site.node.axis,
-                    *site.node.lift.params[: (site.node.axis is not None) + len(site.node.bindings)],
-                    *site.node.exposes,
-                    *site.node.lift.body.definitions,
-                    *site.node.lift.body.axis_names,
-                }
-                for site in sites(region)
-            )
-        )
-        if bound & names or any(
-            site.node.observe is not None
-            or set(site.node.lift.results) & owned
-            or any(set(stmt.deps()) & owned for stmt in site.node.lift.body.iter() if not isinstance(stmt, Load))
-            for site in sites(region)
-        ):
-            return piece
-
-    def sigma(sweep: tuple[Axis, ...], mapping: dict[str, Var]) -> Sigma | None:
-        # The axes left pair one to one: a sweep read as the quotient and remainder of another is a digit of it, and
-        # the merge of sibling nests matches no digit to a whole loop, so a flattened alignment would be parted again.
-        remaining = tuple(axis for axis in sweep if axis.name not in mapping)
-        available = tuple(axis for axis in anchor if axis.name not in {expression.name for expression in mapping.values()})
-        if [axis.extent for axis in remaining] != [axis.extent for axis in available]:
-            return None
-        return Sigma({**mapping, **{axis.name: Var(other.name) for axis, other in zip(remaining, available, strict=True)}})
-
-    def loads(region: Fold) -> tuple[Load, ...]:
-        return tuple(
-            stmt
-            for site in sites(region)
-            for node in (site.node, *(edge for edge in site.node.operands if edge.as_slab() is not None))
-            for stmt in node.lift.body.iter()
-            if isinstance(stmt, Load)
-        )
-
-    anchor_region = next(region for (region, _, _), sweep in zip(regions, sweeps, strict=True) if sweep == anchor)
-    anchor_loads = loads(anchor_region)
-    extents = {axis.name: axis.extent for axis in piece.axes}
-    reference = {axis.name for axis in anchor}
-
-    def correspondence(region: Fold, sweep: tuple[Axis, ...]) -> dict[str, Var] | None:
-        if len(anchor) == 1:
-            return {}
-        owned = {axis.name for axis in sweep}
-        for load in loads(region):
-            for other in anchor_loads:
-                if load.input != other.input or len(load.index) != len(other.index):
-                    continue
-                coordinates = tuple(
-                    (left, right)
-                    for left, right in zip(load.index, other.index, strict=True)
-                    if isinstance(left, Var)
-                    and isinstance(right, Var)
-                    and left.name in extents
-                    and right.name in extents
-                    and extents[left.name] == extents[right.name]
-                )
-                shared = {left.name: right for left, right in coordinates if left.name in owned and right.name in reference}
-                reduced = {
-                    left.name: right
-                    for left, right in coordinates
-                    if left.name not in region.free_axes and right.name not in anchor_region.free_axes
-                }
-                # Equal load indices prove the shared coordinates, modulo equal-domain reduce binders.
-                # The rest of the output domain may flatten without mixing those coordinates.
-                if (
-                    shared
-                    and len({expression.name for expression in shared.values()}) == len(shared)
-                    and tuple(expression.substitute({**reduced, **shared}) for expression in load.index) == other.index
-                ):
-                    return shared
-        return None
-
-    substitutions: dict[tuple[Axis, ...], Sigma] = {}
-    for (region, _, _), sweep in zip(regions, sweeps, strict=True):
-        if sweep == anchor or len(sweep) == len(anchor) == 1:
-            substitutions[sweep] = Sigma({sweep[0].name: Var(anchor[0].name)}) if sweep != anchor else Sigma.IDENTITY
-            continue
-        mapping = correspondence(region, sweep)
-        substitution = sigma(sweep, mapping) if mapping is not None else None
-        if substitution is None:
-            return piece
-        substitutions[sweep] = substitution
-    operands = tuple(region.rewrite(lambda name: name, substitutions[sweep]) for (region, _, _), sweep in zip(regions, sweeps, strict=True))
-    specs = tuple(replace(spec, write=spec.write.substitute(substitutions[spec.sweep]), sweep=anchor) for spec in piece.output_specs)
-    aligned = replace(piece, op=op.replace(operands=operands), output_specs=specs)
-    return aligned if all(not spec.sweep for spec in aligned.output_specs) else piece
-
-
 def reformed(piece: TileOp, shapes: Mapping) -> TileOp:
     """``piece`` formed as its own kernel: its tree lowered to the closed loop nest and lifted
     again, the way a kernel fusion had ended at a graph edge is formed.
@@ -536,7 +413,6 @@ def reformed(piece: TileOp, shapes: Mapping) -> TileOp:
     program gets on its own, which is also the kernel the card's rows were recorded on. A nest the
     lift cannot take whole keeps the piece as minted. ``shapes`` names every buffer the piece
     touches, as its own program does."""
-    piece = _align_owned_sweeps(piece)
     body = piece.op.lower(bound=frozenset(), stores=piece.output_specs, axes=piece.axes)
     try:
         # Through the LoopOp's normalization: that is where two reduce loops over one axis become

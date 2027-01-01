@@ -207,11 +207,15 @@ def test_the_rtx_5090_hardware_golden_deploys_from_the_db() -> None:
     from emmy.compiler.context import Context
     from emmy.compiler.ir.cuda.ir import CudaOp
     from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
-    from emmy.compiler.pipeline.knob import schedule_match_key
+    from emmy.compiler.pipeline.knob import family_of, is_off_value, schedule_row_key
     from emmy.compiler.pipeline.search.golden import GoldenFile
     from emmy.compiler.pipeline.search.golden.repository import _RECORDS_DIR
     from emmy.compiler.wire import kernel_tile
     from tests.compiler.pipeline.search.helpers import GPU_5090
+
+    def schedule(knobs: dict) -> tuple:
+        """A row's schedule without its OFF anchors: the compile stamps every one and a fork spells none."""
+        return tuple((key, value) for key, value in schedule_row_key(knobs) if not is_off_value(family_of(key), value))
 
     document = GoldenFile.load(_RECORDS_DIR / "rtx5090_sm120.json")
     ctx = Context.from_target((12, 0), gpu_name=GPU_5090)
@@ -222,14 +226,14 @@ def test_the_rtx_5090_hardware_golden_deploys_from_the_db() -> None:
         assert not any(db.drift().values())
         measured: dict[str, list[dict]] = {}
         for row in db.iter_perf_rows():
-            measured.setdefault(row.kernel, []).append({k: str(v) for k, v in dict(schedule_match_key(dict(row.knobs))).items()})
+            measured.setdefault(row.kernel, []).append({k: str(v) for k, v in dict(schedule(dict(row.knobs))).items()})
         with evidence_scope([]):
             for target in document.targets():
                 if target.exact_identity not in measured:
                     continue
                 graph = Pipeline.build(CUDA_PASSES).run(target.program({}), ctx=ctx, db=db)
                 for op in (node.op for node in graph.nodes.values() if isinstance(node.op, CudaOp)):
-                    picked = {k: str(v) for k, v in dict(schedule_match_key(dict(op.knobs or {}))).items()}
+                    picked = {k: str(v) for k, v in dict(schedule(dict(op.knobs or {}))).items()}
                     assert picked in measured.get(kernel_tile(op).identity_key(with_io=True), []), target.name
 
 

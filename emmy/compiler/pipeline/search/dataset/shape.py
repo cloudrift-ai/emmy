@@ -87,10 +87,6 @@ class ShapeKey:
     # Key classes that carry the aspect discriminator (see ``free_max``).
     _FREE_MAX_KINDS = ("", "fused")
 
-    # Golden/CLI dtype spellings that name fp8 B-side storage (``fp8`` is the
-    # generic compatibility spelling, defaulting to e4m3).
-    _F8_DTYPES = ("fp8", "f8e4m3", "f8e5m2")
-
     def __post_init__(self) -> None:
         if self.kind not in self._FREE_MAX_KINDS and self.free_max:
             object.__setattr__(self, "free_max", 0)

@@ -1,4 +1,4 @@
-"""The Hopper warp-group MMA statements of the kernel IR: their text form, the descriptor's bit layout, and the
+"""The Hopper warp-group MMA statements of the kernel IR: their text form and the
 arch-suffixed target they ask for — none of which needs a Hopper card. The PTX each compiles to is the PTX compiler's
 (``crates/emmy-ptx/tests/hopper.rs``)."""
 
@@ -13,7 +13,6 @@ from emmy.compiler.ir.kernel.ir import (
     WgmmaFence,
     WgmmaMma,
     WgmmaWait,
-    wgmma_descriptor_bits,
 )
 
 _NS = (64, 128, 256)
@@ -34,21 +33,6 @@ def _cell(n: int = 64, ab_dtype: str = "bf16", form: str = "ss", **kw) -> WgmmaM
 def test_the_descriptor_reads_its_slab(swizzle: str) -> None:
     desc = WgmmaDescriptor(name="bD", smem="K_s", smem_index=Var("k0") * 64, swizzle=swizzle, lbo_bytes=16, sbo_bytes=1024)
     assert desc.defines() == ("bD",) and desc.deps() == () and desc.external_reads() == ("K_s",)
-
-
-def test_the_descriptor_bits_of_a_128b_swizzled_bf16_slab() -> None:
-    """A 64 x 64 bf16 K-major slab under the 128-byte swizzle: rows are 128 bytes, an 8-row core-matrix
-    group is 1024 bytes (the stride byte offset), the leading byte offset is the conventional 16 for a
-    swizzled K-major operand, and the layout type is B128."""
-    bits = wgmma_descriptor_bits(0x400, 16, 1024, 1)
-    assert bits & 0x3FFF == 0x40  # start address >> 4
-    assert (bits >> 16) & 0x3FFF == 1  # leading byte offset >> 4
-    assert (bits >> 32) & 0x3FFF == 64  # stride byte offset >> 4
-    assert (bits >> 49) & 0x7 == 0  # base offset
-    assert bits >> 62 == 1  # layout type
-    assert bits == 0x4000004000010040
-    # The fields are 14 bits wide: an address past 256 KiB of smem cannot leak into the next field.
-    assert wgmma_descriptor_bits(0x40000, 0, 0, 0) == 0
 
 
 @pytest.mark.parametrize("n", _NS)

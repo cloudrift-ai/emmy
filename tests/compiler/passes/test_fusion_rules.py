@@ -21,7 +21,7 @@ from emmy.compiler.ir.loop import Accum, Assign, Load, LoopOp, Select, Write
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, GatherOp, IndexMapOp, IndexSource, ReduceOp, ScanOp
 from emmy.compiler.pipeline import Pipeline
-from tests.compiler.helpers import same_computation
+from tests.compiler.helpers import reduce_axis_names, same_computation
 
 rng = np.random.default_rng(0)
 _backend = NumpyBackend()
@@ -768,7 +768,7 @@ def test_softmax_walks_its_row_twice():
     """The sum reads the maximum, so the two loops over the row stay two, each with an axis of its own."""
     result = _fuse(_make_softmax())
     kernel = _kernel_nodes(result)[0]
-    reduce_axes = [a for a in kernel.op.axes if a.name in kernel.op.reduce_axis_names]
+    reduce_axes = [a for a in kernel.op.axes if a.name in reduce_axis_names(kernel.op.body)]
     assert [a.extent.as_static() for a in reduce_axes] == [8, 8]
 
 

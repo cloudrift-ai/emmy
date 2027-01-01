@@ -719,7 +719,6 @@ def test_deepseek_expert_twin_records_the_native_mxfp4_program_serving_binds(tmp
     assert tuple(d.as_static() for d in by_id["w_gate_up"].shape) == (64, 2, 16)
 
 
-@pytest.mark.skip(reason="global greedy ranking still traverses the full coded-expert schedule space")
 def test_laguna_coded_expert_inputs_are_spelled_per_allocation_profile():
     torch = pytest.importorskip("torch")
     import torch.nn as nn
