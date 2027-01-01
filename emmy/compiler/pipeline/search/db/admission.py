@@ -2,19 +2,20 @@
 
 A DB instance holds every row a bench wrote, the failed and the implausible among them. A measured pool and a golden
 pool are built from the rows :func:`admission_reason` keeps: every ``ok`` CUDA row measured on a card the GPU registry
-knows, of a kernel whose definition still lowers, that passes the physical-plausibility predicates. The effective
-precision decisions and cache mode define a row's regime. One rule for every reader, so an analysis over the measured
+knows, of a kernel whose definition still lowers, that passes the physical-plausibility predicates. A golden row
+answers to none of them: it was recorded on its card and reviewed, and a bound that rejects it is the bound's error.
+The effective precision decisions and cache mode define a row's regime. One rule for every reader, so an analysis over the measured
 pools and one over the golden pools drop the same rows for the same reasons.
 """
 
 from __future__ import annotations
 
 import logging
-import math
 from collections.abc import Callable, Mapping
 
+from emmy.compiler.ir.atom import ATOM_REGISTRY
 from emmy.compiler.pipeline.search.db import PerfRow, SearchDB, knobs_json
-from emmy.compiler.pipeline.search.features import stamps
+from emmy.compiler.pipeline.search.features import mma_atom, stamps
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +51,7 @@ def admission_reason(row: PerfRow, shape: Mapping | None) -> str | None:
     longer lowers), is left out of every pool a dataset reads, or ``None`` to keep it.
 
     THE admission filter, and nothing else — keep every ``ok`` row measured on a card the GPU registry knows that
-    passes the shared plausibility predicates. Precision decisions and cache mode define the regime
+    a golden file holds or that passes the shared plausibility predicates. Precision decisions and cache mode define the regime
     (``dataset.regime_of``)."""
     from emmy import gpu  # noqa: PLC0415
 
@@ -60,6 +61,8 @@ def admission_reason(row: PerfRow, shape: Mapping | None) -> str | None:
         return f"{row.status}: not a measurement"
     if shape is None:
         return "stale kernel: its definition no longer lowers"
+    if row.source.startswith("golden:"):
+        return None
     reason = implausible_value_reason(row, shape)
     if reason is not None:
         return f"implausible value: {reason}"
@@ -80,8 +83,8 @@ def implausible_value_reason(row: PerfRow, f: Mapping) -> str | None:
     recorded peak. ``2·free·reduce_max`` FLOPs is the true work ONLY when the reduce axes
     are **disjoint** from the output — the iteration space is then exactly
     ``free_prod × reduce`` (a contraction, or a pure output-shrinking reduce) — which the
-    stamps certify as ``S_loop_depth == n_free + n_reduce + n_symbolic`` (every loop of
-    the nest is either a counted free/symbolic output axis or a counted reduce axis). A
+    stamps certify as ``S_loop_depth == n_free + n_reduce`` (every loop of
+    the nest is either a counted output axis or a counted reduce axis). A
     norm/softmax kernel fails that equality — its reduced axis is part of the full-size
     output, so ``free_prod`` already contains it and the product overcounts by the reduce
     extent (a cooperative norm legitimately runs ~100x its serial sibling, so a latency
@@ -89,9 +92,7 @@ def implausible_value_reason(row: PerfRow, f: Mapping) -> str | None:
     too. Both stay ungated rather than falsely flagged — the identity was verified
     against every stamp combination in the 2026-07 sweep stores. ``reduce_max``, not
     ``reduce_prod``, keeps the bound a lower estimate of work even off the exact case. A
-    symbolic axis is excluded from the stamped products, so the sizes the row was benched at
-    (``bindings``) re-enter as one factor, their product; a static kernel binds nothing and a
-    symbolic one with no sizes stored is read at the default hint. Ungateable rows also pass on:
+    symbolic axis is stamped at the size the row was benched at (:func:`kernel_ops`). Ungateable rows also pass on:
     non-``ok`` status (a fail sentinel is not a measurement), no stamped shape, unknown card or
     unrecorded peak."""
     if row.status != "ok" or row.us <= 0:
@@ -102,8 +103,7 @@ def implausible_value_reason(row: PerfRow, f: Mapping) -> str | None:
         return None
     # Work = free x red only when every loop multiplies the iteration space (disjoint axes).
     depth = float(f.get("S_loop_depth") or 0.0)
-    n_sym = float(f.get("S_ext_n_symbolic_axis") or 0.0)
-    n_axes = float(f.get("S_ext_n_free_axis") or 0.0) + float(f.get("S_ext_n_reduce_axis") or 0.0) + n_sym
+    n_axes = float(f.get("S_ext_n_free_axis") or 0.0) + float(f.get("S_ext_n_reduce_axis") or 0.0)
     if depth <= 0 or depth != n_axes:
         return None
     from emmy import gpu  # noqa: PLC0415
@@ -111,14 +111,16 @@ def implausible_value_reason(row: PerfRow, f: Mapping) -> str | None:
     spec = gpu.by_name(row.gpu) if row.gpu else None
     if spec is None:
         return None
-    half = any(k.startswith("S_dtype_") and "f16" in k and v for k, v in f.items())  # f16 / bf16
-    peak = spec.peak_tflops("fp16" if half else "fp32")
+    atom = ATOM_REGISTRY.get(mma_atom(row.knobs))
+    if atom is not None:
+        # A tensor core takes its operands by the byte: twice the 16-bit rate in 8 bits, four times in 4.
+        peak = (spec.peak_tflops("fp16") or 0.0) * 16 / atom.operand_bits("a")
+    else:
+        half = any(k.startswith("S_dtype_") and "f16" in k and v for k, v in f.items())  # f16 / bf16
+        peak = spec.peak_tflops("fp16" if half else "fp32")
     if not peak:
         return None
-    from emmy.compiler.dim import DEFAULT_SEQ_HINT  # noqa: PLC0415
-
-    hint = math.prod(row.bindings.values()) if row.bindings else (DEFAULT_SEQ_HINT if n_sym > 0 else 1)
-    implied = 2.0 * free * red * hint / row.us / 1e6  # FLOP / µs -> TFLOP/s
+    implied = 2.0 * free * red / row.us / 1e6  # FLOP / µs -> TFLOP/s
     if implied > peak:
         return f"implies {implied:.0f} TFLOP/s > {peak:.0f} device peak"
     return None
@@ -161,7 +163,7 @@ def impossible_kernel_reason(row: PerfRow) -> str | None:
     atom = tp.atom
     tile_m = tp.units_m * tp.reg_m * atom.atom_m
     tile_n = tp.units_n * tp.reg_n * atom.atom_n
-    slab = st.depth * (tile_m + tile_n) * tp.bk * atom.atom_k * atom.operand_dtype("a").nbytes
+    slab = st.depth * (tile_m + tile_n) * tp.bk * atom.atom_k * atom.operand_bits("a") // 8
     if slab > spec.smem_optin:
         return f"staged slab {slab} B > {spec.smem_optin} B dynamic-smem cap (kernel cannot launch)"
     return None

@@ -82,6 +82,11 @@ class AtomKind:
                 return dt
         raise KeyError(f"atom {self.name!r} has no operand role {role!r}")
 
+    def operand_bits(self, role: str) -> int:
+        """The bits of one element of operand ``role``: the byte of a packed 4-bit pair (``f4e2m1x2``) holds two."""
+        dtype = self.operand_dtype(role)
+        return dtype.nbytes * 8 // (2 if dtype.name == "f4e2m1x2" else 1)
+
     def slab_dtype(self, role: str, stored: DataType | None) -> DataType:
         """The element dtype a slab of operand ``role`` holds for a buffer of ``stored`` elements: the operand's own,
         except that a one-byte value stays in its bytes, since the fragment loads convert each element. The Volta

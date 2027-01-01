@@ -46,7 +46,7 @@ from emmy.compiler.pipeline.passes.tile._fromloop import (
 )
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
 from emmy.compiler.structural import form
-from emmy.compiler.wire import formed_from
+from emmy.compiler.wire import formed_from, symbolic_bindings
 
 ROW_AXIS = "_row"
 
@@ -346,11 +346,15 @@ def lift_nest(body: Body, shapes: Mapping) -> TileOp:
     """The kernel :func:`lift_kernel` forms from a bare loop nest a cut, split or re-form builds. The arms of one
     kernel-set fork build many of the same pieces, and a nest's kernel depends on its normal form and the buffer
     ``shapes`` alone, so each one is lifted once."""
-    return _lift_formed(LoopOp(body=body).body, tuple(sorted(shapes.items())))
+    formed = LoopOp(body=body).body
+    sizes = symbolic_bindings((), (dim for shape in shapes.values() for dim in shape))
+    return _lift_formed((formed.exact_hash, *sorted(sizes.items())), formed, tuple(sorted(shapes.items())))
 
 
 @lru_cache(maxsize=512)
-def _lift_formed(body: Body, shapes: tuple) -> TileOp:
+def _lift_formed(sizes: tuple, body: Body, shapes: tuple) -> TileOp:
+    # Equality leaves the expected size of a symbolic axis out, right for identity and wrong for a memo that hands the
+    # axis back, so ``sizes`` keys it beside the two.
     return lift_kernel(LoopOp(body=body), shapes=dict(shapes))
 
 

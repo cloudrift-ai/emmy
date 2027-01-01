@@ -72,7 +72,7 @@ import json
 import logging
 import sqlite3
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Container, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -871,7 +871,9 @@ class SearchDB:
             is not None
         )
 
-    def priced_arms(self, ctx: Context, kernel: str, *, bindings: dict, in_order: bool = True) -> list[tuple[dict, float]]:
+    def priced_arms(
+        self, ctx: Context, kernel: str, *, bindings: dict, in_order: bool = True, held: Container[tuple[str, str]] | None = None
+    ) -> list[tuple[dict, float]]:
         """Every kernel-set decision stored on ``kernel`` that ``ctx`` can price, as ``(arm, us)``: the sum
         of its pieces' best times there, each piece at its own projection of ``bindings`` onto the symbolic
         dims it kept, all-or-nothing — a piece with no price leaves that decision out. The one size of a parent is the
@@ -880,7 +882,8 @@ class SearchDB:
         when it was cut again, so a nested cut prices through and no cut piece needs a row. A decision has no
         measurement of its own; this is its price wherever one is read. For a kernel the asker is in another order
         (:attr:`Same.in_order`), the decisions whose every cut is named by key: a split or a layout names a place or a
-        buffer of the stored body."""
+        buffer of the stored body. ``held`` limits every decision read, a piece's too, to those it holds as
+        ``(kernel, row_text(arm))``."""
         from emmy.compiler.pipeline.passes.tile._cut_name import named_by_key  # noqa: PLC0415
         from emmy.compiler.wire import symbolic_vars  # noqa: PLC0415
 
@@ -890,7 +893,7 @@ class SearchDB:
             "WHERE r.parent = ? ORDER BY r.arm, r.position",
             (kernel,),
         ):
-            if in_order or all(map(named_by_key, json.loads(arm))):
+            if (in_order or all(map(named_by_key, json.loads(arm)))) and (held is None or (kernel, arm) in held):
                 pieces.setdefault(arm, []).append((child, wire))
         out: list[tuple[dict, float]] = []
         for arm, children in pieces.items():
@@ -900,7 +903,7 @@ class SearchDB:
                 projected = {v: bindings[v] for v in sizes if v in bindings}
                 if len(sizes) == len(bindings) == 1:
                     projected = dict(zip(sizes, bindings.values(), strict=True))
-                us = self.best_per_op_time(ctx, child, bindings=projected)
+                us = self.best_per_op_time(ctx, child, bindings=projected, held=held)
                 if us is None:
                     total = None
                     break
@@ -909,12 +912,14 @@ class SearchDB:
                 out.append((json.loads(arm), total))
         return out
 
-    def best_per_op_time(self, ctx: Context, kernel: str, *, bindings: dict, in_order: bool = True) -> float | None:
+    def best_per_op_time(
+        self, ctx: Context, kernel: str, *, bindings: dict, in_order: bool = True, held: Container[tuple[str, str]] | None = None
+    ) -> float | None:
         """The best measured median (us) of ``kernel`` at ``bindings`` under ``ctx``, or ``None`` when it has
         no clean measurement: its fastest ``ok`` row as a leaf, or the cheapest of its priced kernel-set
         decisions (:meth:`priced_arms`), whichever is smaller. Those alone for a kernel the asker is in another order."""
         leaf = self._best_leaf(self._context_of(ctx), kernel, bindings) if in_order else None
-        arms = self.priced_arms(ctx, kernel, bindings=bindings, in_order=in_order)
+        arms = self.priced_arms(ctx, kernel, bindings=bindings, in_order=in_order, held=held)
         candidates = [us for us in (leaf, *(us for _arm, us in arms)) if us is not None]
         return min(candidates) if candidates else None
 

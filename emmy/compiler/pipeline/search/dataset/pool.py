@@ -49,7 +49,9 @@ class GoldenPool(Wire):
     and its pool is skipped by name. A placement pool also holds the constant inputs its golden program binds
     (``placement_constants``, each constant's wire by input name), so the placement walk offers the forks a deploy
     sees — the layout fork of a transposed weight among them; the kernel's standalone definition reads every input
-    as an activation. A schedule pool also holds the rows the card's candidate file measured on the same group
+    as an activation. And it holds what the DB prices on its kernel at its sizes (``priced``): the time the kernel ran
+    whole in, a row of no knob, and each kernel-set decision whose pieces are all timed, so a fork knows which arms
+    are within measurement noise of the best. A schedule pool also holds the rows the card's candidate file measured on the same group
     (``candidates``: other schedules than the golden's, the labeled negatives among them)."""
 
     gpu: str
@@ -59,6 +61,7 @@ class GoldenPool(Wire):
     bindings: dict[str, int]
     rows: tuple[GoldenRow, ...]
     placement_constants: dict[str, dict] = field(default_factory=dict)
+    priced: tuple[GoldenRow, ...] = ()
     candidates: tuple[GoldenRow, ...] = ()
 
     @property

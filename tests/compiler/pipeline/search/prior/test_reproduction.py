@@ -1,6 +1,7 @@
 """The reproduction gate on the shipped priors: with no measurement in scope, the priors must reproduce what the
 hardware goldens record — the set they are fit on — at one tolerance, in both spaces: a placement fork's arm
-exactly, a schedule row within the top ``SCHEDULE_TOP`` of its pool as the prior orders it.
+exactly, a schedule row within the top ``SCHEDULE_TOP`` of its pool as the prior orders it. An arm or a schedule
+measured within noise of the best (``ranking.POSITIVE_WITHIN``) is as right as the recorded one.
 
 The whole gate runs off the PR lane, under the ``goldens`` marker (the nightly refresh, or ``pytest -m goldens``):
 every hardware golden's pools cost hours of CPU, most of it walking the placement forks of the few largest fused
@@ -86,13 +87,15 @@ def _pool_counts(path: Path) -> dict[str, int]:
 
 def _build(path: Path, space: str) -> list:
     """The golden's pools in one space; a placement pool carries the constant inputs its program binds."""
-    from emmy.compiler.pipeline.search.db.export import golden_pools, placement_pools
+    from emmy.compiler.pipeline.search.candidates import candidate_paths
+    from emmy.compiler.pipeline.search.db.export import golden_pools, placement_pools, with_candidates
     from emmy.compiler.pipeline.search.golden.evidence import import_constants
 
     db, document, source = _imported(path)
     pools, _dropped = golden_pools(db)
     if space == "schedule":
-        return pools
+        # What the card's candidate file measured beside the golden rows says which other schedules are within noise.
+        return with_candidates(pools, [other for other in candidate_paths() if other.name == path.name])[0]
     import_constants(db, document, document.rows, source=source)
     return placement_pools(db, pools)
 
