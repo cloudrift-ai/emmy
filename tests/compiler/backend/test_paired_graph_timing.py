@@ -15,6 +15,8 @@ def fake_cuda(monkeypatch):
     import torch
 
     state = SimpleNamespace(active=None, timeline=[], graphs=[], events=[])
+    # Two backends per iteration. Warmup is deliberately faster than every measured sample.
+    state.elapsed = lambda index: [0.00001, 0.00001, 0.00001, 0.016, 0.024][index // 4]
     stream = SimpleNamespace(wait_stream=lambda other: None)
 
     class Graph:
@@ -43,8 +45,7 @@ def fake_cuda(monkeypatch):
             state.timeline.append(("event", self.index))
 
         def elapsed_time(self, stop):
-            # Two backends per iteration. Warmup is deliberately faster than every measured sample.
-            return [0.00001, 0.00001, 0.00001, 0.016, 0.024][self.index // 4]
+            return state.elapsed(self.index)
 
     monkeypatch.setattr(torch.cuda, "Stream", lambda: stream)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda: stream)
@@ -64,13 +65,14 @@ def fake_cuda(monkeypatch):
     return state
 
 
-def _result(*, captured=True, launches=1, samples=(2.0, 3.0)):
+def _result(*, captured=True, launches=1, samples=(2.0, 3.0), capture_error=None):
     return BenchmarkResult(
         time_ms=2.0,
         min_ms=2.0,
         num_launches=launches,
         per_launch=[LaunchTime(0, "k", 2.0, samples=samples)],
         captured=captured,
+        capture_error=capture_error,
     )
 
 
@@ -81,7 +83,7 @@ def test_torch_windows_capture_the_full_batch_once_and_share_the_measured_suffix
         return _result()
 
     results, _, captured = asyncio.run(
-        compare_mod._bench_interleaved_captured(
+        compare_mod._bench_interleaved(
             None,
             (),
             {},
@@ -110,49 +112,72 @@ def test_torch_windows_capture_the_full_batch_once_and_share_the_measured_suffix
         assert len(window[0][1]) == (1 if event < 4 else 8)
 
 
-@pytest.mark.parametrize("failure", ["initial_torch", "calibrated_torch", "emmy_program"])
-def test_capture_failure_reruns_every_backend_uncaptured(monkeypatch, fake_cuda, failure):
-    original = compare_mod._capture_torch_fns
-    calls = []
+def _compared(fns, bench):
+    return asyncio.run(compare_mod._bench_interleaved(None, (), {}, SimpleNamespace(benchmark_async=bench), None, 1, 2, torch_fns=fns))
 
-    def capture(fns, batch_size=1):
-        if failure == "initial_torch" or (failure == "calibrated_torch" and batch_size == 8):
-            return None
-        return original(fns, batch_size)
 
-    async def bench(graph, *, on_iter, capture_graphs, **kwargs):
-        calls.append(capture_graphs)
+@pytest.mark.parametrize("failing_batch", [1, 8])
+def test_a_backend_that_cannot_be_captured_has_its_reason_and_no_time(monkeypatch, fake_cuda, failing_batch):
+    """Every side was timed again without graphs where one capture failed, and torch's then held the host's launch of
+    every operation: 1,376 us for a forward of 517 on a V100. The reason stood in the worker's log alone."""
+    original, calls = compare_mod._capture_torch_fn, []
+
+    def capture(fn, batch_size=1):
+        if fn is fake_cuda.fns["eager"] and batch_size == failing_batch:
+            raise RuntimeError("CUDA out of memory")
+        return original(fn, batch_size)
+
+    async def bench(graph, *, on_iter, **kwargs):
+        calls.append(kwargs)
+        for batch in (1, 8, 8, 8, 8):
+            on_iter(batch)
+        return _result()
+
+    monkeypatch.setattr(compare_mod, "_capture_torch_fn", capture)
+    fake_cuda.elapsed = lambda index: 0.016
+    results, _, captured = _compared(fake_cuda.fns, bench)
+    assert isinstance(results["eager"], compare_mod.BackendFailure)
+    assert results["eager"] == f"no time, its CUDA graph capture failed ({failing_batch} forwards): RuntimeError: CUDA out of memory"
+    assert results["compiled"] == 2.0 and results["Emmy"] == 2000.0 and captured
+    assert len(calls) == 1, "nothing is benched again"
+
+
+def test_emmy_has_no_time_where_its_own_capture_failed(fake_cuda):
+    async def bench(graph, *, on_iter, **kwargs):
         on_iter(1)
-        on_iter(8)
-        return _result(captured=capture_graphs, launches=2 if failure == "emmy_program" else 1)
+        on_iter(1)
+        return _result(captured=False, capture_error="per-launch CUDA graph capture failed: out of memory")
 
-    monkeypatch.setattr("emmy.compiler.backend.cuda.compare._capture_torch_fns", capture)
-    _, _, captured = asyncio.run(
-        compare_mod._bench_interleaved_captured(
-            None,
-            (),
-            {},
-            SimpleNamespace(benchmark_async=bench),
-            None,
-            1,
-            2,
-            torch_fns=fake_cuda.fns,
-        )
-    )
-    assert not captured
-    assert calls == [True, False]
+    fake_cuda.elapsed = lambda index: 0.002
+    results, _, captured = _compared(fake_cuda.fns, bench)
+    assert not captured and "out of memory" in results["Emmy"] and isinstance(results["Emmy"], compare_mod.BackendFailure)
+    assert results["eager"] == results["compiled"] == 2.0
+
+
+def test_a_window_holds_as_many_forwards_as_fill_it(fake_cuda):
+    """Emmy's shortest kernel of 2 us asks for 500 launches a window. A torch forward of 5 ms fills one alone, where 500 of
+    them made a graph of millions of operations; one of 0.25 ms takes the forty that fill ten."""
+    fake_cuda.elapsed = lambda index: (5.0, 0.25)[index // 2 % 2]
+
+    async def bench(graph, *, on_iter, **kwargs):
+        for batch in (1, 500, 500):
+            on_iter(batch)
+        return _result()
+
+    _compared(fake_cuda.fns, bench)
+    assert [(graph.calls[0], len(graph.calls)) for graph in fake_cuda.graphs] == [("eager", 1), ("compiled", 1), ("compiled", 40)]
 
 
 def test_unrelated_benchmark_failure_is_not_retried(fake_cuda):
     calls = []
 
     async def bench(graph, **kwargs):
-        calls.append(kwargs["capture_graphs"])
+        calls.append(kwargs)
         raise ValueError("invalid executable")
 
     with pytest.raises(ValueError, match="invalid executable"):
         asyncio.run(
-            compare_mod._bench_interleaved_captured(
+            compare_mod._bench_interleaved(
                 None,
                 (),
                 {},
@@ -163,18 +188,18 @@ def test_unrelated_benchmark_failure_is_not_retried(fake_cuda):
                 torch_fns=fake_cuda.fns,
             )
         )
-    assert calls == [True]
+    assert len(calls) == 1
 
 
 def test_cold_emmy_only_capture_does_not_require_a_whole_program_window(fake_cuda):
     calls = []
 
     async def bench(graph, **kwargs):
-        calls.append(kwargs["capture_graphs"])
+        calls.append(kwargs)
         return _result(launches=2)
 
     _, result, captured = asyncio.run(
-        compare_mod._bench_interleaved_captured(
+        compare_mod._bench_interleaved(
             None,
             (),
             {},
@@ -186,7 +211,7 @@ def test_cold_emmy_only_capture_does_not_require_a_whole_program_window(fake_cud
         )
     )
     assert captured and result.e2e_ms is None
-    assert calls == [True]
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("failure", [None, "capture", "timing"])
@@ -228,7 +253,7 @@ def test_calibrated_program_batch_is_prepared_before_timing(monkeypatch, failure
     else:
         result = program.benchmark_program(Graph(), warmup=0, num_iters=2)
         assert result.captured
-        assert (result.e2e_ms is None) == (failure == "capture")
+        assert (result.e2e_ms is None) == (failure == "capture") == (result.capture_error is not None)
     batch = calls[1][1]
     assert batch > 1 and calls[:2] == [("capture", 1), ("capture", batch)]
     assert calls[2:] == ([] if failure == "capture" else [("timing", batch)] * (1 if failure == "timing" else 2))
