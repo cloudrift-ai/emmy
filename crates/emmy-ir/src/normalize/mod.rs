@@ -152,12 +152,15 @@ mod cases;
 mod cover;
 mod definitions;
 mod levels;
+mod masks;
 mod once;
+mod one_value;
 mod outline;
 mod parts;
 mod plain;
 mod roll;
 mod simplify;
+mod stacked;
 mod states;
 pub(crate) mod subroutines;
 
@@ -166,6 +169,7 @@ pub use canonical::{
     fragment_order, unranked,
 };
 pub use definitions::one_operation_per_definition;
+pub use masks::read_where_used;
 use simplify::offsets_added;
 pub use simplify::simplify_body;
 pub(crate) use simplify::simplify_in;
@@ -287,6 +291,23 @@ v3 = exp(v2)",
         .unwrap();
         assert!(out.of_types(&[StatementType::Call]).is_empty());
         assert_eq!(out.accums().len(), 1);
+    }
+
+    #[test]
+    fn a_body_expands_under_the_same_names_every_time() {
+        // A subroutine of several loops: its own names are numbered in the order its statements bind them.
+        let summed = "sub summed(row in 0..3) -> sum:
+  for a in 0..2:
+    for b in 0..2:
+      for c in 0..2:
+        for d in 0..2:
+          xv = load x[row, a, b, c, d]
+          sum <- add(sum, xv) over a, b, c, d
+value = call summed[x](1)
+out[0] = value";
+        let expanded = || text(&expand_calls(&body(summed)).unwrap());
+        let first = expanded();
+        assert!((0..16).all(|_| expanded() == first), "{first}");
     }
 
     #[test]

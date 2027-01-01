@@ -10,6 +10,7 @@ import contextlib
 from types import SimpleNamespace
 
 from emmy.compiler.backend.cuda import program
+from emmy.compiler.graph import Graph
 
 
 class _RampingProgram:
@@ -33,7 +34,7 @@ class _RampingProgram:
 
 def test_warmup_runs_until_the_clock_ramp_settles(monkeypatch) -> None:
     fake = _RampingProgram(ramp=20)
-    monkeypatch.setattr(program.CompiledProgram, "build", classmethod(lambda cls, *a, **k: fake))
-    result = program.benchmark_program(object(), warmup=3, num_iters=5, capture_graphs=False)
+    monkeypatch.setattr(program.CompiledProgram, "build_from_plan", classmethod(lambda cls, *a, **k: fake))
+    result = program.benchmark_program(Graph(), warmup=3, num_iters=5, capture_graphs=False)
     assert fake.calls > 20, "the warmup must outlast the ramp"
     assert result.per_launch[0].samples == (2.0,) * 5, "every measured iter runs at settled clocks"

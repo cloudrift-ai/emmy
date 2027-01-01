@@ -249,11 +249,12 @@ def test_resolve_warp_stage_admits_matched_dtypes():
 
 
 def test_f8_atoms_are_the_gated_k32_family():
-    """The only f8-multiplicand atoms are the native m16n8k32 cells (M3) — offered solely through
+    """The only f8-multiplicand atoms are the native k32 cells, ``mma.sync`` and ``wgmma`` — offered solely through
     the ``FP8_MMA``-gated enumeration — so an f8 operand still never selects a 16-bit (k16)
     tensor-core cell, and the W8A16 path's picks are untouched."""
     f8 = {name: atom for name, atom in ATOM_REGISTRY.items() if any(dt.name.startswith("f8") for _r, dt in atom.operand_dtypes)}
-    assert set(f8) == {"mma_m16n8k32_e4m3_f32", "mma_m16n8k32_e5m2_f32"}
+    wgmma = {f"wgmma_m64n{n}k32_e4m3_f32" for n in (64, 128)}
+    assert set(f8) == {"mma_m16n8k32_e4m3_f32", "mma_m16n8k32_e5m2_f32", *wgmma}
     assert all(atom.shape == (16, 8, 32) and atom.operand_dtype("c") is F32 for atom in f8.values())
 
 

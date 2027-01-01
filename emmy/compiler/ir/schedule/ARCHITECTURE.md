@@ -54,26 +54,23 @@ the accepted set in every node traversal order. A row never changes the compatib
 by the generic traversal: it changes what a site offers, and only there.
 
 Reusable leaf choices such as `Work`, `Tile`, `Reduce`, `Stage`, and `Raster` contain neither sites nor target facts.
-The `TileOp` **is** the site index — there is no second object over the same term. Whether a bilinear site takes
-`TILE` and `STAGE` at all (`contracts`) is the tile's question, since it needs the kernel's extents: a pair whose
-role-less side shares a coordinate with the other side qualifies only while that coordinate partitions the reduction
-(it composes with the reduction index) or the role-bearing side's reads are value-dead in it (a merged weight's
-reshape residue); a B that changes with the row it is contracted against is no slab per tile. It derives stable
-node ids,
-operand-edge sites, each site's projection or reduction view, and each contraction's schedule-independent
-`ContractionFacts` — its effective K axis, computed-A cone seam, nested producer, and fragment need. The seam
-(`cone_seam`) splits the cone's edges at the K axis into a row-invariant prologue, a per-chunk statistic (a reduce
-that reads K only through one block guard, such as a grouped activation scale's maximum) and a per-cell body. Only
-external reads cross these parts; a value defined inside the consuming body is not bridged. Equal folds shared by
-the edges of one part lower once through `Body.coalesce`: attention's output and row sum do not redeclare the same
-states in a replicated fill, and two row-invariant edges over one norm statistic do not fold it twice in the stat
-prologue.
-`ir/schedule/views` supplies the vocabulary (`node_view`, `Projection`, `Reduction`, `Contraction`,
-`ContractionFacts`) and the one derivation that is not a projection of the site table, `contraction_facts`; the tile
-layer reads through them. The composition context publishes the schedule-facing API (`node`, `site`, `operand`,
+The `TileOp` **is** the site index — there is no second object over the same term. Whether a bilinear site takes `TILE`
+and `STAGE` at all (`contracts`) is the tile's question, since it needs the kernel's extents: a pair whose role-less
+side shares a coordinate with the other side qualifies only while that coordinate partitions the reduction (it composes
+with the reduction index) or the role-bearing side's reads are value-dead in it (a merged weight's reshape residue); a B
+that changes with the row it is contracted against is no slab per tile. It derives stable node ids, operand-edge sites,
+each site's projection or reduction view, and each contraction's schedule-independent `ContractionFacts` — its effective
+K axis, computed-A cone seam, nested producer, and fragment need. The seam (`cone_seam`) splits the cone's edges at the
+K axis into a row-invariant prologue, a per-chunk statistic (a reduce that reads K only through one block guard, such as
+a grouped activation scale's maximum) and a per-cell body. Only external reads cross these parts; a value defined inside
+the consuming body is not bridged. Equal folds shared by the edges of one part lower once through `Body.coalesce`:
+attention's output and row sum do not redeclare the same states in a replicated fill, and two row-invariant edges over
+one norm statistic do not fold it twice in the stat prologue. `ir/schedule/views` supplies the one derivation that is
+not a projection of the site table, `contraction_facts`, which gives each contraction its `ContractionFacts`; the tile
+layer reads through it. The composition context publishes the schedule-facing API (`node`, `site`, `operand`,
 `producer`, `incident_edges`, the key spellings) and does not re-export the kernel's structural members under second
-names. A contraction view belongs to a node site and expresses its operand roles as edge positions, and is not
-another Fold node. A concrete codec alone translates integer and tuple sites to wire spellings.
+names. A contraction view belongs to a node site and expresses its operand roles as edge positions, and is not another
+Fold node. A concrete codec alone translates integer and tuple sites to wire spellings.
 
 The node list is the one walk, `ir/tile/path.sites`, deduplicated by object identity. That walk yields a `Site` per node
 — the term, the axes in scope, the departures that reach it — so the schedule's integer ids and the cut pass's scopes
@@ -81,9 +78,8 @@ are all readings of one traversal and cannot drift. Operands are visited in stor
 contraction's A first). The departures are the site's route, which spells a site of an ambiguous family
 (`TILE@map.1/inner`).
 
-**Every derivation memoizes on the ROOT, not on the wrapper**: several `TileOp`s exist over one term across a
-lowering, and a cache on the wrapper silently re-derives per wrapper. `schedule_nodes`, `schedule_views` and
-`contraction_facts` all key their memo on the Fold root, and the `TileOp` properties are accessors over it.
+**A derivation is a cached member of the `TileOp`** whose term it reads (`sites`, `views`, `contractions`), so no reader
+walks the term again.
 
 ## Classic schedule
 
@@ -155,7 +151,8 @@ row extent because its box transport does not use that clamp. Runtime row counts
 unit N, the shared-memory fill clamps every padded row to the sole input row, and the output stores mask the padded
 columns. This masked N is legal for cp.async: padding never changes a K-contiguous copy's address or alignment.
 Other masked N extents and masked TMA boxes remain unsupported for this stage, though an ordinary warp tile's TMA
-and cp.async stages take a masked N when B is N-major (its box rows past N read as zeros, its copied rows clamp).
+stage takes a masked N (the store masks whatever a box holds past it) and its cp.async stage does when B is N-major
+(copied rows clamp).
 K and the code/scale spans must still satisfy the stage's divisibility and 16-byte copy alignment rules; the ring
 may finish after any whole K tile, including a partial cycle of its depth.
 
@@ -164,11 +161,23 @@ compatibility all live in `ir/schedule`. The sites are the only source of choice
 nor filters them. `ir/schedule` may import other IR modules but never the pipeline layer. The pipeline retains only
 knob/pin reads (folded into the row), pool identity, sampling, and the generic lazy-Fork adapter.
 
+A warp tile's widths are powers of two register columns, and beside them the widths that fit the output's blocks to
+the card (`catalog.fitted_columns`). A card of C SMs runs a kernel's blocks in whole passes, so its busiest SM computes
+as many blocks as there are passes. For each number of passes the narrowest block that still fits leaves that SM the
+least work, and such a width is offered where no wider one leaves it less: 176 columns for a 512 x 8192 output on 188
+SMs, in blocks of 128 rows, and none on 128 SMs, where 256 fill the card. A width is a whole number of loads: one
+shared-memory load fills two register columns (`COLUMNS_PER_LOAD`), so an odd count pays for a column it does not
+compute, and a `wgmma` tile grows by its instruction. The `wgmma` instructions of 96, 160 and 224 columns are offered
+at those widths alone, where one fits: 96 for a 512 x 3072 output on the H100's 132 SMs. They do not read a B with N
+along its rows, a stack of swizzle atoms of 64 columns (`_wgmma_width_refusal`). The rule reads the output's sizes (a
+symbolic one at its hint) and the card's SM count, so another card or another size is offered other widths. A row may
+name any width the fragment budgets hold.
+
 A 1-byte scalar A (either FP8 format, `u8`, `bool`) paired with a 16-bit B rides the shared-memory compute fill. The
 fill stages its bytes as they are stored, and the `mma.sync` fragment loads convert each one to the atom's 16-bit type,
 as they already do for a 1-byte B. A `wgmma` descriptor and Volta's paired layouts would read that slab as 16-bit
-values, so those atoms refuse such an A. Two 1-byte operands of one dtype keep their byte-atom choices. The new
-schedules sit beside the scalar ones, and evidence chooses among them.
+values, so those atoms refuse such an A, and a `wgmma` atom such a B. Two 1-byte operands of one dtype keep their
+byte-atom choices. The new schedules sit beside the scalar ones, and evidence chooses among them.
 
 Fragment epilogue legality checks lowered work outside roots the binder can compute together, including boundary stores.
 A grid's free axes are already bound during that check, including a unit row that only an output store reads.
@@ -193,8 +202,10 @@ both operands index or a sweep beside the two, is a coordinate the tile's cells 
 the outer side's loop stood and writes each such loop inside it around the tile, in order. The tile binds its own
 region, never the kernel's root, so the shared-root rule does not count it, and it is offered only where that region
 stores its cells once (`ops.swept_projection`, the binder's own reading): a region that loads what it stores carries a
-state's steps inside the sweep, where a tile walked outside them would never see them. There is one tile and two things
-it can be laid over: the kernel's `WORK=w<m>x<n>` is the warp grid of the grid tile and of every tile over the sweep,
+state's steps inside the sweep, where a tile walked outside them would never see them. One tile writes the region's
+stores, and every other product of the region is folded inside its cells, so of two products in one region the context
+offers one a tile. There is one tile and two things it can be laid over: the kernel's `WORK=w<m>x<n>` is the warp grid
+of the grid tile and of every tile over the sweep,
 read the same way, `TILE` is spelled the same, and the scalar sweeps share those threads. Its cells are the block's
 threads, so a kernel with no `WORK`, which shares out no sweep, takes none. Its K loop runs once a block of it and once
 a round, and a ring feeds it as it feeds the grid tile, with one difference. A ring's last chunk prefetches a copy
@@ -313,16 +324,22 @@ coordinate, folds that expression into its predicate. The cell-uniform names (`c
 uniform leaves expose, the coordinates the launch fixes per CTA — the contraction's batch axes and a key split's
 partition — and the symbolic extents, read off the kernel's axis table so the gate and the emission agree.
 
-A `wgmma` atom is a 16×8 warp sub-cell like `mma_m16n8k16`, but its instruction is issued by four M-adjacent warps
-over 64 rows and N columns, so `_wgmma_refusal` narrows the row it can hold: a `w<4k>x1` warp grid (the unit decode
-is N-fastest, so contiguous warp ids stack along M), one fragment row per warp (`f1x<C>`, a second row would sit
-64 rows down) with `C` a multiple of N/8 (whole instructions along N), a `k4` chunk (one 128-byte swizzle row per
-descriptor) and a shared-memory stage on every operand (the instruction reads descriptors, never fragments). The
-unpinned catalog drops such rows; a pin raises with the rule's message, and the tile check runs before the stage
-check so that message wins. A `wgmma` also holds its whole accumulator in registers at once, so it cannot spill:
-`_wgmma_register_refusal` refuses a row whose accumulators, plus the registers a lane keeps beside them
-(descriptors, addresses, ring counters), exceed the per-thread register envelope its CTA size leaves — ptxas would
-refuse that kernel.
+A `wgmma` atom is a 16×8 warp sub-cell like `mma_m16n8k16`, but its instruction is issued by four M-adjacent warps over
+64 rows and N columns, so `_wgmma_refusal` narrows the row it can hold: a `w<4k>x1` warp grid (the unit decode is
+N-fastest, so contiguous warp ids stack along M), one fragment row per warp (`f1x<C>`, a second row would sit 64 rows
+down) with `C` a multiple of N/8 (whole instructions along N), a `k4` chunk (one 128-byte swizzle row per descriptor)
+and a shared-memory stage on every operand (the instruction reads descriptors, never fragments). The unpinned catalog
+drops such rows; a pin raises with the rule's message, and the tile check runs before the stage check so that message
+wins. A `wgmma` also holds its whole accumulator in registers at once, so it cannot spill: `_wgmma_register_refusal`
+refuses a row whose accumulators, plus the registers a lane keeps beside them (descriptors, addresses, ring counters),
+exceed the per-thread register envelope its CTA size leaves — ptxas would refuse that kernel.
+
+The FP8 `wgmma` cell folds 32 elements of K, the same 32 bytes, and its instruction has no transpose bit, so
+`_atom_refusal` offers it only where B is stored along K. Its unit keeps about 14 bits of a running sum and cuts toward
+zero, whatever register it writes (`AtomKind.sums_in_parts`), so its sum ends every 64 terms, twice a chunk, and is
+added to an f32 accumulator beside it, as the f16-accumulate cell's is once a chunk. On an H100, 64 is the longest sum
+that kept every output of a 5,120-term product within the strict check. That takes twice the accumulator registers, and
+no group stays in flight across a chunk (`STAGE` `/p2` is not offered).
 
 `stage_moves` offers the `STAGE` product of transport, ring depth and register depth. A node's stage filter keeps the
 8-deep ring to `wgmma` tiles, the only ones it has paid on; elsewhere it would only multiply the candidates every

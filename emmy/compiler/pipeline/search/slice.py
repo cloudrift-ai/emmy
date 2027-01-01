@@ -1,11 +1,12 @@
 """Single-kernel structural slice: isolate one finalized kernel node into a
 standalone graph.
 
-Used in two places:
+Used by:
 
 - the **dump** sink writes one ``<kname>.json`` reproducer per kernel
-  (``CompilerDump._dump_kernel_subgraphs``), and
-- the greedy pick (``policy/greedy``) names the kernel a layout fork's folded arm leaves.
+  (``CompilerDump._dump_kernel_subgraphs``),
+- the greedy pick (``policy/greedy``) names the kernel a layout fork's folded arm leaves, and
+- a bench or a tune of one kernel of a program runs it alone, on the values :func:`producers_graph` computes.
 
 The slice keeps the root kernel node plus its transitive ``ConstantOp`` /
 ``InputOp`` producers (so scalar-constant inlining and load-op replay behave
@@ -19,10 +20,26 @@ inner-tuned ``perf`` rows transfer back to the assembled graph.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from emmy.compiler.graph import Graph
+
+
+@dataclass(frozen=True)
+class KernelAlone:
+    """One kernel of a program as a program of its own (``program``, :func:`single_node_graph`), and the programs that
+    compute what it reads, in the order they run (``ahead``, :func:`producers_graph`)."""
+
+    program: Graph
+    ahead: tuple[Graph, ...] = ()
+
+    @classmethod
+    def of(cls, graph: Graph, node_id: str, ahead: tuple[Graph, ...] = ()) -> KernelAlone:
+        """The kernel ``node_id`` of ``graph``, itself a program that reads what ``ahead`` computes."""
+        producers = producers_graph(graph, node_id)
+        return cls(single_node_graph(graph, node_id), ahead if producers is None else (*ahead, producers))
 
 
 def _kernel_compute_types() -> tuple[type, ...]:
@@ -106,4 +123,36 @@ def single_node_graph(graph: Graph, node_id: str) -> Graph:
     names = {getattr(node.op, "name", None) for node in sub.nodes.values()}
     if paged := tuple(e for e in graph.hints.get("cuda.paged_buffers", ()) if sub.buffer(e[0]) is not None or e[0] in names):
         sub.hints.set("cuda.paged_buffers", paged)
+    return sub
+
+
+def producers_graph(graph: Graph, node_id: str) -> Graph | None:
+    """The kernels ahead of ``node_id`` as a program of their own: ``graph``'s inputs in, every buffer out that
+    :func:`single_node_graph` of ``node_id`` reads from another kernel. A bench of the kernel alone reads what this
+    program computes, so it runs on values its own program can give it. ``None`` where no kernel is ahead."""
+    from emmy.compiler.graph import Graph as _Graph  # noqa: PLC0415
+    from emmy.compiler.ir.base import InputOp  # noqa: PLC0415
+
+    _, read = collect_kernel_ancestors(graph, node_id, _kernel_compute_types())
+    if not read:
+        return None
+    keep: set[str] = set()
+    stack = list(read)
+    while stack:
+        node = graph.producer(stack.pop())
+        if node is not None and node.id not in keep:
+            keep.add(node.id)
+            stack.extend(node.inputs)
+    sub = _Graph()
+    for kid in topo_order(graph, keep):
+        src = graph.nodes[kid]
+        sub.add_node(src.op, list(src.inputs), outputs=src.outputs, node_id=src.id)
+        if isinstance(src.op, InputOp):
+            sub.inputs.extend(src.buffer_names())
+        if kid in read:
+            sub.outputs.extend(src.buffer_names())
+    # A kernel further ahead may also store values for kernels that are not here. A program holds no buffer that nobody
+    # takes, so they go out too.
+    taken = {name for node in sub.nodes.values() for name in node.inputs}.union(sub.inputs, sub.outputs)
+    sub.outputs.extend(name for node in sub.nodes.values() for name in node.buffer_names() if name not in taken)
     return sub

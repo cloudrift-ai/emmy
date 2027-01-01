@@ -162,8 +162,9 @@ fn mnemonic(inst: &Inst) -> String {
         }
         Opcode::Mma(mma) => return mma_text(mma),
         Opcode::Wgmma { n, ab } => {
-            let ab = ab.text();
-            return format!("wgmma.mma_async.sync.aligned.m64n{n}k16.f32.{ab}.{ab}");
+            // The K a product folds is 32 bytes of each operand.
+            let (k, ab) = (32 / ab.bytes(), ab.text());
+            return format!("wgmma.mma_async.sync.aligned.m64n{n}k{k}.f32.{ab}.{ab}");
         }
         Opcode::WgmmaFence => return "wgmma.fence.sync.aligned".into(),
         Opcode::WgmmaCommit => return "wgmma.commit_group.sync.aligned".into(),

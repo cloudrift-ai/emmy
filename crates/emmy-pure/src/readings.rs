@@ -15,6 +15,7 @@ use emmy_ir::{Error, Name, Result};
 
 use crate::fold::{Fold, Parts, Seed};
 use crate::lambda::Lambda;
+use crate::same::Graph;
 
 /// The memo table of a term's readings: each filled the first time it is asked.
 #[derive(Default)]
@@ -29,6 +30,14 @@ pub struct Memos {
     reduction: OnceLock<Option<Reduction>>,
     merge: Mutex<HashMap<Vec<Name>, Body>>,
     step: OnceLock<Body>,
+    graph: OnceLock<Graph>,
+}
+
+impl Memos {
+    /// The lift of the term as a graph, which a comparison of terms reads ([`crate::same`]).
+    pub(crate) fn graph(&self) -> &OnceLock<Graph> {
+        &self.graph
+    }
 }
 
 /// One bilinear channel: the carried state it is, the operand it multiplies `operands[0]` by, and which result of

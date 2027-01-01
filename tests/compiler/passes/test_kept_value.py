@@ -84,14 +84,6 @@ def _held(got, want: torch.Tensor) -> None:
     assert float(np.sqrt(np.mean(error**2))) < 1e-4 * float(np.sqrt(np.mean(want**2)))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AttributeError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
-    ),
-)
 def test_a_state_steps_over_the_cells_the_loops_around_its_step_loop_do_not_bind() -> None:
     """The batch and the column the step does not mix are loops around the loop the output reads the state back
     along, and every read of the state is at that batch and column. So a round of the two runs the step of its own
@@ -105,14 +97,6 @@ def test_a_state_steps_over_the_cells_the_loops_around_its_step_loop_do_not_bind
     assert len(state.sweep) == 1 and not around & {axis.name for axis in state.sweep}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
-    ),
-)
 def test_a_value_of_a_step_is_a_seam_the_kernel_keeps_and_no_cut_takes() -> None:
     """The new values read the state a step back, so no kernel of their own can compute them ahead of the steps: they
     are no seam of a cut. They are a seam all the same, with one arm: the kernel keeps them."""
@@ -122,14 +106,6 @@ def test_a_value_of_a_step_is_a_seam_the_kernel_keeps_and_no_cut_takes() -> None
     assert seam.spelling not in {cut.spelling for cut in cuttable_seams(walk.op)}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
-    ),
-)
 def test_the_kernel_that_keeps_a_value_stores_it_once_a_step_ahead_of_what_loads_it() -> None:
     """Kept, the value is computed once a step into a buffer of the kernel's own, and the state's step and the output
     load it. The kernel is a new one with its placement decided, one block owns each cell of the buffer with every
@@ -146,14 +122,6 @@ def test_the_kernel_that_keeps_a_value_stores_it_once_a_step_ahead_of_what_loads
     assert len(stores) == 1 and touched[0] is stores[0] and len(touched) == 3, "one store, then the output's load and the step's"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
-    ),
-)
 def test_a_kernel_that_keeps_a_value_offers_no_split_of_its_state() -> None:
     """A part of the steps is a kernel of its own, which would load the kept value from a buffer it does not store."""
     walk = _walk(graph_from_code(_KEPT)[0])
@@ -164,22 +132,28 @@ def test_a_kernel_that_keeps_a_value_offers_no_split_of_its_state() -> None:
     assert one_step(kept.op) is not None and split_forks(None, kept) is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    # One kernel that holds no recurrence, or two where the pick cuts it.
-    raises=(AssertionError, ValueError),
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
-    ),
-)
 def test_a_keep_pin_that_names_no_value_of_this_kernel_leaves_it_fused() -> None:
     """A seam's key is its content's, so a keep pin that names none of this kernel's values of a step addresses
-    another kernel: this one computes its value in each reader, and no buffer is added."""
+    another kernel: this one, fused by the bare pin, computes its value in each reader, and no buffer is added."""
     graph = graph_from_code(_KEPT)[0]
-    with pinned_knobs({"PLACE@s_ffffffffffff": "keep"}):
+    with pinned_knobs({"PLACE": "fuse", "PLACE@s_ffffffffffff": "keep"}):
         (fused,) = _tiles(Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph))
     assert one_step(fused.op) is not None and not any("__kept_" in tensor.name for tensor in fused.outputs)
+
+
+def test_the_seams_of_a_kernel_write_its_steps_out_once(monkeypatch) -> None:
+    """Every seam is read off the kernel with each value of a step computed where it is read. That reading is the whole
+    kernel written again, so it is taken for the kernel and not for each seam: once by the memo of the outlined kernel
+    and once for its recurrences."""
+    from emmy.compiler.pipeline.passes.tile import _subroutine  # noqa: PLC0415
+
+    walk = _walk(graph_from_code(_KEPT)[0])
+    _subroutine._outlined.cache_clear()
+    written = []
+    whole = _subroutine.steps_written_out
+    monkeypatch.setattr(_subroutine, "steps_written_out", lambda body: written.append(body) or whole(body))
+    assert len(kernel_seams(walk.op)) > 2
+    assert len(written) == 2
 
 
 def test_a_kept_value_matches_eager_on_every_backend(run_graph) -> None:
@@ -192,14 +166,6 @@ def test_a_kept_value_matches_eager_on_every_backend(run_graph) -> None:
     _held(got, exact)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
-    ),
-)
 def test_a_barrier_stands_between_the_loop_that_stores_a_kept_value_and_the_loop_that_loads_it() -> None:
     """Spread over a block's threads, one thread stores a column of the kept value and another loads it in the
     state's step. A barrier stands between the two loops, and the pass that drops the barriers that fence no shared
@@ -234,7 +200,7 @@ def test_a_kept_value_matches_eager_on_the_gpu(work: str) -> None:
     from emmy.compiler.backend.cuda.backend import CudaBackend  # noqa: PLC0415
 
     graph, _, (module, example, _) = graph_from_code(_KEPT)
-    with pinned_knobs({**_keep(_walk(graph)), "FAST_MATH": "off", **({"WORK": work} if work else {})}):
+    with pinned_knobs({"PLACE": "fuse", **_keep(_walk(graph)), "FAST_MATH": "off", **({"WORK": work} if work else {})}):
         compiled, kernels = compile_with_kernels(graph)
     assert len(kernels) == 1
     result, _ = CudaBackend().run(compiled, input_data={name: tensor.numpy() for name, tensor in zip(_NAMES, example, strict=True)})
@@ -263,14 +229,6 @@ m(torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8
 """
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
-    ),
-)
 def test_a_recorded_keep_of_several_values_is_one_decision() -> None:
     """A measured route that keeps several values of one kernel is one decision: the ballot holds an arm per value,
     and the row is read as the arm that keeps them all, built for it."""
@@ -496,14 +454,6 @@ def test_a_kept_value_of_a_step_reads_inside_its_buffer_and_its_state_at_the_cel
     np.testing.assert_allclose(got["out"], want, rtol=1e-5)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
-    ),
-)
 def test_one_list_holds_every_seam_a_kernel_offers_with_its_values() -> None:
     """``kernel_seams`` is the one list of a kernel's seams: every key the cut pass offers an arm of one seam at is in
     it, with the value that arm takes, a kept value's ``keep`` beside the cuts."""
@@ -543,11 +493,11 @@ def _lifted(graph) -> list[TileOp]:
 
 @pytest.mark.known_gap(
     "two kept",
-    "kept",
     raises=AssertionError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): one state's values are the other's keys, and the kernel loads them at a "
+        "column of the grid and at a loop inside it. The question on the body says no block owns them, and the kernel "
+        "built leaves that column out of its grid. No cut offers a plain load, so no decision is lost"
     ),
 )
 @pytest.mark.parametrize(
@@ -590,14 +540,6 @@ def _mixed(walk) -> dict[str, str]:
     raise AssertionError("no cut leaves the kept value as it is")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=StopIteration,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
-    ),
-)
 def test_one_decision_cuts_a_seam_and_keeps_a_value_beside_it(run_graph) -> None:
     """A decision may cut and keep: the seam is cut, and the piece that holds the kept value stores it, its
     placement decided. A cut of what the value reads changes the value, so that decision is none the kernel takes."""
@@ -638,8 +580,9 @@ m(torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8
     strict=True,
     raises=ValueError,
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a value of a step to keep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the kernel stores the last state in a nest of its own, whose rows are no "
+        "loop of the grid and have the name of the column in the nest of the outputs. No one loop is the column of "
+        "both, so no value is offered to keep; main offers it"
     ),
 )
 def test_a_decision_cuts_a_value_the_value_it_keeps_reads(run_graph) -> None:

@@ -145,10 +145,8 @@ their keys. The bound decisions are the one carrier of the fast-math decision: e
   at any runtime `seq_len` — the grid (`ir/cuda/ir.py` `GridDimSpec` accepts an `Expression` factor, resolved via
   `Expression.eval` at launch) and the guard read the runtime value while the tile shape is tuned for the hint. The
   backend benches a symbolic graph at the hint when no real inputs are supplied (`Graph.symbolic_hints` /
-  `backend/cuda/program.py` `_resolve_symbolic`), so a bench and a compile agree on a hint-sized variant. A symbolic
-  reduce stream takes the cross-CTA split as masked slices (`pipeline/passes/ARCHITECTURE.md`); the masked
-  tensor-core and cooperative tiers for symbolic axes are part of the in-flight tile-IR rebuild — see the tile IR
-  sources for current coverage.
+  `backend/binding.py` `resolve_symbolic`), so a bench and a compile agree on a hint-sized variant. A symbolic
+  reduce stream takes the cross-CTA split as masked slices (`pipeline/passes/ARCHITECTURE.md`).
 - **`ElementwiseOp` inputs must already share the output shape.** The
   decomposition helper
   `pipeline/passes/frontend/decomposition/_broadcast.broadcast_to` wraps

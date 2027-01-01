@@ -50,14 +50,6 @@ def _launches(compiled) -> list[tuple]:
     return [node.op.serial for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
 
 
-@pytest.mark.known_gap(
-    "delta rule",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and a launch a step is not offered; main offers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize("case", list(_CASES))
@@ -70,12 +62,11 @@ def test_a_recurrence_launched_once_a_step_matches_eager_on_the_gpu(case: str) -
 
 @pytest.mark.known_gap(
     "four chunks",
-    run=False,
+    raises=TypeError,
     reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
-        "splice_loops, simplify), so the kernel holds no recurrence and takes minutes to lower; under 35 s on "
-        "main. Not run: on a card it does not end in 4 minutes"
+        "known gap (#1710, chunks-copied): the chunks are one value now and the kernel compiles in 45 s, but the "
+        "schedule that is picked has a tile the binder refuses, since it and another output of its loop both touch "
+        "the state out of order, so the kernel has no code"
     ),
 )
 @requires_cuda

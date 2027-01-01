@@ -648,6 +648,7 @@ impl Lowerer {
             Statement::FragmentPromote(promote) => self.fragment_promote(promote, ctx),
             Statement::FragmentRepack(repack) => self.fragment_repack(repack, ctx),
             Statement::BlockScaleLoad(load) => self.block_scale_load(load, ctx),
+            Statement::ProxyFence(_) => self.proxy_fence(),
             Statement::WgmmaDescriptor(descriptor) => self.wgmma_descriptor(descriptor, ctx),
             Statement::WgmmaMma(mma) => self.wgmma(mma),
             Statement::WgmmaFence(_) => self.wgmma_group(Opcode::WgmmaFence, None),

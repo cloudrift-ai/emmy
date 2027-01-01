@@ -137,6 +137,7 @@ _KERNEL_EXAMPLES = [
     kernel_ir.WgmmaDescriptor(name="bD", smem="s", smem_index=Var("i"), swizzle="B128", lbo_bytes=16, sbo_bytes=1024),
     kernel_ir.WgmmaMma(c_frags=tuple(f"c{i}" for i in range(8)), b_desc="bD", shape=(64, 64, 16), a_desc="aD"),
     kernel_ir.WgmmaFence(),
+    kernel_ir.ProxyFence(),
     kernel_ir.WgmmaCommit(),
     kernel_ir.WgmmaWait(),
     kernel_ir.RegStore(

@@ -526,7 +526,7 @@ class ClassicNodeSite(Site[ClassicSchedule]):
                 note_pin_refusal(classic_node_key(tile, "TILE", self.id), named, untiled)
 
             def refusal(plan: Tile) -> str | None:
-                return (untiled if plan.is_tiled else None) or _contraction_plan_refusal(node, facts, atoms, plan)
+                return (untiled if plan.is_tiled else None) or _contraction_plan_refusal(tile, node, facts, atoms, plan)
 
             def catalog() -> Iterator[Tile]:
                 atoms = self.problem.catalog_atoms(self.id)
@@ -567,7 +567,7 @@ class ClassicNodeSite(Site[ClassicSchedule]):
 
         def plans() -> tuple[Tile, ...]:
             atoms = tuple(name for name in problem.atoms_of(self.id) if not ATOM_REGISTRY[name].row_only)
-            offered = _contraction_plans(self.node, problem.tile.contractions[self.id], atoms)
+            offered = _contraction_plans(problem.tile, problem.target, self.node, problem.tile.contractions[self.id], atoms)
             return tuple(plan for plan in offered if not plan.is_tiled) if self._untiled else tuple(offered)
 
         return problem.derived(("plans", self.id), plans)
@@ -629,7 +629,8 @@ class ClassicNodeSite(Site[ClassicSchedule]):
         # reading with the featurizer version that refits them.
         if _f32_product(tile, self.problem.target, node):
             return False
-        return any(self._placed_ok(ReductionSchedule(plan, Reduce())) for plan in _warp_plans(node, facts, self.problem.atoms_of(self.id)))
+        plans = _warp_plans(tile, self.problem.target, node, facts, self.problem.atoms_of(self.id))
+        return any(self._placed_ok(ReductionSchedule(plan, Reduce())) for plan in plans)
 
     @cached_property
     def node_set(self) -> frozenset[NodeSchedule]:
@@ -786,11 +787,15 @@ class ClassicNodeSite(Site[ClassicSchedule]):
 
     def _check_stage_pin(self) -> None:
         """A hand-pinned non-direct transport no support resolves is a wrong spelling, not an empty pool:
-        raised with the rule's own message the first time a prefix reads this site."""
+        raised with the rule's own message the first time a prefix reads this site, and with the reason of the pinned
+        tile where that one left nothing to copy for."""
         problem = self.problem
         pinned = None if self.stage_key is None else problem.row.get(self.stage_key)
         if pinned and problem.loud_pins and problem.validate_pins and not any(choice.supports for choice in self.choices):
-            raise ValueError(f"STAGE pin {pinned!r} does not resolve for this contraction")
+            named = self._named("TILE")
+            why = pin_refusal(classic_node_key(problem.tile, "TILE", self.id), named) if named else None
+            tile = f": TILE={named} is refused: {why}" if why else ""
+            raise ValueError(f"STAGE pin {pinned!r} does not resolve for this contraction{tile}")
 
     def _check_tile_pin(self) -> None:
         """A hand pin naming this site (``TILE@<route>``) and a tile the site does not offer is a wrong pin, not an

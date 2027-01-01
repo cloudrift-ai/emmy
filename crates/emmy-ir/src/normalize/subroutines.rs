@@ -1,4 +1,5 @@
-//! The subroutines a kernel calls. A canonical subroutine is one object per content and buffer binding, so two calls of
+//! The subroutines a kernel calls. A canonical subroutine is one object per content, buffer binding and expected sizes
+//! of its symbolic loops (equality leaves a size out, and a table that hands an axis back must name it), so two calls of
 //! one subroutine agree by object wherever they were built, and bound to other buffers it is the canonical one of that
 //! binding (`Subroutine::with_buffers`).
 //!
@@ -9,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::axis::Axis;
-use crate::body::{Body, Subroutine, unique};
+use crate::body::{Body, Seed, Subroutine, unique};
 use crate::expr::Expression;
 use crate::field::Names;
 use crate::statement::{Loop, Statement, Write};
@@ -18,7 +19,7 @@ use crate::{Error, Name, Result};
 /// The buffer the storing kernel writes; no body reads it.
 pub(crate) const RETURN: &str = "_return";
 
-type Table = Mutex<HashMap<(String, Names), Weak<Subroutine>>>;
+type Table = Mutex<HashMap<(String, Names, Vec<i64>), Weak<Subroutine>>>;
 
 /// The canonical subroutines alive in this process, by content and buffer binding.
 fn table() -> &'static Table {
@@ -163,11 +164,32 @@ pub(crate) fn storing_nest(
     })
 }
 
-/// The one object of `canonical`'s content and buffer binding.
+/// The size every symbolic loop `sub` holds or reads is expected at, its parameters first. No content names it, and
+/// one kernel is compiled at two sizes in one process.
+fn sizes(sub: &Subroutine, read: &mut HashSet<*const Subroutine>, out: &mut Vec<i64>) {
+    if !read.insert(std::ptr::from_ref(sub)) {
+        return;
+    }
+    out.extend(sub.axes.iter().filter_map(|axis| axis.extent.hint));
+    for stmt in sub.body.iter_stmts() {
+        match &*stmt {
+            Statement::Loop(nest) => out.extend(nest.axis.extent.hint),
+            Statement::Call(call) => sizes(&call.target, read, out),
+            _ => {}
+        }
+    }
+    if let Some(seed) = sub.seed.as_ref().and_then(Seed::value) {
+        sizes(seed, read, out);
+    }
+}
+
+/// The one object of `canonical`'s content and buffer binding, at the sizes it is expected at.
 pub(crate) fn interned(canonical: Arc<Subroutine>) -> Arc<Subroutine> {
     let content = canonical.canonical.as_deref().unwrap_or_default();
+    let mut expected = Vec::new();
+    sizes(&canonical, &mut HashSet::new(), &mut expected);
+    let slot = (content.to_string(), canonical.buffers.clone(), expected);
     let mut table = table().lock().unwrap();
-    let slot = (content.to_string(), canonical.buffers.clone());
     if let Some(known) = table.get(&slot).and_then(Weak::upgrade) {
         return known;
     }

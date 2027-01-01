@@ -40,7 +40,7 @@ geometry (grid / block / smem / arg_order).
 The graph is first projected to an **execution plan** (`plan_from_graph`, `../plan.py` — buffer specs, constants,
 launch list, symbolic plumbing, kernel + weight refs; see `../ARCHITECTURE.md`). `CompiledProgram.build_from_plan`
 then compiles every kernel to a cubin path, resolves the symbolic environment from the supplied input shapes
-(`_resolve_symbolic`: a bound axis reads its extent off the input array, an unbound one takes its `Dim` hint, a
+(`resolve_symbolic`: a bound axis reads its extent off the input array, an unbound one takes its `Dim` hint, a
 capacity-capped one refuses a larger extent), asks the runtime for the **layout** at that environment, allocates every
 region of it, turns every input and constant into host bytes, and loads the program: the runtime validates the plan,
 adopts the regions, loads the cubins, uploads the bytes and fills the runtime constants. `CompiledProgram.build(graph)`
@@ -88,7 +88,7 @@ share every line downstream. The projection:
 
 `run_program(graph, input_data) → RunResult`:
 
-1. Turn every input and constant into host bytes (`_host_bytes`, the one fill policy): inputs + optional
+1. Turn every input and constant into host bytes (`host_bytes`, the one fill policy): inputs + optional
    constant overrides come from `input_data`; scalar `ConstantOp`s
    become single-element arrays; an unsupplied input gets a deterministic pseudo-random fill
    (useful for standalone compile-and-benchmark scripts); an unsupplied constant is zeros. BF16 buffers use
@@ -176,9 +176,11 @@ a synchronize. An operand a plan names but never declares as a buffer — a page
 `benchmark_program(graph, input_data, warmup, num_iters)` adds a warmup loop + timed loop over the runtime's
 per-launch event windows (`Executor.time_launch`, one pair of events per launch index, reused across iterations) for
 `BenchmarkResult.per_launch`; `time_ms` is the sum of the per-launch medians. The runtime polls each launch's stop
-event against a deadline (`_KERNEL_TIMEOUT_MS`, 2 s; `EMMY_KERNEL_TIMEOUT_MS` overrides) rather than blocking on the
+event against a deadline (2 s; `EMMY_KERNEL_TIMEOUT_MS` overrides) rather than blocking on the
 driver, which would hang forever on a non-terminating kernel; on overrun it raises **`HungKernelError`** (the
-extension's exception, a `RuntimeError` subclass, so callers' `except RuntimeError → bench_fail` still catch it). A
+extension's exception, a `RuntimeError` subclass, so callers' `except RuntimeError → bench_fail` still catch it). The
+deadline starts when the card reaches the launch, not when it is queued: PyTorch's rounds, timed in turns on the same
+stream, may take longer than a launch is allowed. A
 program's FIRST `iter_once` runs under its own deadline, `EMMY_FIRST_ITER_TIMEOUT_MS`
 (`config.first_iter_timeout_ms()`, default the steady one plus a fixed one-minute grace): lazy SASS upload, the
 smem-carveout reconfig for a big dynamic-smem kernel, and allocator first-touch can legitimately stall iter 0 past
@@ -282,9 +284,7 @@ hangs the child, the parent SIGKILLs it at `wall_timeout_s`, the device is freed
 **continues** to the next row (no device-poisoning wedge, no skip). The worker starts by
 dropping `EMMY_DUMP_DIR` from its own env — a child-built `CudaBackend()` defaults its dump from that
 var and `CompilerDump.__post_init__` rmtrees the dir, which would wipe the parent's reproducers. The
-whole bench surface is **async-only** — the parent transport is the single **`_AsyncBenchWorker.run_job`**
-(the old sync `_BenchWorker` and the sync `benchmark_program_isolated` / `benchmark_compare_isolated`
-bridges are gone). `benchmark_compare_isolated_async` awaits a one-shot instance (`_run_job_oneshot`);
+whole bench surface is **async-only** — the parent transport is the single **`_AsyncBenchWorker.run_job`**.
 `run --bench` awaits its backend's persistent instance via `CudaBackend.benchmark_compare_async` (greedy
 row) / `CudaBackend.bench_pinned_async` (pinned rows) inside one `asyncio.run` session. Synchronous CLI
 entry points (`handle_run`, `_handle_run_ir`) bridge with `asyncio.run`. See
@@ -335,16 +335,17 @@ entry shapes:
   interleave `bench_lowered_vs_torch` / `bench_full_model_real` drive, whose `on_iter` torch closures share this
   process's torch state and cannot cross the subprocess boundary (the drive as a whole runs inside a worker child for
   every `--bench`).
-- **Worker bench**: `benchmark_compare_isolated_async` uses `_run_job_oneshot`
-  (spawn → run → `aclose`; the worker's streams bind to the loop, so it can't persist across `asyncio.run` calls — a
-  per-call spawn, negligible against a minutes-long deployable bench). `run --bench` instead runs its whole session
-  (greedy comparison + every pinned row) in ONE `asyncio.run` over the backend's persistent worker
+- **Worker bench**: the worker's streams bind to the event loop, so it can't persist across `asyncio.run` calls.
+  `run --bench` runs its whole session (greedy comparison + every pinned row) in ONE `asyncio.run` over the backend's
+  persistent worker
   (`benchmark_compare_worker_async` / `benchmark_pinned_isolated_async`), closed via `aclose_async_worker` before the
   loop exits.
 
-Strict comparison jobs disable Torch's FP16/BF16 reduced-precision reductions while checking outputs and timing the
-reference. cuBLAS can otherwise change intermediate rounding with matrix shape. The precision settings and any
-independent split-K setting are restored on success or failure so a persistent worker does not change later jobs.
+The eager forward an output is checked against runs without Torch's FP16/BF16 reduced-precision reductions, since cuBLAS
+can otherwise change intermediate rounding with matrix shape (`reference_precision`). It is a forward of its own: every
+timed forward, eager and `torch.compile` with their warmups, keeps Torch's defaults under `--strict` too, because that is
+the library a user runs. The precision settings and any independent split-K setting are restored on success or failure,
+so a persistent worker does not change later jobs.
 
 The wall-clock cap is `asyncio.wait_for`; on overrun the child is SIGKILLed and the next bench respawns it on a clean
 device. Because the persistent worker is reused across configs, an illegal / misaligned access is a hazard: that error
@@ -370,7 +371,10 @@ block mid-job, misread as a wall-timeout — and every failure message (timeout,
 `BenchWorkerJobError`, and a bare in-child `sys.exit` is reported as such with a pointer at the traceback/stderr
 rather than an opaque `SystemExit(1)`; (3) pinned-row **reference inputs are cached in the child** under a
 session-unique `run_inputs_key` (hundreds of MB on the big `--code` shapes — shipped once per child, not per row),
-with a typed cache-miss + one retry-with-inputs covering a respawn racing the parent's key tracking. See
+with a typed cache-miss + one retry-with-inputs covering a respawn racing the parent's key tracking. Every row of a
+session reads those same values, so the bytes a kernel's inputs start from are made once: before the GPU lock is taken,
+and kept until another kernel's are made (`binding.host_bindings`). Drawing and converting a large weight takes seconds,
+which would otherwise pass once per schedule with the card held idle. See
 `tests/compiler/backend/test_bench_worker_recovery.py`, `test_async_bench_worker.py`, and
 `test_bench_worker_compare.py`.
 

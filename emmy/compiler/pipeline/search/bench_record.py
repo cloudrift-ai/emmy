@@ -161,8 +161,8 @@ def persist_kernel_perf(
     if key is None:
         return False
     tile, identity, bindings = key
-    bindings = {var: (sizes or {}).get(var, size) for var, size in bindings.items()}
-    db.record_kernel(kernel_row(tile))
+    names = db.record_kernel(kernel_row(tile))
+    bindings = {names.get(var, var): (sizes or {}).get(var, size) for var, size in bindings.items()}
     if knobs is None:
         knobs = getattr(cuda_op, "knobs", None) or {}
     db.record_perf(ctx, identity, bindings=bindings, knobs=knobs, status=status, us=us, error=error)

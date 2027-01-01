@@ -867,13 +867,21 @@ impl Fold {
                 listed.join(", ")
             )));
         }
+        // An axis a reduction runs over is its own, except where a store's sweep runs over it too: the store repeats a
+        // value that does not read the axis, in a loop beside the reduction's.
+        let swept: HashSet<Name> = stores
+            .iter()
+            .flat_map(|store| store.sweep.iter())
+            .filter(|axis| coordinates.iter().any(|(_, known)| known == *axis))
+            .map(|axis| axis.name)
+            .collect();
         let mut opened: Vec<Name> = coordinates
             .iter()
             .map(|(n, _)| *n)
             .filter(|n| {
                 read.contains(n)
                     && !bound.contains(n)
-                    && (!internal.contains(n) || self.free_axes().contains(n))
+                    && (!internal.contains(n) || self.free_axes().contains(n) || swept.contains(n))
             })
             .collect();
         opened.sort_by_key(|n| {

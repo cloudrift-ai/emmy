@@ -217,17 +217,19 @@ def _contraction_copies(a, bs, tile: Tile, k_axis: Axis, bk_elems: int, b_trans:
 
 
 def _warp_tma(
-    k_axis: Axis, n_axis: Axis, tile_n: int, bk_elems: int, a_bytes: int, b_bytes: int, mask_n: bool, b_trans: bool, *, ragged: bool = False
+    k_axis: Axis, n_axis: Axis, tile_n: int, bk_elems: int, a_bytes: int, b_bytes: int, b_trans: bool, *, ragged: bool = False
 ) -> bool:
     """TMA staging: STATIC tile-divisible K, a static N, and 16 B-aligned inner dims — each operand's
     box inner dim and gmem inner stride at its OWN element width (a byte-staged fp8 B sizes at
-    1 B). A transposed B boxes N-major, so N drops out of the alignment gate, and N may end inside
-    a tile: the box rows past it read as zeros and the store masks their columns.
+    1 B). A transposed B boxes N-major, so N drops out of the alignment gate. N may end inside a tile
+    either way: past it a box holds zeros or other columns of the weight (an N that is one block of its columns), and
+    the store masks them. Nothing else reads them: a product under a reduction over N takes no transport of its own
+    (``TileOp.nested_sites``).
 
     ``ragged`` is :func:`_warp_vector_copy`'s flag, and drops the same K demand — with it the
     spans K measures drop out of the alignment gate too, which is sound only where K is no inner
     dim of any staged operand (again :func:`_chunk_warp_stage`'s K-major reading)."""
-    if (mask_n and not b_trans) or not n_axis.extent.is_static:
+    if not n_axis.extent.is_static:
         return False
     if not ragged and (not k_axis.extent.is_static or k_axis.extent.as_static() % bk_elems):
         return False
@@ -294,7 +296,7 @@ def chunk_key_stage(tile: Tile, stage: Stage, inputs, producer, producer_k, k_ax
             stage.transport == "smem-tma"
             and swizzled_box(slab.load, producer_k, span, k_axis.name, bk_elems, nbytes, inputs)
             and max(span, bk_elems) <= _TMA_MAX_BOX
-            and _warp_tma(k_axis, producer_k, span, bk_elems, nbytes, nbytes, False, False, ragged=ragged)
+            and _warp_tma(k_axis, producer_k, span, bk_elems, nbytes, nbytes, False, ragged=ragged)
         )
     )
     return (slab.load, span, elem) if copies else None
@@ -355,7 +357,7 @@ def _chunk_warp_stage(
         stage.transport == "smem-tma"
         and swizzled_box(slab.load, n.axis, n.tile, k_axis.name, bk_elems, b_nbytes, inputs)
         and max(n.tile, bk_elems) <= _TMA_MAX_BOX
-        and _warp_tma(k_axis, n.axis, n.tile, bk_elems, b_nbytes, b_nbytes, n.mask, view.b_trans, ragged=ragged)
+        and _warp_tma(k_axis, n.axis, n.tile, bk_elems, b_nbytes, b_nbytes, view.b_trans, ragged=ragged)
     )
     cp_ok = stage.transport == "smem-async" and vector_copy_ok
     # Volta has no cp.async: its ``smem`` transport is the blocking vector copy, which moves the
@@ -601,8 +603,8 @@ def resolve_warp_stage(
     (W8A16), and the fp8 (k32) atoms stage both operands as byte slabs drained by the byte repack.
     Any other mismatch DECLINES and keeps the warp tier gmem-direct, whose fragment load converts
     per element. A byte slab's fill runs 16 B chunks and its cp.async row pad is 16 B
-    (``ir.address.BYTE_SLAB_PAD``), so its inner span — and, canonical-B, the gmem row stride N — must
-    be 16-divisible.
+    (``ir.address.BYTE_SLAB_PAD``; none under a ``wgmma`` atom, whose descriptor reads swizzled rows of 128 B), so
+    its inner span — and, canonical-B, the gmem row stride N — must be 16-divisible.
 
     A PACKED-PAIR B (an NVFP4 weight's decode cone) is the one COMPUTED edge that resolves here,
     through :func:`_packed_warp_stage`: its bits copy verbatim like any byte slab, and the block
@@ -674,7 +676,7 @@ def resolve_warp_stage(
         stage.transport == "smem-tma"
         and rank_ok
         and box_ok
-        and _warp_tma(k_axis, n.axis, n.tile, bk_elems, a_nbytes, b_nbytes, n.mask, c.as_contraction().b_trans)
+        and _warp_tma(k_axis, n.axis, n.tile, bk_elems, a_nbytes, b_nbytes, c.as_contraction().b_trans)
     )
     copies = _contraction_copies(c.operands[0], b_edges, tile, k_axis, bk_elems, c.as_contraction().b_trans, (a_nbytes, b_nbytes))
     vector_copy_ok = _warp_vector_copy(k_axis, n.tile, bk_elems, n.mask, c.as_contraction().b_trans) and vector_copies_aligned(
@@ -684,7 +686,7 @@ def resolve_warp_stage(
     sync_ok = sync_copy and vector_copy_ok
     if not (tma_ok or cp_ok or sync_ok):
         return None
-    pad_a, pad_b = (BYTE_SLAB_PAD if eb == 1 and cp_ok else 0 for eb in (a_nbytes, b_nbytes))
+    pad_a, pad_b = (BYTE_SLAB_PAD if eb == 1 and cp_ok and not atom.is_wgmma else 0 for eb in (a_nbytes, b_nbytes))
     b_rows, b_cols = (n.tile, bk_elems + pad_b) if c.as_contraction().b_trans else (bk_elems, n.tile + pad_b)
     slot_bytes = m.tile * (bk_elems + pad_a) * a_nbytes + len(b_edges) * b_rows * b_cols * b_nbytes
     if slot_bytes > budget:
@@ -692,7 +694,9 @@ def resolve_warp_stage(
     depth = _clamp_depth(stage.depth, slot_bytes, budget)
     if sync_ok:
         depth = min(depth, SPLIT_COPY_DEPTH)
-    choice = replace(stage, depth=depth, reg_depth=min(stage.reg_depth, tile.bk))
+    # A ``wgmma`` whose sum ends with its chunk waits for the chunk's group before it adds it: none stays in flight.
+    reg_depth = 1 if atom.is_wgmma and atom.sums_in_parts else min(stage.reg_depth, tile.bk)
+    choice = replace(stage, depth=depth, reg_depth=reg_depth)
     return ResolvedStage(choice, bk_elems=bk_elems)
 
 
@@ -1063,7 +1067,7 @@ def resolve_fill_stage(
                 for edge, side, nbytes in boxed
             )
             and max(m.tile, n.tile, bk_elems) <= _TMA_MAX_BOX
-            and _warp_tma(k_axis, n.axis, n.tile, bk_elems, a_nbytes, b_nbytes, n.mask, b_trans)
+            and _warp_tma(k_axis, n.axis, n.tile, bk_elems, a_nbytes, b_nbytes, b_trans)
         ):
             _decline(
                 why,

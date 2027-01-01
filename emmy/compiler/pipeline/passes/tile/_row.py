@@ -24,15 +24,13 @@ from emmy.compiler.ir.expression import Expression, Literal, Var, affine_form
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import recurrences
 from emmy.compiler.ir.pure import Fold
-from emmy.compiler.ir.pure.fold import EXTENTS
+from emmy.compiler.ir.pure.fold import EXTENTS, binding_extents
 from emmy.compiler.ir.schedule.choices import Stage, Tile, Work
 from emmy.compiler.ir.schedule.classic import ClassicProblem
 from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys
 from emmy.compiler.ir.schedule.classic.sites import site_offers
-from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import Body, Load, Loop, Statement, Write, loops_shared
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.ir.tile.ops import UnbindableProjection, output_regions
 from emmy.compiler.ir.tile.path import sites
 from emmy.compiler.pipeline.passes.tile._free_axes import canonical_free_axes
 from emmy.compiler.pipeline.passes.tile._fromloop import (
@@ -45,8 +43,7 @@ from emmy.compiler.pipeline.passes.tile._fromloop import (
     shared_state_bytes,
 )
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
-from emmy.compiler.structural import form
-from emmy.compiler.wire import formed_from
+from emmy.compiler.wire import formed_from, symbolic_bindings
 
 ROW_AXIS = "_row"
 
@@ -137,41 +134,44 @@ def io_shapes(op) -> dict:
     return {name: tensor.shape for name, tensor in {**op.inputs, **op.outputs}.items()}
 
 
-def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool = False) -> TileOp | None:
+def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool = False, used: bool = False) -> TileOp | None:
     """One kernel formed from its program, a fused region and a piece alike: its free coordinates canonical over the
     buffer ``shapes`` (``loop``'s own io by default), the complete nest as one Fold tree, then, for a contraction
     that owns no free axis, its size-one row bound back so a tier has a row to tile. Every question reads ``shapes``,
     so a bare nest a cut is forming binds the row its stored definition binds when the lift takes it back: the piece
     and its stored definition are one kernel with one identity. ``launched`` forms it as one step of its states
-    instead (``_fromloop.peeled_steps``), ``None`` where it is none: a realization of the kernel, never a kernel.
-    The kernel keeps ``loop`` as the program it was formed from (``wire.formed_from``)."""
-    given, shapes = loop, io_shapes(loop) if shapes is None else shapes
-    # The kernel is read with its subroutines written out, each computed where it is read. Fusion stands the nests of a
-    # region side by side: every loop they may share they share here, so the grid is the loops around all of them, and
-    # two folds over one range are one fold with two states.
-    # A running sum is a fold by then. A kernel with a recurrence joins its nests once its states are buffers, whose
-    # loads say what waits (``seeded``).
-    loop = loop.written_out()
-    summed, _ = running_sums(loop.body)
-    if shares := not recurrences(summed):
-        loop = replace(loop, body=loops_shared(summed))
-    if (body := canonical_free_axes(loop.body, shapes)) is not None:
-        # A loop over every cell of a matrix is its rows and its columns by now, and a sum of a row leaves the columns.
-        loop = replace(loop, body=loops_shared(body) if shares else body)
-    tile = lift_loop_op(loop, launched=launched)
-    if tile is None:
-        return None
-    # A contraction that owns no free axis has no row for any tier to tile. Its row is a size-one
-    # output dimension Loop-IR normalization inlined; bound back, the term keeps every per-cell
-    # choice it had and gains the fragment ones beside them.
-    # The row binds where the kernel it forms still stores every output: a store the row reaches in a region whose
-    # term never reads it (a q norm's contraction beside a k norm's that reads flat workspaces) has no loop of the
-    # term binding it, and the term's lowering refuses that store.
-    for position in row_candidates(loop, tile, shapes):
-        bound = lift_loop_op(loop, body=row_bound_body(loop, position, ROW_AXIS, shapes), launched=launched)
-        if bound is not None and binds_the_row(bound, ROW_AXIS) and (stores := _stores(bound)) is not None and stores == _stores(tile):
-            return _in_scope(replace(bound, loop=given))
-    return _in_scope(replace(_store_ordered(tile), loop=given))
+    instead, and ``used`` as a schedule reads its states (``_fromloop.peeled_steps``), ``None`` where it has no such form:
+    a realization of the kernel, never a kernel.
+    The kernel keeps ``loop`` as the program it was formed from (``wire.formed_from``). Its own loops bind every
+    coordinate of ``loop``, so a name it reads free is a size the launch binds, whoever asks and with no compile around."""
+    with binding_extents(loop.body.free):
+        given, shapes = loop, io_shapes(loop) if shapes is None else shapes
+        # The kernel is read with its subroutines written out, each computed where it is read. Fusion stands the nests of a
+        # region side by side: every loop they may share they share here, so the grid is the loops around all of them, and
+        # two folds over one range are one fold with two states.
+        # A running sum is a fold by then. A kernel with a recurrence joins its nests once its states are buffers, whose
+        # loads say what waits (``seeded``).
+        loop = loop.written_out()
+        summed, _ = running_sums(loop.body)
+        if shares := not recurrences(summed):
+            loop = replace(loop, body=loops_shared(summed))
+        if (body := canonical_free_axes(loop.body, shapes)) is not None:
+            # A loop over every cell of a matrix is its rows and its columns by now, and a sum of a row leaves the columns.
+            loop = replace(loop, body=loops_shared(body) if shares else body)
+        tile = lift_loop_op(loop, launched=launched, used=used)
+        if tile is None:
+            return None
+        # A contraction that owns no free axis has no row for any tier to tile. Its row is a size-one
+        # output dimension Loop-IR normalization inlined; bound back, the term keeps every per-cell
+        # choice it had and gains the fragment ones beside them.
+        # The row binds where the kernel it forms still stores every output: a store the row reaches in a region whose
+        # term never reads it (a q norm's contraction beside a k norm's that reads flat workspaces) has no loop of the
+        # term binding it, and the term's lowering refuses that store.
+        for position in row_candidates(loop, tile, shapes):
+            bound = lift_loop_op(loop, body=row_bound_body(loop, position, ROW_AXIS, shapes), launched=launched, used=used)
+            if bound is not None and binds_the_row(bound, ROW_AXIS) and (stores := _stores(bound)) is not None and stores == _stores(tile):
+                return _in_scope(replace(bound, loop=given))
+        return _in_scope(replace(_store_ordered(tile), loop=given))
 
 
 def _in_scope(tile: TileOp) -> TileOp:
@@ -184,7 +184,7 @@ def _in_scope(tile: TileOp) -> TileOp:
     except ValueError:
         return tile
     # A size of the program is bound by the launch, whether or not a buffer or a loop of this kernel has it.
-    outside = tile.extents | EXTENTS.get() | tile.loop.body.free
+    outside = tile.extents | EXTENTS.get()
     if unbound := [(stmt, name) for stmt, name in body.unbound_reads() if name not in outside]:
         (stmt, name), *more = unbound
         # No refusal, which a cut or a restamp that tries one would pass over.
@@ -203,7 +203,11 @@ def schedule_terms(tile: TileOp, ctx, prefix: str) -> tuple[ClassicProblem, ...]
     block's shared memory. Where its steps are an outermost loop every launch can read a step back, the second is the
     kernel launched once a step (:func:`launched`): ``serial`` keeps each state in global memory, read one launch
     back, and ``d1/reg`` in register fragments, which the lowering reads off the term of one step."""
-    lifted = ported(tile, own_ports(tile, prefix))
+    run = _form(tile, used=True)
+    if run is None or set(run.own_buffers) != set(tile.own_buffers):
+        run = tile  # a state every read of which finds its seed is none, and the row spells its storage all the same
+    assert run.own_buffers == tile.own_buffers, "a form of a kernel stores its buffers in the kernel's order"
+    lifted = replace(ported(run, own_ports(tile, prefix)), source=tile)
     shared = _shared_bytes(lifted, ctx)
     stages = (Stage.direct(), *((Stage(transport="smem"),) if shared else ()))
     terms = [(lifted, {"state_stages": stages, "state_bytes": shared})]
@@ -267,22 +271,28 @@ def launched(tile: TileOp, prefix: str) -> TileOp | None:
     ports named under ``prefix`` where ``tile`` is bound to no node). ``None`` where the steps are no outermost loop
     of the kernel that every launch can read a step back. A realization of ``tile`` the classic schedule offers, its
     source ``tile``: computed where it is read, never a kernel of its own (``wire.kernel_tile``)."""
-    carrying = one_step(tile)
+    carrying = one_step(tile, used=True)
     return None if carrying is None else ported(carrying, own_ports(tile, prefix))
 
 
-def one_step(tile: TileOp) -> TileOp | None:
-    """``tile`` lifted as one step of its states, ``None`` where it is none (:func:`launched`). Its exp family is
-    rewritten (``_twist``) as every kernel's is before its schedule (``020_twisted``)."""
+def one_step(tile: TileOp, *, used: bool = False) -> TileOp | None:
+    """``tile`` lifted as one step of its states, ``None`` where it is none (:func:`launched`), each state read as a
+    schedule takes it where ``used`` asks for it."""
+    return _form(tile, launched=True, used=used)
+
+
+def _form(tile: TileOp, **form: bool) -> TileOp | None:
+    """The form of ``tile`` that ``form`` names (``_fromloop.peeled_steps``), ``None`` where it runs no states itself. Its
+    exp family is rewritten (``_twist``) as every kernel's is before its schedule (``020_twisted``)."""
     if tile.op is None or not tile.own_buffers or (loop := formed_from(tile)) is None:
         return None
-    walk = _walk(tile)
-    if "launched" not in walk:
-        carrying = lift_kernel(loop, shapes=io_shapes(tile), launched=True)
-        if carrying is not None:
-            carrying = replace(
-                carrying,
-                op=rewrite_twisted(carrying.op, carrying.axes, carrying.output_specs),
+    walk, name = _walk(tile), ("form", *sorted(form.items()))
+    if name not in walk:
+        formed = lift_kernel(loop, shapes=io_shapes(tile), **form)
+        if formed is not None:
+            formed = replace(
+                formed,
+                op=rewrite_twisted(formed.op, formed.axes, formed.output_specs),
                 source=tile,
                 loop=tile.loop,
                 inputs=tile.inputs,
@@ -292,8 +302,8 @@ def one_step(tile: TileOp) -> TileOp | None:
                 placement_decided=tile.placement_decided,
                 layout_decided=tile.layout_decided,
             )
-        walk["launched"] = carrying
-    return walk["launched"]
+        walk[name] = formed
+    return walk[name]
 
 
 def kernel_offers(tile: TileOp, ctx, node: str = "") -> tuple[tuple[ClassicProblem, dict[str, tuple[str, ...]]], ...]:
@@ -318,7 +328,7 @@ def kernel_offers(tile: TileOp, ctx, node: str = "") -> tuple[tuple[ClassicProbl
 
 
 def _walk(tile: TileOp) -> dict:
-    """What is read once of ``tile``'s kernel: its launched lift (:func:`one_step`) and, per card, its sites' offers
+    """What is read once of ``tile``'s kernel: its forms (:func:`_form`) and, per card, its sites' offers
     (:func:`kernel_offers`). Kept by the kernel's ``id`` beside the kernel itself, so an ``id`` is never read for
     another object; a kernel is no key (``Op`` holds no hash), and nothing of it is stored on the op. The kernels read
     last are kept: a walk holds what its problems derived of every site, about a megabyte."""
@@ -346,11 +356,15 @@ def lift_nest(body: Body, shapes: Mapping) -> TileOp:
     """The kernel :func:`lift_kernel` forms from a bare loop nest a cut, split or re-form builds. The arms of one
     kernel-set fork build many of the same pieces, and a nest's kernel depends on its normal form and the buffer
     ``shapes`` alone, so each one is lifted once."""
-    return _lift_formed(LoopOp(body=body).body, tuple(sorted(shapes.items())))
+    formed = LoopOp(body=body).body
+    sizes = symbolic_bindings((), (dim for shape in shapes.values() for dim in shape))
+    return _lift_formed((formed.exact_hash, *sorted(sizes.items())), formed, tuple(sorted(shapes.items())))
 
 
 @lru_cache(maxsize=512)
-def _lift_formed(body: Body, shapes: tuple) -> TileOp:
+def _lift_formed(sizes: tuple, body: Body, shapes: tuple) -> TileOp:
+    # Equality leaves the expected size of a symbolic axis out, right for identity and wrong for a memo that hands the
+    # axis back, so ``sizes`` keys it beside the two.
     return lift_kernel(LoopOp(body=body), shapes=dict(shapes))
 
 
@@ -387,126 +401,6 @@ def _orients_by_nest(tile: TileOp) -> bool:
     )
 
 
-def _align_owned_sweeps(piece: TileOp) -> TileOp:
-    """Give independent, equal-domain output sweeps common coordinates before re-forming the piece."""
-    op = piece.op
-    if piece.schedule is not None or len(piece.output_specs) < 2 or not isinstance(op, Fold) or op.axis is not None:
-        return piece
-    try:
-        regions = output_regions(op, piece.output_specs)
-    except UnbindableProjection:
-        return piece
-    if len(regions) < 2 or any(tail or len(stores) != 1 or not stores[0].sweep for _, tail, stores in regions):
-        return piece
-    sweeps = tuple(stores[0].sweep for _, _, stores in regions)
-    anchor = next((sweep for sweep in sweeps if len(sweep) == 1), sweeps[0])
-    axes = tuple(axis for sweep in sweeps for axis in sweep)
-    names = {axis.name for axis in axes}
-    outputs = tuple(stores[0].write.output for _, _, stores in regions)
-    if len(names) != len(axes) or len(set(outputs)) != len(outputs) or names & {axis.name for axis in piece.place.free}:
-        return piece
-    if len(anchor) == 1 and all(len(sweep) == 1 for sweep in sweeps):
-        if any(sweep[0].extent != anchor[0].extent or form(sweep[0].window) != form(anchor[0].window) for sweep in sweeps):
-            return piece
-    elif any(axis.window is not None or not axis.extent.is_static for axis in axes):
-        return piece
-    for (region, _, stores), sweep in zip(regions, sweeps, strict=True):
-        owned = {axis.name for axis in sweep}
-        store_axes = {name for index in stores[0].write.index for name in index.free_vars()}
-        if region.free_axes & names != owned or store_axes & names != owned:
-            return piece
-        bound = set().union(
-            *(
-                {
-                    site.node.axis,
-                    *site.node.lift.params[: (site.node.axis is not None) + len(site.node.bindings)],
-                    *site.node.exposes,
-                    *site.node.lift.body.definitions,
-                    *site.node.lift.body.axis_names,
-                }
-                for site in sites(region)
-            )
-        )
-        if bound & names or any(
-            site.node.observe is not None
-            or set(site.node.lift.results) & owned
-            or any(set(stmt.deps()) & owned for stmt in site.node.lift.body.iter() if not isinstance(stmt, Load))
-            for site in sites(region)
-        ):
-            return piece
-
-    def sigma(sweep: tuple[Axis, ...], mapping: dict[str, Var]) -> Sigma | None:
-        # The axes left pair one to one: a sweep read as the quotient and remainder of another is a digit of it, and
-        # the merge of sibling nests matches no digit to a whole loop, so a flattened alignment would be parted again.
-        remaining = tuple(axis for axis in sweep if axis.name not in mapping)
-        available = tuple(axis for axis in anchor if axis.name not in {expression.name for expression in mapping.values()})
-        if [axis.extent for axis in remaining] != [axis.extent for axis in available]:
-            return None
-        return Sigma({**mapping, **{axis.name: Var(other.name) for axis, other in zip(remaining, available, strict=True)}})
-
-    def loads(region: Fold) -> tuple[Load, ...]:
-        return tuple(
-            stmt
-            for site in sites(region)
-            for node in (site.node, *(edge for edge in site.node.operands if edge.as_slab() is not None))
-            for stmt in node.lift.body.iter()
-            if isinstance(stmt, Load)
-        )
-
-    anchor_region = next(region for (region, _, _), sweep in zip(regions, sweeps, strict=True) if sweep == anchor)
-    anchor_loads = loads(anchor_region)
-    extents = {axis.name: axis.extent for axis in piece.axes}
-    reference = {axis.name for axis in anchor}
-
-    def correspondence(region: Fold, sweep: tuple[Axis, ...]) -> dict[str, Var] | None:
-        if len(anchor) == 1:
-            return {}
-        owned = {axis.name for axis in sweep}
-        for load in loads(region):
-            for other in anchor_loads:
-                if load.input != other.input or len(load.index) != len(other.index):
-                    continue
-                coordinates = tuple(
-                    (left, right)
-                    for left, right in zip(load.index, other.index, strict=True)
-                    if isinstance(left, Var)
-                    and isinstance(right, Var)
-                    and left.name in extents
-                    and right.name in extents
-                    and extents[left.name] == extents[right.name]
-                )
-                shared = {left.name: right for left, right in coordinates if left.name in owned and right.name in reference}
-                reduced = {
-                    left.name: right
-                    for left, right in coordinates
-                    if left.name not in region.free_axes and right.name not in anchor_region.free_axes
-                }
-                # Equal load indices prove the shared coordinates, modulo equal-domain reduce binders.
-                # The rest of the output domain may flatten without mixing those coordinates.
-                if (
-                    shared
-                    and len({expression.name for expression in shared.values()}) == len(shared)
-                    and tuple(expression.substitute({**reduced, **shared}) for expression in load.index) == other.index
-                ):
-                    return shared
-        return None
-
-    substitutions: dict[tuple[Axis, ...], Sigma] = {}
-    for (region, _, _), sweep in zip(regions, sweeps, strict=True):
-        if sweep == anchor or len(sweep) == len(anchor) == 1:
-            substitutions[sweep] = Sigma({sweep[0].name: Var(anchor[0].name)}) if sweep != anchor else Sigma.IDENTITY
-            continue
-        mapping = correspondence(region, sweep)
-        substitution = sigma(sweep, mapping) if mapping is not None else None
-        if substitution is None:
-            return piece
-        substitutions[sweep] = substitution
-    operands = tuple(region.rewrite(lambda name: name, substitutions[sweep]) for (region, _, _), sweep in zip(regions, sweeps, strict=True))
-    specs = tuple(replace(spec, write=spec.write.substitute(substitutions[spec.sweep]), sweep=anchor) for spec in piece.output_specs)
-    aligned = replace(piece, op=op.replace(operands=operands), output_specs=specs)
-    return aligned if all(not spec.sweep for spec in aligned.output_specs) else piece
-
-
 def reformed(piece: TileOp, shapes: Mapping) -> TileOp:
     """``piece`` formed as its own kernel: its tree lowered to the closed loop nest and lifted
     again, the way a kernel fusion had ended at a graph edge is formed.
@@ -519,7 +413,6 @@ def reformed(piece: TileOp, shapes: Mapping) -> TileOp:
     program gets on its own, which is also the kernel the card's rows were recorded on. A nest the
     lift cannot take whole keeps the piece as minted. ``shapes`` names every buffer the piece
     touches, as its own program does."""
-    piece = _align_owned_sweeps(piece)
     body = piece.op.lower(bound=frozenset(), stores=piece.output_specs, axes=piece.axes)
     try:
         # Through the LoopOp's normalization: that is where two reduce loops over one axis become

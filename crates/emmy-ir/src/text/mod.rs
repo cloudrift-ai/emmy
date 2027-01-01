@@ -89,6 +89,7 @@ mod tests {
         "WgmmaDescriptor(name=bD, smem=s, smem_index=i, swizzle=B128, lbo_bytes=16, sbo_bytes=1024)",
         "WgmmaMma(c_frags=(c0, c1, c2, c3, c4, c5, c6, c7), b_desc=bD, shape=(64, 64, 16), a_desc=aD)",
         "WgmmaFence",
+        "ProxyFence",
         "WgmmaCommit",
         "WgmmaWait",
         "RegStore(dst_buffer=out, dst_index=(i, j), frag=c, shape=(16, 8, 16), epilogue_params=(acc), epilogue_result=y, extra_frags=(c2), m_guard=(i, j), n_guard=(i, j)):\n  epilogue:\n    r = load res[i, j]\n    y = acc + r\n  run:\n    RegStore(dst_buffer=out, dst_index=(i, j), frag=d, shape=(16, 8, 16))",

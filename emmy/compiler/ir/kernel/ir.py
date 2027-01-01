@@ -76,6 +76,7 @@ from emmy.emmy_ir import (  # the Kernel IR statement types, declared with the s
     MbarrierInit,
     MbarrierWait,
     MmaSyncPtx,
+    ProxyFence,
     RegFragment,
     RegStore,
     SetMaxNReg,
@@ -344,35 +345,6 @@ def fragment_registers(stmt: RegFragment) -> int:
     return len(fragment_table(stmt.fragment_layout, stmt.role, stmt.dtype.name).registers)
 
 
-# Per-lane fp16 element XOR matching the TMA hardware smem swizzle (the
-# ldmatrix consumer side). The producer (cuTensorMapEncodeTiled with
-# SWIZZLE_{128,64,32}B) permutes 16-byte (8-fp16) chunks within each swizzle
-# row by the row-index-mod-2^B; the ldmatrix consumer must apply the same
-# permutation to its per-lane element offset. All three modes are CUTLASS
-# ``Swizzle<B,4,3>`` (M=4 → 16-byte base, S=3 → 8-row tile), differing ONLY in
-# B (3/2/1 XORed bits). In bytes the swizzle is
-# ``off ^= ((off >> (M+S)) & (2^B-1)) << M`` = ``((off >> 7) & mask) << 4``;
-# halving to fp16 elements turns ``>> 7`` into ``>> 6`` and ``<< 4`` into
-# ``<< 3`` — so the element shift is 6 for EVERY mode (a per-mode shift of
-# 6/5/4 silently corrupts B64/B32 while leaving B128 correct, which is easy to
-# miss since B128 dominates). Only the row mask changes: 0x7 / 0x3 / 0x1. The
-# 8-row × atom period divides the slab + slot strides, so the XOR is correct
-# measured from the buffer base. Maps mode → (element shift, row mask); the
-# chunk delta is always ``<< 3``.
-#
-# The XOR is purely address-based, so it is also the SOFTWARE swizzle: a
-# ``cp.async``-filled slab applies the same helper to its fill DESTINATION
-# index (:class:`CpAsyncCopy` ``swizzle``) and the ldmatrix drain reads it
-# back through the identical XOR — fill and drain agree by construction, no
-# hardware copy engine involved. Intra-chunk bits (0..2) pass through, so
-# narrower 4/8-byte fills keep their offset inside the relocated 16-byte
-# chunk and ``cp.async`` address alignment is preserved.
-LDMATRIX_SWIZZLE_XOR: dict[str, tuple[int, int]] = {
-    "B128": (6, 0x7),
-    "B64": (6, 0x3),
-    "B32": (6, 0x1),
-}
-
 #: The two software-written Volta operand layouts. Unlike the modern ``B*`` XOR modes, these
 #: permute complete logical ``(row, col)`` coordinates so an SM70 warp can drain the slab through
 #: ordinary 128-bit shared loads. They are internal lowering choices, not schedule knobs.
@@ -381,8 +353,8 @@ VOLTA_B_CONGRUOUS = "V70B"
 #: The slab layouts that are a function of a store's logical row and column: a ``Write`` under one keeps both.
 TWO_DIMENSIONAL_LAYOUTS = (VOLTA_CROSSWISE, VOLTA_B_CONGRUOUS)
 
-#: A SOFTWARE-swizzled mode may override the element shift, spelled ``<mode>@<shift>``. The shift
-#: above is ``log2(atom elems)``, which reads the row index only while a slab row IS one swizzle
+#: A SOFTWARE-swizzled mode may override the element shift, spelled ``<mode>@<shift>``. The mode's own
+#: shift is ``log2(atom elems)``, which reads the row index only while a slab row IS one swizzle
 #: atom. A WIDER row (the flash slabs: a 128-elem fp16 head-dim row is two 128 B atoms) leaves the
 #: atom bit inside the shifted field, so consecutive rows collapse onto a quarter of the chunk
 #: positions and an ``ldmatrix`` over 16 rows drains multi-way bank-conflicted (measured 7.8-way at
@@ -392,41 +364,10 @@ TWO_DIMENSIONAL_LAYOUTS = (VOLTA_CROSSWISE, VOLTA_B_CONGRUOUS)
 _SWIZZLE_SHIFT_SEP = "@"
 
 
-def swizzle_xor(mode: str) -> tuple[int, int] | None:
-    """``(element shift, row mask)`` for a swizzle mode spelling, or ``None`` when the mode carries
-    no XOR (``"NONE"`` / an unknown spelling). Accepts the plain mode and the software
-    ``<mode>@<shift>`` override."""
-    base, _, shift = mode.partition(_SWIZZLE_SHIFT_SEP)
-    xor = LDMATRIX_SWIZZLE_XOR.get(base)
-    if xor is None:
-        return None
-    return (int(shift), xor[1]) if shift else xor
-
-
 def swizzle_base(mode: str) -> str:
     """The hardware mode name behind a (possibly shift-overridden) spelling — what the swizzle's
     slab alignment and TMA descriptor are keyed on."""
     return mode.partition(_SWIZZLE_SHIFT_SEP)[0]
-
-
-# ---------------------------------------------------------------------------
-# Hopper warp-group MMA (``wgmma``): the asynchronous instruction discipline
-# ---------------------------------------------------------------------------
-
-#: PTX ``wgmma`` matrix-descriptor layout type (descriptor bits 62-63) per shared-memory swizzle
-#: mode — the same modes the TMA fill and the ldmatrix drain are keyed on.
-WGMMA_LAYOUT_TYPE: dict[str, int] = {"NONE": 0, "B128": 1, "B64": 2, "B32": 3}
-
-
-def wgmma_descriptor_bits(addr: int, lbo: int, sbo: int, mode: int) -> int:
-    """The 64-bit ``wgmma`` shared-memory matrix descriptor (PTX ISA "Matrix Descriptor Format"):
-    bits 0-13 the start address >> 4, 16-29 the leading byte offset >> 4, 32-45 the stride byte
-    offset >> 4, 49-51 the base offset (0 — every slab is aligned to its swizzle period), 62-63 the
-    layout type (:data:`WGMMA_LAYOUT_TYPE`).
-
-    The PTX compiler writes the same formula into the kernel; this twin lets a test check the bits without a
-    Hopper card."""
-    return ((addr >> 4) & 0x3FFF) | (((lbo >> 4) & 0x3FFF) << 16) | (((sbo >> 4) & 0x3FFF) << 32) | (mode << 62)
 
 
 # ---------------------------------------------------------------------------
@@ -584,6 +525,7 @@ __all__ = [
     "MbarrierArriveExpectTx",
     "MbarrierArrive",
     "MbarrierWait",
+    "ProxyFence",
     "SetMaxNReg",
     "WgmmaDescriptor",
     "WgmmaMma",

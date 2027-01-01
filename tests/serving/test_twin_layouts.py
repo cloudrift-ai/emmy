@@ -221,7 +221,7 @@ def test_the_record_run_compiles_each_target_with_its_familys_settled_layouts(mo
     assert wide_bound == bound
 
 
-def test_a_named_realization_compiles_with_the_layouts_its_narrower_twins_bound(tmp_path):
+def test_a_named_realization_compiles_with_the_layouts_its_narrower_twins_bound(tmp_path, monkeypatch):
     """``run --golden PATH --realization NAME`` — the one way to record or tune a single twin — compiles that twin with
     the layouts its family's narrower twins bind, as the walk and serving do; a twin alone would measure kernels
     serving never builds. A walk's own scope is left as it is."""
@@ -231,6 +231,7 @@ def test_a_named_realization_compiles_with_the_layouts_its_narrower_twins_bound(
     from emmy.compiler.pipeline.search.golden import GoldenFile
     from emmy.compiler.pipeline.search.golden.working import write_trace_inventories
     from emmy.compiler.pipeline.search.pins import pinned_knobs
+    from emmy.compiler.pipeline.search.policy import greedy as policy
     from emmy.compiler.pipeline.search.space import regime_pins
     from emmy.serving.twins import graph_layouts
 
@@ -249,8 +250,11 @@ def test_a_named_realization_compiles_with_the_layouts_its_narrower_twins_bound(
         compiled = Pipeline.build(run._replay_stage_and_passes(graph, embedded_golden=True)[1]).run(graph)
     (weight,) = [name for name, transposed in graph_layouts(compiled) if transposed or name.endswith("__source")]
     bound = {weight.removesuffix("__source"): "source" if weight.endswith("__source") else "folded"}
-    with run._family_layouts(*named("gdn16")):
-        assert _layout._SETTLED.get() == bound
+    with monkeypatch.context() as patch:
+        # The cut pass decides the layouts: a narrower twin is compiled that far, and nothing of it is scheduled.
+        patch.setattr(policy, "_stream_tiers", lambda *_args: pytest.fail("a narrower twin was scheduled"))
+        with run._family_layouts(*named("gdn16")):
+            assert _layout._SETTLED.get() == bound
     # A hand pin is for the twin under study; the narrower twins compile as serving builds them, with none.
     ((name, layout),) = bound.items()
     with pinned_knobs({f"LAYOUT@{name}": "folded" if layout == "source" else "source"}), run._family_layouts(*named("gdn16")):

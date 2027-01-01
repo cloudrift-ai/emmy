@@ -370,7 +370,7 @@ pub enum Opcode {
     Mma(Mma),
     /// One tensor-core product of four warps together (`wgmma.mma_async`), of a 64 x `n` tile at the operand type
     /// `ab`: A as a descriptor or a tuple of registers, B's descriptor, the predicate that keeps the accumulator,
-    /// the two scales and the transpose bits of the descriptor operands. The accumulator's registers are read
+    /// the two scales and, at a 16-bit type, the transpose bits of the descriptor operands. The accumulator's registers are read
     /// and defined.
     Wgmma {
         n: u16,

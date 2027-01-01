@@ -74,12 +74,13 @@ def spelled_arm(fp, row) -> tuple[object, dict[str, str]] | None:
     At a placement fork the row's ``PLACE`` keys are one decision of the kernel: the ballot's arm of the same
     decision where the ballot holds one, else the arm that takes it (:func:`~emmy.compiler.pipeline.passes.tile.
     _subroutine.arm`), and nothing where a key names no seam of this kernel — a stale spelling, or another kernel's
-    seam. A row that cuts and keeps nothing, a schedule row with no ``PLACE`` key among them, says the kernel it
-    decorates ran fused. A decision the kernel cannot take, a value kept beside a cut that changed what it reads,
-    decides nothing either. At a split fork it spells the offered plan whose cross-CTA half equals its ``REDUCE``
-    value's, and the unsplit arm when that value carries no such half or the row carries no ``REDUCE`` at all — a
-    schedule row measured the kernel whole. One reading for every consumer: the deploy's evidence pick reads every
-    measured row of the kernel through it, and the golden replay follows a record's route and knobs through it.
+    seam — or where a pin took another decision, so the ballot is that one arm. A row that cuts and keeps nothing, a
+    schedule row with no ``PLACE`` key among them, says the kernel it decorates ran fused. A decision the kernel cannot
+    take, a value kept beside a cut that changed what it reads, decides nothing either. At a split fork it spells the
+    offered plan whose cross-CTA half equals its ``REDUCE`` value's, and the unsplit arm when that value carries no such
+    half or the row carries no ``REDUCE`` at all — a schedule row measured the kernel whole. One reading for every
+    consumer: the deploy's evidence pick reads every measured row of the kernel through it, and the golden replay
+    follows a record's route and knobs through it.
     Nothing is installed on the kernel; the pieces an arm mints are brand-new kernels whose own forks consult their
     own rows."""
     from emmy.compiler.pipeline.fork import leaf_knobs  # noqa: PLC0415
@@ -100,7 +101,7 @@ def spelled_arm(fp, row) -> tuple[object, dict[str, str]] | None:
         if not taken:
             return next(((option, knobs) for option, knobs in arms if knobs.get("PLACE") == "fuse"), None)
         offered = next(((option, knobs) for option, knobs in arms if dict(decided(knobs)) == taken), None)
-        if offered is not None:
+        if offered is not None or len(arms) == 1:  # one arm: a pin took the decision
             return offered
         built = arm(fp.match.root, taken)
         if built is None:
@@ -189,13 +190,15 @@ def unreproducible_pin_flag(
     can omit knob stamps. Declared OFF values mean not-applicable rather than a
     conflicting realization; a bare fuse or folded pin also accepts a trace that
     records no other placement or layout (a kernel with no seam, or no weight to read
-    another way, stamps none).
+    another way, stamps none). A decision another pin asks for is none against a bare fuse.
     ``reject_conflicts`` additionally rejects any matching child scope that decided
     a different non-OFF value, even when another child realized the requested pin.
     """
     if not any(kernel_knobs) and not any(placement_knobs or []):
         return None
     misses: list[str] = []
+    # Each named PLACE pin by the key its receipt carries, which is local to the kernel a kernel pin names.
+    asked = {f"PLACE@{axis_of(key).rpartition('/')[2]}": want for key, want in pinned.items() if family_of(key) == "PLACE" and axis_of(key)}
     for label, want in pinned.items():
         fam = family_of(label)
         # A kernel pin is its family's bare pin, asked of the kernels it names (``kernel_names``, launch
@@ -244,7 +247,7 @@ def unreproducible_pin_flag(
         for raw in realized_knobs:
             hit = hit or (site and carries(raw, name) and realizes(raw, name, probe))
             for key, got in raw.items():
-                if family_of(key) != fam:
+                if family_of(key) != fam or (label == "PLACE" and asked.get(key) == got):
                     continue
                 same_scope = pin_key_matches(name, key)
                 if same_scope and values_equal(name, probe, got):

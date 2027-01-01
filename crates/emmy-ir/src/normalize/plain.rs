@@ -14,7 +14,7 @@ use std::sync::Arc;
 use super::simplify::simplify_body;
 use super::with_bodies;
 use crate::axis::{Axis, Dim};
-use crate::body::{Body, Subroutine};
+use crate::body::{Body, Seed, Subroutine};
 use crate::expr::Expression;
 use crate::field::{Exprs, SubroutineRef};
 use crate::statement::*;
@@ -101,6 +101,21 @@ fn reading_of(body: &Body, recurrence: &SubroutineRef) -> Body {
     })
 }
 
+/// What `call` gives where it is of a recurrence at a number ahead of its first step: what that starts from.
+fn started(call: &Call) -> Option<Arc<Statement>> {
+    let seed = call.target.0.seed.as_ref()?;
+    let (step, cell) = call.args.split_first()?;
+    let at = index_sum(step, &crate::expr::SimplifyCtx::empty()).int_literal()?;
+    (at < 0).then(|| match seed {
+        Seed::Value(seed) => Call::of(call.name, seed, cell.to_vec().into()),
+        Seed::Number(number) => Arc::new(Statement::Let(Let {
+            name: call.name,
+            value: Expression::literal(number.value, number.dtype),
+            dtype: None,
+        })),
+    })
+}
+
 impl Expansion {
     fn fresh(&mut self, name: Name) -> Name {
         loop {
@@ -145,6 +160,10 @@ impl Expansion {
                 out.push(stmt.clone());
                 continue;
             };
+            if let Some(start) = started(call) {
+                waiting.push(start);
+                continue;
+            }
             let sub = &call.target.0;
             let expands = match self.calls {
                 Expanded::Plain => call.recur.is_none() && plain_value(sub),
@@ -194,9 +213,9 @@ impl Expansion {
             // The body of the subroutine under names of its own, its result under the call's name, at the
             // arguments of the call.
             let mut own: HashMap<Name, Name> = HashMap::new();
-            let held: Vec<Name> = (sub.body.defined().iter())
-                .chain(sub.body.axis_names().iter())
-                .copied()
+            let stmts = sub.body.iter_stmts();
+            let held: Vec<Name> = (sub.body.defined().iter().copied())
+                .chain(stmts.iter().flat_map(|stmt| stmt.binds_axes()))
                 .collect();
             for name in held {
                 if name != sub.result && !own.contains_key(&name) {
@@ -344,13 +363,12 @@ pub(super) fn written_out(body: &Body) -> Result<Body> {
     let body = &super::distinct_names(body)?;
     // A chain of subroutines that are one step is one recurrence before anything is written out: written out, a
     // chain that reads the link before at two cells doubles at every link.
-    let expanded_from = |every: bool| {
-        let rolled = super::roll::chains_rolled(body, every)?;
-        expanded(&rolled, Expanded::Plain, HashSet::new())
-    };
-    // A chain whose steps are several subroutines is written out where the body ends so, and is one recurrence where it
-    // does not.
-    let held = expanded_from(false).or_else(|_| expanded_from(true))?;
+    // A chain that computes no state twice is the operations it is where the body ends written out.
+    let every =
+        std::cell::LazyCell::new(|| expanded(body, Expanded::Plain, HashSet::new()).is_err());
+    let rolled = super::roll::chains_rolled(body, &|| *every)?;
+    let rolled = super::stacked::copies_read_as_one(&rolled)?;
+    let held = expanded(&rolled, Expanded::Plain, HashSet::new())?;
     let out = simplify_body(&single_trips(&held))?;
     super::behind::loads_behind_stores(&out)?;
     out.map_reached(&mut |kept| super::subroutines::canonical_subroutine(&kept))

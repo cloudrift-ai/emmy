@@ -47,11 +47,13 @@ see "The decision procedure".
 | **A kernel as nests:** `Core/Reader`, `Core/Nested`, `Core/NestedFinds`, `Core/NestedExamples`, `Core/Clamp` | | |
 | Which nests of loops say what a kernel stores, and when are they found? | `nested_says`, `nested_finds` | The cells are nests, and the loads tell the loops of each reduction apart |
 | Why does a thing have one form? | The reader sees the meaning alone: `Reader.one_form`. More guesses change no form: `first_grows` | Nothing |
-| **The key:** `Core/FreeTrips`, `Core/RunningSum`, `Core/OtherTrip`, `Core/FreeKernel`, `Core/FreeKey`, `Core/FreeTripsExamples`, `Core/KeyDecides`, `Core/Hash`, `Core/HashExamples`, `Core/HashLabels`, `Core/Leaves` | | |
+| **The key:** `Core/FreeTrips`, `Core/RunningSum`, `Core/OtherTrip`, `Core/FreeKernel`, `Core/FreeKey`, `Core/FreeTripsExamples`, `Core/KeyDecides`, `Core/Hash`, `Core/HashExamples`, `Core/HashLabels`, `Core/Leaves`, `Core/OwnFolds` | | |
 | Is one key with every trip free one kernel? | Yes, up to names and at every size: `free_kernel` | No two buffers of a kernel have one label, and the named sizes are free |
 | May a loop be run once, with its trip kept free? | Yes, to any depth: `free_key`, `free_tells`, `free_decides` | A loop has another number than a loop around it that its body depends on, and its fold says which |
 | May the step of a recurrence be run once, at a free step and a free cell? | Yes, also inside loops and other recurrences: `free_key`, with `walk_step` for what a recurrence computes | It is legal: a step reads the steps ahead of it. Its names have numbers that nothing else in it has. Where a test is settled by its range, every read is inside the range: `walk_inside` |
 | May a key write a sum over a loop as a difference of two running sums? | Yes: `loop_sum`, `sum_running`. Then a loop that is cut, moved or turned is one statement: `runningSum_unique` | The loop has no fewer than no trips |
+| What does a key have to say of one total of a loop whose folds read each other? | The folds that it reads, and those that they read, in any order: `own_folds`. One that reads no other is a plain reduction: `plain_total` | Exact numbers. For a maximum in a type that keeps the order: `rounded_maximum` |
+| When is such a loop, cut in two, one loop for a total? | Where each of those folds goes on from what the first part left in it: `cut_own` | Nothing of the other folds |
 | May a rule write the body of a loop again, with `a + d` or `d - a` for the trip `a`? | Yes: `put_value`, and for a whole loop `moved_inside`, `turned_inside` | No loop inside has the name of a trip that the new formula reads |
 | Which buffer is which then, and which buffers are dead? | Those with one label: `free_match`, `search_ends`. A new label tells: `dead_told` | Labels that differ for all live buffers. For `dead_told`, for all buffers |
 | Do the names of the buffers move a key? | No: `names_free`, `fingerprint_renamed` | Seeds by the labels |
@@ -422,6 +424,35 @@ from `n` to `n + 1`. It holds below 0 too, so a loop may be counted from any tri
   (`Core/FreeTripsExamples`). So give the loop inside a name that is not taken, or leave the body as it is.
 - **Which trip is number 0, and which way a loop runs,** is free. A key has to choose it by what the body reads and not
   by a name. A bad choice loses a match.
+
+### A loop whose folds read each other
+
+A trip then makes a new state of the old one, a value for each fold (`carried`). A key tells each total by itself
+(`Core/OwnFolds`). **The total of a fold is told by the folds that it reads, and those that they read, and by none of
+the others** (`own_folds`). These are the *group* of the fold. So a loop with two sums that read one running maximum has
+the totals of two loops, each with a sum and the maximum. The step may be any, also one that rounds.
+
+- *A program can run the loop once for each group,* with the folds of the group as its states. What the others leave
+  is then in no total. They have a say in nothing: not in where the trips are counted from, and not in the number of
+  the loop.
+- *The order of the folds is no part of the value,* since `own_folds` takes any. A key that keeps the order in which
+  they are written is right, and loses a match where two kernels write it in two ways. With the fold that is told
+  first, a group of two has one order.
+- **A loop that is cut is one loop for a total if each fold of its group goes on** (`cut_own`): each starts the second
+  part from what the first part left in it. Of the other folds nothing is asked. To look at the one fold alone is
+  wrong: a sum can go on while the maximum that it reads starts again. What the first part left in a fold is the total
+  of *its own* group. So a program compares with that, and for a plain maximum it is a maximum over trips and no
+  carried state.
+- *Steps that do not read the trip* do not say where their loop starts, and need not (`carried_still`). So two such loops
+  are one loop if the second goes on, and a program that asks where the first one ended loses the match.
+- *A fold that is alone in its group* is a plain reduction, if a trip only takes in a term that reads no fold, and by
+  one operation (`plain_total`). A fold that a trip updates by two operations, or that a loop inside starts again, is
+  alone and not plain.
+- *In a type.* `plain_total` is about exact numbers. A maximum may be rounded at each trip or once, as long as
+  rounding keeps the order (`rounded_maximum`). A type that wraps does not. A sum that is rounded at each trip is
+  another number than one that is rounded once (the examples). That a key takes the trips of a sum at one type for one
+  collection, rounded once, is a rule of the key and nothing that is proved here. By `own_folds` it holds for a sum
+  beside other folds exactly where it holds for a loop with that sum alone.
 
 ### Every named size is free
 
@@ -897,6 +928,7 @@ named.
 | *The number of a loop.* It is never that of a loop around it that its body depends on, in any way | The condition of `free_key` (`Body.Right`) | "A loop inside that takes the number of the loop around it, whose trip comes in through a value". In `kernels.json`: "A short loop around a store at a loaded place, and the loop around it", "A loop in a subroutine that a short recurrence calls, and the loop around the recurrence" |
 | *The number in the leaf of a fold.* The leaf says which one its loop took | The same (`Symbol.fold`) | "A fold whose key does not say which number its loop took". In `kernels.json`: "A sum whose term names a trip and does not follow it" |
 | *The name of a loop.* A loop that is told by its depth needs the depth at which the loops of the sum start | The names are given in the theorems | In `kernels.json`: "A maximum of the row ahead of the loop, or of the cell in it: loops counted from outside have one name" |
+| *The folds that a total is told with.* They are all that it reads, and all that those read. A loop that is cut is one loop only where each of them goes on | `own_folds`, `cut_own` | In `kernels.json`: "A sum that goes on in a second loop, and the maximum that it reads goes on too or starts again" |
 | *A test, a clamp or a quotient on a trip or a size.* It is a symbol of its operands, unless it comes out one way at every size and every trip. No list of sizes settles it | `free_kernel` has each size free. That bounds settle a test rightly is not proved | "A test between two sizes of the list", "A clamp above the list", "A remainder in the middle", "A divisor that does not divide 430080", "A test of a trip against a number that no size of the list reaches", "A test of a trip against a number past 2^44", "A test of a quotient, where the end of the loop is not known". In `kernels.json`: "A test of a trip that starts at a remainder, or none" |
 | *A dead buffer.* It is asked for with all labels different | The condition of `dead_told` | "Two buffers that do not move the key while two others have one label" |
 | *Tied buffers.* With one label for two of them a key only proposes | `free_labelled`, and the condition of `free_kernel` | "Two buffers that change places in both kernels" |
@@ -2333,7 +2365,7 @@ the grammar of the compiler.
 | [`sizes.json`](sizes.json) | The 16 runs, with numbers for six sizes each | A test, and no part of a key: two kernels with one key have to agree in all 16 runs |
 | [`one_or_two.loop`](one_or_two.loop) | 65 pairs: those of "The method, for a program", "With types" and "Ruled out", and four for "Every trip is free", the last two of them for the labels of buffers | `# same`: one key. `# apart`: two keys or a refusal, also where no run of the list of sizes tells the two apart. `# same or two keys` (8): one kernel, and a key may give two or refuse it. Three spell a quotient or a clamp of sizes in two ways, one a quotient of a loaded number, three have a conversion that is exact, and one loads a cell ahead of its store |
 | [`rewritings.json`](rewritings.json) | What each rewriting costs as floats | See "The columns of the table of rewritings" |
-| [`kernels.json`](kernels.json) | 78 pairs of kernels, and for one kernel all right matchings of the buffers | Take the key of each kernel, with no name of a buffer in it, and with every trip free too. `two_keys` (55): one key is a fault, and a refusal is none. `one_key` (17): one key is asked. `one_kernel_two_keys` (6): one kernel, and a key may give two or refuse it, which is a lost match. One key has to give one of the matchings in the file |
+| [`kernels.json`](kernels.json) | 81 pairs of kernels, and for one kernel all right matchings of the buffers | Take the key of each kernel, with no name of a buffer in it, and with every trip free too. `two_keys` (56): one key is a fault, and a refusal is none. `one_key` (19): one key is asked. `one_kernel_two_keys` (6): one kernel, and a key may give two or refuse it, which is a lost match. One key has to give one of the matchings in the file |
 | [`values.json`](values.json) | 42 pairs of functions with their operands, some under a sum or a maximum over a loop | Take the key of each value, with every buffer and the free coordinates `i` and `j` under their own names. `two_keys` (22): one key is a fault. `one_key` (18): one key is asked. `one_value_two_keys` (2): either |
 
 **What the files do not say.**
@@ -2350,7 +2382,7 @@ the grammar of the compiler.
   into digits or written out, and two tests in the other order. The other two of that group load a buffer that they
   store, so a reader may refuse them. The key here finds both. One pair of `two_keys` is one kernel by the rule that a
   load reads the stored value. It loads a cell ahead of its store, so it is to be refused, and one key is a fault
-  there. 22 pairs have a text that is written by hand, beside the model that Lean answers. The model of a fold that is
+  there. 25 pairs have a text that is written by hand, beside the model that Lean answers. The model of a fold that is
   read while it runs folds again at each trip. That of a recurrence has each step and each call written out, each at
   the cell that the text asks for, also past the range of the subroutine. For a store at a loaded place it has one
   list of numbers for the loaded index: kernels that differ there are two. That such a text says what its model
@@ -2454,6 +2486,11 @@ A key may also miss matches here. It need not know when a conversion is exact, s
 may have another key than `x`. An `f16` taken to `f32` and back is still asked to be `x`. It does not join a quotient of
 a loaded number with its divisor, as `(i // 4) // 8` with `i // 32`. No law is added for these now *(decided for the
 owner, 2026-12-29)*. The first to add would be the way through a type that holds every value of the first, and back.
+
+**In a loop whose folds read each other.** The statements are about what the folds compute, as those on a running sum
+are: the values of `Core/FreeTrips` have no such loop, and `free_key` does not speak of its leaf. How a program finds
+the folds that a trip reads is not proved. To take one too many loses a match, and to miss one joins two kernels.
+Nothing is said of a loop that stores and reads what it folds.
 
 **In a choice that is written.** A reader from a kernel with tests to a graph. The laws done in a settled
 arm: `written` takes them as a step from outside. That the check for operands kept apart, as the examples do it, is

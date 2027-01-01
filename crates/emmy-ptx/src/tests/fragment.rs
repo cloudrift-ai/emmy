@@ -180,6 +180,45 @@ fn two_adjacent_e4m3_elements_are_one_load_for_halves_and_bfloat16() {
     }
 }
 
+/// Four cells side by side are one store of 16 bytes a row and lane, behind the four exchanges a row takes. That takes
+/// a buffer of 16-bit floats and rows that start on a multiple of 16 bytes: else each cell stores its own pairs.
+#[test]
+fn a_run_of_four_cells_is_one_store_a_row() {
+    let params = |dtype| [("o", ParamKind::Output, Some(dtype))];
+    let stores = |dtype, start: &str, ldm: &str| {
+        let cell = |at: i64| {
+            format!(
+                "RegStore(dst_buffer=o, dst_index=({start} + {at}), frag=c{}, shape=(16, 8, 16), ldn=1, ldm={ldm})",
+                at / 8
+            )
+        };
+        let frags: String = (0..4)
+            .map(|c| format!("        RegFragment(name=c{c}, role=c, dtype=f32)\n"))
+            .collect();
+        let body = format!(
+            "\n{frags}        {}:\n            run:\n                {}\n                {}\n                {}\n        ",
+            cell(0),
+            cell(8),
+            cell(16),
+            cell(24)
+        );
+        let module = kernel(&body, &params(dtype), 90).unwrap();
+        ["st.global.v4.b32", "st.global.v2", "shfl.sync.bfly.b32"].map(|inst| count(&module, inst))
+    };
+    for half in [F16, DType::BF16] {
+        assert_eq!(stores(half, "r * 1024", "64"), [2, 0, 8]);
+        assert_eq!(stores(half, "r * 1028", "64"), [0, 8, 0]);
+        assert_eq!(stores(half, "r * 1024", "68"), [0, 8, 0]);
+    }
+    assert_eq!(stores(F32, "r * 1024", "64"), [0, 8, 0]);
+    // A bound of the rows guards each row's store, and a row wholly past it is none.
+    assert_eq!(
+        stores(F16, "r * 1024", "64, m_guard=(r * 16, 20)"),
+        [2, 0, 8]
+    );
+    assert_eq!(stores(F16, "r * 1024", "64, m_guard=(0, 5)"), [1, 0, 4]);
+}
+
 /// A store under a guard of rows keeps its pairs, each under its row's predicate, and a guard the ranges decide is
 /// no branch; a guard of columns stores each element under its own. An epilogue runs its statements once an element, at the element's coordinates, and the
 /// value is rounded once into a buffer of halves.

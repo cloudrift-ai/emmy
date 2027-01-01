@@ -10,14 +10,18 @@ import pytest
 from emmy.compiler.context import Context
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.axis import Axis
+from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.schedule import Placement
 from emmy.compiler.ir.stmt import parse_body
+from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline.fork import DeferredFork, Fork
 from emmy.compiler.pipeline.pipeline import ForkPoint
+from emmy.compiler.pipeline.schedule import ScheduleLeaf
 from emmy.compiler.pipeline.search import features
 from emmy.compiler.pipeline.search.features import Featurizer, structure_features
 from emmy.compiler.pipeline.search.ranking import _place_ballot, enumerate_graph
+from emmy.compiler.tensor import Tensor
 from tests.compiler.terms import contraction, projection, slab
 
 
@@ -84,7 +88,7 @@ def test_placement_labels_require_pending_pieces_with_multiplicity(monkeypatch):
 
 def test_enumeration_skips_an_empty_pinned_branch(monkeypatch) -> None:
     row = {"WORK": "w1x1", "TILE": "mma"}
-    live = DeferredFork(materialize=lambda: None, knobs=row)
+    live = ScheduleLeaf(schedule=None, row=row, inherited_knobs={}, materialize=lambda schedule, knobs: None, pool_id="k")
 
     def resolve(_self, graph, decide):
         assert decide(ForkPoint(match=None, options=[_EmptyBranch(), live], root_op=None, ctx=None)) is live
@@ -95,6 +99,20 @@ def test_enumeration_skips_an_empty_pinned_branch(monkeypatch) -> None:
     candidates = enumerate_graph(Graph(), Context.from_target((8, 0)))
 
     assert candidates.rows == [row]
+
+
+@pytest.mark.parametrize("cells, schedules", [(1, 1), (4, 3), (4096, 4)])
+def test_a_kernel_with_one_thread_setting_is_enumerated(cells, schedules) -> None:
+    """A row leaves out every knob its kernel has one value for, the threads of a pointwise kernel among them, so what
+    makes it a schedule row is the fork that offers it and no knob it names."""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (cells,)), node_id="x")
+    graph.add_node(ElementwiseOp("relu"), ["x"], Tensor("y", (cells,)), node_id="y")
+    graph.inputs, graph.outputs = ["x"], ["y"]
+
+    rows = enumerate_graph(graph, Context.from_target((9, 0))).rows
+
+    assert len(rows) == schedules and not any("WORK" in row for row in rows)
 
 
 def test_a_cut_arm_is_featurized_by_its_work_against_the_whole_kernels() -> None:

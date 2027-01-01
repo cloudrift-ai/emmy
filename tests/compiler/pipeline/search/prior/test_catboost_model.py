@@ -314,3 +314,14 @@ def test_shipped_artifacts_load():
 
     for space in ("schedule", "placement"):
         assert OfflinePrior(path=str(default_file(space))).space == space
+
+
+def test_a_trainer_of_several_fits_gives_the_average_of_its_seeds():
+    """The average ranks by the mean quality of the single fits, each with the next seed, and survives the artifact."""
+    groups = _groups()
+    trainer = CatBoostTrainer(feature_names=FEATURES, iterations=20, negatives=5)
+    single = [replace(trainer, random_state=seed).fit(groups).score_rows(groups[0]) for seed in range(3)]
+    average = replace(trainer, fits=3).fit(groups)
+    np.testing.assert_allclose(average.score_rows(groups[0]), np.mean(single, axis=0), atol=1e-6)
+    loaded = CatBoostModel.from_artifact(average.model.to_artifact(provenance={}))
+    np.testing.assert_allclose(loaded.score_rows(groups[0]), average.score_rows(groups[0]), atol=1e-6)

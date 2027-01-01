@@ -243,13 +243,14 @@ def stores_beside_folds(body: Body) -> Body:
     A plain store reads none of the loop's running states, so no round of the fold bears on it: it is a map over the
     loop. The exact identity reads no difference between a fold and a map that share a loop and the two in loops of
     their own, so the lift forms one term from both, the one of two loops. A store that reads a running state stays
-    with its fold, which makes that a scan. A loop whose rounds load the cell an earlier round stored
-    (``Loop.reads_back``) stays whole: its stores are a recurrence through memory, and its rounds keep their order."""
+    with its fold, which makes that a scan. The stores of a loop whose rounds load the cell an earlier round stored
+    (``Loop.reads_back``) are a recurrence through memory: they stay in one loop, whose rounds keep their order, and
+    leave the fold only where neither loads a buffer the other stores."""
 
     def apart(stmt: Statement) -> tuple[Statement, ...]:
         if nested := stmt.nested():
             stmt = stmt.with_bodies(tuple(stores_beside_folds(child) for child in nested))
-        if not isinstance(stmt, Loop) or stmt.reads_back:
+        if not isinstance(stmt, Loop):
             return (stmt,)
         folds = [s for s in stmt.body if isinstance(s, Accum) and stmt.axis.name in s.axes]
         states = {fold.name for fold in folds}
@@ -262,7 +263,12 @@ def stores_beside_folds(body: Body) -> Body:
         plain = [s for s in stores if s not in scans]
         if not folds or not plain:
             return (stmt,)
-        parts = [{id(s) for s in computed(*ends)} for ends in ((*folds, *scans), plain)]
+        ends = (computed(*folds, *scans), computed(*plain))
+        if stmt.reads_back and any(
+            {load.input for load in Body(one).loads} & {write.output for write in Body(other).writes} for one, other in (ends, ends[::-1])
+        ):
+            return (stmt,)
+        parts = [{id(s) for s in end} for end in ends]
         return tuple(stmt.replace(body=Body(tuple(s for s in stmt.body if id(s) in part))) for part in parts)
 
     return Body(tuple(each for stmt in body for each in apart(stmt)))

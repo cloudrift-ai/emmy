@@ -109,11 +109,12 @@ the one way a subroutine call is expanded. `reductions_outlined` is the kernel t
 value that is repeated work a subroutine. `steps_written_out` computes the values of a recurrence's steps where they are
 read, which the cut reads too. `stored_subroutine` gives the value a loop stores as a subroutine of its cell, for
 fusion's join. `loops_shared` is what the Tile lift reads: every loop shared that may be, by legality alone.
-`loops_in_their_digits` gives the kernel back as it is. Normalization runs the same on every body, so it answers to no
-knob, pin or evidence, and nothing under `ir/` imports the pipeline that holds them. A Kernel IR body takes its
-optimizing steps alone (`optimize_body`: the exact simplifications, every value computed once, a value moved out of the
-loop that repeats it, what nothing reads dropped): no identity reads a kernel body, so it keeps the order its passes
-wrote. The same rule holds for those steps: no knob, pin or evidence.
+`read_where_used` is what a schedule reads: a masked load of a state at the index its mask takes, the clamp gone.
+`loops_in_their_digits` gives the kernel back as it is. Normalization runs the same on every
+body, so it answers to no knob, pin or evidence, and nothing under `ir/` imports the pipeline that holds them. A Kernel
+IR body takes its optimizing steps alone (`optimize_body`: the exact simplifications, every value computed once, a value
+moved out of the loop that repeats it, what nothing reads dropped): no identity reads a kernel body, so it keeps the
+order its passes wrote. The same rule holds for those steps: no knob, pin or evidence.
 
 - **A transform that something decides is a pipeline pass.** A knob the search sets, a pin, a pass stage: the transform
   lives in the pass file that owns the decision under `pipeline/passes/`, even when it is a pure body → body function
@@ -198,7 +199,7 @@ f32 program to f32 and wants the rest of the default lane pins the gates of thos
 (`tests.compiler.helpers.F32_PRODUCTS`). The perf tests (`tests/perf`, `-m perf`) are skipped by `make test` and run
 via `make bench-kernels`. `make test` also sets `EMMY_GOLDEN_FILE=` (set, empty): no repository golden is evidence in
 the suite, because it never asks how fast a pick is and importing a card's goldens is work every worker process
-would repeat; a test that needs golden evidence scopes it itself (`--golden PATH`, `golden.records_override`). Every
+would repeat; a test that needs golden evidence scopes it itself (`--golden PATH`, `golden.evidence_scope`). Every
 pytest session, `make test` or direct, also runs on a fresh tune DB (the root `tests/conftest.py`
 points `EMMY_TUNE_DB` at one unless the caller names one), so no test picks from a machine's stored measurements; a
 test that needs a DB sets its own.

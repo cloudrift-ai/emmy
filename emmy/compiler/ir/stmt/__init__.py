@@ -46,6 +46,7 @@ loops_in_their_digits = _ir.loops_in_their_digits
 loops_shared = _ir.loops_shared
 in_store_order = _ir.in_store_order
 state_step = _ir.state_step
+read_where_used = _ir.read_where_used
 NotTold = _ir.NotTold
 canonical_subroutine = _ir.canonical_subroutine
 optimize_body = _ir.optimize_body
@@ -99,6 +100,7 @@ __all__ = [
     "loops_shared",
     "in_store_order",
     "state_step",
+    "read_where_used",
     "NotTold",
     "canonical_subroutine",
     "normalize_lambda_body",

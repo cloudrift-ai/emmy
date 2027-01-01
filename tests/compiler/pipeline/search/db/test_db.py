@@ -302,6 +302,7 @@ def test_best_per_op_time_prices_a_leaf_or_the_sum_of_its_pieces() -> None:
     assert db.best_per_op_time(ctx, "p", bindings=at) is None, "c2 has no row: the cut is unpriced"
     _record(db, ctx, "c2", 50.0)  # c2 went static: its bindings are {}
     assert db.best_per_op_time(ctx, "p", bindings=at) == 80.0
+    assert db.best_per_op_time(ctx, "p", bindings={"num_tokens": at["seq_len"]}) == 80.0, "one size, whatever a program calls it"
     _record(db, ctx, "p", 100.0, bindings=at)  # the fuse arm measured as a leaf
     assert db.best_per_op_time(ctx, "p", bindings=at) == 80.0
     _record(db, ctx, "p", 70.0, bindings=at, knobs={"WORK": "t32"})
@@ -443,17 +444,15 @@ def test_a_transaction_commits_its_writes_together_or_none(tmp_path) -> None:
 
 
 def test_a_kernel_is_read_at_the_sizes_a_compile_binds_it_at() -> None:
-    """A compile reads a kernel's clean rows at its own sizes, and a row that names no size at every size; a row at
-    another size, a failed row and a row with no time are not what it deploys."""
+    """A compile reads a kernel's clean rows at its own sizes: a row at another size, a failed row and a row with no time
+    are not what it deploys."""
     db, ctx = _db("k"), _ctx(_5090)
     _record(db, ctx, "k", 100.0, bindings={"seq_len": 512})
     _record(db, ctx, "k", 800.0, bindings={"seq_len": 4096}, knobs={"WORK": "t32"})
-    _record(db, ctx, "k", 300.0, knobs={"WORK": "t8"})
     _record(db, ctx, "k", 0.0, bindings={"seq_len": 512}, knobs={"WORK": "t4"})
     _record(db, ctx, "k", 2e6, bindings={"seq_len": 512}, knobs={"WORK": "t2"}, status="bench_fail")
-    assert db.measured(ctx, "k", bindings={"seq_len": 512}) == [(_ROW, 100.0), ({"WORK": "t8"}, 300.0)]
-    assert db.measured(ctx, "k", bindings={"seq_len": 4096}) == [({"WORK": "t32"}, 800.0), ({"WORK": "t8"}, 300.0)]
-    assert db.sizes(ctx, "k") == [{"seq_len": 4096}, {"seq_len": 512}, {}], "the sizes it ran clean at, by their text"
+    assert db.measured(ctx, "k", bindings={"seq_len": 512}) == [(_ROW, 100.0)]
+    assert db.measured(ctx, "k", bindings={"seq_len": 4096}) == [({"WORK": "t32"}, 800.0)]
     assert db.measured(_ctx(_PRO_6000), "k", bindings={"seq_len": 512}) == []
 
 

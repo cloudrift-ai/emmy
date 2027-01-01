@@ -7,12 +7,14 @@ lets a re-recorded file's rows go."""
 
 from __future__ import annotations
 
+import json
 import multiprocessing
 from dataclasses import replace
 
 import pytest
 
-from emmy.compiler.pipeline.search.db import SearchDB
+from emmy.compiler.context import Context
+from emmy.compiler.pipeline.search.db import VERSION, SearchDB
 from emmy.compiler.pipeline.search.golden import evidence_scope, import_rows, regime_live
 from emmy.compiler.pipeline.search.golden.evidence import evidence_db
 from emmy.compiler.pipeline.search.pins import pinned_knobs
@@ -43,6 +45,38 @@ def test_a_plain_row_is_its_kernels_row() -> None:
     assert db.perf_sources() == {"golden:test": 1}
     [kernel] = db.iter_kernels()
     assert kernel.exact_identity == identity and kernel.loop_ir == case.target.loop_ir
+
+
+def test_an_import_lifts_only_the_kernels_the_db_has_not_seen(tmp_path) -> None:
+    """A kernel stored word for word keeps the identity and the key it is stored with, which are the ones a lift gives.
+    A kernel whose text changed in one character, and every kernel for a file of another version, is lifted again."""
+    db, ctx = SearchDB(tmp_path / "autotune.db"), _case("fused/linear-add-place-cut-sm70.json")[0].context()
+
+    def loaded():
+        document = _case("fused/linear-add-place-cut-sm70.json")[1]
+        return replace(document, kernels=[replace(kernel) for kernel in document.kernels])  # as read: nothing computed
+
+    def unseen(document) -> list[int]:
+        db.recall(document.kernels)
+        return [kernel.ref for kernel in document.kernels if "exact_identity" not in kernel.__dict__]
+
+    first = loaded()
+    assert unseen(first) == [kernel.ref for kernel in first.kernels]
+    import_rows(db, ctx, first, first.rows, source="golden:test")
+    again = loaded()
+    assert unseen(again) == []
+    assert [(k.exact_identity, k.key) for k in again.kernels] == [(k.exact_identity, k.key) for k in loaded().kernels]
+
+    changed = loaded()
+    wire = json.loads(json.dumps(changed.kernels[0].loop_ir).replace("0..", "0.. ", 1))
+    changed.kernels[0] = replace(changed.kernels[0], loop_ir=wire)
+    assert unseen(changed) == [changed.kernels[0].ref]
+
+    db._conn.execute(f"PRAGMA user_version = {VERSION - 1}")
+    db.close()
+    db = SearchDB(tmp_path / "autotune.db")
+    other = loaded()
+    assert unseen(other) == [kernel.ref for kernel in other.kernels]
 
 
 def test_a_cut_is_a_routing_row_priced_by_its_pieces_rows() -> None:
@@ -76,6 +110,24 @@ def test_a_row_is_evidence_in_its_own_regime_only() -> None:
         assert regime_live({"FAST_MATH": False}) and not regime_live({"FAST_MATH": True})
     with pinned_knobs({"FAST_MATH": True}):
         assert regime_live({"FAST_MATH": True}) and not regime_live({"FAST_MATH": False})
+
+
+def test_a_row_is_filed_under_the_regime_it_was_measured_in_whatever_is_live(tmp_path) -> None:
+    """A context holds the regime it was made under. One made ahead of the pins and used inside them once filed the rows
+    of the live regime as evidence of its own."""
+    _, document = _case("fused/norm-linear-f16-scalar-reduce.json")
+    contexts = {}
+    for fast_math in (True, False):
+        with pinned_knobs({"FAST_MATH": fast_math}):
+            contexts[fast_math] = Context.from_target(tuple(document.compute_cap))
+    [row] = document.rows
+    db, measured = SearchDB(tmp_path / "tune.db"), bool(row.pins["FAST_MATH"])
+    with pinned_knobs({"FAST_MATH": measured}), evidence_scope([document]):
+        evidence_db(db, contexts[not measured])
+        assert not list(db.iter_perf_rows())
+        evidence_db(db, contexts[measured])
+        [stored] = db.iter_perf_rows()
+    assert stored.precision == contexts[measured].precision_pins()
 
 
 def test_a_compile_imports_its_scope_once_and_lets_a_re_recorded_files_rows_go(tmp_path) -> None:
@@ -155,11 +207,15 @@ def test_the_rtx_5090_hardware_golden_deploys_from_the_db() -> None:
     from emmy.compiler.context import Context
     from emmy.compiler.ir.cuda.ir import CudaOp
     from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
-    from emmy.compiler.pipeline.knob import schedule_match_key
+    from emmy.compiler.pipeline.knob import family_of, is_off_value, schedule_row_key
     from emmy.compiler.pipeline.search.golden import GoldenFile
     from emmy.compiler.pipeline.search.golden.repository import _RECORDS_DIR
     from emmy.compiler.wire import kernel_tile
     from tests.compiler.pipeline.search.helpers import GPU_5090
+
+    def schedule(knobs: dict) -> tuple:
+        """A row's schedule without its OFF anchors: the compile stamps every one and a fork spells none."""
+        return tuple((key, value) for key, value in schedule_row_key(knobs) if not is_off_value(family_of(key), value))
 
     document = GoldenFile.load(_RECORDS_DIR / "rtx5090_sm120.json")
     ctx = Context.from_target((12, 0), gpu_name=GPU_5090)
@@ -170,14 +226,14 @@ def test_the_rtx_5090_hardware_golden_deploys_from_the_db() -> None:
         assert not any(db.drift().values())
         measured: dict[str, list[dict]] = {}
         for row in db.iter_perf_rows():
-            measured.setdefault(row.kernel, []).append({k: str(v) for k, v in dict(schedule_match_key(dict(row.knobs))).items()})
+            measured.setdefault(row.kernel, []).append({k: str(v) for k, v in dict(schedule(dict(row.knobs))).items()})
         with evidence_scope([]):
             for target in document.targets():
                 if target.exact_identity not in measured:
                     continue
                 graph = Pipeline.build(CUDA_PASSES).run(target.program({}), ctx=ctx, db=db)
                 for op in (node.op for node in graph.nodes.values() if isinstance(node.op, CudaOp)):
-                    picked = {k: str(v) for k, v in dict(schedule_match_key(dict(op.knobs or {}))).items()}
+                    picked = {k: str(v) for k, v in dict(schedule(dict(op.knobs or {}))).items()}
                     assert picked in measured.get(kernel_tile(op).identity_key(with_io=True), []), target.name
 
 

@@ -49,7 +49,7 @@ no private spelling of anything the statements already carry:
   counters see them with no special `deps()` channel to keep complete.
 
 While that combine travelled as one opaque renderable stmt it needed both, and both were subtly
-wrong: its temps were invisible to `rename_ssa_sequential` (patched by a uniquifying overlay in the
+wrong: its temps were invisible to the renaming of a body's names (patched by a uniquifying overlay in the
 rewrite handler) and its seed was a second placement path that `_lift` stripped. The flash
 cross-CTA finalize was numerically wrong as a result, and became correct when the combine started
 arriving as ordinary statements.
@@ -60,10 +60,6 @@ canonical form — are memoized on the crate's term, so a structural copy that k
 walk over a large fused tree stays linear instead of re-deriving every subtree per ancestor. Transport pickles the
 stored params only: every memo recomputes on the far side. A memo holds only values derivable from the term — never
 decisions, never mutable policy.
-
-The `structural.instance_memo` tables are a holdout predating that rule, not a second sanctioned
-form. STYLE.md forbids the undeclared memo slot they stash into; new derived reads take a declared
-member, and the remaining table (the path spellings) is to be converted to one.
 
 **Tile IR stores terms, not statements.** `TileOp` holds the `Fold` term; the typed classic
 schedule, materialization, output specifications, and knobs belong to `TileOp`, not the term. So `Fold` lives in
@@ -199,8 +195,7 @@ kernel it produced went on to read.
   (dynamic `seq_len`) is supported — the strided `Loop`'s `< seq_len`
   bound is the runtime-extent mask (idle lanes fold the identity; no
   ceil-div / clamp) and the `Dim` name is threaded as a runtime `int`
-  arg. Cross-CTA reduction splits are structural choices in `030_cut`. A symbolic FREE axis
-  (dynamic grid), strided rows, and the tensor-core `warp_tile` are reserved future tiers.
+  arg. Cross-CTA reduction splits are structural choices in `030_cut`.
 - **Kernel → PTX** (after `lowering/cuda`): `KernelOp` replaced by `CudaOp` carrying the kernel's PTX, from the
   Kernel IR to PTX compiler (`kernel/ptx.py`, the Python entry of the `emmy-ptx` crate). A statement or an operation
   it has no rule for is an error.
@@ -219,8 +214,8 @@ input/output maps to the graph ports after body normalization, Loop execution re
 copies every port onto Tile IR, and Kernel/CUDA lowering renders every `OutputSpec` and output pointer. The order of
 sibling writes in a body changes no ABI.
 
-`Op.source` is the rewrite-chain predecessor — the engine's
-`_apply_one` stamps it on every 1:1 in-place rebind, so a fully
+`Op.source` is the rewrite-chain predecessor — the engine
+stamps it on every 1:1 in-place rebind, so a fully
 lowered `CudaOp` carries the full chain back to its originating
 `LoopOp` (`cuda.source.source.source`) without any rule needing to
 pass it explicitly. The base-class field is keyword-only and
@@ -790,8 +785,7 @@ safe together only for a whole-subtree renumbering. When the rename instead come
 dedup, CSE — an inner scope that merely re-uses the dropped name's spelling is a different variable, and renaming it
 both redeclares the survivor inside the scope and rewires the inner arithmetic to the outer value. σ has the same hazard
 with axis names, which collide across a tree by design (a cone statistic's axis may spell the same as the enclosing
-contraction's): `fold.subst_free(stmt, sigma)` is σ's hygienic form — it stops at a `Loop` / reducing `Fold` binder that
-re-binds a substituted name, and is what the smem compute fill substitutes cell coordinates through.
+contraction's).
 
 ### Body normalization — `emmy-ir`'s `normalize/`
 
@@ -805,9 +799,10 @@ statements and sums stay as they came, and two spellings of one computation may 
 A kernel holds no subroutine but its recurrences and what their steps call. A reader that wants another reading takes
 it: the cut the kernel with its reductions and its repeated work as subroutines (`reductions_outlined`), the Tile lift
 the kernel with every loop shared that may be (`loops_shared`), which also puts a value outside the loops it does not
-read. A loop over a size may take no trip, and a value that loads leaves it only where it loads nothing then either: a
-row's sum leaves the loop over the cells of that row. Neither is stored. The lift builds the tile from the shared
-loops, so the kernel's exact identity follows them; its key is meant not to.
+read, and a schedule each load of a buffer the kernel stores at the index its uses have (`read_where_used`). A loop
+over a size may take no trip, and a value that loads leaves it only where it loads nothing then either: a row's sum
+leaves the loop over the cells of that row. None is stored. The lift builds the tile from the shared loops, so the
+kernel's exact identity follows them; its key is meant not to.
 
 ### Value numbering — `emmy-ir`'s `numbering/`
 
@@ -924,7 +919,8 @@ A `Write` that observes an `Accum` inside that accumulator's own reduce scope is
 refuses that shape whether it is the merged root or a producer edge: no merged body keeps its order, and every prefix
 value would become the final reduction. No Loop pass writes it: a running sum is a recurrence over its own axis, its
 step the sum one step back plus the element (`025_lower_scan`), which the join calls as any recurrence. Only the Tile
-lift writes the observed form, for a running sum the kernel calls at its own steps alone (`running_sums`).
+lift writes the observed form, for a running sum the kernel calls at its own steps alone and no other reduction of
+the loop reads (`running_sums`).
 
 Before splicing, `loop/lowering/090_spell_store_rounding` turns a public store that narrows an `Accum` into an ordinary
 typed `copy` statement. It reads the kernel written out: the kernel's own store reads a call of the subroutine of what
@@ -938,13 +934,13 @@ its ordinary statement path and reconstructs no dtype boundary from source prove
 Writing a region out is bounded as a ratio (`written_out`, in the crate): a body written out may hold 256 statements for
 each statement of the kernel and of the subroutines it reaches, a long place a subroutine is called at counting as
 statements too. A subroutine read at several cells is written out once per cell, so a chain of such subroutines doubles
-at every link: DeepSeek-V4's 20-iteration Sinkhorn chain and the delta rule's chain are the live cases. Such a chain is
-one step taken again, and the roll makes it one recurrence, whose size does not grow with the steps. A chain whose steps
-are one subroutine each is rolled first. Where the body still passes the bound, every chain is rolled, those whose step
-is several subroutines among them, and it is written out again. A body that passes the bound even so raises, which the
-join reports as `UnfusableStmt`. Fusion never catches it: its regions are decided before any is joined, so a region that
-multiplies is a recurrence the roll did not find, a compiler bug to fix, not a region to shrink: shrinking made the
-kernel set depend on the order the producers were visited in. This is a termination bound, not a fusion-quality gate:
+at every link: DeepSeek-V4's 20-iteration Sinkhorn chain and the delta rule's chain are the live cases. Such a chain
+is one step taken again, and the roll makes it one recurrence, whose size does not grow with the steps
+(`crates/emmy-ir/ARCHITECTURE.md` says which chains it takes). A body that passes the bound even so raises, which the
+join reports as `UnfusableStmt`. Fusion never catches it: its regions are decided before any is joined, so a region
+that multiplies is a recurrence the roll did not find, a compiler bug to fix, not a region to shrink: shrinking made
+the kernel set depend on the order the producers were visited in. This is a termination bound, not a fusion-quality
+gate:
 placement still owns every cut on a merge that CAN be built.
 
 `Sigma` computes canonical expression text once for each initial substitution. Derived substitutions created by
@@ -1024,8 +1020,9 @@ row-reduce masks). The table also counts a fragment's registers, so no statement
 | `FragmentLoad`     | One operand fragment gathered element by element, where `ldmatrix` does not apply: each lane reads the elements its row of the lane-to-element table gives it, converts each from `src_dtype` to `dtype` and packs them. From global memory, `clamp` holds the lanes past a masked M or N bound on the last element in range and `k_zero` zero-fills the K elements past theirs; `ldm` is the source's row stride, `None` for the extent of its last dimension. From a staged slab (`staged`): a slab of bytes, which `ldmatrix` has no form for below sm_100a, and every slab under Volta's layout, since SM70 has no `ldmatrix`. A materialized canonical-B Volta tile with even M/N fragment counts stores its slabs under the paired crosswise-A and B-congruous layouts (`slab_layout`), and each 128-bit load drains two logical fragments (`pair_frag`). A slab of bytes with a `scale_buffer` holds a weight stored as bytes with one scale per K block in that companion slab — PACKED PAIRS (an NVFP4 weight: one byte, two K elements, decoded through the value table) or fp8 bytes (one element each, converted by the hardware cvt and multiplied by an f32 scale before the round to the fragment). `b_trans=True` marks a `[N, K]` source. The PTX compiler expands it per lane from the table. |
 | `MmaSyncPtx`       | The PTX instruction for either `mma.sync.aligned.m8n8k4.row.{col,row}.{f32,f16}.f16.f16.{f32,f16}` on the Volta fragment layout or the established `mma.sync.aligned.m16n8k16.row.col.{f32,f16}.{f16,bf16}.{f16,bf16}.{f32,f16}` family. Paired B-congruous loads select row/row; the other Volta paths retain row/col. The BLOCK-SCALED fp4 form (`m16n8k64`, `kind::mxf4nvf4`) additionally carries `sfa_frag` / `sfb_frag`: both multiplicands are packed e2m1 pairs and the instruction applies one ue4m3 scale per 16 K elements itself, so the call passes those two scale registers where the others repeat the accumulator. Its data fragments reuse the fp8 byte loaders — the k64 4-bit lane map is the k32 8-bit one, over a row of K/2 bytes — leaving only the scale loaders new. It assembles only for the arch-suffixed consumer-Blackwell target, which the PTX compiler writes as the module's target. |
 | `WgmmaDescriptor`  | The 64-bit shared-memory matrix descriptor a `wgmma` operand is read through: start address, leading and stride byte offsets and the swizzle mode, built from the slab address the same swizzled TMA or cp.async fill deposited. |
-| `WgmmaMma`         | One `wgmma.mma_async.sync.aligned.m64nNk16` cell over N/8 of the per-warp 16×8 C fragments (instruction register d[4j+k] is fragment j, register k); A from a descriptor or a 4-register fragment, B always from a descriptor; the transpose bits are immediates of the instruction. |
-| `WgmmaFence` / `WgmmaCommit` / `WgmmaWait` | The asynchronous discipline around a chunk of `WgmmaMma` cells: fence before the first cell after the accumulators were touched, commit after the chunk, wait before any accumulator read and before the ring slot is released. |
+| `WgmmaMma`         | One `wgmma.mma_async.sync.aligned.m64nNk{16,32}` cell (32 at e4m3) over N/8 of the per-warp 16×8 C fragments (instruction register d[4j+k] is fragment j, register k); A from a descriptor or a 4-register fragment, B always from a descriptor; the transpose bits are immediates of the instruction, which the e4m3 form has not. |
+| `WgmmaFence` / `WgmmaCommit` / `WgmmaWait` | The asynchronous discipline around a chunk of `WgmmaMma` cells: fence before the first cell after the accumulators were touched, commit after the chunk, wait before any accumulator read and before the ring slot is released. The fence orders registers alone. |
+| `ProxyFence`       | `fence.proxy.async`: orders a thread's earlier stores and `cp.async` copies into shared memory before later accesses through the asynchronous proxy, which `wgmma` reads its slabs through (`112_fence_wgmma_slabs`). |
 | `FragmentPromote`  | Fold a packed f16-accumulate C fragment into its f32 shadow fragment and rezero it (PTX `cvt.f32.f16` + add per element, with warp shuffles on Volta to align its distinct f16 and f32 C layouts) — the chunked-accumulation promote pairing the f16-acc `MmaSyncPtx`. The mma chain accumulates in f16 at full rate; each K chunk (the staged bk slab, every `_F16ACC_STEPS` gmem-direct atom steps) folds into the f32 shadow, bounding the f16 rounding to one chunk while the store/epilogue read f32. |
 | `FragmentApply`    | The one pointwise node over a C fragment. Each argument resides in another fragment, a per-row register pair, a cell-uniform scalar, a predicate over the element's absolute coordinates (`COORD`), or a global-memory load template at those coordinates (`GMEM`). A coordinate mask is a `where` over a `COORD` predicate, one for each bound of a carrier's range — the element outside the range takes the carrier's finite identity, avoiding `-inf - -inf` in a chunk wholly outside it; an additive bias is an `add` of a `GMEM` operand. The atom's fragment-layout descriptor supplies the element count and row mapping, so the same leaf serves m16n8k16 and Volta m8n8k4. |
 | `FragmentRowReduce` | Fold one warp's C fragments along the atom's N direction, per ROW: in-lane columns combine first, then the layout's `shfl.sync.bfly` masks combine the column-group lanes. The resulting register pair is what a `FragmentApply` broadcasts as a `ROW` operand. The chunk tier's pivot and summed channel partials are exactly this, which is why the tier needs the chunk inside one warp column. |

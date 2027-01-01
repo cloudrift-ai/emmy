@@ -14,7 +14,6 @@ from functools import singledispatch
 from itertools import count
 
 from emmy.compiler.dtype import F32, INTEGER_NAMES, held
-from emmy.compiler.ir.address import flat_index
 from emmy.compiler.ir.elementwise import reduce_spelling
 from emmy.compiler.ir.expression import (
     BinaryExpression,
@@ -23,7 +22,6 @@ from emmy.compiler.ir.expression import (
     Expression,
     FunctionCallExpression,
     Literal,
-    SimplifyCtx,
     TernaryExpression,
     Var,
 )
@@ -268,19 +266,6 @@ def render_expression(expression: Expression, ctx: RenderCtx, parent_prec: int =
     if isinstance(expression, CastExpression):
         return f"(({expression.dtype})({render_expression(expression.expression, ctx)}))"
     raise NotImplementedError(f"{type(expression).__name__} has no render")
-
-
-def render_index(buf: str, indices: tuple, ctx: RenderCtx) -> str:
-    """The flat element index of ``buf[indices]`` as a C expression: the row-major sum (``address.flat_index``) over
-    the buffer's declared shape, simplified, so constant-zero indices (typical of size-1 outer dims) drop out. One
-    index is flat already and prints as it is given."""
-    if len(indices) == 1:
-        return render_expression(indices[0], ctx)
-    try:
-        flat = flat_index(indices, ctx.shapes.get(buf)).simplify(SimplifyCtx.empty())
-    except ValueError as exc:
-        raise ValueError(f"{buf}: {exc}") from exc
-    return render_expression(flat, ctx)
 
 
 def _flat(buf: str, index: tuple, ctx: RenderCtx) -> str:

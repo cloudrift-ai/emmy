@@ -550,7 +550,7 @@ impl Lowerer {
         index: &[Expression],
         mode: &str,
     ) -> Result<Expression> {
-        if let Some(exchange) = swizzle_exchange(mode) {
+        if let Some(exchange) = swizzle_exchange(mode, self.buffer(buffer)?.elem.bytes()) {
             let flat = self.flat_index(buffer, index)?;
             return Ok(match exchange {
                 Some(exchange) => swizzled(flat, exchange),
