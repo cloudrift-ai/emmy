@@ -361,19 +361,19 @@ structurally different primitives — sit behind one `fill`/`commit`/`wait` seam
 supplies only the slab drain leaf via `_AtomOps.staged_drain` (the shared inner fragment drain
 `_staged_inner_atom_loop` — `ldmatrix` on modern atoms, paired wide loads or a cooperative gather on Volta — or the
 scalar `_scalar_drain`, or the warp-group drain `_wgmma_drain` on a `wgmma` atom: no operand fragments, one
-matrix descriptor per operand and k16 step, one `WgmmaMma` per group of N/8 accumulator cells, the chunk closed
-by a commit and a wait so the ring slot may be released (under `STAGE` `/p2` the wait leaves that group running,
-and the ring's refill moves past the next chunk's barrier, one chunk later: `_in_flight_kloop`, and the release is
-one chunk late on the producer band too; the last chunk is written out behind the loop and closed by the wait for all
+matrix descriptor per operand and step of the atom's K, one `WgmmaMma` per group of N/8 accumulator cells, the chunk
+closed by a commit and a wait so the ring slot may be released (under `STAGE` `/p2` the wait leaves that group running,
+and the ring's refill moves past the next chunk's barrier, one chunk later: `_in_flight_kloop`, and the release is one
+chunk late on the producer band too; the last chunk is written out behind the loop and closed by the wait for all
 groups, since ptxas waits for all in every round where the loop chooses between the two waits, and can move the
 epilogue's accumulator reads above a wait that stands apart from its products: `_last_round`); the four warps of a group
 emit the same descriptors, addressing the slot's 64-row block `64·(warp/4)`, and the hardware hands warp `i` rows
-`16i..16i+15` of it, which is the m16n8 row the epilogue expects at `f1`.
-The descriptor geometry follows the slab: a K-major slab (A, or a
-transposed B) has one 128-byte swizzle row per tile row, so core groups are `8·bk·2` bytes apart; an N-contiguous
-B is MN-major (`trans_b`) and **atom-major** (`Operand.atoms`, `_MmaOps.b_atoms`): the N tile's 64-element swizzle
-atoms stack along the slab rows, each its own `bk` K rows, so the slab's row is one swizzle row under the plain
-B128 both transports already spell, core groups are eight rows (1 KiB) apart and the next atom `bk·128` bytes down,
+`16i..16i+15` of it, which is the m16n8 row the epilogue expects at `f1`. The descriptor geometry follows the slab: a
+K-major slab (A, or a transposed B) has one 128-byte swizzle row per tile row, so core groups are 1 KiB apart; an
+N-contiguous B, which the FP8 cell does not take, is MN-major (`trans_b`) and **atom-major** (`Operand.atoms`,
+`_MmaOps.b_atoms`): the N tile's 64-element swizzle atoms stack along the slab rows, each its own `bk` K rows, so the
+slab's row is one swizzle row under the plain B128 both transports already spell, core groups are eight rows (1 KiB)
+apart and the next atom `bk·128` bytes down,
 which is the descriptor's MN-major canonical layout at any N tile. The TMA fill deposits one `(bk, atom)` box per
 atom; the cp.async and compute fills write the same slab through `_atom_major`, the `(row, col)` map composed
 under theirs. A row-major deposit wider than one atom is not that layout — measured on the H100, every such tile
@@ -606,15 +606,16 @@ under the fp8 k32 atoms (W8A8) repacking raw bytes, contiguous-K lanes as single
 BIT-identical to gmem-direct (same converts, same K order). Byte slabs are NONE-swizzle by construction (the
 ldmatrix XOR is b16-indexed); the cp.async byte slab instead pads each row by `_stage.BYTE_SLAB_PAD` (16 B — keeps
 every chunk 16 B-aligned and takes the drain from 4-way bank conflicts to ≤ 2-way per the lane→bank oracle), and a
-TMA byte slab (the U8 `CUtensorMap`) deposits dense and eats the measured conflicts. Legality
-(`resolve_warp_stage`'s byte arm): 16-divisible inner spans (and, canonical-B, a 16-divisible gmem row stride N);
-the multi-channel sync compute-fill and the scalar resolver still decline 1-byte elements. The chunk tier stages an
-FP8 key-value cache the same way, its key and its value both, on cp.async only (`chunk_slab_dtype`): an f16 cell
-converts the key's (k, k+1) pairs with one fp8x2 convert, and a bf16 cell's key and every K-major value element
-convert one by one. A warp-group score cannot read that key, since its descriptor converts nothing
-(`_wgmma_slab_refusal`). Like every vector copy a stage makes, each 16 B copy must start on its own width in gmem
-(`vector_copies_aligned`, the schedule `ARCHITECTURE.md`), so a key or value sliced one byte into a padded row reads
-gmem-direct. Read gmem-direct, the cache cost one byte load per element — about 1,150 loads
+TMA byte slab (the U8 `CUtensorMap`) deposits dense and eats the measured conflicts. The FP8 `wgmma` cell loads no
+fragment: its descriptor reads 128-byte swizzle rows, so its byte slabs take B128 on either transport and no pad, as a
+slab of halves does. Legality (`resolve_warp_stage`'s byte arm): 16-divisible inner spans (and, canonical-B, a
+16-divisible gmem row stride N); the multi-channel sync compute-fill and the scalar resolver still decline 1-byte
+elements. The chunk tier stages an FP8 key-value cache the same way, its key and its value both, on cp.async only
+(`chunk_slab_dtype`): an f16 cell converts the key's (k, k+1) pairs with one fp8x2 convert, and a bf16 cell's key and
+every K-major value element convert one by one. A warp-group score cannot read that key, since its descriptor converts
+nothing (`_wgmma_slab_refusal`). Like every vector copy a stage makes, each 16 B copy must start on its own width in
+gmem (`vector_copies_aligned`, the schedule `ARCHITECTURE.md`), so a key or value sliced one byte into a padded row
+reads gmem-direct. Read gmem-direct, the cache cost one byte load per element — about 1,150 loads
 a thread per 64-key chunk at head width 256, each holding a register until it converts — and every attention fold sat
 at 255 registers with spills. Staged, the 27B one-row decode piece at 131,072 cached tokens runs 431 us against 845 on
 an RTX 4080, about 87% of the card's bandwidth.

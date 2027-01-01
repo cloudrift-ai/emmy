@@ -671,15 +671,15 @@ def _staged_inner_atom_loop(
 
 def _wgmma_drain(*, operands, slot, mn, atom, bk_elems: int, frag_ns: str, n_folds: int, wait: bool = True) -> list[Statement]:
     """The warp-group drain — the ``wgmma`` leaf reading ring ``slot``. Both operands stay in
-    shared memory: each k16 step builds one matrix descriptor per operand and issues one
+    shared memory: each step of the atom's K builds one matrix descriptor per operand and issues one
     ``wgmma.mma_async`` per group of ``cells_per_instruction`` accumulator cells along N, and the
     chunk closes with a commit and a wait so the slot can be released. The four warps of a group
     emit the same descriptors (the row block ``64·(warp/4)`` of the slot); the hardware hands warp
     ``i`` rows ``16i..16i+15`` of it, which is exactly the m16n8 row the epilogue expects at ``f1``.
 
-    Descriptor geometry (128-byte swizzle, 16-bit elements): a K-major slab (A, or a transposed B)
+    Descriptor geometry (128-byte swizzle): a K-major slab (A, or a transposed B)
     stores one swizzle row per tile row, so the stride between 8-row core groups is
-    ``8 · bk · 2`` bytes and the leading offset is unused; an N-contiguous B slab is MN-major
+    1024 bytes and the leading offset is unused; an N-contiguous B slab, of 16-bit elements alone, is MN-major
     (``trans_b``) and atom-major (``Operand.atoms``): one swizzle row per K row, its core groups
     eight rows (1024 bytes) apart and each further 64-column atom its own ``bk`` rows down, which
     is the leading offset."""
@@ -1833,10 +1833,11 @@ def _staged(ops: _AtomOps, cells, offset, mn: tuple[Side, Side]):
     else:
         # A cp.async-staged 1-byte (fp8) slab pads its rows (`BYTE_SLAB_PAD`) so the cooperative
         # byte-gather drain spreads across banks; a TMA box deposit is dense, so its byte slab
-        # stays unpadded (the resolver sized the budget with the same rule).
+        # stays unpadded (the resolver sized the budget with the same rule), and so does one a wgmma
+        # descriptor reads, whose rows are 128-byte swizzle rows.
         elems = ops.slab_elems()
         pads = tuple(
-            BYTE_SLAB_PAD if e.nbytes == 1 and stage.transport == "smem-async" else pad
+            BYTE_SLAB_PAD if e.nbytes == 1 and stage.transport == "smem-async" and not tile.atom.is_wgmma else pad
             for e, pad in zip(elems, ops.slab_pads(), strict=True)
         )
         geometry = dict(
@@ -2312,7 +2313,7 @@ class _MmaOps(_AtomOps):
     def slab_swizzle(self, inner: int, nbytes: int) -> str:
         """One slab's swizzle mode from its inner (contiguous) row span — the reading
         :meth:`slab_swizzles` applies to A and B, and the chunk tier to each of its two streams."""
-        if nbytes in (1, 4):
+        if nbytes == 4 or (nbytes == 1 and not self.tile.atom.is_wgmma):
             return "NONE"  # the gather reads an ordinary row: a padded one of bytes, a plain one of 32-bit floats
         # A TMA slab keeps the hardware spelling (the copy engine fixes its permutation, and the
         # descriptor splits its box down to the atom); every other transport writes the slab in

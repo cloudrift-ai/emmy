@@ -1,7 +1,7 @@
 """Target selection and schedule legality for the Hopper ``wgmma`` warp-group family.
 
-The ``wgmma_m64n<N>k16_{f16,bf16}_f32`` atoms are the m16n8k16 warp cell whose PTX instruction four
-M-adjacent warps issue together, so the accumulator, epilogue and P→A repack keep the mma.sync lane
+The ``wgmma_m64n<N>k16_{f16,bf16}_f32`` and ``wgmma_m64n<N>k32_e4m3_f32`` atoms are the 16x8 warp cell, 32 bytes
+of K deep, whose PTX instruction four M-adjacent warps issue together, so the accumulator, epilogue and P→A repack keep the mma.sync lane
 maps and only the schedule carries the group: a ``w<4k>x1`` warp grid, one fragment row of whole
 instructions (``f1x<C>``, ``C`` a multiple of ``N/8``), a K chunk of one 128-byte swizzle row (``k4``)
 and every operand staged in shared memory. Each rule drops an unpinned row silently and refuses a
@@ -17,7 +17,7 @@ import pytest
 
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
-from emmy.compiler.dtype import BF16, F16
+from emmy.compiler.dtype import BF16, F8E4M3, F16
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.atom import ATOM_REGISTRY, atoms_for, wide_accumulate
 from emmy.compiler.ir.axis import Axis
@@ -47,23 +47,23 @@ def _family(names: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def test_family_is_offered_on_hopper_only_and_moves_no_option_0() -> None:
-    for dtype, tag in ((F16, "f16"), (BF16, "bf16")):
+    for dtype, tag in ((F16, "k16_f16"), (BF16, "k16_bf16"), (F8E4M3, "k32_e4m3")):
         offered = atoms_for(dtype, ctx=Context.from_target((9, 0)))
-        assert offered[0] == f"mma_m16n8k16_{tag}_f32"
-        assert _family(offered) == tuple(f"wgmma_m64n{n}k16_{tag}_f32" for n in (64, 128, 256))
+        assert offered[0] == f"mma_m16n8{tag}_f32"
+        assert _family(offered) == tuple(f"wgmma_m64n{n}{tag}_f32" for n in (64, 128, 256))
         for cap in ((8, 0), (8, 9), (10, 0), (12, 0)):
             assert _family(atoms_for(dtype, ctx=Context.from_target(cap))) == (), cap
     assert atoms_for(F16) == ("mma_m16n8k16_f16_f32",)
 
 
-def test_cell_is_the_m16n8k16_sub_cell_of_its_instruction() -> None:
-    assert len(WGMMA) == 6
+def test_cell_is_the_warp_sub_cell_of_its_instruction() -> None:
+    assert len(WGMMA) == 9
     for name in WGMMA:
         atom = ATOM_REGISTRY[name]
-        assert atom.shape == (16, 8, 16) and atom.is_wgmma
+        assert atom.shape[:2] == (16, 8) and atom.atom_k * atom.operand_dtype("a").nbytes == 32 and atom.is_wgmma
         assert atom.cells_per_instruction == atom.ptx_shape[1] // 8 in (8, 16, 32)
         assert atom.accumulator_registers_per_lane == 4
-        assert atom.c_to_a_repack
+        assert atom.c_to_a_repack == (atom.atom_k == 16)
         assert wide_accumulate(atom) is atom
     for name in ("mma_m16n8k16_f16_f32", "mma_m8n8k4_f16_f32"):
         assert not ATOM_REGISTRY[name].is_wgmma and ATOM_REGISTRY[name].cells_per_instruction == 1
@@ -82,6 +82,8 @@ def test_cell_is_the_m16n8k16_sub_cell_of_its_instruction() -> None:
         ("w4x1", f"{N128}/f1x16/k8", "d2/smem-tma", "K chunk must be 64 elements"),
         ("w4x1", f"{N128}/f1x16/k2", "d2/smem-tma", "K chunk must be 64 elements"),
         ("w4x1", f"{N128}/f1x16/k4", "", "direct stage cannot feed it"),
+        ("w4x1", "wgmma_m64n64k32_e4m3_f32/f1x8/k4", "d2/smem-tma", None),
+        ("w4x1", "wgmma_m64n64k32_e4m3_f32/f1x8/k2", "d2/smem-tma", "K chunk must be 128 elements"),
         ("w2x4", "mma_m16n8k16_bf16_f32/f2x2/k2", "", None),
     ],
 )
@@ -91,8 +93,8 @@ def test_rules_read_the_tile_and_its_stage(work, tile, stage, message) -> None:
     assert (why is None) if message is None else (message in why), why
 
 
-def _matmul(b_trans: bool = False, b_dtype: str = "bf16") -> TileOp:
-    """A matmul of a bf16 A whose B, of ``b_dtype``, is N-contiguous (``[K, N]``) or, with ``b_trans``, K-contiguous (``[N, K]``,
+def _matmul(b_trans: bool = False, a_dtype: str = "bf16", b_dtype: str = "bf16") -> TileOp:
+    """A matmul whose B is N-contiguous (``[K, N]``) or, with ``b_trans``, K-contiguous (``[N, K]``,
     the serving ``F.linear`` weight layout)."""
     m, n, k = Axis("m", M), Axis("n", N), Axis("k", K)
     b_index, b_shape = ("n, k", (N, K)) if b_trans else ("k, n", (K, N))
@@ -102,7 +104,7 @@ def _matmul(b_trans: bool = False, b_dtype: str = "bf16") -> TileOp:
         op=root,
         place=Placement(free=(m, n)),
         axes=(m, n, k),
-        inputs={"a": Tensor("a", (M, K), "bf16"), "b": Tensor("b", b_shape, b_dtype)},
+        inputs={"a": Tensor("a", (M, K), a_dtype), "b": Tensor("b", b_shape, b_dtype)},
         outputs={"out": Tensor("out", (M, N), "bf16")},
     )
 
@@ -122,9 +124,31 @@ def test_a_weight_stored_as_bytes_is_no_16_bit_operand_of_a_descriptor(b_trans: 
     """An FP8 weight beside a 16-bit activation is staged as its bytes, which the ``mma.sync`` fragment loads convert and a
     descriptor reads as 16-bit values: every wgmma tile of such a product computed wrong values."""
     target = Context.from_target((9, 0))
-    wide, stored = (_matmul(b_trans, dtype) for dtype in ("bf16", "f8e4m3"))
+    wide, stored = (_matmul(b_trans, b_dtype=dtype) for dtype in ("bf16", "f8e4m3"))
     assert len(_family(classic._warp_atoms(wide, target, wide.op))) == 3
     assert classic._warp_atoms(stored, target, stored.op) == ("mma_m16n8k16_bf16_f32",)
+
+
+@pytest.mark.parametrize("b_trans", [False, True])
+def test_bytes_take_the_warp_group_cell_only_where_both_operands_are_stored_along_k(b_trans: bool) -> None:
+    """The FP8 form of the instruction has no transpose bit, so a weight stored along N keeps the ``mma.sync`` cell."""
+    tile = _matmul(b_trans, "f8e4m3", "f8e4m3")
+    atoms = classic._warp_atoms(tile, Context.from_target((9, 0)), tile.op)
+    assert atoms[0] == "mma_m16n8k32_e4m3_f32" and len(_family(atoms)) == (3 if b_trans else 0)
+
+
+def test_a_slab_of_bytes_a_descriptor_reads_has_no_pad() -> None:
+    """One 128-byte swizzle row a tile row, whatever fills it: the pad of a slab the fragment loads read would put the
+    rows off the layout the descriptor states."""
+    from emmy.compiler.ir.schedule.staging import resolve_warp_stage
+
+    tile = _matmul(True, "f8e4m3", "f8e4m3")
+    for name, pad in (("wgmma_m64n64k32_e4m3_f32/f1x8/k4", 0), ("mma_m16n8k32_e4m3_f32/f1x8/k4", 16)):
+        placed = Tile.parse(name, Work.parse("w4x1")).at(Axis("m", Dim(M)), Axis("n", Dim(N)))
+        slot = (placed.m.tile + placed.n.tile) * (128 + pad)
+        for budget, depth in ((2 * slot, 2), (2 * slot - 1, 1)):
+            stage = resolve_warp_stage(tile.op, placed, Stage.parse("d2/smem-async"), budget, tile.inputs, k_axis=Axis("k", Dim(K)))
+            assert stage.choice.depth == depth
 
 
 FULL_WGMMA_ROWS = {

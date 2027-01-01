@@ -601,8 +601,8 @@ def resolve_warp_stage(
     (W8A16), and the fp8 (k32) atoms stage both operands as byte slabs drained by the byte repack.
     Any other mismatch DECLINES and keeps the warp tier gmem-direct, whose fragment load converts
     per element. A byte slab's fill runs 16 B chunks and its cp.async row pad is 16 B
-    (``ir.address.BYTE_SLAB_PAD``), so its inner span — and, canonical-B, the gmem row stride N — must
-    be 16-divisible.
+    (``ir.address.BYTE_SLAB_PAD``; none under a ``wgmma`` atom, whose descriptor reads swizzled rows of 128 B), so
+    its inner span — and, canonical-B, the gmem row stride N — must be 16-divisible.
 
     A PACKED-PAIR B (an NVFP4 weight's decode cone) is the one COMPUTED edge that resolves here,
     through :func:`_packed_warp_stage`: its bits copy verbatim like any byte slab, and the block
@@ -684,7 +684,7 @@ def resolve_warp_stage(
     sync_ok = sync_copy and vector_copy_ok
     if not (tma_ok or cp_ok or sync_ok):
         return None
-    pad_a, pad_b = (BYTE_SLAB_PAD if eb == 1 and cp_ok else 0 for eb in (a_nbytes, b_nbytes))
+    pad_a, pad_b = (BYTE_SLAB_PAD if eb == 1 and cp_ok and not atom.is_wgmma else 0 for eb in (a_nbytes, b_nbytes))
     b_rows, b_cols = (n.tile, bk_elems + pad_b) if c.as_contraction().b_trans else (bk_elems, n.tile + pad_b)
     slot_bytes = m.tile * (bk_elems + pad_a) * a_nbytes + len(b_edges) * b_rows * b_cols * b_nbytes
     if slot_bytes > budget:

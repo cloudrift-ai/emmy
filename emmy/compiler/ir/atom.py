@@ -290,6 +290,20 @@ ATOM_REGISTRY: dict[str, AtomKind] = {
         (("a", F8E5M2), ("b", F8E5M2), ("c", F32)),
         target_feature="has_fp8_mma",
     ),
+    # The warp-group cell of FP8 operands: 32 elements of K, the same 32 bytes a 16-bit cell folds, and the same
+    # accumulator. The instruction has no transpose bit at this type, so a schedule takes it only where both operands
+    # are stored along K. Appended after the ``mma.sync`` FP8 cells so no option-0 pick moves.
+    **{
+        f"wgmma_m64n{n}k32_e4m3_f32": AtomKind(
+            f"wgmma_m64n{n}k32_e4m3_f32",
+            (16, 8, 32),
+            (("a", F8E4M3), ("b", F8E4M3), ("c", F32)),
+            instruction_shape=(64, n, 32),
+            fragment_layout="wgmma",
+            target_feature="has_wgmma",
+        )
+        for n in (64, 128, 256)
+    },
     # The block-scaled fp4 cell. Both multiplicands are PACKED e2m1 pairs, so ``k`` counts 64
     # values in 32 bytes a row, and the instruction applies one ue4m3 scale per 16 of them
     # itself — scales the fragment loaders supply as two extra registers, which is why this atom
