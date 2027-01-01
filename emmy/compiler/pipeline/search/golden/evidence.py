@@ -40,15 +40,17 @@ from .repository import documents_for_card, scope_digest, scope_explicit
 logger = logging.getLogger("emmy.compiler.pipeline")
 
 
-def regime_live(pins: dict) -> bool:
+def regime_live(pins: dict, ctx: Context | None = None) -> bool:
     """Whether a row's input-pin regime IS the live one — exact per pin: the regime knobs (``space.REGIME_KNOBS``) as
     the row's pins spell them against the live regime (``space.regime_pins``, both sides — a knob the row omits reads as
     the recorded regime says), any other BOOL pin against its live pin (off when unset), anything else against the raw
     env string. Strict both ways: a row measured under ``FAST_MATH`` is no evidence for a standard deploy, and a
-    standard row none under a live precision pin."""
-    from emmy.compiler.pipeline.search.space import REGIME_KNOBS, regime_pins  # noqa: PLC0415
+    standard row none under a live precision pin. With ``ctx`` the regime is the one that context was made under, which
+    is where the row's evidence is filed and looked up."""
+    from emmy.compiler.pipeline.search.space import COLD_CACHE, REGIME_KNOBS, regime_pins  # noqa: PLC0415
 
-    if regime_pins(pins) != regime_pins():
+    live = regime_pins() if ctx is None else {**ctx.precision_pins(), COLD_CACHE.name: ctx.cold_cache}
+    if regime_pins(pins) != live:
         return False
     regime = {knob.name for knob in REGIME_KNOBS}
     knobs = registry()
@@ -247,7 +249,7 @@ def evidence_db(db: SearchDB | None, ctx: Context) -> SearchDB:
 def _import(db: SearchDB, ctx: Context, documents: list[GoldenFile], source: str) -> None:
     measured = wrong_regime = written = 0
     for document in documents:
-        live = [row for row in document.rows if row.measured and regime_live(row.pins)]
+        live = [row for row in document.rows if row.measured and regime_live(row.pins, ctx)]
         measured += sum(row.measured for row in document.rows)
         wrong_regime += sum(row.measured for row in document.rows) - len(live)
         written += import_rows(db, ctx, document, live, source=source)

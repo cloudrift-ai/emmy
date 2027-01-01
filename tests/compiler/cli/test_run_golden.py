@@ -393,7 +393,7 @@ def test_record_latency_ignores_a_child_receipt_of_the_same_target():
     args = SimpleNamespace(golden="working.json", realization="linear.layer0")
     # The receipt's bench is no benchmark result: reading a timing off it would raise.
     with mock.patch("emmy.compiler.pipeline.search.golden.record_latency", lambda *a, **kw: seen.update(kw)):
-        run_mod._record_golden_latency(args, {"Emmy": 12.5, "Eager PyTorch": 30.0}, [receipt])
+        run_mod._record_golden_latency(args, None, {"Emmy": 12.5, "Eager PyTorch": 30.0}, [receipt])
 
     assert seen["emmy_us"] == 12.5
     assert seen["knobs"] is None and seen["pins"] is None
@@ -414,7 +414,7 @@ def test_record_latency_of_a_named_piece_row_is_the_greedy_picks(monkeypatch):
     )
     args = SimpleNamespace(golden="working.json", realization="mm.k_feb4e08efa86")
     with mock.patch("emmy.compiler.pipeline.search.golden.record_latency", lambda *a, **kw: seen.update(kw)):
-        run_mod._record_golden_latency(args, {"Emmy": 309.6, "torch.compile": 328.5}, [piece])
+        run_mod._record_golden_latency(args, None, {"Emmy": 309.6, "torch.compile": 328.5}, [piece])
 
     assert seen["emmy_us"] == pytest.approx(309.6) and seen["tcompile_us"] == 328.5
     assert seen["knobs"] is None
@@ -441,9 +441,25 @@ def test_record_latency_of_two_measured_schedules_lands_on_the_faster(monkeypatc
     args = SimpleNamespace(golden="working.json", realization="mm")
     with mock.patch("emmy.compiler.pipeline.search.golden.record_latency", lambda *a, **kw: seen.update(kw)):
         rows = [_timed_row({"WORK": "w4x4"}, 12.0), _timed_row({"WORK": "w4x2"}, 10.0)]
-        run_mod._record_golden_latency(args, {"torch.compile": 9.0}, rows)
+        run_mod._record_golden_latency(args, None, {"torch.compile": 9.0}, rows)
 
     assert seen["emmy_us"] == pytest.approx(10.0) and seen["knobs"] == {"WORK": "w4x2"} and seen["tcompile_us"] == 9.0
+
+
+def test_record_latency_of_a_row_the_compile_picked_is_the_time_taken_in_turn_with_torch(monkeypatch):
+    """A pinned row is timed after the comparison, alone, and reads another time than the same code in turn with torch.
+    The row whose code the compile picked takes the time of the comparison, faster rows beside it or not. Where the
+    pick is no row's code, the fastest row keeps its own time: the file names that schedule."""
+    _live_lane(monkeypatch, False)
+    monkeypatch.setattr(run_mod, "_cuda_sources", lambda graph: [graph])
+    args = SimpleNamespace(golden="working.json", realization="mm")
+    rows = [_timed_row({"WORK": "w4x4"}, 2655.0), _timed_row({"WORK": "w4x2"}, 2640.0)]
+    rows[0].graph, rows[1].graph = "one", "other"
+    for pick, us, knobs in (("one", 2966.0, "w4x4"), ("other", 2966.0, "w4x2"), ("a third", 2640.0, "w4x2")):
+        seen = {}
+        with mock.patch("emmy.compiler.pipeline.search.golden.record_latency", lambda *a, seen=seen, **kw: seen.update(kw)):
+            run_mod._record_golden_latency(args, pick, {"Emmy": 2966.0, "torch.compile": 2592.0}, rows)
+        assert (seen["emmy_us"], seen["knobs"]) == (pytest.approx(us), {"WORK": knobs}), pick
 
 
 @pytest.mark.parametrize("fast_math", [False, True])
@@ -455,7 +471,7 @@ def test_record_latency_lands_on_the_live_regimes_row(monkeypatch, fast_math):
     args = SimpleNamespace(golden="working.json", realization="mm")
     rows = [_timed_row({"WORK": "w4x4"}, 12.0, fast_math=False), _timed_row({"WORK": "w4x2"}, 8.0, fast_math=True)]
     with mock.patch("emmy.compiler.pipeline.search.golden.record_latency", lambda *a, **kw: seen.update(kw)):
-        run_mod._record_golden_latency(args, {"torch.compile": 9.0}, rows)
+        run_mod._record_golden_latency(args, None, {"torch.compile": 9.0}, rows)
 
     assert seen["pins"] == {"FAST_MATH": fast_math}
     assert seen["emmy_us"] == pytest.approx(8.0 if fast_math else 12.0)
