@@ -1351,11 +1351,12 @@ def test_a_recurrence_inside_the_step_of_another_matches_eager_on_the_gpu(d: int
 
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
-def test_the_kernel_of_the_rows_matches_eager_under_a_work_split_over_both_its_axes() -> None:
-    """The kernel the lift cuts the rows into reads the keys of the row its step takes, whatever row a thread
-    stores. Under a work split over both axes of the state that operand is shared along one of them, and a TMA box
-    over the split's rows deposited the keys of later rows: every step was wrong. The stage is no longer offered
-    there, and the split is right with the stage the pick takes instead."""
+def test_the_kernels_of_the_steps_match_eager_under_a_work_split_over_both_axes_of_their_states() -> None:
+    """The rows and the chunks are two recurrences, each the kernel of its own steps, launched once a step. The
+    kernel of the chunks reads the keys of the chunk its step takes, whatever cell of the state a thread stores. Under a
+    work split over both axes of the state that operand is shared along one of them, and a TMA box over the split's
+    rows deposited the keys of later rows: every step was wrong. The stage is no longer offered there, and the
+    split is right with the stage the pick takes instead."""
     from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
@@ -1370,9 +1371,12 @@ def test_the_kernel_of_the_rows_matches_eager_under_a_work_split_over_both_its_a
         compiled = Pipeline.build(CUDA_PASSES).run(graph)
         result, _ = run_program(compiled, arrays)
 
-    (rows,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp) and node.op.serial)
-    staged = [value for key, value in rows.knobs.items() if key.partition("@")[0] == "STAGE"]
-    assert rows.knobs["WORK"] == "t16x8" and staged and not any("tma" in value for value in staged)
+    steps = {node.op.serial[0][1]: node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp) and node.op.serial}
+    assert sorted(steps) == [4, 7], "the chunks and the rows of a chunk"
+    assert steps[4].knobs["STAGE@map.1/inner"], "the keys are staged"
+    for op in steps.values():
+        staged = [value for name, value in op.knobs.items() if name.partition("@")[0] == "STAGE"]
+        assert op.knobs["WORK"] == "t16x8" and staged and not any("tma" in value for value in staged)
     reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "s0")))
     for got, want in zip(result.outputs.values(), reference, strict=True):
         np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
@@ -1453,6 +1457,36 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
     assert [bool(cuttable_seams(tile)) for tile in walks] == [True, False]
     (placed,) = pieces.outputs
     np.testing.assert_allclose(_run(pieces, arrays)[placed].reshape(reference.shape), reference, rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.parametrize("tokens", [16, 32])
+def test_chunks_of_four_rows_are_one_recurrence(tokens: int) -> None:
+    """The first chunk's step is told by the key of its kernel. Loops of few trips are run whole for a key, so a chunk of 4 rows
+    takes more work than one of 8, and the chunks are one recurrence all the same."""
+    chunk = 4
+    graph, _, (module, _, _) = graph_from_code(
+        _GATED_DELTA_RULE.replace("chunk_size=4", f"chunk_size={chunk}").replace("16, 2", f"{tokens}, 2")
+    )
+    fused = Pipeline.build(LOOP_PASSES).run(graph)
+    (rolled,) = _kernels(fused)
+    (chunks,) = (
+        target
+        for target in _recurrences(rolled.body)
+        if [axis.extent.as_static() for axis in target.axes[-2:]] == [8, 8] and len(target.axes) == 5
+    )
+    assert chunks.axes[0].extent.as_static() == tokens // chunk - 1
+
+    rng = np.random.default_rng(0)
+    arrays: dict[str, np.ndarray] = {}
+    for node in fused.nodes.values():
+        if isinstance(node.op, InputOp | ConstantOp):
+            shape = tuple(dim.as_static() for dim in node.outputs[0].shape)
+            fill = rng.random(shape) if isinstance(node.op, InputOp) else np.full(shape, node.op.value)
+            arrays[node.outputs[0].name] = fill.astype(np.float32)
+    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "beta"))).numpy()
+    (out,) = fused.outputs
+    got = execute_loop_op_cpp(rolled, arrays, {out: reference.shape})
+    np.testing.assert_allclose(np.asarray(got).reshape(reference.shape), reference, rtol=1e-3, atol=1e-4)
 
 
 #: One chunk of the gated delta rule, as the goldens trace a prefill: the decays' running sum and the solve's rows, and
