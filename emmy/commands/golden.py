@@ -146,6 +146,9 @@ def handle_golden_check(args) -> None:
         counts = tally(document, fresh, report, lost)
         named = [{"row": fresh.rows[index].name, "reason": reason} for index, reason in lost.items()]
         wire.append({"file": str(path), "gpu_name": document.gpu_name, "counts": counts, "lost": named, "report": lines})
+        if alone := counts["kernels no program leads to"]:
+            on_them = counts["decisions on them"], counts["measured rows on them"]
+            logger.warning("%s: no program of the file leads to %d kernels, with %d decisions and %d measured rows", path, alone, *on_them)
         # A re-keyed kernel can keep its body: the fresh lowering's kernel is then not the one its stored definition
         # lifts to, which no file edit expresses, so the report decides as well as the file.
         if fresh == document and not report.changed:
