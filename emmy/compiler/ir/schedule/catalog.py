@@ -247,7 +247,8 @@ _NAMED_WARP_TILE_SPACE = _warp_space(tuple(range(1, MAX_FRAGMENT_CELLS + 1)))
 @functools.cache
 def warp_tile_moves(atom_names: tuple[str, ...]) -> tuple[Tile, ...]:
     """Return the finite warp tile domain for the supplied atom families — the same for every site that asks, so
-    kept: a pool's schedule tree asks once per site and per row it is narrowed to."""
+    kept: a pool's schedule tree asks once per site and per row it is narrowed to. An atom whose instruction covers
+    several register columns takes whole instructions, and one column, from which :func:`fitted_columns` finds the rest."""
     return tuple(
         Tile(
             atom=ATOM_REGISTRY[name],
@@ -259,6 +260,7 @@ def warp_tile_moves(atom_names: tuple[str, ...]) -> tuple[Tile, ...]:
         for point in _WARP_TILE_SPACE
         if point["fm"] * point["fn"] * ATOM_REGISTRY[name].accumulator_registers_per_lane <= MAX_FRAGMENT_REGISTERS
         and _chunk_in_catalog(ATOM_REGISTRY[name], point["bk"])
+        and (point["fn"] == 1 or point["fn"] % ATOM_REGISTRY[name].cells_per_instruction == 0)
     )
 
 
