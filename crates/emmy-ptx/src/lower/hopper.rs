@@ -39,6 +39,12 @@ const BARRIER_ARRIVAL: Needs = Needs {
     arch_specific: false,
     version: (8, 0),
 };
+const PROXY_FENCE: Needs = Needs {
+    what: "`fence.proxy.async`",
+    sm: 90..=SM_LAST,
+    arch_specific: false,
+    version: (8, 0),
+};
 /// The destination spelled `.shared::cta`, as the kernels spell it, is PTX 8.6; 8.0 has `.shared::cluster` only.
 const TENSOR_COPY: Needs = Needs {
     what: "`cp.async.bulk.tensor`",
@@ -246,6 +252,15 @@ impl Lowerer {
         Ok(())
     }
 
+    /// The fence between the two ways to reach shared memory: what the block's threads load and store, and what the
+    /// copy engine and `wgmma` do.
+    pub(super) fn proxy_fence(&mut self) -> Result<()> {
+        self.requires(&PROXY_FENCE)?;
+        let fence = Inst::new(Opcode::FenceProxyAsync, Ty::B32, Vec::new(), Vec::new());
+        self.b.emit(fence);
+        Ok(())
+    }
+
     /// One arrival at a barrier, stating the bytes of async copies its phase waits for when `bytes` is given. The
     /// fence ahead of it orders the block's earlier shared-memory accesses before the copy engine's: the
     /// barrier's own start ahead of a fill, a consumer's reads of a slab ahead of its refill.
@@ -258,8 +273,7 @@ impl Lowerer {
     ) -> Result<()> {
         self.requires(&BARRIER_ARRIVAL)?;
         let barrier = self.shared_address(mbar, slot.as_ref(), ctx)?;
-        let fence = Inst::new(Opcode::FenceProxyAsync, Ty::B32, Vec::new(), Vec::new());
-        self.b.emit(fence);
+        self.proxy_fence()?;
         let state = self.b.reg(Bank::B64);
         let (opcode, operands) = match bytes {
             Some(bytes) => (

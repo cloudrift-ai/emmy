@@ -1,13 +1,13 @@
 """Target selection and schedule legality for the Hopper ``wgmma`` warp-group family.
 
-The ``wgmma_m64k16_{f16,bf16}_f32`` atoms are the m16n8k16 warp cell whose PTX instruction four
+The ``wgmma_m64n<N>k16_{f16,bf16}_f32`` atoms are the m16n8k16 warp cell whose PTX instruction four
 M-adjacent warps issue together, so the accumulator, epilogue and P→A repack keep the mma.sync lane
-maps and only the schedule carries the group: a ``w<4k>x1`` warp grid, one fragment row, which one
-instruction computes whole (``f1x<C>``, ``C`` a multiple of 4: 16-byte stores), a K chunk of one 128-byte swizzle row (``k4``)
+maps and only the schedule carries the group: a ``w<4k>x1`` warp grid, one fragment row of whole
+instructions (``f1x<C>``, ``C`` a multiple of ``N/8``), a K chunk of one 128-byte swizzle row (``k4``)
 and every operand staged in shared memory. Each rule drops an unpinned row silently and refuses a
 pinned one with its own message. An N-contiguous B stages ATOM-MAJOR — its 128-byte swizzle atoms
 stacked along the slab rows, one TMA box per atom — which is the descriptor's MN-major canonical
-layout at any width of whole atoms. sm_90 only. No GPU: the atom registry, the classic domains, and the
+layout at any tile width. sm_90 only. No GPU: the atom registry, the classic domains, and the
 staged operand geometry the lowering builds.
 """
 
@@ -38,7 +38,7 @@ from emmy.compiler.pipeline.passes.lowering.kernel._stage import CtaTile, TmaTra
 from tests.compiler.terms import contraction, projection
 
 WGMMA = tuple(name for name in ATOM_REGISTRY if name.startswith("wgmma_"))
-ATOM = "wgmma_m64k16_bf16_f32"
+N128 = "wgmma_m64n128k16_bf16_f32"
 M, N, K = 512, 1024, 1024
 
 
@@ -50,39 +50,38 @@ def test_family_is_offered_on_hopper_only_and_moves_no_option_0() -> None:
     for dtype, tag in ((F16, "f16"), (BF16, "bf16")):
         offered = atoms_for(dtype, ctx=Context.from_target((9, 0)))
         assert offered[0] == f"mma_m16n8k16_{tag}_f32"
-        assert _family(offered) == (f"wgmma_m64k16_{tag}_f32",)
+        assert _family(offered) == tuple(f"wgmma_m64n{n}k16_{tag}_f32" for n in (64, 128, 256))
         for cap in ((8, 0), (8, 9), (10, 0), (12, 0)):
             assert _family(atoms_for(dtype, ctx=Context.from_target(cap))) == (), cap
     assert atoms_for(F16) == ("mma_m16n8k16_f16_f32",)
 
 
 def test_cell_is_the_m16n8k16_sub_cell_of_its_instruction() -> None:
-    assert len(WGMMA) == 2
+    assert len(WGMMA) == 6
     for name in WGMMA:
         atom = ATOM_REGISTRY[name]
         assert atom.shape == (16, 8, 16) and atom.is_wgmma
-        assert [atom.row_shape(cells) for cells in (4, 12, 32)] == [(64, 32, 16), (64, 96, 16), (64, 256, 16)]
+        assert atom.cells_per_instruction == atom.ptx_shape[1] // 8 in (8, 16, 32)
         assert atom.accumulator_registers_per_lane == 4
         assert atom.c_to_a_repack
         assert wide_accumulate(atom) is atom
     for name in ("mma_m16n8k16_f16_f32", "mma_m8n8k4_f16_f32"):
-        assert not ATOM_REGISTRY[name].is_wgmma
+        assert not ATOM_REGISTRY[name].is_wgmma and ATOM_REGISTRY[name].cells_per_instruction == 1
     assert wide_accumulate(ATOM_REGISTRY["mma_m16n8k16_f16_f16"]).name == "mma_m16n8k16_f16_f32"
 
 
 @pytest.mark.parametrize(
     ("work", "tile", "stage", "message"),
     [
-        ("w4x1", f"{ATOM}/f1x16/k4", "d2/smem-tma", None),
-        ("w8x1", f"{ATOM}/f1x32/k4", "d2/smem-async", None),
-        ("w2x4", f"{ATOM}/f1x16/k4", "d2/smem-tma", "w<4k>x1 warp grid"),
-        ("w2x1", f"{ATOM}/f1x16/k4", "d2/smem-tma", "w<4k>x1 warp grid"),
-        ("w4x1", f"{ATOM}/f2x8/k4", "d2/smem-tma", "fragment grid must be f1x<C>"),
-        ("w4x1", f"{ATOM}/f1x12/k4", "d2/smem-tma", None),
-        ("w4x1", f"{ATOM}/f1x6/k4", "d2/smem-tma", "C a multiple of 4"),
-        ("w4x1", f"{ATOM}/f1x16/k8", "d2/smem-tma", "K chunk must be 64 elements"),
-        ("w4x1", f"{ATOM}/f1x16/k2", "d2/smem-tma", "K chunk must be 64 elements"),
-        ("w4x1", f"{ATOM}/f1x16/k4", "", "direct stage cannot feed it"),
+        ("w4x1", f"{N128}/f1x16/k4", "d2/smem-tma", None),
+        ("w8x1", f"{N128}/f1x32/k4", "d2/smem-async", None),
+        ("w2x4", f"{N128}/f1x16/k4", "d2/smem-tma", "w<4k>x1 warp grid"),
+        ("w2x1", f"{N128}/f1x16/k4", "d2/smem-tma", "w<4k>x1 warp grid"),
+        ("w4x1", f"{N128}/f2x8/k4", "d2/smem-tma", "fragment grid must be f1x<C>"),
+        ("w4x1", f"{N128}/f1x8/k4", "d2/smem-tma", "fragment grid must be f1x<C>"),
+        ("w4x1", f"{N128}/f1x16/k8", "d2/smem-tma", "K chunk must be 64 elements"),
+        ("w4x1", f"{N128}/f1x16/k2", "d2/smem-tma", "K chunk must be 64 elements"),
+        ("w4x1", f"{N128}/f1x16/k4", "", "direct stage cannot feed it"),
         ("w2x4", "mma_m16n8k16_bf16_f32/f2x2/k2", "", None),
     ],
 )
@@ -92,8 +91,8 @@ def test_rules_read_the_tile_and_its_stage(work, tile, stage, message) -> None:
     assert (why is None) if message is None else (message in why), why
 
 
-def _matmul(b_trans: bool = False) -> TileOp:
-    """A bf16 matmul whose B is N-contiguous (``[K, N]``) or, with ``b_trans``, K-contiguous (``[N, K]``,
+def _matmul(b_trans: bool = False, b_dtype: str = "bf16") -> TileOp:
+    """A matmul of a bf16 A whose B, of ``b_dtype``, is N-contiguous (``[K, N]``) or, with ``b_trans``, K-contiguous (``[N, K]``,
     the serving ``F.linear`` weight layout)."""
     m, n, k = Axis("m", M), Axis("n", N), Axis("k", K)
     b_index, b_shape = ("n, k", (N, K)) if b_trans else ("k, n", (K, N))
@@ -103,7 +102,7 @@ def _matmul(b_trans: bool = False) -> TileOp:
         op=root,
         place=Placement(free=(m, n)),
         axes=(m, n, k),
-        inputs={"a": Tensor("a", (M, K), "bf16"), "b": Tensor("b", b_shape, "bf16")},
+        inputs={"a": Tensor("a", (M, K), "bf16"), "b": Tensor("b", b_shape, b_dtype)},
         outputs={"out": Tensor("out", (M, N), "bf16")},
     )
 
@@ -119,18 +118,38 @@ def _problem(monkeypatch, b_trans: bool = False):
 
 
 @pytest.mark.parametrize("b_trans", [False, True])
+def test_a_weight_stored_as_bytes_is_no_16_bit_operand_of_a_descriptor(b_trans: bool) -> None:
+    """An FP8 weight beside a 16-bit activation is staged as its bytes, which the ``mma.sync`` fragment loads convert and a
+    descriptor reads as 16-bit values: every wgmma tile of such a product computed wrong values."""
+    target = Context.from_target((9, 0))
+    wide, stored = (_matmul(b_trans, dtype) for dtype in ("bf16", "f8e4m3"))
+    assert len(_family(classic._warp_atoms(wide, target, wide.op))) == 3
+    assert classic._warp_atoms(stored, target, stored.op) == ("mma_m16n8k16_bf16_f32",)
+
+
+FULL_WGMMA_ROWS = {
+    (64, (1, 8), 4),
+    (64, (1, 16), 4),
+    (64, (1, 32), 4),
+    (128, (1, 16), 4),
+    (128, (1, 32), 4),
+    (256, (1, 32), 4),
+}
+
+
+@pytest.mark.parametrize("b_trans", [False, True])
 def test_domain_offers_only_group_aligned_wgmma_rows_and_stages_them(monkeypatch, b_trans: bool) -> None:
-    """The catalog keeps every wgmma row whose grid, fragment grid and K chunk the group allows. An N-contiguous B
-    stages atom-major, so a tile over one holds whole swizzle atoms of 64 columns. And the compatibility join lets none
-    of them read a direct stage, while the mma.sync rows beside them still do, so the drop is the rule's, not the stage
-    domain's."""
+    """The catalog keeps every wgmma row whose grid, fragment grid and K chunk the group allows,
+    whatever the B orientation (an N-contiguous B stages atom-major, so its tile is not bound to
+    one swizzle atom), and the compatibility join lets none of them read a direct stage — while
+    the mma.sync rows beside them still do, so the drop is the rule's, not the stage domain's."""
     tile, target, offers = _problem(monkeypatch, b_trans=b_trans)
     site = tile.node_sites[0]
 
     rows = tuple(choice.tile for choice in offers.node_site(site).nodes if isinstance(choice, ReductionSchedule) and choice.tile.is_warp)
     wgmma = tuple(plan for plan in rows if plan.atom.is_wgmma)
     assert {plan.units for plan in wgmma} == {(4, 1), (8, 1)}
-    assert {(plan.reg_n, plan.bk) for plan in wgmma} == {(cells, 4) for cells in ((4, 8, 16, 32) if b_trans else (8, 16, 32))}
+    assert {(plan.atom.ptx_shape[1], plan.regs, plan.bk) for plan in wgmma} == FULL_WGMMA_ROWS
     assert {(2, 4), (4, 1), (8, 1)} <= {plan.units for plan in rows if not plan.atom.is_wgmma}
     assert any(plan.bk == 8 for plan in rows if not plan.atom.is_wgmma)
 
@@ -142,27 +161,8 @@ def test_domain_offers_only_group_aligned_wgmma_rows_and_stages_them(monkeypatch
     assert not set(WGMMA) & direct and "mma_m16n8k16_bf16_f32" in direct
 
 
-@pytest.mark.parametrize(("columns", "widths"), [(3072, {12}), (12288, {12, 24}), (28672, {28}), (8192, set())])
-def test_a_tile_is_as_wide_as_fills_the_card_and_one_instruction_computes_it(columns: int, widths: set[int]) -> None:
-    """Four rows of blocks of a 512-row output on the H100's 132 SMs: 96 columns make 128 blocks of 3072, 192 make 256 of
-    12288, and a power of two fills the card at 8192. The widths come from the output and the card, so they are no list."""
-    m, n, k = Axis("m", 512), Axis("n", columns), Axis("k", 3072)
-    a, b = parse_body("a_e = load a[m, k]\nb_e = load b[n, k]")
-    tile = TileOp(
-        op=contraction(k, a, (b, "acc")),
-        place=Placement(free=(m, n)),
-        axes=(m, n, k),
-        inputs={"a": Tensor("a", (512, 3072), "f16"), "b": Tensor("b", (columns, 3072), "f16")},
-        outputs={"out": Tensor("out", (512, columns), "f16")},
-    )
-    problem = ClassicProblem(tile, Context.from_target((9, 0), gpu_name="NVIDIA H100 80GB"))
-    plans = [choice.tile for choice in problem.node_site(tile.node_sites[0]).nodes if isinstance(choice, ReductionSchedule)]
-    found = {plan.reg_n for plan in plans if plan.is_warp and plan.atom.is_wgmma and plan.units == (8, 1)}
-    assert found - {4, 8, 16, 32} == widths
-
-
 def test_a_row_past_the_register_envelope_is_not_offered(monkeypatch) -> None:
-    """Sixteen warps leave each lane 128 registers: the 64 accumulators of 128 columns fit, a 128-accumulator
+    """Sixteen warps leave each lane 128 registers: an m64n128 row's 64 accumulators fit, a 128-accumulator
     row does not (ptxas refuses such a kernel outright rather than spilling)."""
     moves = classic.warp_tile_moves
     monkeypatch.setattr(classic, "scalar_tile_moves", lambda: [Tile()])
@@ -180,11 +180,11 @@ def test_a_row_past_the_register_envelope_is_not_offered(monkeypatch) -> None:
 @pytest.mark.parametrize(
     ("pins", "message"),
     [
-        ({"WORK": "w2x4", "TILE": f"{ATOM}/f1x16/k4"}, "w<4k>x1 warp grid"),
-        ({"WORK": "w4x1", "TILE": f"{ATOM}/f2x8/k4"}, "fragment grid must be f1x<C>"),
-        ({"WORK": "w4x1", "TILE": f"{ATOM}/f1x16/k8"}, "K chunk must be 64 elements"),
-        ({"WORK": "w4x1", "TILE": f"{ATOM}/f1x16/k4", "STAGE": ""}, "direct stage cannot feed it"),
-        ({"TILE": f"{ATOM}/f1x16/k4", "STAGE": ""}, "direct stage cannot feed it"),
+        ({"WORK": "w2x4", "TILE": f"{N128}/f1x16/k4"}, "w<4k>x1 warp grid"),
+        ({"WORK": "w4x1", "TILE": f"{N128}/f2x8/k4"}, "fragment grid must be f1x<C>"),
+        ({"WORK": "w4x1", "TILE": f"{N128}/f1x16/k8"}, "K chunk must be 64 elements"),
+        ({"WORK": "w4x1", "TILE": f"{N128}/f1x16/k4", "STAGE": ""}, "direct stage cannot feed it"),
+        ({"TILE": f"{N128}/f1x16/k4", "STAGE": ""}, "direct stage cannot feed it"),
     ],
 )
 def test_pinned_wgmma_row_refuses_with_its_rule(monkeypatch, pins, message) -> None:
@@ -205,7 +205,7 @@ def _graph(m: int, n: int, k: int) -> Graph:
 
 
 def test_env_pins_reach_the_wgmma_rules_and_a_legal_row_schedules(monkeypatch) -> None:
-    monkeypatch.setenv("EMMY_TILE", f"{ATOM}/f1x16/k4")
+    monkeypatch.setenv("EMMY_TILE", f"{N128}/f1x16/k4")
     monkeypatch.setenv("EMMY_STAGE", "d2/smem-tma")
     monkeypatch.setenv("EMMY_REDUCE", "")
     monkeypatch.setenv("EMMY_WORK", "w2x4")
@@ -215,7 +215,7 @@ def test_env_pins_reach_the_wgmma_rules_and_a_legal_row_schedules(monkeypatch) -
     out = Pipeline.build(TILE_PASSES).run(_graph(128, 256, 256), ctx=Context.from_target((9, 0)))
     tile_op = next(node.op for node in out.nodes.values() if isinstance(node.op, TileOp))
     (placed,) = tile_op.materialization.tiles.values()
-    assert placed.choice.atom.name == ATOM and placed.choice.units == (4, 1)
+    assert placed.choice.atom.name == N128 and placed.choice.units == (4, 1)
 
 
 def _lit(n: int) -> Literal:
@@ -229,7 +229,7 @@ def _at(expression, **env: int) -> int:
 def _atom_major_operands():
     """The ``w8x1 n128/f1x16/k4`` tile's staged operands over the bf16 matmul with an N-contiguous B: a
     128 x 128 CTA tile whose B slab is two swizzle atoms wide."""
-    mn = Tile.parse(f"{ATOM}/f1x16/k4", Work.parse("w8x1")).at(Axis("m", Dim(M)), Axis("n", Dim(N))).mn
+    mn = Tile.parse(f"{N128}/f1x16/k4", Work.parse("w8x1")).at(Axis("m", Dim(M)), Axis("n", Dim(N))).mn
     ka = Axis("k", Dim(K))
     ops = _slab_operands(
         index_srcs=((Var("m"), Var("k")), (Var("k"), Var("n"))),
@@ -267,7 +267,7 @@ def test_an_n_contiguous_b_stages_atom_major() -> None:
     assert [_at(load.smem_index[0], _s=1) for load in loads[1:]] == [128, 128 + 64]
     assert [(_at(load.coords[0], k0=64), _at(load.coords[1], n_b=2)) for load in loads[1:]] == [(64, 256), (64, 256 + 64)]
 
-    drain = _wgmma_drain(operands=(a_op, b_op), slot=Var("_s"), mn=mn, atom=ATOM_REGISTRY[ATOM], bk_elems=64, frag_ns="", n_folds=1)
+    drain = _wgmma_drain(operands=(a_op, b_op), slot=Var("_s"), mn=mn, atom=ATOM_REGISTRY[N128], bk_elems=64, frag_ns="", n_folds=1)
     descs = [s for s in drain if isinstance(s, WgmmaDescriptor) and s.smem == b_op.slab]
     assert len(descs) == 4 and {(d.lbo_bytes, d.sbo_bytes, d.swizzle) for d in descs} == {(64 * 128, 1024, "B128")}
     assert [_at(d.smem_index, **{mn[1].unit: 0, "_s": 1}) for d in descs] == [(128 + 16 * step) * 64 for step in range(4)]

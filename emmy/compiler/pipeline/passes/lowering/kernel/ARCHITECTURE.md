@@ -361,7 +361,7 @@ structurally different primitives — sit behind one `fill`/`commit`/`wait` seam
 supplies only the slab drain leaf via `_AtomOps.staged_drain` (the shared inner fragment drain
 `_staged_inner_atom_loop` — `ldmatrix` on modern atoms, paired wide loads or a cooperative gather on Volta — or the
 scalar `_scalar_drain`, or the warp-group drain `_wgmma_drain` on a `wgmma` atom: no operand fragments, one
-matrix descriptor per operand and k16 step, one `WgmmaMma` as wide as the tile, the chunk closed
+matrix descriptor per operand and k16 step, one `WgmmaMma` per group of N/8 accumulator cells, the chunk closed
 by a commit and a wait so the ring slot may be released (under `STAGE` `/p2` the wait leaves that group running,
 and the ring's refill moves past the next chunk's barrier, one chunk later: `_in_flight_kloop`, and the release is
 one chunk late on the producer band too; the last chunk is written out behind the loop and closed by the wait for all
@@ -556,9 +556,9 @@ column sums over. Where the copies of such a loop walk one range and load a cell
 one loop that holds every copy's statements, so the thread walks the range once and loads the cell once. Every place that
 copies does so: the operand reads and the stores of a register tile, the chains and the columns of a reduce, a vector fill
 and the unroll. Copies that load no cell in common keep a loop each, since one loop would remove no work, and so do the
-copies of a loop of at most 64 trips, which is written out in full and then walks nothing. Copies of which one may read
-what another stores or folds stay one after the other. The optimizer joins no loops
-(`crates/emmy-ir/ARCHITECTURE.md`).
+copies of a loop that runs at most 64 trips, those of the loops inside it counted: it is written out in full and then
+walks nothing. Copies of which one may read what another stores or folds stay one after the other. The optimizer joins
+no loops (`crates/emmy-ir/ARCHITECTURE.md`).
 
 **The register tile lifts a computed cone's prologue out of the K-loop.** The gmem-direct spine
 (`_contract_kloop`) takes each operand read as `(hoisted, per-step)`: the cone's row-invariant prologue is a value of
@@ -1018,6 +1018,11 @@ cooperative / shared-row templates emit (body-level only — a slab `Smem` decl 
 prologue `Sync` is correctly retained; `with_bodies` preserves the cooperative tile's `block_threads`). A `Sync`
 that stands after a store of one of the kernel's own buffers in global memory and ahead of a load of it is kept
 too: it fences a value the kernel keeps, which no shared-memory statement announces.
+`112_fence_wgmma_slabs` puts a `ProxyFence` ahead of every barrier that publishes a slab a `wgmma` reads and the block's
+threads filled, by a store or by `cp.async`: `wgmma` reads through the asynchronous proxy, and a CTA barrier orders
+accesses of one proxy alone. The fence stands past the wait for the copies, one a round for all slabs filled in it. A
+slab TMA alone fills takes none. The pass reads the statements, so it covers every loop shape and an operand computed
+beside a TMA copy, and it refuses a product with no barrier past a fill it reads, or no wait past a copy.
 A kernel with no grid axis is one cell. Its free loops are output sweeps like any kernel's: the sweep width
 (`WORK=t<n>`, `ir/schedule/ARCHITECTURE.md`) shares them over a block's threads, every thread runs the rest and stores
 the same scalar, and the materializer's barrier stands ahead of a statement reading a buffer another thread wrote. With

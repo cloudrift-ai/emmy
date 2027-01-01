@@ -46,5 +46,5 @@
   {"name":"k_linear_reduce_10fc11",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"w4x1","TILE":"wgmma_m64k16_f16_f32/f1x8/k4","REDUCE":"","STAGE":"d2/smem-tma","RASTER":""}}
+   "knobs":{"WORK":"w4x1","TILE":"wgmma_m64n64k16_f16_f32/f1x8/k4","REDUCE":"","STAGE":"d2/smem-tma","RASTER":""}}
  ]}

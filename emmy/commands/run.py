@@ -25,6 +25,7 @@ from emmy.commands.ncu import run_ncu_profile
 from emmy.compiler.backend.correctness import (
     REFERENCE_SELF_DISAGREES,
     check_accuracy,
+    compared_in_part,
     comparison_outputs,
     computed_from_formats,
     eager_output,
@@ -703,6 +704,7 @@ async def _bench_session(
     quantize=None,
     computed_from=None,
     sym_env=None,
+    ahead=(),
     keep_worker=False,
 ) -> _Session:
     """One ``--bench`` session, every GPU touch a job on the backend's one persistent SIGKILL-able worker: the parent
@@ -724,20 +726,25 @@ async def _bench_session(
     not benched again, and a golden row with no knobs, which would compile to the same pick, is skipped. A wrong
     answer stops the pinned rows where it is fatal (``accuracy_fatal``: a traced module on its own inputs) or strict.
     ``same_input_greedy`` makes the greedy outputs the strict reference of a target with no Torch twin, and
-    ``measure_greedy`` benches the isolated row with no pinned row to compare, for a record. ``keep_worker`` leaves the
+    ``measure_greedy`` benches the isolated row with no pinned row to compare, for a record. ``ahead`` are the programs
+    that compute what ``graph`` reads, where it is one kernel of a program: every row of the session runs on their
+    outputs, and none runs where one of them does not compile, fails or hangs. ``keep_worker`` leaves the
     worker to the session this one runs inside (a kernel's tune inside its program's)."""
     strict = bool(getattr(args, "strict_correctness", False))
     rows = list(rows) if source is not None else []
     tune = getattr(args, "tune", None) if source is not None else None
     results = bench = accuracy_error = correctness = ab_ref = greedy_fail = reference_us = reference_error = isolated = benched = None
     torch_available = captured = same_input_reference = False
+    ahead = _compiled_ahead(backend, ahead)
     try:
         try:
             resp = await backend.benchmark_compare_async(
                 graph,
                 torch_spec=torch_spec,
                 bench_backends=args.bench_backends,
-                wall_timeout_s=_compare_wall_s(graph, backend, base_s=base_s, twin=twin),
+                wall_timeout_s=sum(_compare_wall_s(program, backend, base_s=0.0) for program in ahead)
+                + _compare_wall_s(graph, backend, base_s=base_s, twin=twin),
+                ahead=ahead,
                 warmup=args.warmup,
                 iters=args.iters,
                 seed=args.seed,
@@ -748,7 +755,8 @@ async def _bench_session(
         except RuntimeError as exc:
             # Worker SIGKILL (hung kernel), in-child bench budget, EOF.
             greedy_fail = f"greedy run/bench failed: {exc}"
-            _record_greedy_failure(args, backend, graph, exc)
+            if not getattr(exc, "ahead", False):  # what stopped a kernel ahead says nothing about this one
+                _record_greedy_failure(args, backend, graph, exc)
         else:
             results, bench, captured = resp["results"], resp["result"], resp["captured"]
             torch_available, accuracy_error, ab_ref = resp["torch_available"], resp["accuracy_error"], resp["run_io"]
@@ -824,6 +832,16 @@ async def _bench_session(
         isolated=isolated,
         rows=benched,
     )
+
+
+def _compiled_ahead(backend, programs) -> tuple:
+    """The programs that compute what a benched kernel reads, compiled. They run once and nobody times them, so a small
+    draw picks the schedule of a kernel with no measurement, which strict evidence does not refuse here."""
+    try:
+        with config.pool_draw_override(256), config.strict_evidence_override(False):
+            return tuple(backend.compile(program.copy()) for program in programs)
+    except Exception as exc:
+        raise CommandError(f"not benched: a kernel that computes what this one reads does not compile ({exc})", 1) from exc
 
 
 def _report(
@@ -902,7 +920,7 @@ def _report(
         if refusal is not None:
             raise CommandError(f"not recording {args.realization} — {refusal}", 1)
     if getattr(args, "record", False):
-        _record_golden_latency(args, results or {}, rows)
+        _record_golden_latency(args, graph, results or {}, rows)
     if getattr(args, "record_greedy", False):
         _record_greedy_pick(args, graph, bench, isolated, decisions, results or {})
     for error in strict_errors or []:
@@ -919,10 +937,12 @@ def _report(
     return int(bool((strict and session.accuracy_error is not None) or strict_errors or failed))
 
 
-def _record_golden_latency(args, results: dict, golden_benches) -> None:
+def _record_golden_latency(args, graph, results: dict, golden_benches) -> None:
     """Write this card's emmy / torch.compile timings back into the benched working golden.
 
-    The emmy number is the PINNED row's when one of the target's root was measured, not the greedy
+    The timings are one round's: the greedy pick ``graph``, timed in turn with torch. A pinned row of the target's root
+    is timed after them, alone, where the card reads up to a fifth off, so the row whose code the pick is takes the
+    pick's time. Where the pick is no measured row's code, the row's own time is stored, not the
     pick's: a corpus case names a schedule, and recording whatever the prior happened to choose would
     store a timing for a different kernel than the one the file describes. A piece's row benches
     under the decisions that mint its kernel, with its schedule replayed on every kernel of the
@@ -948,8 +968,11 @@ def _record_golden_latency(args, results: dict, golden_benches) -> None:
     ]
     # Several measured schedules of one target in one regime: the evidence pick deploys the fastest, so its row
     # carries the target's latency.
-    measured = sorted(measured, key=lambda gb: gb.bench.total_us or float("inf"))[:1]
-    emmy_us = measured[0].bench.total_us if measured else results.get("Emmy")
+    measured = sorted(measured, key=lambda gb: gb.bench.total_us or float("inf"))
+    in_turn = results.get("Emmy")
+    picked = [gb for gb in measured if _cuda_sources(gb.graph) == _cuda_sources(graph)] if isinstance(in_turn, float | int) else []
+    measured = (picked or measured)[:1]
+    emmy_us = measured[0].bench.total_us if measured and not picked else in_turn
     tcompile_us, eager_us = _torch_timings(results)
     if not emmy_us:
         raise CommandError(f"--record measured no Emmy timing for {args.realization}")
@@ -970,7 +993,7 @@ def _record_golden_latency(args, results: dict, golden_benches) -> None:
         "recorded %s: emmy %.2f us (%s)%s%s",
         args.realization,
         emmy_us,
-        "pinned row" if measured else "greedy pick",
+        "greedy pick" if picked or not measured else "pinned row, timed alone",
         f", torch.compile {tcompile_us:.2f} us" if tcompile_us else "",
         f", eager {eager_us:.2f} us" if eager_us else "",
     )
@@ -1459,6 +1482,11 @@ def _cuda_kernel_names(graph) -> list[str]:
     return [n.op.kernel_name for n in _launch_order_cuda_nodes(graph)]
 
 
+def _cuda_sources(graph) -> list[str]:
+    """Each launched kernel's code, in launch order beside ``_cuda_knob_dicts``."""
+    return [n.op.kernel_source for n in _launch_order_cuda_nodes(graph)]
+
+
 def _placement_knob_dicts(graph) -> list[dict]:
     """Placement receipts from the final greedy resolution of ``graph``."""
     return list(graph.hints.get(PLACEMENT_DECISIONS_HINT, []))
@@ -1677,6 +1705,8 @@ async def _bench_golden_variants(
                 # Held back until every row is in: whether this verdict means anything depends on
                 # whether the reference reproduces, which only the whole set can answer.
                 wrong_answer[len(out)] = wrong_answer_flag(run_outputs, ref_outputs, quantized_outputs(run_outputs, g_compiled))
+                if partial := compared_in_part(ref_outputs):
+                    flags.append(partial)
                 realized[len(out)] = _cuda_knob_dicts(g_compiled)
         out.append(_GoldenBench(sample, g_compiled, g_bench, flags, "ok", correctness))
 
@@ -1727,7 +1757,7 @@ async def _tune_kernel_sets(backend, args, program, ctx, db, found) -> None:
             if len(db.measured(ctx, kernel, bindings=bindings)) >= rows:
                 continue  # an earlier tune's rows
             try:
-                compiled = backend.compile(alone.copy())
+                compiled = backend.compile(alone.program.copy())
                 session = await _bench_session(
                     tune,
                     backend,
@@ -1735,7 +1765,8 @@ async def _tune_kernel_sets(backend, args, program, ctx, db, found) -> None:
                     torch_spec=("frontend_graph", None),
                     base_s=_IR_COMPARE_BASE_S,
                     twin=None,
-                    source=alone,
+                    source=alone.program,
+                    ahead=alone.ahead,
                     rows=[],
                     keep_worker=True,
                 )
@@ -1760,7 +1791,7 @@ async def _tune_kernel_sets(backend, args, program, ctx, db, found) -> None:
                     continue
                 explored.add((kernel, knobs_json(arm)))
                 try:
-                    other = kernel_set(alone.copy(), ctx, db, take=arm)
+                    other = kernel_set(alone.program.copy(), ctx, db, take=arm, ahead=alone.ahead)
                 except Exception as exc:  # noqa: BLE001 — an arm that does not lower has no price
                     logger.warning("[tune] arm %s: not measured (%s)", arm, exc)
                     continue
@@ -2543,6 +2574,7 @@ def _handle_run_ir(args, CudaBackend, CompilerDump, selection: GoldenSelection |
     if on_compiled is not None:
         on_compiled(graph)  # the golden target walk records the weight layouts this compile bound
 
+    ahead = (selection.ahead,) if selection is not None and selection.ahead is not None else ()
     if not args.bench:
         # No bench: one in-process run + non-fatal accuracy vs the torch reference
         # (random boundary inputs — informational, logged by ``bench_lowered_vs_torch``).
@@ -2557,6 +2589,7 @@ def _handle_run_ir(args, CudaBackend, CompilerDump, selection: GoldenSelection |
                     warmup=args.warmup,
                     iters=args.iters,
                     bench_backends=args.bench_backends,
+                    ahead=_compiled_ahead(backend, ahead),
                 )
             )
         except RuntimeError as exc:
@@ -2596,6 +2629,7 @@ def _handle_run_ir(args, CudaBackend, CompilerDump, selection: GoldenSelection |
                 measure_greedy=measure_greedy,
                 computed_from=computed_from_formats(frontend) if frontend is not None else None,
                 sym_env=collect_sym_env(([frontend] if frontend is not None else []) + [graph]),
+                ahead=ahead,
             )
         )
     if embedded is not None and tail and not rows and session.greedy_fail is None and not measure_greedy:

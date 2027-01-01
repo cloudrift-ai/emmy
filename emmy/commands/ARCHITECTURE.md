@@ -159,12 +159,10 @@ graph before its event window, then submits one replay. Reference samples exclud
 warmup as Emmy. A capture failure at any batch size re-runs every backend uncaptured. Inductor output must match eager
 on the same inputs at `rtol=atol=1e-3` before its latency is accepted. `run --strict` makes every requested backend,
 captured timing, exact pin, and direct
-Emmy-vs-eager proof authoritative. Strict comparisons disable Torch's FP16/BF16 reduced-precision reductions for
-both correctness and timing; otherwise a shape-dependent cuBLAS algorithm can round intermediate sums and reject
-a kernel that accumulates at full width. The worker restores the prior precision and split-K settings after each
-job, including failures. `--strict-evidence` (`run`, `compile`, `serve`; `EMMY_STRICT_EVIDENCE`) is the
-deploy-side strictness: a fork no measured row decides raises `EvidenceError` naming the kernel instead of deploying
-a prediction. BF16 inputs and constants bind through the compiler's raw `uint16` carrier. BF16, packed FP4 and FP8
+Emmy-vs-eager proof authoritative. It changes what is checked and never what is timed: eager and `torch.compile` are
+timed with Torch's defaults, with `--strict` and without. `--strict-evidence` (`run`, `compile`, `serve`;
+`EMMY_STRICT_EVIDENCE`) is the deploy-side strictness: a fork no measured row decides raises `EvidenceError` naming the
+kernel instead of deploying a prediction. BF16 inputs and constants bind through the compiler's raw `uint16` carrier. BF16, packed FP4 and FP8
 output carriers are decoded to numeric values on both sides of every command-layer correctness check, including
 the FP64 reference; different encodings of signed zero therefore compare equal. The eager forward
 that serves as the correctness reference runs inside `backend/correctness.reference_precision`, which turns torch's
@@ -184,6 +182,10 @@ math on a bf16 input sliced and cast to f32 keeps the f32 step; graph inputs, co
 chain do not count. A wrong element beyond eager's own error and one step, a code two steps off, or a bias across the
 output still fails. Without an FP64 evaluation (a pinned row against the greedy program on the same inputs), a
 quantized output one code from the reference passes; a float output gets no such slack.
+A NaN in the reference judges nothing, also where the candidate holds one too: a strict verdict lists each output's cells
+compared and cells in all (`cells`), and one that found no error over a part of them is `partial`, which is no pass. An
+infinity is a value, as in a mask. A float output of one value in every cell is `partial` too: a kernel that ignores its
+inputs writes it as well.
 The TIMED eager forward keeps torch's defaults, the library a user runs. The `torch.compile` column is admitted by the
 same dtype-scaled verdict as the Emmy output (Inductor's own FP16 GEMM is outside a flat `1e-3` of cuBLAS at these
 depths on an RTX 4090), and a backend that cannot be built travels as a failure in the results, printed `failed` in
@@ -410,7 +412,9 @@ qualification scopes a temporary working golden file to one target rather than g
 stage-complete artifact and runs only the later passes. JSON records whole-program end-to-end timing for multi-kernel
 rows, so promotion compares aggregate execution rather than a sum of isolated launch windows.
 `--record` (with `--golden PATH --bench`) attributes that latency to the measured row by exact name, pins, and knobs;
-a repeated name alone is never enough to choose a row. `--record-greedy` (with `--golden PATH --realization NAME
+a repeated name alone is never enough to choose a row. The times are of one round: a row whose code the compile picked
+takes the pick's time, which was taken in turn with torch, and not its own, which is taken afterwards and alone.
+`--record-greedy` (with `--golden PATH --realization NAME
 --bench`) records the OTHER side of the table — the kernel set the greedy row picked — as the DB holds it: the kernels
 it minted, one routing row per kernel-set decision the compile took, and one measured row per kernel at its own
 isolated launch, with the greedy comparison row as its `same-input-greedy` reference (`golden.record_greedy_pick`; the

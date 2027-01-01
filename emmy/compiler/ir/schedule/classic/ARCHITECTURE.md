@@ -357,8 +357,8 @@ compute group g: for each tile assigned to g:
 ```
 
 **Row.** `WORK=w4x2+p1 TILE=mma_m16n8k16_f16_f32/f2x8/k4 STAGE=d2/smem-tma` is the sm_120 layout. On Hopper the atom
-is `wgmma_m64k16_f16_f32` with `WORK=w<4k>x1`, one fragment row per warp (`f1x<C>`), `k4`, and a stage on
-every operand, and its instruction is as wide as the tile; `STAGE=…/p2` keeps two instruction groups in flight.
+is `wgmma_m64n<N>k16_f16_f32` with `WORK=w<4k>x1`, one instruction row per warp (`f1x<C>`), `k4`, and a stage on
+every operand; `STAGE=…/p2` keeps two instruction groups in flight.
 
 **Verdict: reproduces the tile, the transport and the load warp.** The sm_120 pin above realizes with a 288-thread
 block and runs `matmul.square.4096` in 691 on the RTX 5090, against 627 for the recorded row without a load warp.
@@ -590,8 +590,8 @@ compute group g: S_next = wgmma_async(Q, K[j+1]^T)              # in flight duri
 
 ```
 WORK=w4x1
-TILE@map.1/twist=wgmma_m64k16_f16_f32/f1x16/k4
-TILE@map.1/twist.1/inner=wgmma_m64k16_f16_f32/f1x8/k4
+TILE@map.1/twist=wgmma_m64n128k16_f16_f32/f1x16/k4
+TILE@map.1/twist.1/inner=wgmma_m64n64k16_f16_f32/f1x8/k4
 STAGE@map.1/twist=d2/smem-async
 ```
 

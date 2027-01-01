@@ -238,7 +238,7 @@ Each flushes to zero when the kernel's decision says (`tanh.approx` has no such 
 proven. `WgmmaMma` is one `wgmma.mma_async`; the fence, the commit and the wait are one instruction each. A tensor
 descriptor is built by the host and passed as a pointer parameter; `TmaDescriptor` declares it and writes nothing, and
 `TmaLoad` is one `cp.async.bulk.tensor` against a barrier. An `mbarrier` is 64 bits of a shared array; an arrival
-stands behind `fence.proxy.async`. `SetMaxNReg` is one `setmaxnreg`.
+stands behind `fence.proxy.async`, which `ProxyFence` writes alone. `SetMaxNReg` is one `setmaxnreg`.
 
 ## Targets
 

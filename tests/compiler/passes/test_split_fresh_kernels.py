@@ -480,6 +480,7 @@ def test_a_split_sum_over_the_maximum_of_the_whole_row_computes_the_sum(monkeypa
     from emmy.compiler.pipeline import LOOP_PASSES
 
     code = "x = torch.randn(4, 512, dtype=torch.float16); (x - x.max(-1, keepdim=True).values).abs().sum(-1)"
+    monkeypatch.setenv("EMMY_PLACE", "fuse")
     monkeypatch.setenv("EMMY_REDUCE", "g4k")
     graph = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph_from_code(code)[0], ctx=_CTX)
     kernels = [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]

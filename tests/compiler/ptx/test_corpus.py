@@ -42,34 +42,25 @@ def _texts(path: str) -> tuple[tuple[int, int], dict[str, str]]:
     ),
 )
 @pytest.mark.known_gap(
-    "fused/head-major-views-place-cut_xfail_realized.json",
-    "fused/head-major-views-coop-reader_xfail_realized.json",
-    reason=(
-        "known gap (#1710, statistic-row-gone): the reader of a head-major product offers no row at its flat "
-        "statistic (REDUCE@map.1/reduce names no site), so the case's row does not apply; main offers it"
-    ),
-)
-@pytest.mark.known_gap(
     "reduce/sinkhorn-two-chains-sm70_xfail_realized.json",
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the cut at its two recurrences is not offered; main offers it"
+        "known gap (#1710, cut-gone): the case's cut of the steps names them as they were stored, and the restamp "
+        "leaves a piece of the new cut with no row; main realizes it"
     ),
 )
 @pytest.mark.known_gap(
     "scan/recurrence-mma-tile-over-the-sweep_xfail_realized.json",
     reason=(
-        "known gap (#1710, chain-written-out): a traced chain of steps that ends written out is not rolled, so the "
-        "kernel holds no recurrence and the kept value and the tiles over the sweep is not offered; main offers it"
+        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
+        "apart under a test on the chunk, so no one loop reads the state and a value to keep and the tiles over the "
+        "sweep are not offered; main offers it"
     ),
 )
 @pytest.mark.known_gap(
     "fused/recurrence-solve-launched-once-a-step_xfail_realized.json",
     reason=(
-        "known gap (#1710, chain-too-long): a traced chain of row steps is written out under the bound of 256 "
-        "statements a statement: its text doubles and the work it runs grows about 9 times a row (loop/fusion "
-        "splice_loops, simplify), so the cut into a launch a step is not offered and the restamp takes minutes; "
-        "under 35 s on main"
+        "known gap (#1710, cut-gone): the case's cut of the steps names them as they were stored, and the restamp "
+        "drops it with its rows; main realizes it"
     ),
 )
 @pytest.mark.parametrize("path", _CASES)

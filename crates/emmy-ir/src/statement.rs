@@ -835,10 +835,14 @@ macro_rules! with_statement_types {
                     trans_a: i64 [] = 0,
                     trans_b: i64 [] = 0,
                 }
-                /// `wgmma.fence.sync.aligned` — orders the group's earlier register and shared-memory accesses before the
+                /// `wgmma.fence.sync.aligned` — orders the group's earlier accesses to the accumulator's registers before the
                 /// `wgmma.mma_async` that follows. The lowering issues it before the first cell after anything else touched the
-                /// accumulator (the epilogue, the softmax rescale).
+                /// accumulator (the epilogue, the softmax rescale). It orders no shared memory: that is :class:`ProxyFence`.
                 kernel WgmmaFence {} {}
+                /// `fence.proxy.async.shared::cta` — orders this thread's earlier stores and `cp.async` copies into shared memory
+                /// before the block's later accesses through the asynchronous proxy, the one a `wgmma.mma_async` reads its slabs
+                /// through. A CTA barrier orders the two proxies in no way: a thread fences what it wrote, then meets the others.
+                kernel ProxyFence {} {}
                 /// `wgmma.commit_group.sync.aligned` — closes the `wgmma.mma_async` cells issued since the last commit into one
                 /// group for :class:`WgmmaWait` to count. The lowering commits after a chunk's cells.
                 kernel WgmmaCommit {} {}
@@ -1412,7 +1416,7 @@ mod tests {
         }
         assert_eq!(
             blake3::hash(listing.as_bytes()).to_hex().as_str(),
-            "6124a2665ee1fe0707907953a3f1a108353c19e5adf9957f767fdf91fd673dc8",
+            "b9a9f52eee0aa89918fbc020710406e0fe6ae6c1e8a7fd25b0b0535c2a1dad4c",
             "{listing}"
         );
     }

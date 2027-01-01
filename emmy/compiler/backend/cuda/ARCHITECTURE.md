@@ -180,7 +180,9 @@ per-launch event windows (`Executor.time_launch`, one pair of events per launch 
 `BenchmarkResult.per_launch`; `time_ms` is the sum of the per-launch medians. The runtime polls each launch's stop
 event against a deadline (`_KERNEL_TIMEOUT_MS`, 2 s; `EMMY_KERNEL_TIMEOUT_MS` overrides) rather than blocking on the
 driver, which would hang forever on a non-terminating kernel; on overrun it raises **`HungKernelError`** (the
-extension's exception, a `RuntimeError` subclass, so callers' `except RuntimeError → bench_fail` still catch it). A
+extension's exception, a `RuntimeError` subclass, so callers' `except RuntimeError → bench_fail` still catch it). The
+deadline starts when the card reaches the launch, not when it is queued: PyTorch's rounds, timed in turns on the same
+stream, may take longer than a launch is allowed. A
 program's FIRST `iter_once` runs under its own deadline, `EMMY_FIRST_ITER_TIMEOUT_MS`
 (`config.first_iter_timeout_ms()`, default the steady one plus a fixed one-minute grace): lazy SASS upload, the
 smem-carveout reconfig for a big dynamic-smem kernel, and allocator first-touch can legitimately stall iter 0 past
@@ -344,9 +346,11 @@ entry shapes:
   (`benchmark_compare_worker_async` / `benchmark_pinned_isolated_async`), closed via `aclose_async_worker` before the
   loop exits.
 
-Strict comparison jobs disable Torch's FP16/BF16 reduced-precision reductions while checking outputs and timing the
-reference. cuBLAS can otherwise change intermediate rounding with matrix shape. The precision settings and any
-independent split-K setting are restored on success or failure so a persistent worker does not change later jobs.
+The eager forward an output is checked against runs without Torch's FP16/BF16 reduced-precision reductions, since cuBLAS
+can otherwise change intermediate rounding with matrix shape (`reference_precision`). It is a forward of its own: every
+timed forward, eager and `torch.compile` with their warmups, keeps Torch's defaults under `--strict` too, because that is
+the library a user runs. The precision settings and any independent split-K setting are restored on success or failure,
+so a persistent worker does not change later jobs.
 
 The wall-clock cap is `asyncio.wait_for`; on overrun the child is SIGKILLed and the next bench respawns it on a clean
 device. Because the persistent worker is reused across configs, an illegal / misaligned access is a hazard: that error
@@ -372,7 +376,10 @@ block mid-job, misread as a wall-timeout — and every failure message (timeout,
 `BenchWorkerJobError`, and a bare in-child `sys.exit` is reported as such with a pointer at the traceback/stderr
 rather than an opaque `SystemExit(1)`; (3) pinned-row **reference inputs are cached in the child** under a
 session-unique `run_inputs_key` (hundreds of MB on the big `--code` shapes — shipped once per child, not per row),
-with a typed cache-miss + one retry-with-inputs covering a respawn racing the parent's key tracking. See
+with a typed cache-miss + one retry-with-inputs covering a respawn racing the parent's key tracking. Every row of a
+session reads those same values, so the bytes a kernel's inputs start from are made once: before the GPU lock is taken,
+and kept until another kernel's are made (`binding.host_bindings`). Drawing and converting a large weight takes seconds,
+which would otherwise pass once per schedule with the card held idle. See
 `tests/compiler/backend/test_bench_worker_recovery.py`, `test_async_bench_worker.py`, and
 `test_bench_worker_compare.py`.
 

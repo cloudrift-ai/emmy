@@ -820,7 +820,7 @@ def test_bare_kernel_parameter_applies_when_scoped_pin_targets_another_kernel() 
     "family,value,target",
     [
         ("REDUCE", "coop-t/n8/v2", (7, 0)),
-        ("TILE", "wgmma_m64k16_f16_f32/f1x8/k4", (9, 0)),
+        ("TILE", "wgmma_m64n64k16_f16_f32/f1x8/k4", (9, 0)),
     ],
 )
 def test_kernel_pin_without_work_keeps_the_matching_catalog_rows(monkeypatch, family, value, target) -> None:

@@ -19,7 +19,6 @@ from emmy.compiler.ir.address import gmem_axis_step, split_addressable
 from emmy.compiler.ir.atom import ATOM_REGISTRY, AtomKind, atoms_for, wide_accumulate
 from emmy.compiler.ir.pure.fold import Fold, binding_extents
 from emmy.compiler.ir.schedule.catalog import (
-    CELLS_PER_ROW_STORE,
     COLUMNS_PER_LOAD,
     STAGE_DEPTHS,
     coop_reduce_moves,
@@ -416,16 +415,18 @@ def _atom_refusal(
     a_dtype,
     a_step,
     a_is_load: bool,
+    stored: tuple,
     tail: list,
     free: tuple,
     shapes: dict,
 ) -> str | None:
-    """Return why one otherwise available atom cannot bind this node."""
+    """Return why one otherwise available atom cannot bind this node. ``stored`` holds the role and the dtype of every
+    operand the node reads from a buffer."""
     converting = a_is_load and a_dtype is not None and a_dtype.logical_elems == 1 and a_dtype != atom.operand_dtype("a")
-    if converting and a_dtype.nbytes == 1 and atom.is_wgmma:
-        # The fill stages a 1-byte A verbatim and only the mma.sync fragment loads convert it: a wgmma
+    if atom.is_wgmma and any(atom.slab_dtype(role, dtype) != atom.operand_dtype(role) for role, dtype in stored):
+        # A 1-byte operand is staged verbatim and only the mma.sync fragment loads convert it: a wgmma
         # descriptor would read the bytes as 16-bit values.
-        return f"warp TILE: a 1-byte A stays a byte slab until its fragment loads convert it, which {atom.name} does not load"
+        return f"warp TILE: a 1-byte operand stays a byte slab until its fragment loads convert it, which {atom.name} does not load"
     if a_is_load and not converting and (a_step is None or a_step[0] != 1 or (a_step[1] and a_step[1] % atom.atom_k)):
         motion = "unknown" if a_step is None else f"{a_step[0]} elements per column"
         return (
@@ -443,12 +444,15 @@ def _atom_families(tile: TileOp, target, node, tail: list, packed: tuple = (None
     dtype = edge_dtypes(a_edge, tile.loaded)[0]
     a_is_load = a_edge.as_slab() is not None
     a_step = gmem_axis_step(a_edge.as_slab().load, node.axis, tile.loaded) if a_is_load else None
+    edges = (("a", a_edge), *(("b", edge) for _, edge in node.bilinear_channels()))
+    stored = tuple((role, edge_dtypes(edge, tile.loaded)[0]) for role, edge in edges if edge.as_slab() is not None)
     shapes = {**tile.inputs, **tile.outputs}
     # The axes the fragment's (m, n) land on, trailing last: the grid's, or the sweep's (:meth:`Sched.swept_pair`).
     landing = tile.grid_sched.swept_pair(node) if tile.grid_sched.swept(node) else tile.place.free
 
     def bindable(names: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(name for name in names if _atom_refusal(ATOM_REGISTRY[name], dtype, a_step, a_is_load, tail, landing, shapes) is None)
+        facts = (dtype, a_step, a_is_load, stored, tail, landing, shapes)
+        return tuple(name for name in names if _atom_refusal(ATOM_REGISTRY[name], *facts) is None)
 
     # The CHUNK tier hands its weight to the expectation's mma as a register repack of the score's
     # own C fragments, so only an atom whose two lane maps line up can carry it. Both accumulators
@@ -502,7 +506,7 @@ def _atom_policy_ok(atom: AtomKind, problem: ClassicProblem) -> bool:
 
 
 def _warp_plan_ok(node, facts: ContractionFacts, plan: Tile) -> bool:
-    if any(why is not None for why in (_kstep_refusal(facts.k_axis, plan), _wgmma_refusal(plan), _wgmma_width_refusal(node, plan))):
+    if _kstep_refusal(facts.k_axis, plan) is not None or _wgmma_refusal(plan) is not None:
         return False
     chunk = plan.atom.atom_k * plan.bk
     return not node.chunked() or (chunk >= plan.atom.atom_n and chunk % plan.atom.atom_n == 0)
@@ -525,7 +529,7 @@ def _fitted_plans(tile: TileOp, target, node, plan: Tile) -> Iterator[Tile]:
         return
     m, n = (axis.hint_extent for axis in pair)
     blocks = math.prod(axis.hint_extent for axis in grid[:-2]) * -(-m // plan.tile_m)
-    step = CELLS_PER_ROW_STORE if plan.atom.is_wgmma else COLUMNS_PER_LOAD
+    step = plan.atom.cells_per_instruction if plan.atom.is_wgmma else COLUMNS_PER_LOAD
     for fn in fitted_columns(blocks, -(-n // plan.tile_n), target.sm_count, step):
         fitted = replace(plan, regs=(plan.reg_m, fn))
         if warp_tile_in_catalog(fitted):
@@ -561,7 +565,7 @@ def _contraction_plan_refusal(node, facts: ContractionFacts, atoms: tuple[str, .
         return None if plan == Tile() else "this contraction takes no scalar register tile"
     if plan.atom.name not in atoms:
         return f"atom {plan.atom.name} is not offered here (offered: {', '.join(atoms) or 'none'})"
-    if (why := _kstep_refusal(facts.k_axis, plan) or _wgmma_refusal(plan) or _wgmma_width_refusal(node, plan)) is not None:
+    if (why := _kstep_refusal(facts.k_axis, plan) or _wgmma_refusal(plan)) is not None:
         return why
     if not _warp_plan_ok(node, facts, plan):
         return f"the chunk width {plan.atom.atom_k * plan.bk} is not a multiple of the atom's N ({plan.atom.atom_n})"
@@ -769,26 +773,13 @@ def _wgmma_refusal(plan: Tile, stage: Stage | None = None) -> str | None:
     atom = plan.atom
     if plan.units_n != 1 or plan.units_m % 4:
         return "wgmma needs a w<4k>x1 warp grid: four M-adjacent warps issue one instruction"
-    if plan.reg_m != 1 or plan.reg_n % CELLS_PER_ROW_STORE:
-        return "wgmma issues one instruction a tile row and stores 16-byte rows: the fragment grid must be f1x<C>, C a multiple of 4"
+    if plan.reg_m != 1 or plan.reg_n % atom.cells_per_instruction:
+        return "wgmma issues whole m64nN instructions: the fragment grid must be f1x<C> with C a multiple of N/8"
     if atom.atom_k * plan.bk * atom.operand_dtype("a").nbytes != 128:
         return "wgmma reads one 128-byte swizzle row per descriptor: the K chunk must be 64 elements (k4)"
     if stage is not None and stage.is_direct:
         return "wgmma reads its operands through shared-memory descriptors: a direct stage cannot feed it"
     return None
-
-
-def _wgmma_width_refusal(node: Fold, plan: Tile) -> str | None:
-    """Why a warp-group tile of this width cannot read ``node``'s B, or ``None``: a B with N along its rows is a stack of
-    128-byte swizzle atoms, and a tile takes whole ones."""
-    if not (plan.is_warp and plan.atom.is_wgmma) or node.as_contraction().b_trans:
-        return None
-    atom = 128 // plan.atom.operand_dtype("b").nbytes
-    return (
-        None
-        if plan.tile_n % atom == 0
-        else f"wgmma reads a B with N along its rows in whole swizzle atoms, and the tile is no multiple of {atom} columns wide"
-    )
 
 
 def _wgmma_slab_refusal(node: Fold, plan: Tile, inputs) -> str | None:
@@ -845,12 +836,7 @@ def _plan_node_refusal(tile_op, node: Fold, plan: Tile, placed: PlacedTile, fact
         reads = {name for bound in node.range for name in bound.free_vars()}
         if any(side is not None and side.reg > 1 and side.axis.name in reads for side in placed.mn):
             return "a scalar tile's loop walks one range, so it holds one register cell along an axis the range reads"
-    refusal = (
-        _kstep_refusal(facts.k_axis, plan)
-        or _wgmma_refusal(plan)
-        or _wgmma_width_refusal(node, plan)
-        or _wgmma_register_refusal(node, plan)
-    )
+    refusal = _kstep_refusal(facts.k_axis, plan) or _wgmma_refusal(plan) or _wgmma_register_refusal(node, plan)
     if refusal is not None or not _needs_fill(tile_op, node, plan):
         return refusal
     if tile_op.packed_reading(node)[0] is None and (refusal := staging.fill_chunk_refusal(plan, facts.k_axis)) is not None:
@@ -979,7 +965,7 @@ def _relation_refusal(site: NodeId, pick, relation: _Relation, *, roots, swept, 
 
     ``pick`` is a site's tile choice or one of its supports; both carry ``node``, ``work``, ``axes`` and
     ``fragments``, and the rules read nothing else. The shared-root, chain and nested-tile rules (``roots``, with
-    ``swept`` the sites whose output rides the block's sweep,
+    ``swept`` the sites whose output rides the block's sweep and the stores a tile at each writes,
     ``pairs``, ``nests``: the kernel's) are the binder's dispatch applied at the offer; the inventory, canonical-form and physical-axis
     rules read the tile; the seam rule reads the claims, which only a support completes with its transport's K
     slab — so a choice passing here may still have no support that does."""
@@ -995,6 +981,11 @@ def _relation_refusal(site: NodeId, pick, relation: _Relation, *, roots, swept, 
     if any(at in swept and choice.tile.is_tiled for at, choice in picks.items()) and any(binds(at, c) for at, c in picks.items()):
         # The binder builds such a kernel around its scheduled root, and only the scalar lowering walks the sweep.
         return "a tile over the sweep beside a scheduled root, which leaves the sweep no scalar lowering to walk it in"
+    if site in swept and node.tile.is_tiled:
+        others = (at for at, choice in relation.nodes.items() if at != site and at in swept and choice.tile.is_tiled)
+        if any(swept[at] & swept[site] for at in others):
+            # A tile writes its region's stores, and folds every other product of the region inside its cells.
+            return "a second tile over the sweep in one region, whose stores the first one writes"
     for root, member in pairs:
         if site not in (root, member):
             continue

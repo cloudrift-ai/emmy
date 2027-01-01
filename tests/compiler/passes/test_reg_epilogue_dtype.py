@@ -162,7 +162,7 @@ def test_fast_exp_policy_reaches_generated_fragment_epilogues(monkeypatch, fast_
     pins = {
         "PLACE": "fuse",
         "WORK": "w4x1",
-        "TILE": "wgmma_m64k16_f16_f32/f1x16/k4",
+        "TILE": "wgmma_m64n128k16_f16_f32/f1x16/k4",
         "REDUCE": "",
         "STAGE": "d1/smem-async",
         "FAST_MATH": fast_math,

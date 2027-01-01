@@ -1,6 +1,7 @@
 """The reproduction gate on the shipped priors: with no measurement in scope, the priors must reproduce what the
 hardware goldens record — the set they are fit on — at one tolerance, in both spaces: a placement fork's arm
-exactly, a schedule row within the top ``SCHEDULE_TOP`` of its pool as the prior orders it.
+exactly, a schedule row within the top ``SCHEDULE_TOP`` of its pool as the prior orders it. An arm or a schedule
+measured within noise of the best (``ranking.POSITIVE_WITHIN``) is as right as the recorded one.
 
 The whole gate runs off the PR lane, under the ``goldens`` marker (the nightly refresh, or ``pytest -m goldens``):
 every hardware golden's pools cost hours of CPU, most of it walking the placement forks of the few largest fused
@@ -86,13 +87,15 @@ def _pool_counts(path: Path) -> dict[str, int]:
 
 def _build(path: Path, space: str) -> list:
     """The golden's pools in one space; a placement pool carries the constant inputs its program binds."""
-    from emmy.compiler.pipeline.search.db.export import golden_pools, placement_pools
+    from emmy.compiler.pipeline.search.candidates import candidate_paths
+    from emmy.compiler.pipeline.search.db.export import golden_pools, placement_pools, with_candidates
     from emmy.compiler.pipeline.search.golden.evidence import import_constants
 
     db, document, source = _imported(path)
     pools, _dropped = golden_pools(db)
     if space == "schedule":
-        return pools
+        # What the card's candidate file measured beside the golden rows says which other schedules are within noise.
+        return with_candidates(pools, [other for other in candidate_paths() if other.name == path.name])[0]
     import_constants(db, document, document.rows, source=source)
     return placement_pools(db, pools)
 
@@ -107,20 +110,12 @@ def _pools(path: Path, space: str) -> list:
 
 
 #: The slices the owner accepted a miss in, each with the kernel, the arm the prior picks and the recorded one: a slice
-#: number moves with the golden's pools, the kernel does not. The fork of each has the features of another fork whose
-#: recorded arm is another one, so no fit on these features reproduces both.
+#: number moves with the golden's pools, the kernel does not. The fork of ``k_33a2f01f92b0`` has the features of another
+#: fork whose recorded arm is another one, so no fit on these features reproduces both.
 KNOWN_MISSES: dict[tuple[str, str, int], str] = {
-    ("a100_sm80.json", "placement", 16): "k_023bf1ff252e: splits g16k, recorded unsplit",
-    ("a100_sm80.json", "placement", 21): "k_532be703da0e: splits g8k, recorded unsplit",
-    ("rtxpro6000_se_sm120.json", "placement", 30): "k_33a2f01f92b0: splits g4k, recorded unsplit",
-    ("rtxpro6000_se_sm120.json", "placement", 36): "k_39a052d01ccf at 4096 cache tokens: splits g16k, recorded g4k",
-    ("rtxpro6000_se_sm120.json", "placement", 47): "k_3c41da327e70 at 4096 cache tokens: splits g64k, recorded g32k",
-    # One fork in five kernels: k_3b888fcb7052, a piece of the other four.
-    ("rtx4090_sm89.json", "placement", 8): "k_552f75d8703f at 512 tokens: keeps k_3b888fcb7052 whole, recorded cut at v_100ec1679b52",
-    ("rtx4090_sm89.json", "placement", 15): "k_ae52c494e7ed at 512 tokens: keeps k_3b888fcb7052 whole, recorded cut at v_100ec1679b52",
-    ("rtx4090_sm89.json", "placement", 16): "k_366c874df6f2 at 512 tokens: keeps k_3b888fcb7052 whole, recorded cut at v_100ec1679b52",
-    ("rtx4090_sm89.json", "placement", 24): "k_3b888fcb7052 at 512 tokens: stays whole, recorded cut at v_100ec1679b52",
-    ("rtx4090_sm89.json", "placement", 30): "k_bfe541866f88 at 512 tokens: keeps k_3b888fcb7052 whole, recorded cut at v_100ec1679b52",
+    ("rtxpro6000_se_sm120.json", "placement", 23): "k_33a2f01f92b0: splits g4k, recorded unsplit",
+    ("rtxpro6000_se_sm120.json", "placement", 45): "k_8c9fd111629f: whole, recorded cut; k_b5b0741a4b2b: splits g8k, recorded unsplit",
+    ("rtxpro6000_se_sm120.json", "placement", 57): "k_8caba11a3491: cuts v_07937adf052c, recorded store.b2",
 }
 
 

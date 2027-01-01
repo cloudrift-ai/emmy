@@ -12,12 +12,12 @@ from emmy.compiler.context import Context
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import ConstantOp, InputOp
-from emmy.compiler.ir.frontend.ir import TransposeOp
+from emmy.compiler.ir.frontend.ir import MatmulOp, TransposeOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
-from emmy.compiler.pipeline import Match, Pipeline, Rule
-from emmy.compiler.pipeline.fork import DeferredFork, parallel_expand
+from emmy.compiler.pipeline import LOOP_PASSES, Match, Pipeline, Rule
+from emmy.compiler.pipeline.fork import DeferredFork, leaf_knobs, parallel_expand
 from emmy.compiler.pipeline.passes.tile._layout import layout_forks, reader_kernel
 from emmy.compiler.pipeline.pipeline import ForkPoint, Run, _is_structural_option
 from emmy.compiler.pipeline.search.db import SearchDB
@@ -202,7 +202,6 @@ def _recorded_layout_after_cut(*, fixed_reader=False, source=None):
     from dataclasses import replace
 
     from emmy.compiler.ir.stmt import Assign
-    from emmy.compiler.pipeline.fork import leaf_knobs
     from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
     from emmy.compiler.pipeline.search.db import RoutingRow
     from emmy.compiler.pipeline.search.golden import GoldenFile
@@ -270,6 +269,77 @@ def test_recorded_layout_replay_keeps_undecided_siblings_compatible(fixed_reader
         assert [child.exact_identity for child in children] == [document.kernel(ref).exact_identity for ref in route.children]
 
 
+def _recorded(graph: Graph, ctx: Context, decide):
+    """``graph`` with the kernel-set decisions ``decide(point, count taken)`` takes on its one kernel, as a file holds
+    them, and the arms in the order they were taken."""
+    from emmy.compiler.pipeline.search.db import RoutingRow
+    from emmy.compiler.pipeline.search.golden import GoldenFile
+    from emmy.compiler.pipeline.search.golden.restamp import definition
+    from emmy.compiler.pipeline.search.inventory import KernelInventory
+
+    lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph.copy(), ctx=ctx, db=None)
+    taken = []
+    inventory = KernelInventory(on_routing=lambda parent, arm, pieces, _ids: taken.append((parent, arm, pieces)))
+    Run(Pipeline.build(["tile/cut"]).with_strategies(inventory), ctx).resolve(lifted, lambda point: decide(point, len(taken)))
+    document = GoldenFile(compute_cap=ctx.compute_capability, programs=[graph.to_wire()])
+    document.add_kernel(definition(taken[0][0], traced=0, origins=(graph.outputs[0],)))
+    for parent, arm, pieces in taken:
+        children = tuple(document.add_kernel(definition(piece)).ref for piece in pieces)
+        document.add_routing(RoutingRow(document.add_kernel(definition(parent)).ref, arm, children))
+    return document, [arm for _, arm, _ in taken]
+
+
+def _assert_replays(document, ctx: Context) -> None:
+    from emmy.compiler.pipeline.search.golden.restamp import mint
+
+    replayed = mint(document.kernels[0], document.routing, ctx, document=document)
+    assert [(route, same) for route, same, _ in replayed] == [(route, True) for route in document.routing]
+    for route, _, children in replayed:
+        assert [child.exact_identity for child in children] == [document.kernel(ref).exact_identity for ref in route.children]
+
+
+def _transposed(graph: Graph, name: str, shape: tuple[int, int], dtype: str) -> None:
+    weight = ConstantOp(name=name, load_ops=(TransposeOp((-2, -1)),), source_path=name, source_shape=shape[::-1])
+    graph.add_node(weight, [], Tensor(name, shape, dtype), node_id=name)
+
+
+def test_a_split_recorded_ahead_of_a_layout_replays_on_the_kernel_that_still_reads_the_weight_folded() -> None:
+    """The product is split across blocks first, and only the split's first part reads the weight in its source layout.
+    The layout counts for the kernel it was taken on: settled ahead of the split, the product itself would change and no
+    longer be the kernel the split was recorded on."""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (1, 1024), "f16"), node_id="x")
+    _transposed(graph, "w", (1024, 16), "f16")
+    graph.add_node(MatmulOp(), ["x", "w"], Tensor("y", (1, 16), "f16"), node_id="y")
+    graph.inputs, graph.outputs = ["x"], ["y"]
+
+    def decide(point, count):
+        want = {"REDUCE": "g8k"} if any("REDUCE" in leaf_knobs(option) for option in point.options) else {"LAYOUT@w": "source"}
+        arm = next((option for option in point.options if leaf_knobs(option) == want), None)
+        return arm if arm is not None and (count or "REDUCE" in want) else point.options[0]
+
+    ctx = Context.from_target((12, 0))
+    document, arms = _recorded(graph, ctx, decide)
+    assert arms == [{"REDUCE": "g8k"}, {"LAYOUT@w": "source"}]
+    _assert_replays(document, ctx)
+
+
+def test_two_layouts_recorded_one_after_the_other_replay_as_two_decisions() -> None:
+    """Two weights read alike are offered one joint decision too. Taken one at a time, each is the decision of its own
+    kernel: settled together, the first kernel would be offered the joint one alone."""
+    graph = _graph(grouped=True)
+    graph.nodes["y"].op = LoopOp(body=graph.nodes["y"].op.loop_body)
+
+    def decide(point, count):
+        want = {("LAYOUT@w", "LAYOUT@w2")[min(count, 1)]: "source"}
+        return next((option for option in point.options if leaf_knobs(option) == want), point.options[0])
+
+    ctx = Context.from_target((7, 0))
+    document, arms = _recorded(graph, ctx, decide)
+    assert arms == [{"LAYOUT@w": "source"}, {"LAYOUT@w2": "source"}]
+    _assert_replays(document, ctx)
+
+
 def test_layout_prices_its_own_measured_kernel_and_not_its_child_route() -> None:
     graph = _graph()
     root = graph.nodes["y"]
@@ -290,6 +360,7 @@ def test_layout_prices_its_own_measured_kernel_and_not_its_child_route() -> None
         priced_arms=lambda _ctx, kernel, **_kw: [({"LAYOUT@w": "source"}, 17.0), ({"REDUCE": "g2k"}, 20.0)] if kernel == folded else [],
         best_per_op_time=lambda *_args, **_kwargs: None,
         has_perf=lambda *_args, **_kwargs: True,
+        cells=lambda _ctx: set(),
         measured=lambda _ctx, kernel, **_kw: [({"WORK": "t128"}, 17.0)] if kernel == source_key else [],
     )
     prices = {option.knobs["LAYOUT@w"]: us for option, us in _layout_candidates(point, db)}

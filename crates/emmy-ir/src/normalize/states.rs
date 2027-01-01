@@ -4,7 +4,8 @@
 //! the cells it changes: a test on the step and the cell, and the value it stores there. How many branches the
 //! choice between the two has, and how each spells the cell it reads, says nothing: a branch keeps its cells where it
 //! loads the state one step back and, wherever the branch is taken, at the cell stored. That is asked of the decision
-//! of whole-number tests ([`presburger`]).
+//! of whole-number tests ([`presburger`]). A branch that takes another choice is that choice's branches, each under
+//! both tests.
 //!
 //! From the cells a step changes follows which loads of the state still find its seed: those of a cell no step up to
 //! the one they read changed.
@@ -86,6 +87,29 @@ impl Found {
     }
 }
 
+impl Found {
+    /// The values `value` is, each with the test it is taken under where those ahead of it fail, wherever `held` holds.
+    fn branches(&self, value: Name, held: Expression, taken: &mut Vec<(Expression, Name)>) {
+        let whole = Expression::literal(Num::Bool(true), LitType::Bool);
+        match self.selects.get(&value).map(|found| &**found) {
+            Some(Statement::Select(select)) => {
+                for branch in select.branches.iter() {
+                    let test = match (held == whole, branch.select == whole) {
+                        (true, _) => branch.select.clone(),
+                        (_, true) => held.clone(),
+                        _ => {
+                            let both = (held.clone(), branch.select.clone());
+                            Expression::binary(Operation::LogicalAnd, both.0, both.1)
+                        }
+                    };
+                    self.branches(branch.value, test, taken);
+                }
+            }
+            _ => taken.push((held, value)),
+        }
+    }
+}
+
 /// What a step of `state` does with it. `body` is a kernel that stores the state in a buffer of that name, at the
 /// step and the cell, and loads it a step back (`stored_in_place`), launched once a step or not.
 pub fn state_step(body: &Body, state: Name) -> Result<StateStep> {
@@ -100,12 +124,8 @@ pub fn state_step(body: &Body, state: Name) -> Result<StateStep> {
         .ok_or_else(|| untold("its store names no loop as the step".into()))?;
 
     let whole = Expression::literal(Num::Bool(true), LitType::Bool);
-    let branches = match found.selects.get(&store.name).map(|found| &**found) {
-        Some(Statement::Select(select)) => (select.branches.iter())
-            .map(|branch| (branch.select.clone(), branch.value))
-            .collect(),
-        _ => vec![(whole.clone(), store.name)],
-    };
+    let mut branches = Vec::new();
+    found.branches(store.name, whole, &mut branches);
     let mut changed = Vec::new();
     let mut failed = Vec::new();
     for (test, value) in branches {
@@ -296,6 +316,27 @@ mod tests {
         assert!(found.seeded.is_empty());
         // A step that stores every cell leaves none of the seed.
         assert!(step("new when true").unwrap().seeded.is_empty());
+    }
+
+    #[test]
+    fn a_choice_inside_a_choice_is_read_as_one() {
+        let one = step("new when i == s + 1 && j < s + 1\nold when true").unwrap();
+        let nested = "for s in 0..7:
+  for i in 0..8:
+    for j in 0..8:
+      new = load A[i, j]
+      own = load S[s - 1, s + 1, j]
+      row = select:
+        new when j < s + 1
+        own when true
+      old = load S[s - 1, i, j]
+      v = select:
+        row when i == s + 1
+        old when true
+      S[s, i, j] = v
+";
+        let found = state_step(&body(nested), Name::from("S")).unwrap();
+        assert_eq!(found.changed, one.changed);
     }
 
     #[test]

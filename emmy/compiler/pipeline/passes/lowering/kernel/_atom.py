@@ -672,7 +672,7 @@ def _staged_inner_atom_loop(
 def _wgmma_drain(*, operands, slot, mn, atom, bk_elems: int, frag_ns: str, n_folds: int, wait: bool = True) -> list[Statement]:
     """The warp-group drain — the ``wgmma`` leaf reading ring ``slot``. Both operands stay in
     shared memory: each k16 step builds one matrix descriptor per operand and issues one
-    ``wgmma.mma_async`` as wide as the tile over all of its accumulator cells, and the
+    ``wgmma.mma_async`` per group of ``cells_per_instruction`` accumulator cells along N, and the
     chunk closes with a commit and a wait so the slot can be released. The four warps of a group
     emit the same descriptors (the row block ``64·(warp/4)`` of the slot); the hardware hands warp
     ``i`` rows ``16i..16i+15`` of it, which is exactly the m16n8 row the epilogue expects at ``f1``.
@@ -684,8 +684,9 @@ def _wgmma_drain(*, operands, slot, mn, atom, bk_elems: int, frag_ns: str, n_fol
     eight rows (1024 bytes) apart and each further 64-column atom its own ``bk`` rows down, which
     is the leading offset."""
     (a_op, *b_ops), (m, n) = operands, mn
-    if m.reg != 1:
-        raise ValueError(f"wgmma drain needs f1x<C>, got f{m.reg}x{n.reg}")
+    cells = atom.cells_per_instruction
+    if m.reg != 1 or n.reg % cells:
+        raise ValueError(f"wgmma drain needs f1x<C> with C a multiple of {cells}, got f{m.reg}x{n.reg}")
     _, _, atom_k = atom.shape
     elem_bytes = atom.operand_dtype("a").nbytes
     atom_cols = 128 // elem_bytes  # one 128-byte swizzle row, in elements
@@ -719,30 +720,33 @@ def _wgmma_drain(*, operands, slot, mn, atom, bk_elems: int, frag_ns: str, n_fol
         )
         for f, b_op in enumerate(b_ops):
             trans = getattr(b_op, "trans", False)
-            nbase = BinaryExpression("*", Var(n.unit), Literal(n.reg * 8, "int"))
-            b_desc = f"{frag_ns}_db{f}_{step}"
-            if trans:  # K-major (tile_n × bk): the tile coordinate is the slab row, K the column
-                b_cols = bk_elems + getattr(b_op, "pad_cols", 0)
-                index, lbo, sbo = flat(offset(nbase, b_op.slot_row(slot)), kcol, b_cols), 16, 8 * b_cols * elem_bytes
-            else:  # MN-major, atom-major (atoms·bk × atom): atom ``nbase / atom`` starts ``bk`` rows per atom down
-                row = BinaryExpression(
-                    "+", BinaryExpression("*", BinaryExpression("/", nbase, Literal(atom_cols, "int")), Literal(bk_elems, "int")), kcol
+            for jg in range(n.reg // cells):
+                nbase = BinaryExpression("+", BinaryExpression("*", Var(n.unit), Literal(n.reg * 8, "int")), Literal(jg * cells * 8, "int"))
+                b_desc = f"{frag_ns}_db{f}_{jg}_{step}"
+                if trans:  # K-major (tile_n × bk): the tile coordinate is the slab row, K the column
+                    b_cols = bk_elems + getattr(b_op, "pad_cols", 0)
+                    index, lbo, sbo = flat(offset(nbase, b_op.slot_row(slot)), kcol, b_cols), 16, 8 * b_cols * elem_bytes
+                else:  # MN-major, atom-major (atoms·bk × atom): atom ``nbase / atom`` starts ``bk`` rows per atom down
+                    row = BinaryExpression(
+                        "+", BinaryExpression("*", BinaryExpression("/", nbase, Literal(atom_cols, "int")), Literal(bk_elems, "int")), kcol
+                    )
+                    index = flat(offset(row, b_op.slot_row(slot)), Literal(0, "int"), atom_cols)
+                    lbo, sbo = bk_elems * atom_cols * elem_bytes, 8 * atom_cols * elem_bytes
+                stmts.append(
+                    WgmmaDescriptor(name=b_desc, smem=b_op.slab, smem_index=index, swizzle=b_op.swizzle, lbo_bytes=lbo, sbo_bytes=sbo)
                 )
-                index = flat(offset(row, b_op.slot_row(slot)), Literal(0, "int"), atom_cols)
-                lbo, sbo = bk_elems * atom_cols * elem_bytes, 8 * atom_cols * elem_bytes
-            stmts.append(WgmmaDescriptor(name=b_desc, smem=b_op.slab, smem_index=index, swizzle=b_op.swizzle, lbo_bytes=lbo, sbo_bytes=sbo))
-            stmts.append(
-                WgmmaMma(
-                    c_frags=tuple(_fold_frag(f"{frag_ns}{_mma_c_base(atom, 0, j)}", f) for j in range(n.reg)),
-                    a_desc=a_desc,
-                    b_desc=b_desc,
-                    shape=atom.row_shape(n.reg),
-                    ab_dtype=atom.ab_dtype,
-                    scale_d=1,
-                    trans_a=0,
-                    trans_b=0 if trans else 1,
+                stmts.append(
+                    WgmmaMma(
+                        c_frags=tuple(_fold_frag(f"{frag_ns}{_mma_c_base(atom, 0, j)}", f) for j in range(jg * cells, (jg + 1) * cells)),
+                        a_desc=a_desc,
+                        b_desc=b_desc,
+                        shape=atom.ptx_shape,
+                        ab_dtype=atom.ab_dtype,
+                        scale_d=1,
+                        trans_a=0,
+                        trans_b=0 if trans else 1,
+                    )
                 )
-            )
     stmts += [WgmmaCommit(), WgmmaWait(0)] if wait else [WgmmaCommit()]
     return stmts
 
@@ -3412,9 +3416,10 @@ class _FlashOps(_MmaOps):
         fragments are fresh each chunk; a fence opens the steps and a commit and a wait close them
         before the softmax reads them."""
         atom = self._score_atom
+        cells = atom.cells_per_instruction
         elem_bytes = atom.operand_dtype("b").nbytes
-        if key is None or m.reg != 1:
-            raise ValueError("the wgmma score reads a staged key at f1x<C>")
+        if key is None or m.reg != 1 or cols % cells:
+            raise ValueError(f"the wgmma score reads a staged key at f1x<C>, C a multiple of {cells}")
         if key.shape[1] * elem_bytes != 128:
             raise ValueError("the wgmma score reads a key stored one 128-byte swizzle atom per slab row")
         row_cols = key.shape[1] + key.pad_cols
@@ -3440,28 +3445,29 @@ class _FlashOps(_MmaOps):
                     sbo_bytes=8 * row_cols * elem_bytes,
                 )
             )
-            # The step's K lies in atom ``k0 // row_cols``, stacked ``chunk`` rows per atom down.
-            nbase = Literal(k0 // row_cols * chunk, "int")
-            index = BinaryExpression(
-                "+", BinaryExpression("*", _slab_row(key, slot, nbase), Literal(row_cols, "int")), Literal(k0 % row_cols, "int")
-            )
-            desc = self.frag(f"_dk{t}")
-            out.append(
-                WgmmaDescriptor(
-                    name=desc, smem=key.slab, smem_index=index, swizzle=key.swizzle, lbo_bytes=16, sbo_bytes=8 * row_cols * elem_bytes
+            for jg in range(cols // cells):
+                # The step's K lies in atom ``k0 // row_cols``, stacked ``chunk`` rows per atom down.
+                nbase = Literal(k0 // row_cols * chunk + jg * cells * atom.atom_n, "int")
+                index = BinaryExpression(
+                    "+", BinaryExpression("*", _slab_row(key, slot, nbase), Literal(row_cols, "int")), Literal(k0 % row_cols, "int")
                 )
-            )
-            out.append(
-                WgmmaMma(
-                    c_frags=tuple(self.frag(f"_s0_{j}") for j in range(cols)),
-                    a_desc=q_desc,
-                    b_desc=desc,
-                    shape=atom.row_shape(cols),
-                    ab_dtype=atom.ab_dtype,
-                    scale_d=1,
-                    trans_b=0,
+                desc = self.frag(f"_dk{jg}_{t}")
+                out.append(
+                    WgmmaDescriptor(
+                        name=desc, smem=key.slab, smem_index=index, swizzle=key.swizzle, lbo_bytes=16, sbo_bytes=8 * row_cols * elem_bytes
+                    )
                 )
-            )
+                out.append(
+                    WgmmaMma(
+                        c_frags=tuple(self.frag(f"_s0_{j}") for j in range(jg * cells, (jg + 1) * cells)),
+                        a_desc=q_desc,
+                        b_desc=desc,
+                        shape=atom.ptx_shape,
+                        ab_dtype=atom.ab_dtype,
+                        scale_d=1,
+                        trans_b=0,
+                    )
+                )
         return [*out, WgmmaCommit(), WgmmaWait(0)]
 
     def _score_steps(self) -> int:
@@ -3616,7 +3622,7 @@ class _FlashOps(_MmaOps):
     def _wgmma_expectation(self, mn, weights, steps, value, slot) -> list[Statement]:
         """The expectation on the warp-group cell: per chunk step, the weight repacks into the
         register-form A (the ``m16n8k16`` A fragment, exactly as the ``mma.sync`` form repacks it)
-        and one ``wgmma.mma_async`` as wide as the tile reads
+        and one ``wgmma.mma_async`` per group of ``cells_per_instruction`` accumulator cells reads
         the streamed value through a descriptor on its slab — the same MN-major, atom-major B the
         GEMM drain reads (:func:`_wgmma_drain`). The accumulator was just rescaled, so a fence
         opens the chunk's cells; a commit and a wait close them before anything reads it again or
@@ -3624,8 +3630,9 @@ class _FlashOps(_MmaOps):
         refuses a direct stage (``_wgmma_refusal``)."""
         m, n = mn
         atom = self.tile.atom
-        if value is None or m.reg != 1:
-            raise ValueError("the wgmma expectation reads a staged value at f1x<C>")
+        cells = atom.cells_per_instruction
+        if value is None or m.reg != 1 or n.reg % cells:
+            raise ValueError(f"the wgmma expectation reads a staged value at f1x<C>, C a multiple of {cells}")
         trans = getattr(value, "trans", False)
         elem_bytes = atom.operand_dtype("b").nbytes
         atom_cols = 128 // elem_bytes
@@ -3638,30 +3645,33 @@ class _FlashOps(_MmaOps):
         out.append(WgmmaFence())
         for t in range(steps):
             kstep = Literal(t * atom.atom_k, "int")
-            nbase = BinaryExpression("*", Var(n.unit), Literal(n.reg * 8, "int"))
-            if trans:  # K-major (tile_n × chunk): the value's column is the slab row, the key the column
-                cols = bk + value.pad_cols
-                index = BinaryExpression("+", BinaryExpression("*", _slab_row(value, slot, nbase), Literal(cols, "int")), kstep)
-                lbo, sbo = 16, 8 * cols * elem_bytes
-            else:  # MN-major, atom-major: atom ``nbase / atom`` starts ``chunk`` rows down, the key step its row
-                row = BinaryExpression(
-                    "+", BinaryExpression("*", BinaryExpression("/", nbase, Literal(atom_cols, "int")), Literal(bk, "int")), kstep
+            for jg in range(n.reg // cells):
+                nbase = BinaryExpression("+", BinaryExpression("*", Var(n.unit), Literal(n.reg * 8, "int")), Literal(jg * cells * 8, "int"))
+                if trans:  # K-major (tile_n × chunk): the value's column is the slab row, the key the column
+                    cols = bk + value.pad_cols
+                    index = BinaryExpression("+", BinaryExpression("*", _slab_row(value, slot, nbase), Literal(cols, "int")), kstep)
+                    lbo, sbo = 16, 8 * cols * elem_bytes
+                else:  # MN-major, atom-major: atom ``nbase / atom`` starts ``chunk`` rows down, the key step its row
+                    row = BinaryExpression(
+                        "+", BinaryExpression("*", BinaryExpression("/", nbase, Literal(atom_cols, "int")), Literal(bk, "int")), kstep
+                    )
+                    index = BinaryExpression("*", _slab_row(value, slot, row), Literal(atom_cols, "int"))
+                    lbo, sbo = bk * atom_cols * elem_bytes, 8 * atom_cols * elem_bytes
+                desc = self.frag(f"_dv{jg}_{t}")
+                out.append(
+                    WgmmaDescriptor(name=desc, smem=value.slab, smem_index=index, swizzle=value.swizzle, lbo_bytes=lbo, sbo_bytes=sbo)
                 )
-                index = BinaryExpression("*", _slab_row(value, slot, row), Literal(atom_cols, "int"))
-                lbo, sbo = bk * atom_cols * elem_bytes, 8 * atom_cols * elem_bytes
-            desc = self.frag(f"_dv{t}")
-            out.append(WgmmaDescriptor(name=desc, smem=value.slab, smem_index=index, swizzle=value.swizzle, lbo_bytes=lbo, sbo_bytes=sbo))
-            out.append(
-                WgmmaMma(
-                    c_frags=tuple(self.frag(f"_c0_{j}") for j in range(n.reg)),
-                    a_frag=self.frag(f"_a0_{t}"),
-                    b_desc=desc,
-                    shape=atom.row_shape(n.reg),
-                    ab_dtype=atom.ab_dtype,
-                    scale_d=1,
-                    trans_b=0 if trans else 1,
+                out.append(
+                    WgmmaMma(
+                        c_frags=tuple(self.frag(f"_c0_{j}") for j in range(jg * cells, (jg + 1) * cells)),
+                        a_frag=self.frag(f"_a0_{t}"),
+                        b_desc=desc,
+                        shape=atom.ptx_shape,
+                        ab_dtype=atom.ab_dtype,
+                        scale_d=1,
+                        trans_b=0 if trans else 1,
+                    )
                 )
-            )
         return [*out, WgmmaCommit(), WgmmaWait(0)]
 
     def _value_read(self, value, slot, n, offset, j: int, t: int, v_load, row, bound) -> Statement:

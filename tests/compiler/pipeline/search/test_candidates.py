@@ -19,7 +19,6 @@ from emmy.compiler.pipeline.search.candidates import (
     _schedule,
     build,
     candidate_paths,
-    golden_groups,
     target,
 )
 from emmy.compiler.pipeline.search.db import SearchDB
@@ -128,9 +127,8 @@ def test_a_candidate_files_rows_are_candidates_of_its_goldens_groups(path: Path)
     """Every row of a candidate file is a measured or proposed schedule of one of its golden's groups that the golden
     does not hold; no group holds more than the most."""
     document, golden = GoldenFile.load(path), _golden_of(path)
-    groups = golden_groups(golden)
+    groups = _groups(golden)
     for key, rows in _groups(document).items():
-        key = key if key in groups else (key[0], "{}", key[2])  # a golden row that records no sizes counts at every size
         assert key in groups, f"{rows[0].name}: no group of the golden"
         assert len(rows) <= MOST, f"{rows[0].name}: {len(rows)} candidates"
         schedules = [_schedule(row) for row in rows]

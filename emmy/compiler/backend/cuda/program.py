@@ -341,6 +341,7 @@ class CompiledProgram:
         compile_timeout_s: float | None = None,
         arena: BufferArena | None = None,
         cubin_dir: Path | None = None,
+        bindings: dict[str, bytes] | None = None,
     ) -> CompiledProgram:
         """Compile every kernel (cubin-by-key or source-via-cache), resolve the symbolic
         environment from the supplied input shapes, allocate every region of the runtime's
@@ -353,7 +354,8 @@ class CompiledProgram:
         checks it between kernels and the load is checked when it returns, so an overrun raises
         :class:`CompileBudgetExceeded` before the caller proceeds to launches, leaving no
         in-flight kernels queued. ``arena`` pools this program's regions with every other
-        program built on it (see :class:`BufferArena`).
+        program built on it (see :class:`BufferArena`). ``bindings`` are the input and constant bytes where the caller
+        made them ahead (:func:`_host_side`).
 
         Caller is expected to hold ``gpu_lock()`` around this call and every subsequent method
         on the returned program."""
@@ -365,7 +367,8 @@ class CompiledProgram:
         program = emmy_runtime.Program(json.dumps(plan_to_dict(plan)))
         self = cls(plan=plan, program=program, executor=None, sym_values=sym_values, arena=arena)
         regions = self._provision(sym_values, input_data)
-        bindings = host_bindings(plan, input_data, sym_values)
+        if bindings is None:
+            bindings = host_bindings(plan, input_data, sym_values)
         self.executor = emmy_runtime.Executor(device(), program, binaries, bindings, sym_values, regions)
         self._bind_lent_inputs(input_data)
         elapsed = _time_module.monotonic() - t0
@@ -687,6 +690,19 @@ class CompiledProgram:
 # ---------------------------------------------------------------------------
 
 
+#: The bytes the inputs of the last program run or benched here started from (:func:`~..binding.host_bindings`).
+_KEPT_BYTES: dict = {}
+
+
+def _host_side(graph: Graph, input_data: dict | None) -> tuple[ExecutionPlan, dict, dict[str, bytes]]:
+    """What a build of ``graph`` needs the host alone for: its plan, its inputs beside the plan's generated constants,
+    and the bytes its buffers start from. Taken before the GPU lock: drawing and converting a large weight takes
+    seconds, and the card would stand idle for them."""
+    plan = plan_from_graph(graph)
+    feed = with_generated_constants(plan, input_data or {})
+    return plan, feed, host_bindings(plan, feed, resolve_symbolic(plan, feed), kept=_KEPT_BYTES)
+
+
 def run_program(
     graph: Graph,
     input_data: dict | None = None,
@@ -707,9 +723,10 @@ def run_program(
     emmy comparison."""
     from emmy.compiler.backend.gpu_lock import gpu_lock  # noqa: PLC0415
 
+    plan, feed, bindings = _host_side(graph, input_data)
     with gpu_lock():
         pre_result = pre_run() if pre_run is not None else None
-        prog = CompiledProgram.build(graph, input_data)
+        prog = CompiledProgram.build_from_plan(plan, feed, bindings=bindings)
         tapped: dict[str, np.ndarray] = {}
 
         def read_taps(_index, launch):
@@ -739,9 +756,10 @@ def run_program_debug(
     from emmy.compiler.backend.gpu_lock import gpu_lock  # noqa: PLC0415
 
     per_launch: dict[int, dict[str, np.ndarray]] = {}
+    plan, feed, bindings = _host_side(graph, input_data)
     with gpu_lock():
         pre_result = pre_run() if pre_run is not None else None
-        prog = CompiledProgram.build(graph, input_data)
+        prog = CompiledProgram.build_from_plan(plan, feed, bindings=bindings)
         with prog.on_torch_stream():
             prog.iter_once(per_launch_hook=lambda li, _lc: per_launch.__setitem__(li, prog.snapshot()))
             outputs = prog.outputs()
@@ -786,7 +804,7 @@ def benchmark_program(
     asymmetry.
 
     ``compile_timeout_s`` bounds NVRTC + alloc + descriptor setup;
-    raised inside :meth:`CompiledProgram.build`.
+    raised inside :meth:`CompiledProgram.build_from_plan`. The input bytes are made before it, outside the GPU lock.
 
     ``run_timeout_s`` bounds the iter loop on **accumulated GPU time**
     (sum of per-launch CUDA-event measurements), not wall-clock — so
@@ -831,8 +849,9 @@ def benchmark_program(
 
     cold = cold_cache()
 
+    plan, feed, bindings = _host_side(graph, input_data)
     with gpu_lock(), contextlib.ExitStack() as stack:
-        prog = CompiledProgram.build(graph, input_data, compile_timeout_s=compile_timeout_s)
+        prog = CompiledProgram.build_from_plan(plan, feed, compile_timeout_s=compile_timeout_s, bindings=bindings)
         stack.enter_context(prog.on_torch_stream())
         eviction = None
         if cold:
@@ -1001,12 +1020,18 @@ class BenchWorkerJobError(RuntimeError):
     a freshly-respawned child no longer holds. ``compile_budget`` marks a
     :class:`CompileBudgetExceeded` raised in the child — the exception CLASS cannot cross the
     process boundary (the protocol carries ``error`` as a string), so the child flags the kind
-    and the parent rebuilds the distinction here."""
+    and the parent rebuilds the distinction here. ``ahead`` marks a :class:`KernelAheadError` the same way."""
 
-    def __init__(self, message: str, *, cache_miss: bool = False, compile_budget: bool = False) -> None:
+    def __init__(self, message: str, *, cache_miss: bool = False, compile_budget: bool = False, ahead: bool = False) -> None:
         super().__init__(message)
         self.cache_miss = cache_miss
         self.compile_budget = compile_budget
+        self.ahead = ahead
+
+
+class KernelAheadError(RuntimeError):
+    """A kernel that computes what the benched kernel reads failed or hung, so the benched one has no inputs its program
+    gives and does not run. Says nothing about the benched kernel."""
 
 
 class _AsyncBenchWorker:
@@ -1254,6 +1279,7 @@ class _AsyncBenchWorker:
                     f"bench worker error: {resp.get('error', '?')}",
                     cache_miss=bool(resp.get("cache_miss")),
                     compile_budget=bool(resp.get("compile_budget")),
+                    ahead=bool(resp.get("ahead")),
                 )
             return resp
         raise RuntimeError("bench worker unreachable")  # both attempts exhausted (defensive)
@@ -1327,12 +1353,14 @@ async def benchmark_compare_worker_async(
     accuracy: bool = False,
     want_ref: bool = False,
     strict_accuracy: bool = False,
+    ahead: tuple[Graph, ...] = (),
 ) -> dict:
     """``run --bench``'s greedy-row transport: the eager / torch.compile / emmy comparison as one job on
     ``worker``, the persistent worker the pinned-row jobs share (one per run session). ``torch_spec`` rebuilds the
     torch side in the child (``_bench_worker._run_job``), so no live module crosses the pipe and a hung kernel hangs
     the child, which the parent SIGKILLs on ``wall_timeout_s``. ``accuracy`` asks for the in-child real-input
-    emmy-vs-eager verdict, ``want_ref`` for that run's ``(inputs, outputs)``, the pinned rows' wrong-answer reference.
+    emmy-vs-eager verdict, ``want_ref`` for that run's ``(inputs, outputs)``, the pinned rows' wrong-answer reference;
+    ``ahead`` are the programs that compute what ``lowered`` reads.
     Returns the normalized response dict — keys ``results`` / ``result`` /
     ``torch_available`` / ``captured`` / ``accuracy_error`` / ``run_io`` plus the optional
     ``greedy_error`` / ``reference_run_us`` when an embedded Loop reference completed before
@@ -1348,6 +1376,7 @@ async def benchmark_compare_worker_async(
             "accuracy": accuracy,
             "want_ref": want_ref,
             "strict_accuracy": strict_accuracy,
+            "ahead": ahead,
         },
         wall_timeout_s=wall_timeout_s,
     )

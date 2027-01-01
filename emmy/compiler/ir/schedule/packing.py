@@ -424,16 +424,21 @@ def match_packed_pair_node(node, inputs) -> BlockScaledPair | None:
     ``None`` here and keeps the single-sided reading (:func:`match_packed_b_node`), whose drain
     decodes into 16-bit fragments.
 
-    ANY channel arity reads: A (``operands[0]``) is matched once and each channel's B in turn, so
+    ANY channel arity reads: A (``operands[0]``) is matched once and then the value each channel multiplies, so
     a fused gate⊗up MLP edge is the two-channel case of the same shape rather than a form the cell
-    declines.
+    declines. Two channels may multiply one value, or two values of one edge: the sides are the channels', never the
+    edges'.
     """
     if inputs is None or node.as_contraction() is None:
         return None
     k_name = node.axis
+    (row, *_), channels = node.operands, node.channel_operands()
+    # The cell reads what the channels multiply and nothing else: one row value, and the edges of the channels.
+    if len(row.exposes) != 1 or {id(edge) for edge in node.operands[1:]} != {id(edge) for _, edge, _ in channels}:
+        return None
     sides = []
-    for edge in node.operands:
-        cone = operand_statements(edge)
+    for edge, value in ((row, row.exposes[0]), *((edge, value) for _, edge, value in channels)):
+        cone = operand_statements(edge, value)
         read = match_packed_kblock_b(cone, k_name, inputs, codes_may_compute=True) if cone is not None else None
         split = _split_block_scale(read, cone, k_name, inputs) if read is not None else None
         if split is None:

@@ -109,8 +109,8 @@ _PAIRED_WGMMA = {
     "WORK": "w4x1",
     "RASTER": "",
     "REDUCE": "",
-    "TILE@map.1/twist": "wgmma_m64k16_f16_f32/f1x16/k4",
-    "TILE@map.1/twist.1/inner": "wgmma_m64k16_f16_f32/f1x8/k4",
+    "TILE@map.1/twist": "wgmma_m64n128k16_f16_f32/f1x16/k4",
+    "TILE@map.1/twist.1/inner": "wgmma_m64n64k16_f16_f32/f1x8/k4",
     "STAGE@map.1/twist": "d2/smem-async",
 }
 

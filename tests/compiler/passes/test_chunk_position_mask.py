@@ -6,6 +6,7 @@ symbolic window folds the same way per slice, the partition coordinate in the pr
 from __future__ import annotations
 
 import inspect
+from contextlib import nullcontext
 
 import numpy as np
 import pytest
@@ -143,24 +144,25 @@ def test_an_fp8_cache_takes_a_16_bit_cell_whose_value_load_converts() -> None:
     ("cache", "target", "score", "slab", "wgmma"),
     [
         (torch.float8_e4m3fn, (12, 0), "mma_m16n8k16_bf16_f32", "f8e4m3", False),
-        (torch.bfloat16, (9, 0), "wgmma_m64k16_bf16_f32", "bf16", True),
-        (torch.float8_e4m3fn, (9, 0), "wgmma_m64k16_bf16_f32", None, False),
+        (torch.bfloat16, (9, 0), "wgmma_m64n64k16_bf16_f32", "bf16", True),
+        (torch.float8_e4m3fn, (9, 0), "wgmma_m64n64k16_bf16_f32", None, False),
     ],
     ids=["fp8-mma", "bf16-wgmma", "fp8-wgmma"],
 )
 def test_a_staged_key_is_read_only_by_a_cell_that_converts_it(cache, target, score, slab, wgmma) -> None:
     """GPU-free. Under the staged pins an FP8 key stages as a byte slab on cp.async, which the ``mma.sync`` score
     converts as it reads. A warp-group score reads its key slab through a descriptor, which converts nothing: it takes
-    a bf16 key, and refuses an FP8 one, so no kernel reads the key's bytes as bf16."""
+    a bf16 key and is not offered for an FP8 one, so no kernel reads the key's bytes as bf16."""
     _, graph = _attention(cache)
     score_tile = f"{score}/f1x8" + ("/k4" if score.startswith("wgmma") else "")  # a warp-group score's descriptor chunk
     pins = {**_flash("mma_m16n8k16_bf16_f32", BYTES), "TILE@map.1/map.1/twist.1/inner": score_tile}
-    with pinned_knobs(pins):
+    with pinned_knobs(pins), nullcontext() if slab else pytest.raises(ValueError, match="is not offered here"):
         _, kernels = compile_with_kernels(graph, ctx=Context.from_target(target))
-    (kernel,) = kernels.values()
-    if slab is not None:  # the key's slab at the element type its reader takes, filled on cp.async
-        assert [key.dtype.name for key in statements(kernel, Smem) if key.name == "_a_smem"] == [slab]
-        assert statements(kernel, CpAsyncCopy)
+    if slab is None:
+        return
+    (kernel,) = kernels.values()  # the key's slab at the element type its reader takes, filled on cp.async
+    assert [key.dtype.name for key in statements(kernel, Smem) if key.name == "_a_smem"] == [slab]
+    assert statements(kernel, CpAsyncCopy)
     assert bool(statements(kernel, WgmmaMma)) == wgmma
 
 
@@ -250,7 +252,7 @@ def test_a_warp_group_score_takes_a_query_slice_only_on_the_16_byte_grid(query, 
     """GPU-free. A warp-group score reads its query off a slab the kernel copies on cp.async ahead of the chunk loop,
     so a query sliced off the 16 B grid keeps the ``mma.sync`` score, whose fragments load straight from gmem."""
     _, graph = _attention(query=query)
-    pins = {**_flash("mma_m16n8k16_bf16_f32", BYTES), "TILE@map.1/map.1/twist.1/inner": "wgmma_m64k16_bf16_f32/f1x8/k4"}
+    pins = {**_flash("mma_m16n8k16_bf16_f32", BYTES), "TILE@map.1/map.1/twist.1/inner": "wgmma_m64n64k16_bf16_f32/f1x8/k4"}
     with pinned_knobs(pins):
         _, kernels = compile_with_kernels(graph, ctx=Context.from_target((9, 0)))
     (kernel,) = kernels.values()

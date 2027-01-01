@@ -29,7 +29,7 @@ from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, requires_cuda, requires_hopper, statements
 
-_N128 = "wgmma_m64k16_f16_f32/f1x16/k4"
+_N128 = "wgmma_m64n128k16_f16_f32/f1x16/k4"
 _HOPPER = Context.from_target((9, 0))
 
 

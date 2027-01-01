@@ -369,6 +369,30 @@ def test_a_cut_piece_reads_its_programs_constants():
         assert row.knobs["STAGE"] == "d2/smem-async" and realized(document, row) is None
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["fused/gdn-conv-join-in-place-name", "attention/rmsnorm-qk-sdpa-composed-cut", "matmul/f16-cut-splitk-unit-row"],
+)
+def test_the_pieces_ahead_compute_every_buffer_a_piece_reads_from_them(case):
+    """A bench of one piece runs the pieces ahead of it once and hands over what they store, a chain of cuts and a split's
+    partial results among it. What is left to draw is an input of the program itself. The stored piece may name a
+    buffer as another parent did, so the names are the ones it reads."""
+    from emmy.compiler.pipeline.search.golden.restamp import producing_program
+
+    document = GoldenFile.load(Path(__file__).parents[1] / f"realization/cases/{case}.json", repository=False)
+    reading = 0
+    for kernel in document.kernels:
+        if not (path := document.path_to(kernel.ref)):
+            assert producing_program(document, kernel, {}) is None
+            continue
+        reads, own = set(kernel.program({}).inputs), set(document.kernel(path[0].parent).program({}).inputs)
+        ahead = producing_program(document, kernel, {})
+        assert reads - own <= (set(ahead.outputs) if ahead is not None else set())
+        assert ahead is None or set(ahead.inputs) <= own
+        reading += ahead is not None
+    assert reading
+
+
 def test_isolated_derived_piece_can_take_its_own_cut(tmp_path):
     """Replay's default fuse decision must not close the piece's tuning space."""
     from emmy.commands.compile import resolve_golden_arg
@@ -1200,6 +1224,8 @@ class _FakeDump:
 
 def test_embedded_loop_pins_receive_greedy_output_reference(monkeypatch, tmp_path, caplog):
     """Exact Loop targets have no Torch twin, so pinned replay must compare against the greedy Loop execution."""
+    import numpy as np
+
     from emmy.commands import run as run_module
     from emmy.commands.compile import resolve_golden_arg
 
@@ -1270,7 +1296,7 @@ def test_embedded_loop_pins_receive_greedy_output_reference(monkeypatch, tmp_pat
 
     args.strict_correctness = True
     returned["accuracy_error"] = "strict eager correctness unavailable: frontend IR is not runnable"
-    returned["reference"] = ({"x": [1.0]}, {"y": [1.0]})
+    returned["reference"] = ({"x": np.array([1.0])}, {"y": np.array([1.0])})
     seen.clear()
     assert _exit_code(lambda: run_module._handle_run_ir(args, FakeBackend, _FakeDump, selection)) == 1
     assert seen == {"want_ref": True, "ref": returned["reference"], "strict_reference": "same-input-greedy"}
@@ -1304,6 +1330,8 @@ def test_a_walk_recording_the_greedy_pick_still_times_it_isolated(monkeypatch, t
     """``--record-greedy`` records the greedy pick from its per-kernel ISOLATED re-bench, and asks the worker for the
     greedy's own outputs — the only reference a target with no Torch twin has — on a walk over a fresh trace
     inventory too, which holds no measured row to pin."""
+    import numpy as np
+
     from emmy.commands import run as run_module
     from emmy.commands.compile import resolve_golden_arg
 
@@ -1338,7 +1366,7 @@ def test_a_walk_recording_the_greedy_pick_still_times_it_isolated(monkeypatch, t
                 "captured": False,
                 "torch_available": False,
                 "accuracy_error": returned["accuracy_error"],
-                "run_io": ({"x": [1.0]}, {"y": [1.0]}),
+                "run_io": ({"x": np.array([1.0])}, {"y": np.array([1.0])}),
                 "greedy_error": None,
                 "reference_run_us": None,
             }
@@ -1738,6 +1766,9 @@ class _TimedBackend:
 
     def __init__(self, **_kwargs):
         pass
+
+    def compile(self, graph):
+        return graph
 
     async def benchmark_compare_async(self, graph, **_kwargs):
         return {
