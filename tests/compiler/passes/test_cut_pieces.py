@@ -37,8 +37,7 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     stored_as,
 )
 from emmy.compiler.pipeline.pipeline import ForkPoint, Run, _is_structural_option, _structural_domain
-from emmy.compiler.pipeline.search.bench_record import kernel_row
-from emmy.compiler.pipeline.search.db import RoutingRow, SearchDB, cell_text
+from emmy.compiler.pipeline.search.db import RoutingRow, cell_text
 from emmy.compiler.pipeline.search.golden import Measurements, Row, mint, restamp
 from emmy.compiler.pipeline.search.pins import (
     pinned_knobs,
@@ -1284,11 +1283,14 @@ def test_a_recorded_route_selects_the_arm_spelling_its_whole_cut_set() -> None:
 def test_a_stored_cut_does_not_win_over_a_placement_pin(cuts: int) -> None:
     """A compile takes the cheapest decision stored on a kernel, the ballot's own or one it holds no arm of, and under a
     pin the decision the pin names: a stored cut of another set of values is not built beside it."""
+    from emmy.compiler.pipeline.search.bench_record import kernel_row
+    from emmy.compiler.pipeline.search.db import SearchDB
+
     graph, node = _requant_kernel()
     seams = sorted(_composed_arm(graph, node)[1])[:3]
     stored, other = dict.fromkeys(seams[:cuts], "cut"), {seams[2]: "cut"}
 
-    def pieces(pins: dict, db: SearchDB) -> list[str]:
+    def pieces(pins: dict, db) -> list[str]:
         with pinned_knobs({"REDUCE": "", **pins}):  # no split beside the cuts
             cut = Pipeline.build(["tile/cut"]).run(graph.copy(), ctx=_CTX, db=db)
         kernels = [kernel_row(piece.op.with_io(cut, piece)) for piece in cut.nodes.values() if isinstance(piece.op, TileOp)]
