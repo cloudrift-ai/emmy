@@ -916,6 +916,49 @@ def test_a_projection_owning_more_than_it_binds_offers_one_full_projection_cut()
     assert sorted(knobs) == sorted(seam.spelling for seam in full_projection_seams(node.op, seams))
 
 
+def test_the_pinned_full_projection_cut_is_the_arm_the_fork_offers() -> None:
+    """A piece that stores several values writes them in the order of the cut, and its exact identity is of that order. Pins
+    are read in the order of their names and take the arm the fork offers all the same, which a golden's decision is
+    read as: a kernel recorded under pins is the kernel a later compile builds."""
+    from emmy.compiler.pipeline.search.features import kernel_pieces
+
+    graph, node = _lifted(
+        """
+for m in 0..8:
+  for j in 0..4:
+    for k in 0..16:
+      ev = load a[m, k]
+      fv = load e[k, j]
+      p2 = multiply(ev, fv)
+      third <- add(third, p2) over k
+    out1[m, j] = third
+  for n in 0..8:
+    for k in 0..16:
+      av = load a[m, k]
+      bv = load b[k, n]
+      p0 = multiply(av, bv)
+      first <- add(first, p0) over k
+    for k in 0..16:
+      cv = load c[m, k]
+      dv = load d[k, n]
+      p1 = multiply(cv, dv)
+      second <- add(second, p1) over k
+    both = multiply(first, second)
+    out0[m, n] = both
+""",
+        {"a": (8, 16), "b": (16, 8), "c": (8, 16), "d": (16, 8), "e": (16, 4)},
+        {"out0": (8, 8), "out1": (8, 4)},
+    )
+    offered, knobs = _composed_arm(graph, node)
+
+    def identities(arm) -> list[str]:
+        return [op.identity_key(with_io=True) for op, _ in kernel_pieces(arm.expand()[0])]
+
+    assert list(knobs) != sorted(knobs), "the pins, read in the order of their names, stand in another order"
+    with pinned_knobs(knobs):
+        assert identities(_CUT.rewrite(_match(graph, node), node, _CTX)) == identities(offered)
+
+
 def _mimo_kernel() -> tuple[Graph, Node]:
     """Two matmuls over their own inputs, each stored to an output of its own."""
     return _lifted(

@@ -109,8 +109,16 @@ def _placement_forks(root: Node, tile: TileOp):
     if not seams:
         return None
     pinned = _pinned(tile, seams, root.hints.has(PIECE))
+    whole = {
+        seam.spelling: "cut"
+        for seam in full_projection_seams(
+            tile, [seam for seam in seams if "cut" in seam.values and not (seam.target is not None and seam.outputs)]
+        )
+    }
     if pinned is not None:
-        chosen = arm(root, pinned, seams)
+        # The full-projection cut is one arm, whatever the order its pins stand in: a piece writes its outputs in the
+        # order of the seams, and its exact identity is of that order.
+        chosen = arm(root, whole if whole and {key: value for key, value in pinned.items() if value != "fuse"} == whole else pinned, seams)
         if chosen is None:
             named = {seam.spelling: seam for seam in seams}
             cut, kept = ([named[key] for key, value in pinned.items() if value == want and key in named] for want in ("cut", "keep"))
@@ -122,9 +130,8 @@ def _placement_forks(root: Node, tile: TileOp):
     regions = [seam for seam in seams if seam.outputs and seam.target is None]
     alone = [seam for seam in seams if len(regions) != 2 or seam is not regions[1]]
     options = [arm(root, {}, seams), *(arm(root, {seam.spelling: value}, seams) for seam in alone for value in seam.values[1:])]
-    whole = full_projection_seams(tile, [seam for seam in seams if "cut" in seam.values and not (seam.target is not None and seam.outputs)])
     if whole:
-        options.append(arm(root, {seam.spelling: "cut" for seam in whole}, seams))
+        options.append(arm(root, whole, seams))
     return options
 
 
