@@ -443,6 +443,16 @@ is written as the nest of those digits first, so the loop and the nest have one 
 that does it, and every way to ask for a key starts there. A body with no such reading is taken as it stands. The two
 mix, since each is a body that stores what the kernel stores.
 
+**A nest that a fold runs on across is the loop it stands for.** Ahead of the digits, a loop that holds one inner loop
+which does not start its folds again is read as one loop over the trips of both: its trip divided by the trips of the
+inner loop stands for the outer trip, and the rest of that for the inner one. The trips come in the order they had, so
+the folds apply their operations in the same order and nothing is grouped anew. Both spellings are then one body before
+a digit is cut, whatever the number of blocks. The nest is taken only where both loops run from nought and neither is a
+slice, each fold of the inner loop is one over both, and what stands beside the inner loop is a value that reads no
+fold: a value of the state at the start of a block is another one than at the trip. A deeper nest is joined from the
+innermost loop out. The proofs hold this for a model of the key (`proofs/ARCHITECTURE.md`, a fold across the digits of
+a loop).
+
 **The operations a key reads** (`fingerprint/run.rs`) are those with a law: a sum, a difference, a sign, a product, a
 quotient, a maximum, a minimum, an absolute value, the three operations on whole numbers that divide, the tests and a
 choice. Every other one is a symbol of its operands. A value of Loop IR holds no second name and no composite, so the
