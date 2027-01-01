@@ -42,6 +42,18 @@ fn elementwise_tables(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "SELECTING_OPS",
         PyFrozenSet::new(py, texts(|info| info.selecting))?,
     )?;
+    // Per reduction, the operations that distribute over it.
+    let distributing = PyDict::new(py);
+    for plus in Operation::ALL {
+        let over = |op: &&Operation| op.info().distributes_over.contains(plus);
+        let products: Vec<&str> = (Operation::ALL.iter().filter(over))
+            .map(|op| op.text())
+            .collect();
+        if !products.is_empty() {
+            distributing.set_item(plus.text(), PyFrozenSet::new(py, products)?)?;
+        }
+    }
+    m.add("OPS_DISTRIBUTING_OVER", distributing)?;
     // What a kernel seeds a reduction with: the bounded stand-in of an unbounded neutral element.
     let identity = PyDict::new(py);
     for op in Operation::ALL {

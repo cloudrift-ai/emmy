@@ -20,6 +20,7 @@ use super::{extend_simplify_ctx, inner_ctx};
 use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
 use crate::body::{Body, Seed, Subroutine};
 use crate::elementwise::Operation;
+use crate::expr::simplify::gcd;
 use crate::expr::{ExprClass, Expression, Interval, SimplifyCtx};
 use crate::field::{Exprs, Names, SubroutineRef};
 use crate::statement::*;
@@ -937,7 +938,8 @@ fn passing(
 // --- the values that are repeated work --------------------------------------------------------------------------
 
 /// The loops a value moves with: another value at each trip. A loop it reads only as a quotient or a remainder that
-/// takes fewer values than the loop has trips stands with those terms in `through`.
+/// takes fewer values than the loop has trips stands with those terms in `through`, and so do loops it reads only
+/// together, in one sum that takes one number at several of their trips ([`read_together`]).
 #[derive(Clone, Default)]
 struct Moves {
     of: HashSet<Name>,
@@ -1105,8 +1107,7 @@ impl Reading {
                 around.pop();
                 for name in l.body.defined_states() {
                     if let Some(moves) = self.moves.get_mut(name) {
-                        moves.of.remove(&l.axis.name);
-                        moves.through.remove(&l.axis.name);
+                        moves.folded(l.axis.name);
                     }
                 }
                 continue;
@@ -1171,9 +1172,47 @@ impl Reading {
             .map(|(name, _)| *name)
             .collect();
         out.of.extend(whole);
-        let Moves { of, through } = &mut out;
-        through.retain(|name, _| !of.contains(name));
+        out.told_apart();
         out
+    }
+}
+
+impl Moves {
+    /// Moves every loop that is told at each trip to `of`. Loops read together in one sum are told apart by any
+    /// other reading of one of them: a second sum, a quotient, or the loop itself.
+    fn told_apart(&mut self) {
+        loop {
+            let told = |name: &Name, terms: &[Expression], term: &Expression| {
+                let read = term.free_vars();
+                let apart = terms.len() > 1 || read.iter().any(|name| self.of.contains(name));
+                (read.len() > 1 && apart || self.of.contains(name)).then_some(read)
+            };
+            let of = (self.through.iter())
+                .flat_map(|(name, terms)| terms.iter().filter_map(|term| told(name, terms, term)))
+                .flatten();
+            let of: Vec<Name> = of.filter(|name| !self.of.contains(name)).collect();
+            if of.is_empty() {
+                break;
+            }
+            self.of.extend(of);
+        }
+        let Moves { of, through } = self;
+        through.retain(|name, _| !of.contains(name));
+    }
+
+    /// The moves of what a loop over `axis` folds: it reads no trip of that loop, and a loop it read together with
+    /// that one it now reads at each trip.
+    fn folded(&mut self, axis: Name) {
+        self.of.remove(&axis);
+        self.through.remove(&axis);
+        for (name, terms) in &mut self.through {
+            let held = terms.len();
+            terms.retain(|term| !term.free_vars().contains(&axis));
+            if terms.len() < held {
+                self.of.insert(*name);
+            }
+        }
+        self.told_apart();
     }
 }
 
@@ -1203,7 +1242,53 @@ fn moved_by(
             .push(expression.clone());
         return;
     }
+    if let Some((together, rest)) = read_together(expression, extents) {
+        for name in together.free_vars() {
+            out.through.entry(name).or_default().push(together.clone());
+        }
+        for term in &rest {
+            moved_by(term, ctx, extents, out);
+        }
+        return;
+    }
     expression.each_child(&mut |child| moved_by(child, ctx, extents, out));
+}
+
+/// The part of the sum `expression` that reads loops of `extents` together, and its other terms: the loops, each
+/// times a whole number, where two of them take one number at two of their trips. `i + w` is 6 at `(6, 0)` and at
+/// `(5, 1)`, so a value read there is a value of the sum and is computed again at every other pair. The digits of a
+/// loop, `16 * b + r` with `r` under 16, take each number once and are read apart. A loop of a named size is taken to
+/// be long.
+fn read_together(
+    expression: &Expression,
+    extents: &HashMap<Name, Option<i64>>,
+) -> Option<(Expression, Vec<Expression>)> {
+    let form = affine_terms(expression, ExprClass::Index);
+    let times = |times: f64| (times.fract() == 0.0 && times != 0.0).then_some(times.abs() as i64);
+    let of_a_loop = |(by, term): &(f64, Expression)| {
+        let name = term.as_var().filter(|name| extents.contains_key(*name))?;
+        Some((*name, times(*by)?))
+    };
+    let (mut loops, rest): (Vec<_>, Vec<_>) = (form.terms.iter().cloned()).partition(|term| of_a_loop(term).is_some());
+    let longer = |name: &Name, than: i64| extents[name].is_none_or(|extent| extent > than);
+    let read: Vec<(Name, i64)> = loops.iter().filter_map(of_a_loop).collect();
+    let twice = read.iter().enumerate().any(|(place, (one, by))| {
+        read[place + 1..].iter().any(|(other, times)| {
+            let shared = gcd(*by, *times);
+            longer(one, times / shared) && longer(other, by / shared)
+        })
+    });
+    if !twice {
+        return None;
+    }
+    loops.sort_by_key(|(_, term)| term.as_var().map(|name| name.to_string()));
+    let together = AffineTerms {
+        terms: loops,
+        offset: 0.0,
+        ..form
+    };
+    let rest = rest.into_iter().map(|(_, term)| term).collect();
+    Some((affine_sum(together, &|_| unranked()), rest))
 }
 
 /// Whether `terms`, each of the loop `name` alone, are digits of it that tell the trip between them: from the lowest
@@ -1288,6 +1373,31 @@ mod tests {
             kernel[1].starts_with("  acc = call s_") && kernel[2] == "  O[i] = acc",
             "{out}"
         );
+    }
+
+    /// A value read at a sum of two loops that takes one number at several pairs is a value of the sum, and a
+    /// subroutine over it: a window computes each cell once. The digits of a loop take each number once, and a sum
+    /// over the window is another at each cell.
+    #[test]
+    fn a_value_read_through_a_window_is_a_subroutine_over_its_cells() {
+        let window = "for i in 0..62:\n  for w in 0..3:\n    f32 a = load X[i + w]\n    fa = exp(a)\n    f32 c = load K[w]\n    t = fa * c\n    s <- add(s, t) over w\n  O[i] = s";
+        let out = body_text(&reductions_outlined(&body(window)).unwrap()).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(
+            lines[0].starts_with("sub s_") && lines[0].ends_with("(p0 in 0..64) -> v1:"),
+            "{out}"
+        );
+        assert_eq!(lines[1..3], ["  f32 v0 = load X[p0]", "  v1 = exp(v0)"]);
+        assert!(lines[5].starts_with("    v1 = call s_") && lines[5].ends_with("[X](v0 + p0)"), "{out}");
+        // A window that moves four cells a trip and is eight wide reads each cell twice.
+        let strided = window.replace("0..62", "0..15").replace("0..3", "0..8").replace("i + w", "4 * i + w");
+        let out = body_text(&reductions_outlined(&body(&strided)).unwrap()).unwrap();
+        assert!(out.contains("(p0 in 0..64) -> v1:") && out.contains("[X](v0 + 4 * p0)"), "{out}");
+        let digits = "for b in 0..4:\n  for r in 0..16:\n    f32 a = load X[16 * b + r]\n    fa = exp(a)\n    f32 c = load K[r]\n    t = fa * c\n    O[b, r] = t";
+        assert_eq!(body_text(&reductions_outlined(&body(digits)).unwrap()).unwrap(), digits);
+        let summed = "for i in 0..62:\n  for w in 0..3:\n    f32 a = load X[i + w]\n    s <- add(s, a) over w\n  y = exp(s)\n  for j in 0..5:\n    f32 c = load K[j]\n    t = y * c\n    O[i, j] = t";
+        let out = body_text(&reductions_outlined(&body(summed)).unwrap()).unwrap();
+        assert!(out.contains("(p0 in 0..62) -> v1:\n  v0 = call s_"), "{out}");
     }
 
     /// A total a later loop goes on with is not cut out rounded by the reader behind both.

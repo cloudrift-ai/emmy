@@ -61,6 +61,9 @@ pub struct OperationInfo {
     /// The operation chooses one of its operands (the max/min family) rather than accumulate a magnitude, so an
     /// accumulation over it may stay in the input dtype.
     pub selecting: bool,
+    /// The operations it distributes over: `a * (b + c)` is `a * b + a * c`. A reduction by one of them of values of
+    /// this one is a contraction.
+    pub distributes_over: &'static [Operation],
     /// How the affine form reads it, when it is a term of a sum.
     pub affine: Option<AffineRole>,
     /// Its value on `f32` operands, as NumPy computes it for `np.float32` scalars. A maximum and a minimum follow the
@@ -79,6 +82,7 @@ impl OperationInfo {
         integer: false,
         copies: false,
         selecting: false,
+        distributes_over: &[],
         affine: None,
         eval: Eval::None,
         infix: None,
@@ -116,7 +120,7 @@ operations! {
     Add = "add" { commutative: true, associative: true, neutral: Some(0.0), integer: true, affine: Some(AffineRole::Sum), eval: Eval::Binary(|a, b| a + b), infix: Some(("+", 5)) },
     Subtract = "subtract" { integer: true, affine: Some(AffineRole::Difference), eval: Eval::Binary(|a, b| a - b), infix: Some(("-", 5)) },
     Negative = "negative" { integer: true, affine: Some(AffineRole::Negation), eval: Eval::Unary(|x| -x) },
-    Multiply = "multiply" { commutative: true, associative: true, neutral: Some(1.0), integer: true, affine: Some(AffineRole::Scale), eval: Eval::Binary(|a, b| a * b), infix: Some(("*", 6)) },
+    Multiply = "multiply" { commutative: true, associative: true, neutral: Some(1.0), integer: true, distributes_over: &[Operation::Add], affine: Some(AffineRole::Scale), eval: Eval::Binary(|a, b| a * b), infix: Some(("*", 6)) },
     Fma = "fma" { place: Place::Below },
     Abs = "abs" { integer: true, eval: Eval::Unary(f32::abs) },
     Maximum = "maximum" { integer: true, commutative: true, associative: true, neutral: Some(f64::NEG_INFINITY), selecting: true, eval: Eval::Binary(f32::max) },
@@ -354,6 +358,12 @@ impl ElementwiseOp {
 
     pub fn associative(&self) -> bool {
         self.info().is_some_and(|info| info.associative)
+    }
+
+    /// Whether it distributes over `plus`: the pairs a contraction is read over.
+    pub fn distributes_over(&self, plus: &ElementwiseOp) -> bool {
+        let over = self.info().map_or(&[][..], |info| info.distributes_over);
+        plus.known().is_some_and(|plus| over.contains(&plus))
     }
 
     /// The reducer's neutral element.

@@ -95,11 +95,6 @@ pub fn reduce_canon(name: &str) -> &str {
     }
 }
 
-/// Whether `product` distributes over the combine `plus`: the semirings a contraction is read over.
-fn distributes_over(product: &ElementwiseOp, plus: &ElementwiseOp) -> bool {
-    reduce_canon(plus.name()) == "add" && product.name() == "multiply"
-}
-
 /// One carried state's cone and the `Assign` that ENDS it — the product a bilinear channel contributes — or `None`
 /// when the state is a pass-through or its cone ends in something else.
 fn channel_product(lift: &Lambda, result: Name) -> Result<(Lambda, Option<Arc<Statement>>)> {
@@ -420,7 +415,7 @@ impl Fold {
                     continue;
                 }
             }
-            if !distributes_over(op, plus) {
+            if !op.distributes_over(plus) {
                 continue;
             }
             let mut left = Vec::new();
