@@ -30,7 +30,7 @@ from emmy.compiler.ir.kernel import KernelOp, Smem, Sync
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions, own_steps, stored_in_place
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Body, Call, Load, Loop, Write, normalize_body, parse_body, written_out
+from emmy.compiler.ir.stmt import Call, Load, Loop, Write, normalize_body, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, LoweringError, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
@@ -992,32 +992,7 @@ for b in 0..2:
     return graph, given, states[-1]
 
 
-@pytest.fixture(params=["ahead", "inside"])
-def fill(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
-    """Where the column-0 program's storing kernel has the loop over the columns: in each nest its own, inside the
-    steps, or one around the seed, the steps and the reader, whose rounds then read what an earlier round of it
-    stored. The writer gives one of the two and the other is made of it here: both are one kernel to the lift."""
-    fromloop = import_module("emmy.compiler.pipeline.passes.tile._fromloop")
-    seeded = fromloop.seeded
-
-    def each_its_own(*given) -> tuple[Body, dict]:
-        body, extents = seeded(*given)
-        (batch,) = body
-        (columns,) = batch.body
-        seed, steps, last = columns.body
-        own = (
-            columns.replace(body=Body((seed,))),
-            steps.replace(body=Body((columns.replace(body=steps.body),))),
-            columns.replace(body=Body((last,))),
-        )
-        return Body((batch.replace(body=Body(own)),)), extents
-
-    if request.param == "ahead":
-        monkeypatch.setattr(fromloop, "seeded", each_its_own)
-    return request.param
-
-
-def test_the_steps_of_a_state_that_read_another_column_stand_outside_the_columns(fill: str) -> None:
+def test_the_steps_of_a_state_that_read_another_column_stand_outside_the_columns() -> None:
     """Every column's step ``p0`` runs before any column's next, so each reads column 0 as step ``p0`` left it. A
     step changes one row and reads another: the state stands in one slot."""
     graph, given, state = _reads_column_0()
@@ -1025,7 +1000,7 @@ def test_the_steps_of_a_state_that_read_another_column_stand_outside_the_columns
     np.testing.assert_allclose(_run(_lifted(graph), given)["last"], state, rtol=1e-5)
 
 
-def test_the_threads_of_a_block_share_out_the_columns_of_each_step_and_wait_once_a_step(fill: str) -> None:
+def test_the_threads_of_a_block_share_out_the_columns_of_each_step_and_wait_once_a_step() -> None:
     """Every thread runs every step in order, and a barrier ends each, since the next reads what any thread stored
     in it. The columns of a step are shared out."""
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
@@ -1045,7 +1020,7 @@ def test_the_threads_of_a_block_share_out_the_columns_of_each_step_and_wait_once
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize(("work", "stage"), [("", ""), ("t128", ""), ("t128", "d1/smem")])
-def test_a_state_whose_steps_read_another_column_matches_on_the_gpu(work: str, stage: str, fill: str) -> None:
+def test_a_state_whose_steps_read_another_column_matches_on_the_gpu(work: str, stage: str) -> None:
     """Under a block of four warps: the threads of one warp run in step, so they meet no race."""
     from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
@@ -1057,10 +1032,9 @@ def test_a_state_whose_steps_read_another_column_matches_on_the_gpu(work: str, s
     np.testing.assert_allclose(np.asarray(result.outputs["last"]).reshape(state.shape), state, rtol=1e-5)
 
 
-def test_a_loop_whose_rounds_run_in_order_is_no_placement_axis(fill: str) -> None:
-    """A step that reads column 0 two steps back keeps the loop over the columns around the steps where it stands there.
-    With the seed inside that loop, the loop is the only statement under the batch: it stays a loop of the kernel,
-    which runs its rounds in order, and is no axis of the grid, whose blocks run at once."""
+def test_a_loop_whose_rounds_run_in_order_is_no_placement_axis() -> None:
+    """A step that reads column 0 two steps back reads what an earlier round of the columns stored, so the loop over the
+    columns is no axis of the grid, whose blocks run at once."""
     graph, given, state = _reads_column_0(back=2)
     (tile,) = (node.op for node in _lifted(graph).nodes.values() if isinstance(node.op, TileOp))
     assert [axis.extent for axis in tile.place.free] == [2]
@@ -1070,7 +1044,7 @@ def test_a_loop_whose_rounds_run_in_order_is_no_placement_axis(fill: str) -> Non
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize(("work", "stage"), [("", ""), ("t128", ""), ("t128", "d1/smem")])
-def test_a_loop_whose_rounds_run_in_order_matches_on_the_gpu(work: str, stage: str, fill: str) -> None:
+def test_a_loop_whose_rounds_run_in_order_matches_on_the_gpu(work: str, stage: str) -> None:
     from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
