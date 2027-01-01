@@ -2014,6 +2014,43 @@ mod tests {
         assert!(rolled.contains("call rows[X](t + 1, i)"), "{rolled}");
     }
 
+    /// Two steps that read two inputs of their chain are two steps, however alike the reads are: the state they start
+    /// from reads both, so the reads stay calls, told apart by the subroutine alone. So are two that load two buffers.
+    #[test]
+    fn steps_that_read_other_inputs_are_no_recurrence() {
+        let link = |at: usize, read: &str, held: &str| {
+            format!(
+                "sub s{at}(i in 0..8) -> v:\n  a = call s{before}[{held}](i)\n  b = call s{before}[{held}](7 - i)\n  u = a + b\n  \
+                 {read}\n  v = u * r\n",
+                before = at - 1
+            )
+        };
+        let mut text: String = (1..=4)
+            .map(|at| format!("sub rows{at}(i in 0..8) -> v:\n  x = load X{at}[i]\n  v = exp(x)\n"))
+            .collect();
+        let held = "X1, X2, X3, X4";
+        text += "sub s0(i in 0..8) -> v:\n";
+        for at in 1..=4 {
+            text += &format!("  r{at} = call rows{at}[X{at}](i)\n");
+        }
+        text += "  p = r1 + r2\n  q = r3 + r4\n  v = p + q\n";
+        for at in 1..=4 {
+            text += &link(at, &format!("r = call rows{at}[X{at}](i)"), held);
+        }
+        let called = body(&format!(
+            "{text}for i in 0..8:\n  y = call s4[{held}](i)\n  O[i] = y"
+        ));
+        assert!(chains_rolled(&called, &|| false).unwrap().ptr_eq(&called));
+        let buffers = |upto: usize| {
+            let held: Vec<String> = (1..=upto).map(|at| format!("W{at}")).collect();
+            [vec!["B".to_string()], held].concat().join(", ")
+        };
+        let loaded = stepped_chain("", 4, &buffers(4), &|at| {
+            link(at, &format!("r = load W{at}[i]"), &buffers(at - 1))
+        });
+        assert!(chains_rolled(&loaded, &|| false).unwrap().ptr_eq(&loaded));
+    }
+
     /// The key of an end does not tell which cells the step would read there. A first step with no load is by its key the step at the
     /// row minus one, whose test no cell passes, and a last one is the step a row past the end. The step is not taken there.
     #[test]
@@ -2051,42 +2088,5 @@ mod tests {
             Some(5),
             "the step at the last link reads the row past the others'"
         );
-    }
-
-    /// Two steps that read two inputs of their chain are two steps, however alike the reads are: the state they start
-    /// from reads both, so the reads stay calls, told apart by the subroutine alone. So are two that load two buffers.
-    #[test]
-    fn steps_that_read_other_inputs_are_no_recurrence() {
-        let link = |at: usize, read: &str, held: &str| {
-            format!(
-                "sub s{at}(i in 0..8) -> v:\n  a = call s{before}[{held}](i)\n  b = call s{before}[{held}](7 - i)\n  u = a + b\n  \
-                 {read}\n  v = u * r\n",
-                before = at - 1
-            )
-        };
-        let mut text: String = (1..=4)
-            .map(|at| format!("sub rows{at}(i in 0..8) -> v:\n  x = load X{at}[i]\n  v = exp(x)\n"))
-            .collect();
-        let held = "X1, X2, X3, X4";
-        text += "sub s0(i in 0..8) -> v:\n";
-        for at in 1..=4 {
-            text += &format!("  r{at} = call rows{at}[X{at}](i)\n");
-        }
-        text += "  p = r1 + r2\n  q = r3 + r4\n  v = p + q\n";
-        for at in 1..=4 {
-            text += &link(at, &format!("r = call rows{at}[X{at}](i)"), held);
-        }
-        let called = body(&format!(
-            "{text}for i in 0..8:\n  y = call s4[{held}](i)\n  O[i] = y"
-        ));
-        assert!(chains_rolled(&called, &|| false).unwrap().ptr_eq(&called));
-        let buffers = |upto: usize| {
-            let held: Vec<String> = (1..=upto).map(|at| format!("W{at}")).collect();
-            [vec!["B".to_string()], held].concat().join(", ")
-        };
-        let loaded = stepped_chain("", 4, &buffers(4), &|at| {
-            link(at, &format!("r = load W{at}[i]"), &buffers(at - 1))
-        });
-        assert!(chains_rolled(&loaded, &|| false).unwrap().ptr_eq(&loaded));
     }
 }
