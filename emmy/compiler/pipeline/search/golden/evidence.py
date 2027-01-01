@@ -77,10 +77,11 @@ def arms_by_key(document: GoldenFile) -> dict[tuple[int, str], dict]:
     """The arm of each decision of ``document`` whose kernels all lower, by its parent and its stored arm, as a fork on
     the parent spells it: each cut named by the key of the value the decision's pieces store
     (``_piece_arm.arm_of_pieces``), on ``EMMY_WORKERS`` forked processes. A decision whose pieces do not say which cut
-    it is keeps the arm it is stored with, which no fork offers, and is counted in the log with the reason."""
+    it is keeps the arm it is stored with, which no fork offers, and is counted in the log with the reason. The import
+    that asks files each kernel with its key, so the keys are computed here, off the lift the identities take."""
     from emmy.compiler.pipeline.fork import forked  # noqa: PLC0415
 
-    identity = document.identities()
+    identity = document.identities(keys=True)
     routes = [route for route in document.routing if all(ref in identity for ref in (route.parent, *route.children))]
     out, unread = {}, Counter()
     for route, found in zip(routes, forked(_arm_by_key, range(len(routes)), config.workers(), shared=(document, routes)), strict=True):

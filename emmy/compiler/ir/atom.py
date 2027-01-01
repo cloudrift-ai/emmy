@@ -278,8 +278,10 @@ ATOM_REGISTRY: dict[str, AtomKind] = {
             fragment_layout="wgmma",
             target_feature="has_wgmma",
         )
+        # The widths between are offered where one of them fits the output to the card (``catalog.fitted_columns``).
+        for widths in ((64, 128, 256), (96, 160, 224))
         for ab, dtype in (("f16", F16), ("bf16", BF16))
-        for n in (64, 128, 256)
+        for n in widths
     },
     "mma_m16n8k32_e4m3_f32": AtomKind(
         "mma_m16n8k32_e4m3_f32",
@@ -295,8 +297,9 @@ ATOM_REGISTRY: dict[str, AtomKind] = {
     ),
     # The warp-group cell of FP8 operands: 32 elements of K, the same 32 bytes a 16-bit cell folds, and the same
     # accumulator. The instruction has no transpose bit at this type, so a schedule takes it only where both operands
-    # are stored along K, and its sum is short (``sums_in_parts``). Appended after the ``mma.sync`` FP8 cells so no
-    # option-0 pick moves.
+    # are stored along K, and its sum is short (``sums_in_parts``): the partial sums of 256 columns and their totals
+    # are 256 registers, more than a thread has, so there is no cell that wide. Appended after the ``mma.sync`` FP8
+    # cells so no option-0 pick moves.
     **{
         f"wgmma_m64n{n}k32_e4m3_f32": AtomKind(
             f"wgmma_m64n{n}k32_e4m3_f32",
@@ -306,7 +309,7 @@ ATOM_REGISTRY: dict[str, AtomKind] = {
             fragment_layout="wgmma",
             target_feature="has_wgmma",
         )
-        for n in (64, 128, 256)
+        for n in (64, 128)
     },
     # The block-scaled fp4 cell. Both multiplicands are PACKED e2m1 pairs, so ``k`` counts 64
     # values in 32 bytes a row, and the instruction applies one ue4m3 scale per 16 of them

@@ -307,8 +307,9 @@ value keeps it. The unpinned fork offers the fused kernel, one arm per seam and 
 the order `kernel_seams` lists them. Any other decision is no arm of the ballot: a pin, a recorded route or the policy
 asks `arm` for it, and nothing registers it anywhere. A measured one is still picked with no pin: its routing row and its
 pieces' rows price it at the fork (`_route_candidates`). A cut leaves only pieces, each a new kernel of its own name, which
-the pins its parent read never address. `cut` and `keep` name their seam, so a bare `PLACE=cut` or `PLACE=keep`, and a
-kernel pin `PLACE@k_<hash>=cut` with no seam, are refused by name.
+the pins that name its parent's seams never address. A bare `PLACE=fuse` reads on every kernel, the pieces among them:
+beside named cuts it means those cuts and no other. `cut` and `keep` name their seam, so a bare `PLACE=cut` or
+`PLACE=keep`, and a kernel pin `PLACE@k_<hash>=cut` with no seam, are refused by name.
 Unpinned recursive placement converges in practice — pieces collapse onto shared identities as the kernel shrinks —
 rather than being cut off by any count or depth guard.
 Scoped `PLACE@<seam>=cut` pins are authoritative and COMPOSE: every pin that names a seam of one kernel joins a single
@@ -338,8 +339,8 @@ of its exact identity (`pipeline/ARCHITECTURE.md`), and a KERNEL pin `FAMILY@k_<
 name, matched by equality (`knob.kernel_pin`, `knob.pinned_kernel`). A `PLACE` kernel pin may name a seam of that
 kernel after a slash: `PLACE@k_3f2a1b9c04de/v_5f848d94b6da=cut` cuts only kernels of that name, and the other children
 take their own forks. A kernel with kernel pins of its own reads
-only those; a plain pin (`PLACE`, `PLACE@<seam>`) applies only to kernels no cut minted, which carry no `cut.piece`
-node hint. To pin a piece anywhere down a chain of cuts, pin it by its own name, read off a dump or a first compile.
+only those; a plain `PLACE@<seam>` applies only to kernels no cut minted, which carry no `cut.piece` node hint, and a
+plain `PLACE=fuse` to every kernel. To pin a piece anywhere down a chain of cuts, pin it by its own name, read off a dump or a first compile.
 A kernel pin no kernel resolves is rejected by the realized-pin audit. A scoped pin whose seam is none of a kernel's
 addresses another kernel of the graph: a seam's key is its value's. It says nothing about this kernel, which
 takes its own fork as with no pin. Newly fused producers and pieces of unpinned cuts can

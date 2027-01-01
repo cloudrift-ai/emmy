@@ -247,7 +247,8 @@ _NAMED_WARP_TILE_SPACE = _warp_space(tuple(range(1, MAX_FRAGMENT_CELLS + 1)))
 @functools.cache
 def warp_tile_moves(atom_names: tuple[str, ...]) -> tuple[Tile, ...]:
     """Return the finite warp tile domain for the supplied atom families — the same for every site that asks, so
-    kept: a pool's schedule tree asks once per site and per row it is narrowed to."""
+    kept: a pool's schedule tree asks once per site and per row it is narrowed to. An atom whose instruction covers
+    several register columns takes whole instructions, and one column, from which :func:`fitted_columns` finds the rest."""
     return tuple(
         Tile(
             atom=ATOM_REGISTRY[name],
@@ -259,6 +260,7 @@ def warp_tile_moves(atom_names: tuple[str, ...]) -> tuple[Tile, ...]:
         for point in _WARP_TILE_SPACE
         if point["fm"] * point["fn"] * ATOM_REGISTRY[name].accumulator_registers_per_lane <= MAX_FRAGMENT_REGISTERS
         and _chunk_in_catalog(ATOM_REGISTRY[name], point["bk"])
+        and (point["fn"] == 1 or point["fn"] % ATOM_REGISTRY[name].cells_per_instruction == 0)
     )
 
 
@@ -277,6 +279,9 @@ def _chunk_in_catalog(atom, bk: int) -> bool:
 #: Two register columns ride one load of a staged B: ``ldmatrix.x4`` fills two fragments, as Volta's 16-byte load does. A
 #: tile of nine columns therefore loads as much as one of ten.
 COLUMNS_PER_LOAD = 2
+#: A ``wgmma`` tile loads no fragment, and its lanes store four cells of a row as one 16-byte row
+#: (``097_widen_fragment_stores``).
+CELLS_PER_ROW_STORE = 4
 
 
 def fitted_columns(blocks: int, columns: int, cores: int, step: int) -> tuple[int, ...]:
@@ -383,6 +388,7 @@ def coop_reduce_moves(*, transposed_lanes: tuple[int, ...] = (32,)) -> list[Redu
 
 __all__ = [
     "Bound",
+    "CELLS_PER_ROW_STORE",
     "COLUMNS_PER_LOAD",
     "Dimension",
     "MAX_FRAGMENT_CELLS",

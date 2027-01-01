@@ -83,10 +83,19 @@ def _keys(tile, placed: Mapping[str, str], pieces: Sequence) -> list[str]:
     # Where the pieces alone do not say which value or which output is whose, the cut has to leave them.
     alike = Counter(named.name for _, named in owned if not isinstance(named, str))
     told = len(chosen) == 1 and apart is pieces and max(alike.values(), default=0) < 2
+    fits: list[tuple[bool, bool, list[str]]] = []
     for values in chosen:
         keys = _spelled(tile, values, owned, outputs, regions)
-        if told or _mints(tile, keys, pieces):
+        if told:
             return keys
+        left = _left(tile, keys)
+        if Counter(map(_told, left)) == Counter(map(_told, pieces)):
+            # Cuts of alike values can leave one kernel, each in an order of its own: the exact identities say which was
+            # stored, and where they say nothing either, the names it was stored with.
+            other = Counter(op.identity_key(with_io=True) for op in left) != Counter(op.identity_key(with_io=True) for op in pieces)
+            fits.append((other, set(keys) != set(placed), keys))
+    if fits:
+        return min(fits, key=lambda fit: fit[:2])[2]
     raise Unnamed("several values of the parent have the name of one a piece stores, and no cut of one mints these pieces")
 
 
@@ -208,18 +217,18 @@ def _arranged(places: Sequence[Named], group: Sequence) -> Iterator[tuple]:
             yield (taken, *others)
 
 
-def _mints(tile, keys: list[str], pieces: Sequence) -> bool:
-    """Whether the cut ``keys`` of ``tile`` leaves the kernels ``pieces``, by the key of each."""
+def _left(tile, keys: list[str]) -> list[TileOp]:
+    """The kernels the cut ``keys`` of ``tile`` leaves; none where it is no cut of it."""
     root = Node(id=next(iter(tile.outputs)), op=tile, inputs=list(tile.inputs), outputs=tuple(tile.outputs.values()))
     if (taken := arm(root, dict.fromkeys(keys, "cut"))) is None:
-        return False
+        return []
     [fragment] = taken.expand()
-    minted = [node.op.with_io(fragment, node) for node in fragment.nodes.values() if isinstance(node.op, TileOp)]
+    return [node.op.with_io(fragment, node) for node in fragment.nodes.values() if isinstance(node.op, TileOp)]
 
-    def told(op) -> str:
-        return KernelKey.of(op).key or op.identity_key(with_io=True)
 
-    return Counter(map(told, minted)) == Counter(map(told, pieces))
+def _told(op) -> str:
+    """What tells a kernel from another: its key, or its exact identity where it has none."""
+    return KernelKey.of(op).key or op.identity_key(with_io=True)
 
 
 def _held(owned: list[tuple[int, str | Named]], outputs: Mapping) -> dict[int, set[str]]:
