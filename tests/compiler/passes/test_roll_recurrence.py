@@ -1543,7 +1543,7 @@ def test_a_kept_value_s_storage_is_addressed_by_its_content() -> None:
 
     graph = graph_from_code(_ONE_CHUNK)[0]
     keep = _every_value_kept(_lifted(graph))
-    with pinned_knobs(keep):
+    with pinned_knobs({"PLACE": "fuse", **keep}):  # no other cut: which ones a model takes says nothing here
         cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph.copy())
     (tile,) = (node.op for node in cut.nodes.values() if isinstance(node.op, TileOp) and node.op.own_buffers)
     kept = [name for name in tile.loop.outputs if "__kept_" in name]
