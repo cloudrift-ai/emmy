@@ -19,7 +19,7 @@ from emmy.compiler.ir.schedule.classic.schedule import classic_node_key, classic
 from emmy.compiler.ir.stmt import Let, Load, Loop, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import loaded_buffers
-from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, LoweringError, Pipeline, RuleSkipped
+from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline, RuleSkipped
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import _ordered
 from emmy.compiler.pipeline.passes.lowering.kernel._stage import CtaTile, cp_async_fill
@@ -61,10 +61,11 @@ _BF16 = (
     .replace("            state = state +", "            scores.append(q[:, c] @ k[:, c].transpose(1, 2))\n            state = state +")
     .replace("return torch.stack(outs, 1)", "return torch.stack(outs, 1), torch.stack(scores, 1)")
 )
-# And a second product of the same kind, the values against the keys: two tiles in one kernel.
+# And a second product of the same kind, the values against themselves: two tiles in one kernel. Against the keys, which
+# the scores read too, the two would be one product of two results.
 _TWO = (
     _BF16.replace("outs, scores = [], []", "outs, scores, pairs = [], [], []")
-    .replace("            state = state +", "            pairs.append(v[:, c] @ k[:, c].transpose(1, 2))\n            state = state +")
+    .replace("            state = state +", "            pairs.append(v[:, c] @ v[:, c].transpose(1, 2))\n            state = state +")
     .replace("torch.stack(scores, 1)", "torch.stack(scores, 1), torch.stack(pairs, 1)")
 )
 # Two products sharing the queries: against the keys, and against themselves.
@@ -199,15 +200,6 @@ def _state_site(piece: TileOp) -> int:
     return site
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
-        "main offers it"
-    ),
-)
 def test_a_coordinate_walked_by_its_digits_is_one_axis_of_the_tile() -> None:
     """Where the program reads the output's column in groups, the state's side may walk it as the loops of its digits.
     How many loops walk it is the normal form's to say. The tile takes the column as one axis, over the same extent as
@@ -278,15 +270,6 @@ def test_a_scalar_tile_over_the_sweep_matches_the_exact_result_on_the_gpu() -> N
     assert float(np.sqrt(np.mean(error**2))) < 1e-4 * float(np.sqrt(np.mean(exact**2)))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
-        "main offers it"
-    ),
-)
 def test_a_tile_over_the_sweep_is_fed_by_a_ring_and_shares_out_the_block() -> None:
     """A tile over the sweep runs its K loop once a block of it and once a round, and a ring of two slots feeds it as
     it feeds the grid tile. TMA feeds it in one slot: a ring's last box copy would arrive on a barrier the next round
@@ -323,15 +306,6 @@ def _offered_stages(keep: dict, node, piece: TileOp, ctx, tiles: dict[str, str],
     return offers
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
-        "main offers it"
-    ),
-)
 def test_two_tiles_over_the_sweep_take_fragments_of_their_own() -> None:
     """Each tile's fragments and slabs take names of their own, so two tiles in one kernel never share one."""
     graph, keep, node, piece = _kept(_TWO)
@@ -354,26 +328,11 @@ _NO_FILL = pytest.mark.xfail(strict=True, reason="the state's product is read di
 
 
 @pytest.mark.known_gap(
-    "one",
-    "two-blocks",
-    "two",
-    "shared-operand",
     "heads",
     raises=AssertionError,
     reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart under a test on the chunk, so no one loop reads the state and a tile over the sweep is not offered; "
-        "main offers it"
-    ),
-)
-@pytest.mark.known_gap(
-    "heads-scalar",
-    "column-by-digits",
-    raises=LoweringError,
-    reason=(
-        "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
-        "apart under a test on the chunk, so a product of each chunk stores one output. The binder has no form for a "
-        "tile on more than one of them; main has one product there"
+        "known gap (#1710, chunks-copied): the scores are summed over the heads, and the product is a value inside "
+        "that sum, so it stores no cell of its own and is offered no tile; main offers it"
     ),
 )
 @requires_cuda
@@ -397,7 +356,8 @@ _NO_FILL = pytest.mark.xfail(strict=True, reason="the state's product is read di
 def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, kind: str, stages: tuple[str, ...]) -> None:
     """The products over the sweep take a tile inside the steps, beside the state's products on the scalar tier: one
     product, one walked over two blocks, two products, two sharing an operand, two heads in a block whose sweep
-    the threads share out, and a product whose column the program reads in groups, as two digit loops. And products
+    the threads share out, and a product whose column the program reads in groups, as two digit loops. A scalar tile is
+    pinned at one product: a region of stores is offered one, and a pin no row has leaves a kernel with no tile. And products
     fed by a ring of two slots, each site the first of ``stages`` it is offered: a cp.async ring beside the state's
     two-slot fill, the two in rounds back to back that refill their slots at once, and one slot of TMA."""
     ctx = Context.probe()
@@ -405,7 +365,7 @@ def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, ki
     if kind == "mma":
         tiles = _mma_tiles(keep, node, piece, ctx, work)
     else:
-        tiles = {classic_node_key(piece, "TILE", site): "f2x2" for site in _swept_sites(piece)}
+        tiles = {classic_node_key(piece, "TILE", _swept_sites(piece)[0]): "f2x2"}
     assert tiles
     if stages:
         offered = _offered_stages(keep, node, piece, ctx, tiles, work)
@@ -428,8 +388,8 @@ def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, ki
         assert len(frags) == sum(key.startswith("TILE") for key in tiles), frags
     else:
         units = {stmt.name for stmt in bound.body.iter() if isinstance(stmt, Let)}
-        mns = [piece.grid_sched.mn_of(piece.sites[site].node) for site in _swept_sites(piece)]
-        assert all({f"{axis.name}_u" for axis in mn} & units for mn in mns)
+        mn = piece.grid_sched.mn_of(piece.sites[_swept_sites(piece)[0]].node)
+        assert {f"{axis.name}_u" for axis in mn} & units, "the kernel holds no tile: the schedule offers no row with the one pinned"
     with torch.no_grad():
         outs = module.cuda()(*(tensor.cuda() for tensor in example))
     eager = [out.double().cpu() for out in (outs if isinstance(outs, tuple) else (outs,))]

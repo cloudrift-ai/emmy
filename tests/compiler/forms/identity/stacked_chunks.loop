@@ -1,0 +1,146 @@
+# The outputs of the chunks a state walks, stacked under a test on the chunk. Where the chunks are one value at the chunk the
+# kernel is that value. Where one of them reads rows at another stride they are none, and the choice between them stays.
+# kernel
+sub start(i in 0..8, j in 0..8) -> z:
+  f32 z = load S[i, j]
+sub walk(t in 0..3, i in 0..8, j in 0..8) -> new seed start[S]:
+  for r in 0..4:
+    f32 k = load K[4 * t + r, i]
+    f32 v = load V[4 * t + r, j]
+    for m in 0..8:
+      f32 a = load K[4 * t + r, m]
+      b = recur(t - 1, m, j)
+      c = a * b
+      s <- add(s, c) over m
+    d = v - s
+    e = k * d
+    u <- add(u, e) over r
+  old = recur(t - 1, i, j)
+  new = old + u
+for c in 0..4:
+  for r in 0..4:
+    for j in 0..8:
+      for m0 in 0..8:
+        f32 q0 = load Q[r, m0]
+        f32 x0 = load S[m0, j]
+        y0 = q0 * x0
+        o0 <- add(o0, y0) over m0
+      for m1 in 0..8:
+        f32 q1 = load Q[4 + r, m1]
+        x1 = call walk[K, V, S](0, m1, j)
+        y1 = q1 * x1
+        o1 <- add(o1, y1) over m1
+      for m2 in 0..8:
+        f32 q2 = load Q[8 + r, m2]
+        x2 = call walk[K, V, S](1, m2, j)
+        y2 = q2 * x2
+        o2 <- add(o2, y2) over m2
+      for m3 in 0..8:
+        f32 q3 = load Q[12 + r, m3]
+        x3 = call walk[K, V, S](2, m3, j)
+        y3 = q3 * x3
+        o3 <- add(o3, y3) over m3
+      o = select:
+        o0 when c == 0
+        o1 when c == 1
+        o2 when c == 2
+        o3 when true
+      out[c, r, j] = o
+# same
+sub start(i in 0..8, j in 0..8) -> z:
+  f32 z = load S[i, j]
+sub walk(t in 0..3, i in 0..8, j in 0..8) -> new seed start[S]:
+  for r in 0..4:
+    f32 k = load K[4 * t + r, i]
+    f32 v = load V[4 * t + r, j]
+    for m in 0..8:
+      f32 a = load K[4 * t + r, m]
+      b = recur(t - 1, m, j)
+      c = a * b
+      s <- add(s, c) over m
+    d = v - s
+    e = k * d
+    u <- add(u, e) over r
+  old = recur(t - 1, i, j)
+  new = old + u
+for c in 0..4:
+  for r in 0..4:
+    for j in 0..8:
+      for m in 0..8:
+        f32 q = load Q[4 * c + r, m]
+        x = call walk[K, V, S](c - 1, m, j)
+        y = q * x
+        o <- add(o, y) over m
+      out[c, r, j] = o
+# apart
+sub start(i in 0..8, j in 0..8) -> z:
+  f32 z = load S[i, j]
+sub walk(t in 0..3, i in 0..8, j in 0..8) -> new seed start[S]:
+  for r in 0..4:
+    f32 k = load K[4 * t + r, i]
+    f32 v = load V[4 * t + r, j]
+    for m in 0..8:
+      f32 a = load K[4 * t + r, m]
+      b = recur(t - 1, m, j)
+      c = a * b
+      s <- add(s, c) over m
+    d = v - s
+    e = k * d
+    u <- add(u, e) over r
+  old = recur(t - 1, i, j)
+  new = old + u
+for c in 0..4:
+  for r in 0..4:
+    for j in 0..8:
+      for m0 in 0..8:
+        f32 q0 = load Q[r, m0]
+        f32 x0 = load S[m0, j]
+        y0 = q0 * x0
+        o0 <- add(o0, y0) over m0
+      for m1 in 0..8:
+        f32 q1 = load Q[4 + r, m1]
+        x1 = call walk[K, V, S](0, m1, j)
+        y1 = q1 * x1
+        o1 <- add(o1, y1) over m1
+      for m2 in 0..8:
+        f32 q2 = load Q[8 + r, m2]
+        x2 = call walk[K, V, S](1, m2, j)
+        y2 = q2 * x2
+        o2 <- add(o2, y2) over m2
+      for m3 in 0..8:
+        f32 q3 = load Q[8 + r, m3]
+        x3 = call walk[K, V, S](2, m3, j)
+        y3 = q3 * x3
+        o3 <- add(o3, y3) over m3
+      o = select:
+        o0 when c == 0
+        o1 when c == 1
+        o2 when c == 2
+        o3 when true
+      out[c, r, j] = o
+# apart
+sub start(i in 0..8, j in 0..8) -> z:
+  f32 z = load S[i, j]
+sub walk(t in 0..3, i in 0..8, j in 0..8) -> new seed start[S]:
+  for r in 0..4:
+    f32 k = load K[4 * t + r, i]
+    f32 v = load V[4 * t + r, j]
+    for m in 0..8:
+      f32 a = load K[4 * t + r, m]
+      b = recur(t - 1, m, j)
+      c = a * b
+      s <- add(s, c) over m
+    d = v - s
+    e = k * d
+    u <- add(u, e) over r
+  old = recur(t - 1, i, j)
+  new = old + u
+for c in 0..4:
+  for r in 0..4:
+    for j in 0..8:
+      for m in 0..8:
+        f32 q = load Q[4 * c + r, m]
+        x = call walk[K, V, S](min(c, 2), m, j)
+        y = q * x
+        o <- add(o, y) over m
+      out[c, r, j] = o

@@ -159,6 +159,7 @@ mod parts;
 mod plain;
 mod roll;
 mod simplify;
+mod stacked;
 mod states;
 pub(crate) mod subroutines;
 mod twins;
