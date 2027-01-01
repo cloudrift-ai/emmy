@@ -88,33 +88,11 @@ def _spell(cap: tuple[int, int]) -> str:
 
 
 @pytest.mark.known_gap(
-    "reduce/sinkhorn-two-chains-sm70_xfail_realized.json",
-    reason=(
-        "known gap (#1710, cut-gone): the case's cut of the steps names them as they were stored, and the restamp "
-        "leaves a piece of the new cut with no row; main realizes it"
-    ),
-)
-@pytest.mark.known_gap(
-    "fused/softmax-pair-join-sm70_xfail_realized.json",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, cut-gone): the case's decision is no cut the fresh kernel offers (the joined cut of two "
-        "softmaxes): the restamp drops it with its rows, so strict evidence has no arm; main realizes it"
-    ),
-)
-@pytest.mark.known_gap(
     "scan/recurrence-mma-tile-over-the-sweep_xfail_realized.json",
     reason=(
         "known gap (#1710, chunks-copied): the outputs of the chunks are stacked, and each chunk's is written out "
         "apart under a test on the chunk, so no one loop reads the state and a value to keep and the tiles over the "
         "sweep are not offered; main offers it"
-    ),
-)
-@pytest.mark.known_gap(
-    "fused/recurrence-solve-launched-once-a-step_xfail_realized.json",
-    reason=(
-        "known gap (#1710, cut-gone): the case's cut of the steps names them as they were stored, and the restamp "
-        "drops it with its rows; main realizes it"
     ),
 )
 @pytest.mark.parametrize("path", helpers.case_files(), ids=lambda path: path.relative_to(helpers.CASES_DIR).as_posix())

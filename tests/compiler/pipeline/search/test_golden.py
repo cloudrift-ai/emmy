@@ -157,28 +157,12 @@ def test_restamp_follows_a_key_whose_subroutine_was_renamed() -> None:
     assert len(report.dropped_keys) == 2
 
 
-@pytest.mark.known_gap(
-    "0",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, cut-gone): the case's cut of the steps names them as they were stored, and the restamp "
-        "finds no cut of the fresh kernel that leaves the stored pieces; main realizes it"
-    ),
-)
-@pytest.mark.known_gap(
-    "1",
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, cut-gone): the case's cut of the steps names them as they were stored, and the restamp "
-        "finds no cut of the fresh kernel that leaves the stored pieces; main realizes it"
-    ),
-)
 @pytest.mark.parametrize("seam", [0, 1])
 def test_restamp_follows_a_cut_whose_subroutine_was_renamed(seam: int) -> None:
     """A cut's seam names its subroutine by its content, so a renamed seam is found by the workspace the stored pieces
     write: a recurrence every reader reads at its last step stores that step alone, and its seam is sized so. The route
     comes back under the fresh names and keeps its pieces and their rows."""
-    document = GoldenFile.load(corpus.CASES_DIR / "fused/recurrence-solve-launched-once-a-step_xfail_realized.json")
+    document = GoldenFile.load(corpus.CASES_DIR / "fused/recurrence-solve-launched-once-a-step.json")
     (route,) = document.routing
     renamed = sorted(route.arm)[seam]
     arm = {("PLACE@s_000000000000" if key == renamed else key): value for key, value in route.arm.items()}
