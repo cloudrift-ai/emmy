@@ -90,8 +90,8 @@ CTX_PREFIX = "H_"
 # datasets and weights must be rebuilt.
 # Version 19 reads the blocks, the threads and the split of a schedule row off the kernel's launch. Before, every node of
 # the kernel that carries a schedule counted its own and the counts were added up, no side was rounded up to whole
-# blocks, and a block of scalar cells counted as one cell. ``D_thread_work`` is new, the steps one thread does of the
-# whole kernel. Five columns that were 0 on every row are gone.
+# blocks, and a block of scalar cells counted as one cell. The threads that share a loop the block runs had no column.
+# Five columns that were 0 on every row are gone.
 # Earlier datasets and weights must be rebuilt.
 FEATURIZER_VERSION = 19
 
@@ -599,9 +599,6 @@ def _launch_features(terms: tuple, knobs: Mapping, base: Mapping) -> dict[str, f
     blocks, threads, split = _launch(terms[0][0].tile, knobs)
     return {
         "D_splitk": float(split),
-        # What one thread does of the kernel, a loop its block runs included, whose threads share it: no other column
-        # tells two thread widths of a kernel that has no other choice apart.
-        "D_thread_work": math.log2(1.0 + base.get("S_ext_trips", 0.0) / (blocks * threads)),
         **_threads(threads),
         **_occupancy(blocks, split, float(base.get("H_sm_count") or 170.0), base["S_ext_free_prod"], base.get("S_ext_reduce_prod", 0.0)),
     }

@@ -188,7 +188,7 @@ def test_the_columns_of_a_row_are_its_launchs(value: str, row: dict, launch: tup
     assert (round(2 ** columns["D_log2_ctas"]), columns["D_threads"]) == launch
 
 
-def test_each_thread_width_of_a_block_has_its_share_of_the_steps() -> None:
+def test_a_row_counts_the_threads_that_have_work() -> None:
     """A row over its sum is stored by a loop the block runs: the grid has one cell, and the threads that share the loop
     are a choice no tile and no sum says. With none named one thread has all of it, though 256 are launched. Without a
     column for it every width had one feature row, and the first of them, the single thread, was taken."""
@@ -203,5 +203,3 @@ def test_each_thread_width_of_a_block_has_its_share_of_the_steps() -> None:
         kernel, rows = schedule_space(graph_from_code(code)[0], ctx)
     columns = {row["WORK"]: Featurizer.of(ctx).features(kernel, row) for row in rows if not any(row[key] for key in row if key != "WORK")}
     assert {width: row["D_threads"] for width, row in columns.items()} == {"": 1, **{f"t{2**n}": 2**n for n in range(2, 10)}}
-    alone = columns[""]["D_thread_work"]
-    assert all(row["D_thread_work"] == pytest.approx(alone - math.log2(row["D_threads"]), abs=0.05) for row in columns.values())
