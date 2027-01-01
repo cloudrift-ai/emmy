@@ -32,7 +32,7 @@ from emmy.compiler.ir.loop.assembly import definitions, own_steps, stored_in_pla
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.stmt import Body, Call, Load, Loop, Write, normalize_body, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Pipeline
+from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, LoweringError, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.passes.tile._row import one_step
 from emmy.compiler.pipeline.passes.tile._split import state_ports
@@ -1503,10 +1503,29 @@ _HELD = {
 }
 
 
-def _held_pins(case: str) -> dict:
-    """Each buffer of the kernel's own in shared memory, at a sweep width."""
-    pins = {"FAST_MATH": False, "WORK": "t32", **(_heads_apart() if case == "grouped" else {})}
+def _held_pins(case: str, tiled: bool = False) -> dict:
+    """Each buffer of the kernel's own in shared memory, at a sweep width, and no product on a tile. Beside some tiles a
+    block does not own every buffer. Only the lowered kernel shows that, so the row is offered and the materializer
+    refuses it; a compile then takes the next row, and a test that resolves the forks once has no kernel. With
+    ``tiled`` the tiles are the pick's."""
+    pins = {"FAST_MATH": False, "WORK": "t32", **({} if tiled else {"TILE": ""}), **(_heads_apart() if case == "grouped" else {})}
     return {**pins, **state_pins(graph_from_code(_HELD[case][0])[0], {"STAGE": "d1/smem"}, pins=pins)}
+
+
+def test_a_compile_passes_a_tile_beside_which_a_block_owns_no_state() -> None:
+    """A tile on one product of the gated kernel leaves a block without the states the row keeps in shared memory, and
+    that row has no kernel. A compile that may choose the tile builds the kernel all the same."""
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    code, _, buffers = _HELD["gated"]
+    pins, ctx = {**_held_pins("gated", tiled=True), "PLACE": "fuse"}, Context.from_target((12, 0))
+    refused = {"TILE@map.5/map.2/inner": "f1", "STAGE@map.5/map.2/inner": "d1/smem", "TILE@map.5/map.3/inner": ""}
+    with pinned_knobs({**pins, **refused}), pytest.raises(LoweringError, match="does not own the buffers"):
+        Pipeline.build(CUDA_PASSES).run(graph_from_code(code)[0], ctx=ctx)
+    with pinned_knobs(pins):
+        compiled = Pipeline.build(CUDA_PASSES).run(graph_from_code(code)[0], ctx=ctx)
+    (kernel,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
+    assert len(_scheduled(kernel).own_buffers) == buffers and kernel.own_buffers == (), "every state in shared memory"
 
 
 def _held(kernel: KernelOp) -> set[str]:
@@ -1519,15 +1538,6 @@ def _held(kernel: KernelOp) -> set[str]:
     return held
 
 
-@pytest.mark.known_gap(
-    "gated",
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chunks-copied): the chunks are one value now, but every schedule the pick tries has a tile "
-        "the binder refuses, since it and another output of its loop both touch the state out of order, so the kernel "
-        "has no code; main lowers it"
-    ),
-)
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize("case", list(_HELD))
@@ -1542,15 +1552,6 @@ def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_
     assert len(_held(kernel)) == buffers and (steps.grid[0], steps.block[0]) == ((2,), (32,)), "a block a head"
 
 
-@pytest.mark.known_gap(
-    "gated",
-    raises=ValueError,
-    reason=(
-        "known gap (#1710, chunks-copied): the chunks are one value now, but every schedule the pick tries has a tile "
-        "the binder refuses, since it and another output of its loop both touch the state out of order, so the kernel "
-        "has no code; main lowers it"
-    ),
-)
 @pytest.mark.parametrize("case", [*_HELD, "every value kept"])
 def test_a_buffer_held_in_shared_memory_is_no_buffer_the_launch_owns(case: str) -> None:
     """Compiled for the card, which needs no card: the kernel that runs the steps itself holds each buffer of its own
