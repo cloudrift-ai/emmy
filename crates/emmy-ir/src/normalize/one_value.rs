@@ -2,15 +2,19 @@
 //!
 //! A value computed inside a recurrence's step and again behind the recurrence is spelled in two ways: in the step it is a
 //! chain of subroutines, and behind it statements. Kept apart, they are two cuts of one value, and a kernel that takes both
-//! computes it twice.
+//! computes it twice. A value may also be some of the cells of another one, as the rows of the keys are of a projection of
+//! queries, keys and values: each is a cut, and a kernel that stores the whole value reads the part from it ([`parts_of`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::outline::{Key, as_read, key};
-use super::{canonical_subroutine, extend_simplify_ctx, simplify_in};
+use super::outline::{Key, Span, as_read, key};
+use super::{
+    affine_sum, affine_terms, canonical_subroutine, extend_simplify_ctx, simplify_in, unranked,
+};
+use crate::axis::Axis;
 use crate::body::{Body, Seed, Subroutine};
-use crate::expr::{Expression, SimplifyCtx};
+use crate::expr::{ExprClass, Expression, SimplifyCtx};
 use crate::field::SubroutineRef;
 use crate::statement::*;
 use crate::text::body_text;
@@ -92,10 +96,148 @@ pub(super) fn one_value_called(body: &Body) -> Result<Body> {
     Ok(at_other(body, &now))
 }
 
-/// What tells the value of `sub`, and its parameters in the order the value reads them: the text of its body written out,
-/// each value in it computed once, with each parameter named by its place in that order, and how many cells it has along
-/// each. `None` where it is too long to write out, and where it calls a recurrence, which is not compared.
-fn value_of(sub: &Arc<Subroutine>) -> Result<Option<(String, Vec<usize>)>> {
+/// A value that is some of the cells of one of several, the place of that one among them, and the cell of it each cell of the
+/// value is, over the value's own parameters.
+pub type Part = (Arc<Subroutine>, usize, Vec<Expression>);
+
+/// Each plain value `body` reaches that is some of the cells of one of `stored`. Of several it is taken of the one with the most
+/// cells, and one of `stored` that is a part of another holds no part itself. A value the whole one is computed from is no
+/// part: its kernel computes it.
+pub fn parts_of(body: &Body, stored: &[Arc<Subroutine>]) -> Result<Vec<Part>> {
+    let mut all: Vec<Arc<Subroutine>> = Vec::new();
+    body.map_reached(&mut |sub| {
+        all.push(sub.clone());
+        Ok::<_, crate::Error>(sub)
+    })?;
+    let cells = |sub: &Subroutine| {
+        let along = sub.axes.iter().map(|axis| axis.extent.as_static());
+        along.fold(1_i128, |cells, extent| {
+            cells.saturating_mul(extent.map_or(i128::from(i64::MAX), i128::from))
+        })
+    };
+    let buffers = |sub: &Subroutine| sub.buffers.iter().copied().collect::<HashSet<Name>>();
+    let plain = |sub: &Subroutine| sub.seed.is_none() && !sub.is_open() && !sub.axes.is_empty();
+    // The ones with the most cells first, so one that is a part of another is known as one before it is asked.
+    let mut wholes: Vec<usize> = (0..stored.len()).filter(|at| plain(&stored[*at])).collect();
+    wholes.sort_by_key(|at| (std::cmp::Reverse(cells(&stored[*at])), *at));
+    let mut values: HashMap<Key, Option<Arc<Subroutine>>> = HashMap::new();
+    let mut parts: HashSet<Key> = HashSet::new();
+    let mut out = Vec::new();
+    for at in wholes {
+        let whole = &stored[at];
+        if parts.contains(&key(whole)) {
+            continue;
+        }
+        let read = buffers(whole);
+        let mut within = HashSet::new();
+        whole.body.map_reached(&mut |sub| {
+            within.insert(key(&sub));
+            Ok::<_, crate::Error>(sub)
+        })?;
+        for sub in &all {
+            let own = key(sub);
+            if own == key(whole)
+                || parts.contains(&own)
+                || !plain(sub)
+                || within.contains(&own)
+                || buffers(sub) != read
+            {
+                continue;
+            }
+            for one in [whole, sub] {
+                if let std::collections::hash_map::Entry::Vacant(free) = values.entry(key(one)) {
+                    free.insert(written(one)?);
+                }
+            }
+            let (Some(of), Some(value)) = (&values[&key(whole)], &values[&own]) else {
+                continue;
+            };
+            if let Some(cell) = cells_of(value, of)? {
+                parts.insert(own);
+                out.push((sub.clone(), at, cell));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The cell of `whole` each cell of `part` is, over the parameters of `part`, where `part` is some of its cells; both as
+/// [`written`] gives them. What a parameter is, is read off a load or a test that reads it alone, with a number at
+/// most; the body of `whole` at that cell, simplified under the ranges of `part`, has to be the body of `part`.
+fn cells_of(part: &Subroutine, whole: &Subroutine) -> Result<Option<Vec<Expression>>> {
+    let reads = |sub: &Subroutine| {
+        let mut found = Vec::new();
+        each_expression(&sub.body, &mut |read| found.push(read.clone()));
+        found
+    };
+    let (its, mine) = (reads(whole), reads(part));
+    if its.len() != mine.len() || part.result != whole.result {
+        return Ok(None);
+    }
+    let ranges = ranges(&part.axes);
+    let mut cell = Vec::with_capacity(whole.axes.len());
+    for axis in whole.axes.iter() {
+        let alone = its.iter().zip(&mine).find_map(|(its, mine)| {
+            let of = affine_terms(its, ExprClass::Index);
+            let [(1.0, term)] = &of.terms[..] else {
+                return None;
+            };
+            (term.as_var() == Some(&axis.name)).then(|| {
+                let mut form = affine_terms(mine, ExprClass::Index);
+                form.offset -= of.offset;
+                affine_sum(form, &|_| unranked())
+            })
+        });
+        let Some(at) = alone else {
+            return Ok(None);
+        };
+        let held = match axis.extent.as_static() {
+            Some(extent) => Span::of(&at, &ranges).is_some_and(|span| span.within(extent)),
+            None => (part.axes.iter())
+                .any(|own| at.as_var() == Some(&own.name) && own.extent == axis.extent),
+        };
+        if !held {
+            return Ok(None);
+        }
+        cell.push(at);
+    }
+    let places = whole.params().into_iter().zip(cell.iter().cloned());
+    let there = simplify_in(&whole.body.substitute(&places.collect()), &ranges)?;
+    Ok((body_text(&summed(&there))? == body_text(&summed(&part.body))?).then_some(cell))
+}
+
+/// `body` with each sum an index holds written one way: `a + (b + 4096)` and `a + b + 4096` are one place.
+fn summed(body: &Body) -> Body {
+    fn sum(read: &Expression) -> Expression {
+        affine_sum(
+            affine_terms(&read.map_children(&mut sum), ExprClass::Index),
+            &|_| unranked(),
+        )
+    }
+    body.map_stmts(&mut |stmt| {
+        let written = |class, read: &Expression| {
+            Ok::<_, std::convert::Infallible>(match class {
+                ExprClass::Index => sum(read),
+                _ => read.clone(),
+            })
+        };
+        Some(crate::infallible(Statement::try_map_classed_expressions(
+            stmt,
+            &mut { written },
+        )))
+    })
+}
+
+/// The ranges of the parameters `axes`.
+fn ranges(axes: &[Arc<Axis>]) -> SimplifyCtx {
+    (axes.iter()).fold(SimplifyCtx::empty(), |ctx, axis| {
+        extend_simplify_ctx(&ctx, axis)
+    })
+}
+
+/// `sub` with its value written out, each value in it computed once and every expression simplified. `None` where it is too
+/// long to write out, and where it calls a recurrence, which is not compared.
+fn written(sub: &Arc<Subroutine>) -> Result<Option<Arc<Subroutine>>> {
     let Ok(whole) = super::plain::expand_calls_but(&sub.body, HashSet::new()) else {
         return Ok(None);
     };
@@ -105,10 +247,23 @@ fn value_of(sub: &Arc<Subroutine>) -> Result<Option<(String, Vec<usize>)>> {
     let once = as_read(&super::once::each_value_once(&whole), &[sub.result]);
     let ordered = Subroutine::new(sub.name, sub.axes.clone(), once, sub.result, None)?;
     let ordered = canonical_subroutine(&ordered)?;
-    let ranges = (sub.axes.iter()).fold(SimplifyCtx::empty(), |ctx, axis| {
-        extend_simplify_ctx(&ctx, axis)
-    });
-    let body = simplify_in(&ordered.body, &ranges)?;
+    let body = simplify_in(&ordered.body, &ranges(&sub.axes))?;
+    Ok(Some(Subroutine::new(
+        sub.name,
+        sub.axes.clone(),
+        body,
+        ordered.result,
+        None,
+    )?))
+}
+
+/// What tells the value of `sub`, and its parameters in the order the value reads them: the text of its body [`written`]
+/// out, with each parameter named by its place in that order, and how many cells it has along each.
+fn value_of(sub: &Arc<Subroutine>) -> Result<Option<(String, Vec<usize>)>> {
+    let Some(written) = written(sub)? else {
+        return Ok(None);
+    };
+    let body = &written.body;
     let params = sub.params();
     let mut order: Vec<usize> = Vec::new();
     let mut read = |of: &Expression| {
@@ -120,7 +275,7 @@ fn value_of(sub: &Arc<Subroutine>) -> Result<Option<(String, Vec<usize>)>> {
             }
         }
     };
-    each_expression(&body, &mut read);
+    each_expression(body, &mut read);
     // One that the value does not read is over more cells than the value has.
     order.extend(
         (0..params.len())
@@ -135,7 +290,7 @@ fn value_of(sub: &Arc<Subroutine>) -> Result<Option<(String, Vec<usize>)>> {
         .collect();
     let value = format!(
         "{} over {}\n{}",
-        ordered.result,
+        written.result,
         along.join(", "),
         body_text(&named)?
     );
@@ -317,5 +472,66 @@ mod tests {
                 assert!(after.contains(&value), "{} by {}", value.0, value.1);
             }
         }
+    }
+
+    /// A projection of 8,192 rows whose weight has a scale for every block of `block` rows, each row stored; and squared, the
+    /// row of it `row` names over `heads` heads of 128 columns, with the scale `scale` names.
+    fn projection(block: usize, heads: usize, row: &str, scale: &str) -> String {
+        format!(
+            "for p in 0..8192:\n  for k in 0..2048:\n    f32 a = load X[k]\n    f32 b = load W[p, k]\n    \
+             f32 c = load S[p / {block}, k / 128]\n    d = b * c\n    e = a * d\n    s <- add(s, e) over k\n  O[p] = s\n\
+             for h in 0..{heads}:\n  for q in 0..128:\n    for j in 0..2048:\n      f32 a1 = load X[j]\n      \
+             f32 b1 = load W[{row}, j]\n      f32 c1 = load S[{scale}, j / 128]\n      d1 = b1 * c1\n      \
+             e1 = a1 * d1\n      t <- add(t, e1) over j\n    u = t * t\n    Q[h, q] = u\n"
+        )
+    }
+
+    /// What the part of [`projection`] is of the whole: its cell there, where a kernel stores the whole.
+    fn part(block: usize, heads: usize, row: &str, scale: &str) -> Vec<String> {
+        let body = outlined(&projection(block, heads, row, scale));
+        let mut sums = Vec::new();
+        body.map_reached(&mut |sub| {
+            if sub.body.of_types(&[StatementType::Accum]).len() == 1 {
+                sums.push(sub.clone());
+            }
+            Ok::<_, crate::Error>(sub)
+        })
+        .unwrap();
+        assert_eq!(sums.len(), 2, "two values, each a cut of its own");
+        let (wholes, _): (Vec<_>, Vec<_>) = sums.into_iter().partition(|sub| sub.axes.len() == 1);
+        let found = parts_of(&body, &wholes).unwrap();
+        (found.iter())
+            .map(|(_, _, cell)| {
+                let cell: Vec<String> = cell.iter().map(|at| at.text()).collect();
+                cell.join(", ")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rows_of_a_value_with_a_scale_for_each_block_are_a_part_of_it() {
+        assert_eq!(part(128, 32, "128 * h + q", "h"), ["128 * p0 + p1"]);
+        for scale in ["h + 32", "(128 * h + q + 4096) / 128"] {
+            let found = part(128, 32, "128 * h + q + 4096", scale);
+            assert_eq!(found.len(), 1, "{scale}");
+        }
+        assert_eq!(
+            part(128, 32, "128 * (h / 2) + q + 2048", "h / 2 + 16").len(),
+            1
+        );
+    }
+
+    /// Rows past the last one the whole value has are no rows of it.
+    #[test]
+    fn rows_past_a_value_are_no_part_of_it() {
+        assert!(part(128, 33, "128 * h + q + 4096", "h + 32").is_empty());
+    }
+
+    /// A row read with the scale of another block is another value.
+    #[test]
+    fn rows_with_another_scale_are_no_part() {
+        assert!(part(128, 32, "128 * h + q + 64", "h").is_empty());
+        assert!(part(128, 32, "128 * h + q + 4096", "h + 31").is_empty());
+        assert!(part(256, 32, "128 * h + q + 4096", "h + 32").is_empty());
     }
 }
