@@ -495,11 +495,20 @@ class Featurizer:
         waste. A split and a layout remove no work, so their arms carry neither."""
         offered = list(offered)
         rows = [
-            {**self.features(kernel, knobs, pieces=pieces), "P_max_cell_trips": max(_cell_trips(op) for op, _ in kernel_pieces(pieces))}
+            {
+                **self.features(kernel, knobs, pieces=pieces),
+                "P_max_cell_trips": max(_cell_trips(op) for op, _ in kernel_pieces(pieces)),
+                "P_max_unshared_trips": max(_unshared_trips(op) for op, _ in kernel_pieces(pieces)),
+            }
             for knobs, pieces in offered
         ]
         if any(family_of(name) == "PLACE" for knobs, _ in offered for name in knobs):
-            for work, name in (("P_sum_ext_trips", "trips"), ("P_sum_ext_varying_trips", "varying"), ("P_max_cell_trips", "cell_trips")):
+            for work, name in (
+                ("P_sum_ext_trips", "trips"),
+                ("P_sum_ext_varying_trips", "varying"),
+                ("P_max_cell_trips", "cell_trips"),
+                ("P_max_unshared_trips", "unshared"),
+            ):
                 least = max(min(row.get(work, 0.0) for row in rows), 1.0)
                 for row in rows:
                     row[f"P_{name}_over_least"] = row.get(work, 0.0) / least
@@ -575,6 +584,44 @@ def _cell_trips(kernel: Op) -> float:
     tile = kernel_tile(kernel)
     cells = math.prod(float(axis.hint_extent) for axis in tile.place.free) if tile is not None else 1.0
     return stamps(kernel).get("S_ext_trips", 0.0) / max(cells, 1.0)
+
+
+def _unshared_trips(kernel: Op) -> float:
+    """The statements of the sums of ``kernel`` that feed another of its sums, which every thread runs whole: the threads
+    and the blocks of a schedule share the steps of one sum, and the sums ahead of it are its operands. The greatest value
+    of a row and then the place it stands at are two such sums; stored in between, each is shared."""
+    from emmy.compiler.ir.loop import LoopOp  # noqa: PLC0415
+    from emmy.compiler.ir.loop.assembly import stored_in_place  # noqa: PLC0415
+
+    tile = kernel_tile(kernel) or kernel
+    body = tile.written_out().body if isinstance(tile, LoopOp) else getattr(tile, "loop_body", None)
+    if body is None:
+        return 0.0
+    body = stored_in_place(body)[0]
+    steps, sources, fed = _steps(body), {}, {}
+
+    def walk(stmts: Body, around: tuple[Loop, ...]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, Loop):
+                walk(stmt.body, (*around, stmt) if stmt.is_reduce else around)
+                continue
+            reads = set(stmt.deps()).union(*(e.free_vars() for e in stmt.expressions()))
+            sums = {id(loop): loop for name in reads for loop in sources.get(name, {}).values()}
+            if around:
+                inside = {id(loop) for loop in around}
+                fed.update({key: loop for key, loop in sums.items() if key not in inside and not _holds(around[-1], loop)})
+                sums[id(around[-1])] = around[-1]
+            for name in stmt.defines():
+                sources[name] = {**sources.get(name, {}), **sums}
+            for nested in stmt.nested():
+                walk(nested, around)
+
+    walk(body, ())
+    return float(sum(_bounded_mul(_trips(loop.body, steps), steps(loop)) for loop in fed.values()))
+
+
+def _holds(outer: Loop, inner: Loop) -> bool:
+    return any(stmt is inner for stmt in outer.body.iter())
 
 
 def piece_features(left: list[tuple[Op, bool | None]]) -> dict[str, float]:
