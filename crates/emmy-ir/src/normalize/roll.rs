@@ -2089,4 +2089,35 @@ mod tests {
             "the step at the last link reads the row past the others'"
         );
     }
+
+    /// A value a step computes beside its state may be read behind the last step, where it is told by its key too. One that loads no
+    /// row there is not the step's value, which would load the row past the last.
+    #[test]
+    fn a_value_behind_the_last_step_is_not_read_where_it_loads_a_row_past_the_end() {
+        let bound = |at: usize| if at == 0 { "B" } else { "B, X" };
+        let read = |at: usize| {
+            let before = format!("s{at}[{}]", bound(at));
+            format!(
+                "  a = call {before}(i)\n  b = call {before}(7 - i)\n  u = a + b\n  let f32 z = 0.0\n"
+            )
+        };
+        let past = {
+            let mut text = String::from("sub s0(i in 0..8) -> v:\n  v = load B[i]\n");
+            for at in 1..=5 {
+                let (row, cell, before) = (at - 1, at + 2, bound(at - 1));
+                text += &format!(
+                    "sub q{at}(i in 0..8) -> v:\n{}  x = load X[{row}, i]\n  p = select:\n    x when i == {cell}\n    z when true\n  \
+                     v = u + p\nsub s{at}(i in 0..8) -> v:\n  a = call q{at}[B, X](i)\n  c = call s{row}[{before}](i)\n  v = a * c\n",
+                    read(at - 1)
+                );
+            }
+            text += &format!("sub o(i in 0..8) -> v:\n{}  v = u + z\n", read(5));
+            text += "for i in 0..8:\n  y = call q5[B, X](i)\n  P[i] = y\nfor i in 0..8:\n  y = call o[B, X](i)\n  O[i] = y";
+            body_text(&chains_rolled(&body(&text), &|| false).unwrap()).unwrap()
+        };
+        assert!(
+            past.contains("(t in 0..5, i in 0..8)") && !past.contains("(t in 0..6, i in 0..8)"),
+            "{past}"
+        );
+    }
 }
