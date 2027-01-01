@@ -31,10 +31,12 @@ import re
 from collections import Counter
 
 from emmy import emmy_ir as ir
-from emmy.compiler.ir.stmt import Body, parse_body
+from emmy.compiler.ir.stmt import Body, Load, Write, parse_body, written_out
 
 LIMIT = 2_000_000  # the statements a run of the key may take
 IDENT = re.compile(r"(?<!\w)[A-Za-z_]\w*")
+OWN = "__stored"  # behind the name of a buffer the kernel stores: what the kernel loads from it
+EACH = "__each"  # behind the name of a buffer stored in every trip of a loop its place does not name, and how many
 STORE = "store"  # of an operation: it is a store under a test, which stands in all of its loops and names no value
 
 
@@ -70,8 +72,10 @@ class Graph:
         self.roots: list[Root] = []
         self.bound_class: dict[int, list[str]] = {}
         self.loaded: set[str] = set()
+        self.own: dict[int, frozenset[str]] = {}
         self.subroutines = ""  # the text of those the kernel still calls
         self.fresh = 0
+        self.places: dict[int, set] = {}  # the places a load is read at, by its function
         self.taken: set[str] = set()  # the names the kernel holds as it is read
         # A load, by its function: the sets of ranges that may take no trip which a read of it stood under.
         self.under: dict[int, set[frozenset[str]]] = {}
@@ -87,6 +91,18 @@ class Graph:
             to, perm = self.alias[ref[0]]
             ref = (to, tuple(ref[1][at] for at in perm))
         return ref
+
+    def own_loads(self, function: int) -> frozenset[str]:
+        """The buffers the kernel stores that a value of `function` is computed from a load of."""
+        while function in self.alias:
+            function = self.alias[function][0]
+        if function not in self.own:
+            func = self.funcs[function]
+            reads = {"op": lambda: [fid for fid, _ in func[3]], "fold": lambda: [func[6]], "so far": lambda: [func[4][0]]}
+            text = f"load {func[1]}[" if func[0] == "load" else func[2] if func[0] == "op" else ""
+            own = frozenset(re.findall(rf"load (\w+){OWN}\[", text))
+            self.own[function] = own.union(*(self.own_loads(fid) for fid in reads.get(func[0], list)()))
+        return self.own[function]
 
     def certify(self, ref, entry, rename: dict) -> None:
         """`ref` is the value of a statement the key's run told: its function by the key, and what the variable of each
@@ -257,6 +273,7 @@ def read(body, told: dict | None = None) -> Graph:
                         g.certify(env[st.name], told[(here, st.name)], ids)
                 else:
                     env[st.name] = g.ref(("load", st.input, dtype, len(index)), index)
+                    g.places.setdefault(env[st.name][0], set()).add(index)
                 g.under.setdefault(env[st.name][0], set()).add(g.guard(frames))
             elif kind in ("Assign", "Let", "Select", "Call"):
                 match = re.match(rf"((?:\w+ )*){re.escape(st.name)} = ", line)
@@ -292,7 +309,7 @@ def read(body, told: dict | None = None) -> Graph:
                     raise Skip("a test of more than one store")
                 # The store with its test is an operation on what both read, and no value names it.
                 write = st.body[0]
-                stored.add(write.output)
+                stored.update((write.output, f"{write.output}{OWN}"))
                 g.roots.append(Root(None, (), op_node(line, STORE, env, rename, running), list(frames)))
             elif kind == "Accum":
                 raise Skip("a fold outside the loop it folds")
@@ -389,7 +406,14 @@ def read(body, told: dict | None = None) -> Graph:
 
     walk(list(enumerate(body)), [], {}, {}, set())
     if stored & g.loaded:
-        raise Skip("a buffer that is loaded and stored")
+        raise Skip("a buffer that is stored, and loaded by a call or stored under a test")
+    for root in g.roots:
+        # A loop that stores a cell and one that loads it there are of one axis.
+        for function, places in g.places.items():
+            if g.funcs[function][:2] == ("load", f"{root.buffer}{OWN}"):
+                for mine, other in ((a, b) for place in places for a, b in zip(root.index, place, strict=True)):
+                    if mine in g.vars and other in g.vars:
+                        g.union(mine, other)
     if not g.roots:
         raise Skip("no store")
     return g
@@ -443,6 +467,45 @@ class Writer:
             return [self.g.resolve((fid, tuple(inst[1][j] for j in at)))]
         return []
 
+    def own_places(self, inst) -> set[tuple]:
+        """The places the value `inst` loads the buffers the kernel stores at, by the buffer."""
+        func = self.g.funcs[inst[0]]
+        if not self.g.own_loads(inst[0]):
+            return set()
+        if func[0] == "load":
+            return {(func[1].removesuffix(OWN), inst[1])}
+        deps = [self.term_of(inst, [self.g.var("B") for _ in range(func[4])])] if func[0] == "fold" else self.operands(inst)
+        # A load whose place a value picks may load any cell.
+        own = {(name, None) for name in re.findall(rf"load (\w+){OWN}\[", func[2])} if func[0] == "op" else set()
+        return own.union(*(self.own_places(dep) for dep in deps))
+
+    def behind(self, store: Demand, var: str, reader: Demand, at: str, bound: set[str]) -> bool:
+        """Whether every cell that `reader` loads of what `store` stores is stored ahead of the load where the loops
+        `var` and `at` of the two are one: in the same trip of it or an earlier one, or in an earlier trip of a loop
+        that is open."""
+        if store.buffer not in self.g.own_loads(reader.value[0]):
+            return True
+        stored = [strip(sub(e, store.sigma)) for e in store.index]
+        for buffer, place in self.own_places(self.inst(reader.value, reader.sigma)):
+            if buffer != store.buffer:
+                continue
+            if place is None:
+                return False
+            pairs = list(zip(stored, place, strict=True))
+            if any(a != b and self.g.vars_of([a, b]) <= bound for a, b in pairs):
+                continue
+            steps = [(re.fullmatch(rf"{var}(?: \+ (\d+))?", a), re.fullmatch(rf"{at}(?: \+ (\d+))?", b)) for a, b in pairs]
+            least = 0 if store.at <= reader.at else 1
+            if not any(a and b and int(a[1] or 0) - int(b[1] or 0) >= least for a, b in steps):
+                return False
+        return True
+
+    def may_be_one(self, one: tuple, other: tuple, bound: set[str]) -> bool:
+        """Whether the loops of two demands may be one loop by what each stores and the other loads. Two that stood in
+        one loop may."""
+        (d, var), (e, at) = one, other
+        return var == at or (self.behind(d, var, e, at, bound) and self.behind(e, at, d, var, bound))
+
     def loads_allowed(self, inst, ranges: frozenset, memo: dict) -> bool:
         """Whether every load `inst` is computed from may stand under `ranges`: under the ranges that may take no trip
         of one of the places it was read at. A fold's loads stand in the fold's own loops."""
@@ -484,6 +547,8 @@ class Writer:
                     return
                 seen.add(inst)
                 func = g.funcs[inst[0]]
+                if inst in here:
+                    here[inst]["at"] = min(here[inst]["at"], d.at)
                 if func[0] == "so far" and (g.vars_of(inst[1][:-1]) & left) - {inst[1][-1]}:
                     # A fold so far starts again with its loop, so that loop opens behind all else the fold reads.
                     late.add(inst[1][-1])
@@ -505,15 +570,17 @@ class Writer:
                             list(zip(ph, self.ranges_of(inst, ph), strict=False)),
                             {},
                             True,
+                            at=d.at,
+                            buffer=None,
                             acc=self.name("acc"),
                             func=func,
                             inst=inst,
                         )
-                        here[inst] = {"name": fold.acc, "deps": [], "fold": fold}
+                        here[inst] = {"name": fold.acc, "deps": [], "fold": fold, "at": d.at}
                         work.append(fold)
                     else:
                         deps = self.operands(inst)
-                        here[inst] = {"name": self.name("v"), "deps": deps, "fold": None}
+                        here[inst] = {"name": self.name("v"), "deps": deps, "fold": None, "at": d.at}
                         for dep in deps:
                             scan(dep, False)
                     return
@@ -553,7 +620,8 @@ class Writer:
                 rng = sub(rng, d.sigma)
                 if g.vars_of([rng]) <= bound_set and var not in waits[id(d)]:
                     out.append((var, g.find(var), rng))
-            return out
+            # A loop that mixes the cells of a state opens behind the loop over its steps.
+            return [offer for offer in out if self.behind(d, offer[0], d, offer[0], bound_set)] or out[:1]
 
         # The loop opened first is the one the most demands have, then the one the most have first as they were
         # written, then the one written first. Every demand that has a loop of that range takes it, so a loop inside
@@ -598,11 +666,18 @@ class Writer:
                 seen.add(id(cur))
                 made = makes(cur)
                 for other in loops:
-                    if other is not cur and reads(other) & made:
-                        if other is dst:
-                            return True
+                    if other is cur:
+                        continue
+                    total, cell = reads(other) & made, loads_of(other, cur)
+                    if other is dst and (total or (cell and cur is not src)):
+                        return True
+                    if (total or cell) and other is not dst:
                         todo.append(other)
             return False
+
+        def loads_of(loop, store) -> bool:
+            """Whether `loop` loads what `store` stores ahead of it. Alone that keeps no two loops apart."""
+            return any(d.buffer in g.own_loads(e.value[0]) and d.at < e.at for d, _ in store["members"] for e, _ in loop["members"])
 
         def kinds(loop) -> frozenset:
             return frozenset(d.kind for d, _ in loop["members"])
@@ -619,6 +694,8 @@ class Writer:
                         if same_kind and kinds(a) != kinds(b):
                             continue
                         if reachable(a, b) or reachable(b, a):
+                            continue
+                        if not all(self.may_be_one(one, other, bound_set) for one in a["members"] for other in b["members"]):
                             continue
                         a["members"] += b["members"]
                         a["cls"] |= b["cls"]
@@ -650,6 +727,18 @@ class Writer:
                 out.append(("loop", maker[inst]) if info["fold"] is not None else ("value", inst))
             return out
 
+        def waits_on(item) -> list[tuple]:
+            """What stores a buffer ahead of `item`, which loads it, in the kernel as it was given. A step of a state
+            loads what it stores itself a step back, so two may wait on each other, and the order is one to try."""
+            kind, what = item
+            if kind == "value":
+                reads = [(g.own_loads(what[0]), here[what]["at"])]
+            else:
+                reads = [(g.own_loads(d.value[0]), d.at) for d in ([m for m, _ in loops[what]["members"]] if kind == "loop" else [what])]
+            stores = [(("loop", i), d) for i, loop in enumerate(loops) for d, _ in loop["members"]]
+            stores += [(("ready", d), d) for d in ready]
+            return [other for other, d in stores if other != item and any(d.buffer in own and d.at < at for own, at in reads)]
+
         done: set = set()
         pad = "  " * depth
 
@@ -663,6 +752,9 @@ class Writer:
                 raise Skip("a loop that would read its own total")
             for dep in before(item):
                 if key(dep) != key(item):
+                    emit(dep, stack + (key(item),))
+            for dep in waits_on(item):
+                if key(dep) not in stack:
                     emit(dep, stack + (key(item),))
             done.add(key(item))
             kind, what = item
@@ -816,7 +908,10 @@ def write(g: Graph) -> str:
     """The kernel written from the graph."""
     paired(Writer(g))
     w = Writer(g)
-    w.place([Demand("store", r.value, list(r.loops), {}, False, buffer=r.buffer, index=r.index) for r in g.roots], [], {}, 0)
+    if any((root.buffer, root.index) in w.own_places(g.resolve(root.value)) for root in g.roots):
+        raise Skip("an update in place")
+    stores = [Demand("store", r.value, list(r.loops), {}, False, at=at, buffer=r.buffer, index=r.index) for at, r in enumerate(g.roots)]
+    w.place(stores, [], {}, 0)
     return g.subroutines + "\n".join(w.lines) + "\n"
 
 
@@ -837,17 +932,37 @@ def written(body: Body) -> Body:
     return made if ir.fingerprint(made, LIMIT, True) == key else body
 
 
+def each_trip_apart(text: str, buffers: set[str]) -> str:
+    """The text of a body with each store to `buffers` that several trips take of one cell a store of a cell of each
+    trip: its place names the loops around it that it did not. A cell holds what the last trip stored, and any order that
+    runs each loop upwards leaves that trip the last."""
+    out, around = [], []
+    for line in text.split("\n"):
+        depth = (len(line) - len(line.lstrip())) // 2
+        del around[depth:]
+        if loop := re.match(r" *for (\w+) in ", line):
+            around.append(loop.group(1))
+        elif (store := re.match(r"( *(\w+))\[(.*)\]( = \w+)$", line)) and store.group(2) in buffers:
+            unnamed = [v for v in around if v not in IDENT.findall(store.group(3))]
+            if unnamed:
+                line = f"{store.group(1)}{EACH}{len(unnamed)}[{', '.join([*unnamed, store.group(3)])}]{store.group(4)}"
+        out.append(line)
+    return "\n".join(out)
+
+
 def loops_shared(body: Body) -> Body:
     """``body`` with its loops written from what it computes (the module's note), or ``body`` itself where it has no
     key, holds what the writer does not read, or the key does not take what was written for the same kernel. Nothing
     that names a kernel reads it."""
-    try:
-        return written(body)
-    except ir.NotTold:
-        pass
-    # The key tells no kernel with a number its type does not hold. Each number is read as a cell nothing is known of,
-    # which makes fewer kernels one and never more, and is put back in what was written.
     subroutines, text = spelled(str(body))
+    # What a kernel loads of a buffer it stores is read as a buffer of its own, which the key tells. That a load still
+    # stands behind the store of its cell is then asked of what was written.
+    stores = Counter(write.output for write in body.iter_of_type(Write))
+    own = {load.input for load in body.iter_of_type(Load)} & set(stores)
+    text = re.sub(r"(= load )(\w+)(?=\[)", lambda m: m.group(0) + (OWN if m.group(2) in own else ""), text)
+    text = each_trip_apart(text, {name for name, count in stores.items() if count == 1} - own)
+    # The key tells no kernel with a number its type does not hold. Each number is read as a cell nothing is known of
+    # then, which makes fewer kernels one and never more.
     numbers: list[str] = []
 
     def apart(match: re.Match) -> str:
@@ -856,9 +971,19 @@ def loops_shared(body: Body) -> Body:
         return f"{match.group(1)} {match.group(2)} = load number__{numbers.index(match.group(3))}[0]"
 
     unknown = re.sub(r"let (\w+) (\w+) = (-?\d[\w.+-]*)$", apart, text, flags=re.M)
-    try:
-        made = written(parse_body(subroutines + unknown))
-    except ir.NotTold:
-        return body
-    back = lambda m: f"let {m.group(1)} {m.group(2)} = {numbers[int(m.group(3))]}"  # noqa: E731
-    return parse_body(re.sub(r"(\w+) (\w+) = load number__(\d+)\[0\]", back, str(made)))
+    for given in (text, unknown):
+        try:
+            read_as = parse_body(subroutines + given)
+            made = written(read_as)
+        except ir.NotTold:
+            continue
+        if made is read_as:
+            return body
+        back = lambda m: f"let {m.group(1)} {m.group(2)} = {numbers[int(m.group(3))]}"  # noqa: E731
+        found = re.sub(r"(\w+) (\w+) = load number__(\d+)\[0\]", back, str(made)).replace(f"{OWN}[", "[")
+        made = parse_body(re.sub(rf"{EACH}(\d+)\[(.*)\] = ", lambda m: f"[{', '.join(m[2].split(', ')[int(m[1]) :])}] = ", found))
+        try:
+            return made if not own or written_out(made) else body
+        except ValueError:  # a load ahead of the store of its cell
+            return body
+    return body
