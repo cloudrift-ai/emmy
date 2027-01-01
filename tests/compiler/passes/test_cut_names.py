@@ -311,6 +311,22 @@ def test_a_decision_on_one_of_two_alike_values_is_told_by_the_kernels_it_leaves(
     assert arm_of_pieces(tile, {"PLACE@s_000000000000": "cut"}, [piece, rest]) == {second: "cut"}
 
 
+@pytest.mark.parametrize("cut", ["1", "2"])
+def test_where_either_cut_leaves_one_kernel_the_order_it_was_stored_in_tells_them_apart(cut: str) -> None:
+    """Two alike values, each stored by an output of its own: the kernel left over is one kernel in two orders, so the keys of
+    the pieces fit both cuts. Whatever buffers the piece was stored with, the exact identities fit one."""
+    alike = _ALIKE.replace(
+        "o = s / n\n        q = o * uv\n        y[i, j] = q", "o = s * uv\n        y[i, j] = o\n        q = n * uv\n        w[i, j] = q"
+    )
+    tile = _tile(alike, shapes={**_SHAPES, "v": _SHAPES["x"], "w": _SHAPES["y"]})
+    (key,) = (seam.spelling for seam in cuttable_seams(tile) if seam.spelling.endswith(f".{cut}"))
+    (other,) = (seam.spelling for seam in cuttable_seams(tile) if seam.spelling.endswith(f".{3 - int(cut)}"))
+    piece, rest = _cut(tile, key)
+    for stored in (piece, _cut(tile, other)[0]):
+        for name in (key, other, "PLACE@s_000000000000"):
+            assert arm_of_pieces(tile, {name: "cut"}, [stored, rest]) == {key: "cut"}
+
+
 def _elsewhere(piece: TileOp, at: int) -> TileOp:
     """``piece`` as it is stored where another parent minted it first: each workspace under a name of that cut."""
     return _named(piece.loop, {name: f"{name}__{at}" for name in (*piece.loop.inputs, *piece.loop.outputs) if "__place_" in name})
