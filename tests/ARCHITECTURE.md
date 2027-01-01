@@ -248,7 +248,10 @@ module gave it. `test_durations.py` checks on every `make test` worker that the 
 The prior reproduction gate runs under the `goldens` marker, off the PR lane: on the CI run of 2026-12-08 its RTX 5090
 nodes alone were 164 of the test phase's 284 CPU-minutes, and its longest chain set the phase's 43 minutes. `make
 test` holds its proxy instead, four nodes of about a minute on a dev box. Off the `goldens` lane the gate's module
-counts no pools at collection, where the count took a minute and a half of every worker.
+counts no pools at collection, where the count took a minute and a half of every worker. In the same lane
+`test_untuned_work.py` compiles three Gated DeltaNet programs and the plain blocks of two small models by the placement
+prior alone and bounds the work of the kernels it leaves: where no hardware golden records a kernel, the gate would not see
+a fit that leaves it endless.
 
 The groups do more than route CUDA work: the prior reproduction gate's groups bound how many workers build a
 hardware golden's pools, minutes each on a CI runner. pytest-xdist carries a
