@@ -903,7 +903,7 @@ def _report(
         if refusal is not None:
             raise CommandError(f"not recording {args.realization} — {refusal}", 1)
     if getattr(args, "record", False):
-        _record_golden_latency(args, results or {}, rows)
+        _record_golden_latency(args, graph, results or {}, rows)
     if getattr(args, "record_greedy", False):
         _record_greedy_pick(args, graph, bench, isolated, decisions, results or {})
     for error in strict_errors or []:
@@ -920,10 +920,12 @@ def _report(
     return int(bool((strict and session.accuracy_error is not None) or strict_errors or failed))
 
 
-def _record_golden_latency(args, results: dict, golden_benches) -> None:
+def _record_golden_latency(args, graph, results: dict, golden_benches) -> None:
     """Write this card's emmy / torch.compile timings back into the benched working golden.
 
-    The emmy number is the PINNED row's when one of the target's root was measured, not the greedy
+    The timings are one round's: the greedy pick ``graph``, timed in turn with torch. A pinned row of the target's root
+    is timed after them, alone, where the card reads up to a fifth off, so the row whose code the pick is takes the
+    pick's time. Where the pick is no measured row's code, the row's own time is stored, not the
     pick's: a corpus case names a schedule, and recording whatever the prior happened to choose would
     store a timing for a different kernel than the one the file describes. A piece's row benches
     under the decisions that mint its kernel, with its schedule replayed on every kernel of the
@@ -949,8 +951,11 @@ def _record_golden_latency(args, results: dict, golden_benches) -> None:
     ]
     # Several measured schedules of one target in one regime: the evidence pick deploys the fastest, so its row
     # carries the target's latency.
-    measured = sorted(measured, key=lambda gb: gb.bench.total_us or float("inf"))[:1]
-    emmy_us = measured[0].bench.total_us if measured else results.get("Emmy")
+    measured = sorted(measured, key=lambda gb: gb.bench.total_us or float("inf"))
+    in_turn = results.get("Emmy")
+    picked = [gb for gb in measured if _cuda_sources(gb.graph) == _cuda_sources(graph)] if isinstance(in_turn, float | int) else []
+    measured = (picked or measured)[:1]
+    emmy_us = measured[0].bench.total_us if measured and not picked else in_turn
     tcompile_us, eager_us = _torch_timings(results)
     if not emmy_us:
         raise CommandError(f"--record measured no Emmy timing for {args.realization}")
@@ -971,7 +976,7 @@ def _record_golden_latency(args, results: dict, golden_benches) -> None:
         "recorded %s: emmy %.2f us (%s)%s%s",
         args.realization,
         emmy_us,
-        "pinned row" if measured else "greedy pick",
+        "greedy pick" if picked or not measured else "pinned row, timed alone",
         f", torch.compile {tcompile_us:.2f} us" if tcompile_us else "",
         f", eager {eager_us:.2f} us" if eager_us else "",
     )
@@ -1458,6 +1463,11 @@ def _cuda_knob_dicts(graph) -> list[dict]:
 def _cuda_kernel_names(graph) -> list[str]:
     """Each launched kernel's name, in launch order beside ``_cuda_knob_dicts``."""
     return [n.op.kernel_name for n in _launch_order_cuda_nodes(graph)]
+
+
+def _cuda_sources(graph) -> list[str]:
+    """Each launched kernel's code, in launch order beside ``_cuda_knob_dicts``."""
+    return [n.op.kernel_source for n in _launch_order_cuda_nodes(graph)]
 
 
 def _placement_knob_dicts(graph) -> list[dict]:
