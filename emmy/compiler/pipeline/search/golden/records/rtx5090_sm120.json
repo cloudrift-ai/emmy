@@ -537434,7 +537434,7 @@
   {"name":"router64-native.k_linear_softmax_reduce_873367.m64.k_c09e33ac1fd8",
    "kernel":1414,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false,"TF32_MMA":false,"F32_AS_BF16_MMA":false,"FAST_DIV":false,"FAST_SQRT":false,"FLUSH_TO_ZERO":false,"CONTRACT_FMA":true},
-   "knobs":{"WORK":"t8","REDUCE":""}},
+   "knobs":{"WORK":"t8"}},
   {"name":"rope3-native.k_cat_reshape_slice_unsqueeze_pointwise_c6f4f2.m3.k_34b704e92d12",
    "kernel":1373,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false,"TF32_MMA":false,"F32_AS_BF16_MMA":false,"FAST_DIV":false,"FAST_SQRT":false,"FLUSH_TO_ZERO":false,"CONTRACT_FMA":true},

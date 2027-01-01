@@ -541664,7 +541664,7 @@
    "kernel":357,
    "bindings":{"n_pages1":65,"n_slots1":33,"n_moved":8},
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
-   "knobs":{"WORK":"t16","REDUCE":""}},
+   "knobs":{"WORK":"t16"}},
   {"name":"k_4539a86e63f0.k_aed190e285a0",
    "kernel":785,
    "pins":{"FAST_MATH":true,"FAST_EXP":true,"F16_MMA_F32_ACC":true,"FP8_MMA":true,"FAST_DIV":true,"FAST_SQRT":true,"FLUSH_TO_ZERO":true,"CONTRACT_FMA":true},
