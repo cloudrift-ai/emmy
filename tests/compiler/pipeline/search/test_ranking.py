@@ -131,6 +131,12 @@ def test_a_cut_arm_is_featurized_by_its_work_against_the_whole_kernels() -> None
     row = featurizer.features(whole, pieces=small)
     assert 0 < row["P_trips_ratio"] < 1 and row["P_sum_ext_trips"] == row["P_max_ext_trips"] > 0
 
+    # Beside the other arms of its fork the kernel kept whole says what the cut would save, and the cut that it leaves least.
+    kept, cut = featurizer.arms(whole, [({"PLACE": "fuse"}, whole), ({"PLACE@v_1": "cut"}, small)])
+    assert kept["P_trips_over_least"] == 1 / row["P_trips_ratio"] and kept["P_varying_over_least"] > 1
+    assert cut["P_trips_over_least"] == cut["P_varying_over_least"] == 1.0
+    assert "P_trips_over_least" not in featurizer.arms(whole, [({}, whole), ({"REDUCE": "g2k"}, small)])[0]
+
 
 def test_work_counts_a_statement_only_as_often_as_its_value_changes() -> None:
     """``S_ext_varying_trips`` charges a statement the loops it depends on: a contraction inside an output loop it

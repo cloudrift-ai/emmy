@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from sys import float_info
@@ -86,8 +86,9 @@ CTX_PREFIX = "H_"
 # without changing their exact kernel identity. Earlier datasets and weights must be rebuilt.
 # Version 18 counts a symbolic loop at the size the kernel is compiled for, in every ``S_ext_*`` feature. Before, one
 # kernel at 512 tokens and at 131,072 had one feature row. And it counts a loop over a range at the steps it takes: a
-# split's partial, whose blocks each walk their share of the sum, had the work of a whole sum per block. Earlier
-# datasets and weights must be rebuilt.
+# split's partial, whose blocks each walk their share of the sum, had the work of a whole sum per block. An arm of a
+# kernel-set fork reads its work against the least any arm of the fork leaves. Earlier datasets and weights must be
+# rebuilt.
 FEATURIZER_VERSION = 18
 
 # The features that name a candidate's regime rather than describe it — the ``S_ext_n_symbolic_axis`` stamp a
@@ -485,6 +486,21 @@ class Featurizer:
             # where the pieces do work the kernel never did, as dense maps composed for a rank-one step.
             of_pieces["P_varying_ratio"] = of_pieces["P_sum_ext_varying_trips"] / base["S_ext_varying_trips"]
         return {**knob_features({**base, **knobs}), **of_pieces}
+
+    def arms(self, kernel: Op, offered: Iterable[tuple[Mapping, Graph | Op]]) -> list[dict[str, float]]:
+        """The feature rows of the arms of one kernel-set fork of ``kernel``, each ``(knobs, pieces)``. At a fork of
+        cuts an arm's work stands beside the least work any arm leaves, as written (``P_trips_over_least``) and with
+        nothing recomputed (``P_varying_over_least``): the arm that keeps the kernel does all of the kernel's work,
+        whatever a cut beside it would save, and a tree that saw no kernel of its size cannot tell that much of it is
+        waste. A split and a layout remove no work, so their arms carry neither."""
+        offered = list(offered)
+        rows = [self.features(kernel, knobs, pieces=pieces) for knobs, pieces in offered]
+        if any(family_of(name) == "PLACE" for knobs, _ in offered for name in knobs):
+            for of, short in (("trips", "trips"), ("varying_trips", "varying")):
+                work = [row.get(f"P_sum_ext_{of}", 0.0) for row in rows]
+                for row, own in zip(rows, work, strict=True):
+                    row[f"P_{short}_over_least"] = own / max(min(work), 1.0)
+        return rows
 
     def schedule(self, kernel: Op, knobs: Mapping) -> Mapping:
         """``knobs``, a schedule row of ``kernel``, read at the sites of the kernel's walk (``_row.kernel_offers``): at

@@ -546,10 +546,9 @@ def walk_placement(
             labels = [" ".join(str(v) for v in row.values() if v) or "unsplit" for row in rows]
         # Featurized as a deploy featurizes them (``policy/greedy.kernel_set_ranking``): an arm that keeps the kernel
         # leaves the kernel itself.
-        feats = [
-            featurizer.features(root, row, pieces=leaf.expand()[0] if leaf.structural else root)
-            for leaf, row in zip(leaves, rows, strict=True)
-        ]
+        feats = featurizer.arms(
+            root, ((row, leaf.expand()[0] if leaf.structural else root) for leaf, row in zip(leaves, rows, strict=True))
+        )
         followed = positives[0]
         if tier == "place" and len(positives) > 1:
             # A seam is named by its content, so the seam a piece of this kernel was cut at is offered here too, and

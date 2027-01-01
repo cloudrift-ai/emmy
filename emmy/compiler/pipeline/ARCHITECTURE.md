@@ -447,7 +447,10 @@ included, so a cone recomputed per output counts per output where the per-cell `
 flat extent products cannot see the recompute; and the arm's `P_trips_ratio` reads its pieces' work against the
 kernel the fork decides — 1 for the arm that keeps it whole, far below it for a cut that computes a cone once. A
 whole Gated DeltaNet decode kernel recomputes its chunk's solve per output element, and before this column every
-arm but one left that recompute standing and the prior could not tell them apart. Beside it stands
+arm but one left that recompute standing and the prior could not tell them apart. At a fork of cuts `P_trips_over_least`
+reads the same work against the least any arm leaves (`Featurizer.arms`), so the arm that keeps the kernel, whose ratio
+is 1 whatever it wastes, says what a cut beside it would save. A split or a layout removes no work, so its arms carry
+none of it. Beside them stands
 `S_ext_varying_trips`, the same count with each statement run only as often as its value changes — once per trip of
 the loops its value depends on — and the arm's `P_varying_ratio` over it. A recurrence with a rank-one step and one
 with a dense step have the same loop nest and the same `S_ext_trips`, but the first walks a row of work a step: a

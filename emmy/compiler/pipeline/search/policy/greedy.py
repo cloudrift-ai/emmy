@@ -213,8 +213,7 @@ def kernel_set_ranking(fp: ForkPoint, prior, failed: set[str]) -> list:
         live = [i for i in live if not any(key in failed for key in left[i])] or live
     if prior is None:
         return [leaves[i] for i in live]
-    featurizer = Featurizer.of(fp.ctx)
-    scores = prior.mean_scores_features([featurizer.features(root, leaf_knobs(leaves[i]), pieces=pieces[i]) for i in live])
+    scores = prior.mean_scores_features(Featurizer.of(fp.ctx).arms(root, ((leaf_knobs(leaves[i]), pieces[i]) for i in live)))
     return [leaves[live[j]] for j in sorted(range(len(live)), key=scores.__getitem__)]
 
 
