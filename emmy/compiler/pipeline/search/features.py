@@ -755,13 +755,11 @@ def _reduce_decomp(knobs: dict) -> _Decomp:
 
 def _packed_cells(knobs: dict) -> int:
     """Cells stacked per CTA by ``packed_works`` (``WORK=t<coop>x<cells>``); 1 otherwise."""
-    from emmy.compiler.ir.schedule import Work  # noqa: PLC0415
-
     work, _tile, _stage, _reduce = _row_values(knobs)
     if not work:
         return 1
     try:
-        inv = Work.parse(work)
+        inv = _parsed_work(work)
     except ValueError:
         return 1
     return inv.units[1] if inv.kind == "thread" and len(inv.units) > 1 else 1
