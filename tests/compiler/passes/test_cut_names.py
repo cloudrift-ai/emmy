@@ -123,6 +123,15 @@ def test_a_kernel_offers_one_set_of_names_however_it_is_written() -> None:
     assert renamed == {key: tuple(sorted(names[name] for name in read)) for key, read in seams.items()}
 
 
+def test_a_decision_of_several_cuts_leaves_the_same_pieces_whatever_order_names_them() -> None:
+    """A decision is a set of cuts. A pin names them alphabetically, the compiler in the kernel's own order: a stored row
+    is read in the order of its kernel's statements, so the pieces may not follow the order of the names."""
+    tile = _tile(_KERNEL)
+    keys = list(_reads(tile))
+    pieces = [[piece.exact_identity for piece in _cut(tile, *named)] for named in (keys, keys[::-1], sorted(keys), keys[2:] + keys[:2])]
+    assert len(pieces[0]) > 2 and all(found == pieces[0] for found in pieces)
+
+
 def test_two_alike_values_have_one_name_and_a_number_by_what_the_key_calls_their_buffers() -> None:
     """The two products compute one thing over two weights: one name, and a number that follows neither the weights'
     names nor the order they are read in."""

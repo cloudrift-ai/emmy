@@ -94,9 +94,6 @@ def _complete(inventory: Path) -> None:
 
     captured = json.loads(_sidecar(inventory).read_text())
     document = corpus.complete(GoldenFile.load(inventory), captured["settled"], captured["pins"])
-    # A piece's statements come in the order its cuts are named in: the pins' here, the compiler's own where it takes the
-    # recorded cut. So the cut is taken again from what was just recorded, and those pieces are the ones with the rows.
-    document = corpus.complete(document, captured["settled"])
     cut = {document.kernel(route.parent).name for route in document.routing}
     if whole := {pinned_kernel(pin) for pins in captured["pins"].values() for pin in pins} - cut:
         raise ValueError(f"the regen's cut was not taken on {sorted(whole)}: a program would run a kernel no card finishes")
