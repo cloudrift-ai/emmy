@@ -110,6 +110,57 @@ def test_torch_windows_capture_the_full_batch_once_and_share_the_measured_suffix
         assert len(window[0][1]) == (1 if event < 4 else 8)
 
 
+def test_a_slow_backend_takes_its_own_batch_inside_a_wide_emmy_window(monkeypatch, fake_cuda):
+    """Emmy's fastest kernel sets the window's batch. A backend that takes milliseconds a forward is not repeated
+    that many times: it is batched by its own latency, and its reading is still per forward."""
+    import torch
+
+    class Event:
+        def __init__(self, **kwargs):
+            self.index = len(fake_cuda.events)
+            fake_cuda.events.append(self)
+
+        def record(self):
+            fake_cuda.timeline.append(("event", self.index))
+
+        def elapsed_time(self, stop):
+            # Per forward: eager 23.5 ms, compiled 0.02 ms. One window is two events, and eager's comes first.
+            window = self.index // 2
+            return (23.5 if window % 2 == 0 else 0.02) * fake_cuda.sizes[window]
+
+    fake_cuda.sizes = []  # the batch each window replayed, in window order
+    monkeypatch.setattr(torch.cuda, "Event", Event)
+    original = compare_mod._capture_torch_fn
+
+    def capture(fn, batch_size=1):
+        replay = original(fn, batch_size)
+
+        def sized():
+            fake_cuda.sizes.append(batch_size)
+            replay()
+
+        return sized
+
+    monkeypatch.setattr(compare_mod, "_capture_torch_fn", capture)
+
+    async def bench(graph, *, on_iter, **kwargs):
+        for batch in (1, 300, 300, 300):
+            on_iter(batch)
+        return _result()
+
+    results, _, captured = asyncio.run(
+        compare_mod._bench_interleaved_captured(None, (), {}, SimpleNamespace(benchmark_async=bench), None, 1, 2, torch_fns=fake_cuda.fns)
+    )
+    assert captured
+    assert sorted((g.calls[0], len(g.calls)) for g in fake_cuda.graphs) == [
+        ("compiled", 1),
+        ("compiled", 50),
+        ("eager", 1),
+        ("eager", 1),
+    ]
+    assert results == {"eager": pytest.approx(23500.0), "compiled": pytest.approx(20.0), "Emmy": 2000.0}
+
+
 @pytest.mark.parametrize("failure", ["initial_torch", "calibrated_torch", "emmy_program"])
 def test_capture_failure_reruns_every_backend_uncaptured(monkeypatch, fake_cuda, failure):
     original = compare_mod._capture_torch_fns
