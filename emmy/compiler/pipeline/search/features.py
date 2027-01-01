@@ -16,6 +16,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import chain
 from sys import float_info
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -211,6 +212,14 @@ def _parsed_stage(spec: str):
         return Stage.parse(spec)
     except ValueError:
         return None
+
+
+@lru_cache(maxsize=4096)
+def _parsed_work(work: str):
+    """``Work.parse``, memoized on the spelling."""
+    from emmy.compiler.ir.schedule import Work  # noqa: PLC0415
+
+    return Work.parse(work)
 
 
 @lru_cache(maxsize=1024)
@@ -480,21 +489,14 @@ class Featurizer:
             base["D_state_shared"] = float(knobs[key] == "d1/smem")
             base["D_state_reg"] = float(knobs[key] == "d1/reg")
             knobs = {name: value for name, value in knobs.items() if name != key}
-        left = [(kernel, None)] if pieces is None else kernel_pieces(pieces)
-        of_pieces = piece_features(left)
-        if base.get("S_ext_trips"):
-            # The work the candidate's kernels do against the work the kernel it decides does: 1 where the kernel
-            # stays whole, below it where a cut computes a cone once that the whole kernel recomputed per output.
-            of_pieces["P_trips_ratio"] = of_pieces["P_sum_ext_trips"] / base["S_ext_trips"]
-            # The same against the work that is left once nothing is recomputed (``_varying_trips``): far above 1
-            # where the pieces do work the kernel never did, as dense maps composed for a rank-one step.
-            of_pieces["P_varying_ratio"] = of_pieces["P_sum_ext_varying_trips"] / base["S_ext_varying_trips"]
         row = knob_features({**base, **knobs})
         if terms:
-            row.update(_launch_features(terms, knobs, base))
-            if fill := _register_fill(terms, knobs):
+            tiled = [list(_tiled_nodes(term.tile, knobs)) for term, _ in terms]
+            row.update(_launch_features(terms[0][0].tile, tiled[0], knobs, base))
+            if fill := _register_fill(tiled):
                 row["D_register_fill"] = fill
-        return {**row, **of_pieces}
+        row.update(_whole(kernel) if pieces is None else piece_features(kernel, kernel_pieces(pieces)))
+        return row
 
     def terms(self, kernel: Op) -> tuple:
         """The terms the classic schedule offers ``kernel`` on, with their sites' offers (``_row.kernel_offers``): what a
@@ -539,15 +541,15 @@ def _tiled_nodes(tile, knobs: Mapping):
             yield tile.sites[site].node, plan
 
 
-def _register_fill(terms: tuple, knobs: Mapping) -> float:
+def _register_fill(tiled: list) -> float:
     """How full the fragments of a tensor-core tile make the registers its threads may hold (``register_envelope``): the
     sums and the operand of every product the kernel sums at the tile's site, and the operand they share once. The
     products of one kernel are live together, so a tile that fits one product spills where the kernel holds two. The
-    fullest tile's where a kernel has several; 0 without one."""
+    fullest tile's where a kernel has several (``tiled``, by the kernel's terms); 0 without one."""
     from emmy.compiler.ir.schedule.classic.refusals import register_envelope  # noqa: PLC0415
 
     fill = 0.0
-    for node, plan in (found for term, _ in terms for found in _tiled_nodes(term.tile, knobs)):
+    for node, plan in chain.from_iterable(tiled):
         if plan.is_warp:
             a, b = (plan.atom.fragment_registers(role) for role in "ab")
             product = plan.reg_n * b + plan.reg_m * plan.reg_n * plan.atom.sum_registers
@@ -556,7 +558,7 @@ def _register_fill(terms: tuple, knobs: Mapping) -> float:
     return fill
 
 
-def _launch(tile, knobs: Mapping) -> tuple[int, int, int]:
+def _launch(tile, tiled: list, knobs: Mapping) -> tuple[int, int, int]:
     """The blocks the kernel ``tile`` is launched with under the schedule row ``knobs``, the threads of one, and the
     blocks a cell's sum is split over. One launch runs the whole kernel, whatever number of places of it carry a
     schedule: its cells are those of the free axes the grid binds, and the tile on two of them divides their sides,
@@ -565,10 +567,9 @@ def _launch(tile, knobs: Mapping) -> tuple[int, int, int]:
     ``BLOCK_SIZE`` takes one cell a thread: of a kernel with fewer cells the other threads have no work, and do not
     count."""
     from emmy.compiler.ir.kernel.ir import BLOCK_SIZE  # noqa: PLC0415
-    from emmy.compiler.ir.schedule import Work  # noqa: PLC0415
 
     spelled = str(knobs.get("WORK") or "")
-    work, free = Work.parse(spelled), {axis.name: axis.hint_extent for axis in tile.place.free}
+    work, free = _parsed_work(spelled), {axis.name: axis.hint_extent for axis in tile.place.free}
     sums = [plan for key, value in knobs.items() if value and family_of(key) == "REDUCE" and (plan := _parsed_reduce(str(value), spelled))]
     split = math.prod(plan.cta for plan in sums)
     threads, held = work.count if work.kind == "thread" else 1, 1
@@ -576,7 +577,7 @@ def _launch(tile, knobs: Mapping) -> tuple[int, int, int]:
         if plan.coop > 1:  # a transposed sum reads a run of cells in each lane of a warp
             held = plan.coop_output_lanes * plan.coop_columns if plan.coop_transposed else work.units[1]
     cells = math.prod(free.values())
-    for node, plan in _tiled_nodes(tile, knobs):
+    for node, plan in tiled:
         sides = tile.grid_sched.mn_of(node)
         if sides is None and len(free) == 1:
             cells, held = -(-cells // (plan.tile_m * plan.tile_n)), 1
@@ -592,11 +593,11 @@ def _launch(tile, knobs: Mapping) -> tuple[int, int, int]:
     return -(-cells * split // held), threads, split
 
 
-def _launch_features(terms: tuple, knobs: Mapping, base: Mapping) -> dict[str, float]:
+def _launch_features(tile, tiled: list, knobs: Mapping, base: Mapping) -> dict[str, float]:
     """The ``D_*`` columns of a schedule row's launch (:func:`_launch`), in place of those :func:`knob_features` sums
     over the nodes of a row with no kernel at hand: summed, a node with no tile counted a block for every output cell
     beside the tiled one's, and three nodes of one kernel made 2^54 blocks of 448."""
-    blocks, threads, split = _launch(terms[0][0].tile, knobs)
+    blocks, threads, split = _launch(tile, tiled, knobs)
     return {
         "D_splitk": float(split),
         **_threads(threads),
@@ -636,7 +637,7 @@ def kernel_pieces(option: Graph | Op) -> list[tuple[Op, bool]]:
     return [(op, op.op is not None and op.op.tiles_whole()) for op in ops]
 
 
-def piece_features(left: list[tuple[Op, bool | None]]) -> dict[str, float]:
+def piece_features(kernel: Op, left: list[tuple[Op, bool | None]]) -> dict[str, float]:
     """The ``P_*`` block: how many kernels a candidate leaves, each ``S_*`` stamp summed and maxed over them, and —
     where known — how many fold a whole contraction, which tells apart cuts whose Loop histograms agree but whose
     contraction has a surrounding projection."""
@@ -648,7 +649,22 @@ def piece_features(left: list[tuple[Op, bool | None]]) -> dict[str, float]:
         feats[f"P_max_{key[2:]}"] = max(values)
     if all(whole is not None for _, whole in left):
         feats["P_n_whole_contraction_roots"] = float(sum(whole for _, whole in left))
+    whole = stamps(kernel)
+    if whole.get("S_ext_trips"):
+        # The work the candidate's kernels do against the work the kernel it decides does: 1 where the kernel stays
+        # whole, below it where a cut computes a cone once that the whole kernel recomputed per output.
+        feats["P_trips_ratio"] = feats["P_sum_ext_trips"] / whole["S_ext_trips"]
+        # The same against the work that is left once nothing is recomputed (``_varying_trips``): far above 1 where
+        # the pieces do work the kernel never did, as dense maps composed for a rank-one step.
+        feats["P_varying_ratio"] = feats["P_sum_ext_varying_trips"] / whole["S_ext_varying_trips"]
     return feats
+
+
+def _whole(kernel: Op) -> dict[str, float]:
+    """The ``P_*`` block of a kernel left as it is, which every schedule row of it has: memoized on the kernel."""
+    if (cached := kernel.__dict__.get("_whole")) is None:
+        cached = kernel.__dict__["_whole"] = piece_features(kernel, [(kernel, None)])
+    return cached
 
 
 def _serial_cell_trips(knobs: dict) -> float:

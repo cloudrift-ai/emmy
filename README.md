@@ -157,8 +157,8 @@ emmy eval prior _data/placement
 Each command logs a progress line about every 30 seconds and a timing summary at the end, with the slowest pools; the
 export and the fit also write that summary to `timing.json` beside their output.
 
-The placement prior is the average of four fits with fixed seeds, because one fit decides close choices on kernels nobody
-measured partly by chance. Averaging makes those choices steadier; it does not replace a measurement.
+Each prior is the average of four fits with fixed seeds, because one fit decides close choices on kernels nobody measured
+partly by chance. Averaging makes those choices steadier; it does not replace a measurement.
 
 To experiment without replacing the shipped weights, fit a separate candidate and compare it on the same dataset:
 

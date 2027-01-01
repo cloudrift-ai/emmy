@@ -497,10 +497,10 @@ log-scaled, rides the featurization as an ordinary fit signal.)
 
 What a newcomer needs to know about the fit:
 
-- **The placement model is an average.** It is four fits with the seeds 0 to 3, averaged into one artifact
-  (`fit/catboost.PLACEMENT_FITS`): a single fit decides near ties on a kernel nobody recorded by chance, and an untuned
-  Gated DeltaNet layer or a plain decoder block then keeps a kernel that never ends on some seeds. `test_untuned_work.py`
-  holds such programs.
+- **Each model is an average.** It is four fits with the seeds 0 to 3, averaged into one artifact (`fit/catboost.FITS`):
+  a single fit decides near ties on a kernel nobody recorded by chance. With a single placement fit an untuned Gated
+  DeltaNet layer or a plain decoder block keeps a kernel that never ends on some seeds; `test_untuned_work.py` holds such
+  programs.
 - **The objective is the deployed ranking.** `QuerySoftMax` over one group per candidate pool: every row a golden
   verified is a positive. The negatives are the labeled ones (`GoldenGroup.negative_ids`: a candidate from the card's
   candidate file, or a verified row, measured more than `ranking.POSITIVE_WITHIN` slower than the pool's golden),
