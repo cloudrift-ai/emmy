@@ -297,16 +297,12 @@ _F4_LUT = np.array(F4_VALUES, dtype=np.float32)
 
 
 def decode_f4(codes: np.ndarray) -> np.ndarray:
-    """Decode e2m1 codes to f32 by LUT indexing — the single-code sibling of
-    :func:`decode_f4x2`, for callers that already hold unpacked codes on an
-    integer carrier (the ``from_f4e2m1`` elementwise decode). Codes must lie
-    in ``[0, 16)`` — a set bit above the low 4 is a caller bug, not data."""
+    """Decode the e2m1 code in the low four bits of each integer to f32, whatever stands above them: the
+    ``from_f4e2m1`` elementwise decode, which reads a packed byte shifted by zero or four bits. The single-code
+    sibling of :func:`decode_f4x2`."""
     a = np.asarray(codes)
     assert np.issubdtype(a.dtype, np.integer), f"decode_f4 expects integer codes, got {a.dtype}"
-    # Masked rather than compared against ~0xF: that literal is negative, which an unsigned
-    # carrier (the one encode_f4 returns) refuses outright.
-    assert np.all((a & 0xF) == a), "decode_f4 expects codes in [0, 16); upper bits set"
-    return _F4_LUT[a]
+    return _F4_LUT[a & 0xF]
 
 
 def decode_f4x2(bits: np.ndarray) -> np.ndarray:

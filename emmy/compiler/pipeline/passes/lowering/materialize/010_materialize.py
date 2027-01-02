@@ -24,17 +24,15 @@ from __future__ import annotations
 from dataclasses import replace
 
 from emmy.compiler.dim import Dim
-from emmy.compiler.graph import Graph, Node
+from emmy.compiler.graph import Node
 from emmy.compiler.ir.expression import BinaryExpression, Literal, Var
 from emmy.compiler.ir.kernel import KernelOp, Smem
 from emmy.compiler.ir.kernel.ir import ELEM_COL, ELEM_ROW, FRAG_COL, FRAG_ROW, THREAD_COORDS
 from emmy.compiler.ir.pure.fold import EXTENTS
-from emmy.compiler.ir.schedule.packing import copied_reading, pair_tables
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import Body, Load, Loop, Write, exposed_defines, free_names, loops_shared, optimize_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, reduce_plan, sched_of
-from emmy.compiler.loader.binder import is_f4_pair_table
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import factorize
 from emmy.compiler.pipeline.passes.lowering.kernel._siblings import own_buffers, with_barriers
@@ -57,7 +55,6 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
     # The schedule addressed the kernel with each range left on its term (``TileOp.scheduled``), and every tier
     # reads a range itself: as the bounds of its loop, or as the chunks it walks and the mask of the block a bound cuts.
     tile = tile.scheduled()
-    _check_pair_tables(match.graph, tile)
     rplan = reduce_plan(tile) if tile.op is not None else None
     assert rplan is None or not rplan.needs_split, "materialize: a GRID split stage reached the kernel pass past 030_cut"
     try:
@@ -90,25 +87,6 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
         # realization corpus pins that — and the compile declines it here: the skip is recorded,
         # the node stays a TileOp, and the greedy blocklist retry resolves onto the next row.
         raise RuleSkipped(f"kernel binder refuses this row's projection ownership: {exc}", reject=True) from exc
-
-
-def _check_pair_tables(graph: Graph, tile: TileOp) -> None:
-    """Refuse a schedule that decodes packed bytes itself, in place of a lookup the kernel writes, unless the program
-    binds the format's own table there: with any other content the kernel would compute another value."""
-    if tile.schedule is None:
-        return
-    sched = sched_of(tile)
-    for site in tile.node_sites:
-        node = tile.sites[site].node
-        if (plan := sched.tile_of(node)) is None:
-            continue
-        reading = copied_reading(tile.packed_reading(node), plan.atom, sched.get("STAGE", node))
-        if unproven := sorted(name for name in pair_tables(*reading) if not is_f4_pair_table(graph.producer(name))):
-            raise RuleSkipped(
-                f"kernel {tile.name!r}: the schedule decodes the packed bytes without reading {', '.join(unproven)}, "
-                "which the program does not bind to the e2m1 pair table",
-                reject=True,
-            )
 
 
 def _loading_once(body: Body) -> Body:

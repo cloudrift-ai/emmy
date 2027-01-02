@@ -109,9 +109,8 @@ def test_storage_decode_cone_stays_expanded():
 
 
 def test_packed_fp4_cone_stays_expanded():
-    # The NVFP4 decode gathers a source_graph pair table, so no elementwise decode
-    # appears in the main-graph cone; the packed constant's STORED dtype is what
-    # marks the cone as a storage decode. The real decode always byte-expands, so
+    # The NVFP4 decode reads a code shifted out of the byte, so it is no cast of the
+    # stored element; the packed constant's STORED dtype is what marks the cone as a storage decode. The real decode always byte-expands, so
     # the compact-storage size policy would also decline it; to isolate the MARKER,
     # this cone casts to bool — equal byte count, size policy silent — and the
     # stored-dtype rule alone must hold the fold off.

@@ -24,12 +24,8 @@ if TYPE_CHECKING:
 F32, I64, I32, I16, I8, I1 = ir.FloatType(), ir.IntType(64), ir.IntType(32), ir.IntType(16), ir.IntType(8), ir.IntType(1)
 HALF, PTR, VOID = ir.HalfType(), ir.PointerType(), ir.VoidType()
 # One raw byte carries an fp8 value or a packed pair of fp4 ones: it loads as its unsigned value, which the graph's own
-# decode (an ``from_f8e4m3`` cast, an fp4 pair table indexed by the byte) turns into numbers.
+# decode (``from_f8e4m3``, or ``from_f4e2m1`` of a code shifted out of the byte) turns into numbers.
 STORAGE = {"f32": F32, "f16": HALF, "bf16": I16, "f8e4m3": I8, "f4e2m1x2": I8, "u8": I8}
-# The e2m1 pair table an NVFP4 weight decodes through (row ``b`` holds the values of byte ``b``'s two nibbles), as the
-# backend marks it: a lookup into it is the decode itself, emitted in arithmetic (``_Fn.f4_pair``), never loaded.
-PAIR_TABLE = "f4e2m1x2.pairs"
-STORAGE[PAIR_TABLE] = HALF
 IDENTITY = {"add": 0.0, "multiply": 1.0, "maximum": float("-inf"), "minimum": float("inf")}
 # Only the accumulating instruction may reassociate, so the vectorizer can split a sum into lanes while
 # every other operation keeps IEEE rounding.
@@ -123,7 +119,7 @@ def _literal(s) -> bool:
 
 def _check_leaves(stmts) -> None:
     for s in stmts:
-        if _kind(s) not in ("Load", "Assign", "Accum", "Write") and not _literal(s):
+        if _kind(s) not in ("Load", "Assign", "Let", "Accum", "Write"):
             raise Unsupported(f"statement {_kind(s)}")
         if _kind(s) == "Write" and s.atomic:
             raise Unsupported("atomic write")
@@ -257,7 +253,9 @@ class _Fn:
         extent = _ext(loop_stmt)
         if not accs or not isinstance(extent, int) or extent % BYTE_WEIGHT_LANES or any(a.name in self.acc_arrays for a in accs):
             return None
-        if any(_kind(s) not in ("Load", "Assign", "Accum") for s in loop_stmt.body) or any(a.axes != (loop_stmt.axis.name,) for a in accs):
+        if any(_kind(s) not in ("Load", "Assign", "Let", "Accum") for s in loop_stmt.body) or any(
+            a.axes != (loop_stmt.axis.name,) for a in accs
+        ):
             return None
         return _f4_chains(self, list(loop_stmt.body), loop_stmt.axis.name)
 
@@ -496,6 +494,11 @@ class _Fn:
             return b.call(self.intrinsic("llvm." + op), args)
         if op == "from_f8e4m3":
             return self.from_f8e4m3(args[0])
+        if op == "from_f4e2m1":
+            return self.from_f4e2m1(args[0])
+        if op == "right_shift":
+            value, count = (b.fptosi(arg, I32) for arg in args)
+            return b.sitofp(b.ashr(value, count), F32)
         if op == "negative":
             return b.fneg(args[0])
         if op == "abs":
@@ -534,16 +537,15 @@ class _Fn:
         scaled = b.fmul(b.fmul(er, pow2(half)), pow2(b.sub(n_int, half)))
         return b.select(b.fcmp_ordered("<", x, c(-87.33654)), c(0.0), scaled)
 
-    def f4_pair(self, byte, which):
-        """Entry ``[byte, which]`` of the e2m1 pair table: the low (``which`` 0) or high nibble of ``byte`` as e2m1 —
-        sign, two exponent bits, one mantissa bit — moved into a float's fields: 0.5 x the mantissa bit when the
-        exponent is 0, else 2^(e-1) x (1 + m/2)."""
+    def from_f4e2m1(self, x):
+        """The e2m1 value of the low four bits of the integer ``x`` holds — sign, two exponent bits, one mantissa
+        bit — moved into a float's fields: 0.5 x the mantissa bit when the exponent is 0, else 2^(e-1) x (1 + m/2)."""
         b = self.b
 
         def c(v):
             return ir.Constant(I32, v)
 
-        nibble = b.and_(b.lshr(b.trunc(byte, I32), b.shl(b.trunc(which, I32), c(2))), c(0xF))
+        nibble = b.and_(b.fptosi(x, I32), c(0xF))
         exponent, mantissa = b.and_(b.lshr(nibble, c(1)), c(3)), b.and_(nibble, c(1))
         normal = b.or_(b.shl(b.add(exponent, c(126)), c(23)), b.shl(mantissa, c(22)))
         subnormal = b.mul(mantissa, c(126 << 23))
@@ -593,9 +595,6 @@ class _Fn:
                 if len(s.names) != 1:
                     raise Unsupported("vector load")
                 dt = self.dtypes[s.input]
-                if dt == PAIR_TABLE:
-                    self.b.store(self.f4_pair(*(self.index(e) for e in s.index)), self.slot(s.names[0]))
-                    continue
                 raw = self.b.load(self.element(s.input, s.index), typ=STORAGE[dt])
                 self.b.store(self.widen(raw, dt), self.slot(s.names[0]))
             elif k == "Assign":
@@ -1043,14 +1042,14 @@ def _e4m3(byte: int) -> float:
 
 def _f4_chains(fn: _Fn, body, red: str):
     """How an NVFP4 reduce body on AArch64 runs as ``_Fn.f4_step``, or None. Each accumulator must read
-    ``acc += x * (pair[bits] * scale)``: ``x`` an f16 or f32 load walking ``red``, ``pair`` the e2m1 pair table
-    indexed by a packed fp4 byte and ``red``'s parity, ``scale`` anything else the body computes. Returns the
+    ``acc += x * (from_f4e2m1(bits >> shift) * scale)``: ``x`` an f16 or f32 load walking ``red``, ``bits`` a packed
+    fp4 byte, ``shift`` a function of ``red`` alone, ``scale`` anything else the body computes. Returns the
     ``{acc, x, scale, bits}`` names of each accumulator and the names of the remaining statements (the block scale's
     decode)."""
     if not fn.m.triple.startswith(("arm64", "aarch64")):
         return None
     loads = {s.names[0]: s for s in body if _kind(s) == "Load" and len(s.names) == 1}
-    assigns = {s.name: s for s in body if _kind(s) == "Assign"}
+    assigns = {s.name: s for s in body if _kind(s) in ("Assign", "Let")}
 
     def names(e):
         if _kind(e) == "BinaryExpression" and e.op == "*" and _kind(e.left) == _kind(e.right) == "Var":
@@ -1069,22 +1068,22 @@ def _f4_chains(fn: _Fn, body, red: str):
             return None
         x, w = loads[xs[0]], assigns[ws[0]]
         weight = names(w.value)
-        tables = [n for n in weight or () if n in loads and fn.dtypes[loads[n].input] == PAIR_TABLE]
-        if w.dtype is not None or len(tables) != 1:
+        decodes = [n for n in weight or () if n in assigns and str(assigns[n].value).startswith("from_f4e2m1(")]
+        if w.dtype is not None or len(decodes) != 1:
             return None
-        table = loads[tables[0]]
-        byte_vars = table.index[0].free_vars() - {red}
-        if len(byte_vars) != 1 or table.index[1].free_vars() != {red}:
+        decode = assigns[decodes[0]]
+        code = assigns[decode.value.operands[0].name]
+        if _kind(code.value) != "BinaryExpression" or code.value.op != ">>":
             return None
-        widened = assigns.get(next(iter(byte_vars)))
-        if widened is None or _kind(widened.value) != "Var" or widened.value.name not in loads:
+        widened, shift = (assigns[operand.name] for operand in code.value.operands)
+        if _kind(widened.value) != "Var" or widened.value.name not in loads or shift.value.free_vars() != {red}:
             return None
         bits = loads[widened.value.name]
         if fn.dtypes[bits.input] != "f4e2m1x2":
             return None
-        scale = next(n for n in weight if n != tables[0])
+        scale = next(n for n in weight if n != decode.name)
         chains.append({"acc": acc.name, "x": x.names[0], "scale": scale, "bits": bits.names[0]})
-        used |= {acc.name, product.name, w.name, table.names[0], widened.name, bits.names[0], x.names[0]}
+        used |= {acc.name, product.name, w.name, decode.name, code.name, shift.name, widened.name, bits.names[0], x.names[0]}
     rest = [s for s in body if (s.names[0] if _kind(s) == "Load" else s.name) not in used]
     if not chains or len({c["x"] for c in chains}) != 1 or any(_kind(s) not in ("Load", "Assign") for s in rest):
         return None

@@ -18,6 +18,7 @@ from math import prod
 from typing import NamedTuple
 
 from emmy.compiler.dim import Dim
+from emmy.compiler.dtype import BF16, F16, F32
 from emmy.compiler.ir.address import digits_of
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
@@ -47,6 +48,7 @@ from emmy.compiler.ir.loop.assembly import (
 )
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import EXTENTS, Fold, binding_extents
+from emmy.compiler.ir.schedule.packing import PACKED_UNIT
 from emmy.compiler.ir.stmt import (
     Accum,
     Assign,
@@ -172,23 +174,32 @@ def _close(lead: tuple, operands: tuple, body, results: tuple, scope: tuple, lev
 
 
 def product_spine(
-    value: Expression, defs: dict, *, divide: bool = False
+    value: Expression, defs: dict, *, divide: bool = False, rounded: bool = False
 ) -> tuple[tuple[Expression, ...], tuple[Expression, ...], tuple[Statement, ...]]:
     """Flatten the ``⊗`` spine of ``value`` into ``(leaves, divisors, followed)`` — the spine recognized by the
     ``semiring_product`` TRAIT, never an op-name list, through the definitions in ``defs`` a name on the spine
     stands for (``followed``: the statements the spine runs through, which a caller checks nothing else reads). A
     leaf is an operand that is no product: a name, a literal or another operation. ``divide`` additionally admits a
     division on the numerator side: ``(Σ x)/c`` equals ``Σ (x/c)`` for a fold-invariant ``c``, but nothing licenses
-    moving a fold into a denominator, so the divisor is a leaf and only the numerator continues the spine. A value
-    with no product above it is the one-leaf product."""
+    moving a fold into a denominator, so the divisor is a leaf and only the numerator continues the spine. ``rounded``
+    follows a product through the float types it is rounded to on the way, which drops those roundings. A value with no
+    product above it is the one-leaf product."""
     leaves: list[Expression] = []
     divisors: list[Expression] = []
     followed: list[Statement] = []
 
     def walk(current: Expression) -> None:
         op = current.operation
-        if isinstance(current, Var) and isinstance(stmt := defs.get(current.name), Assign) and stmt.dtype is None:
+        if (
+            isinstance(current, Var)
+            and isinstance(stmt := defs.get(current.name), Assign)
+            and (stmt.dtype is None or rounded and stmt.dtype in (F16, BF16, F32))
+        ):
             inner = stmt.value.operation
+            if rounded and isinstance(stmt.value, Var):
+                followed.append(stmt)
+                walk(stmt.value)
+                return
             if inner is not None and (inner.semiring_product or (divide and inner.name == "divide")) and len(stmt.value.operands) == 2:
                 followed.append(stmt)
                 walk(stmt.value)
@@ -219,18 +230,30 @@ class _Hoist:
     factors: tuple = ()
 
 
-def _decode_split(arg: str, plain: Body, defs: dict, exposed: dict, k_name: str) -> tuple[Fold, _Hoist] | None:
-    """A product argument that is a STORAGE DECODE of one raw slab times fold-invariant factors,
-    split into ``(the raw slab, its hoist)`` — or ``None`` for any other cone, which stays whole.
+def _unpacks(stmt) -> bool:
+    """Whether ``stmt`` decodes one code of a packed byte."""
+    return isinstance(stmt, Assign) and stmt.value.operation is not None and stmt.value.operation.name == "from_f4e2m1"
 
-    The decode is absorbed by the slab's storage dtype (every consumer converts a bits-carrier
-    element by dtype, the mma fragment loaders included), and the invariant factors commute out
-    onto the accumulator: the same reassociation category as split-K. Only a decode licenses it,
-    so an ordinary floating-point factor chain is never reassociated here."""
+
+def _decode_split(arg: str, plain: Body, defs: dict, exposed: dict, k_name: str) -> tuple[Fold | tuple[Statement, ...], _Hoist] | None:
+    """A product argument that is a STORAGE DECODE times fold-invariant factors, split into ``(what the fold reads, its
+    hoist)`` — or ``None`` for any other cone, which stays whole.
+
+    The invariant factors commute out onto the accumulator: the same reassociation category as split-K. Only a decode
+    licenses it, so an ordinary floating-point factor chain is never reassociated here. Two decodes split:
+
+    - The cast of one raw slab. The slab's storage dtype absorbs it (every consumer converts a bits-carrier element by
+      dtype, the mma fragment loaders included), so the fold reads the slab.
+    - A packed 4-bit code times its block's decoded scale. The fold reads their product in :data:`PACKED_UNIT`, which a
+      16-bit float holds exactly, as the statements returned compute it; the unit goes behind the sum with the other factors. The
+      kernel rounds the scale on the way, to the format's f16 and to the operand's type, and those roundings are dropped:
+      the fold is exact for the stored numbers, not for the kernel as written."""
     stmt = defs.get(arg)
     if not isinstance(stmt, Assign):
         return None
-    leaves, divisors, followed = product_spine(stmt.value, defs, divide=True)
+    cone = plain.backward_cone((arg,)).members
+    (code,) = codes if len(codes := [member for member in cone if _unpacks(member)]) == 1 else (None,)
+    leaves, divisors, followed = product_spine(stmt.value, defs, divide=True, rounded=code is not None)
 
     def varies(leaf: Expression) -> bool:
         for name in leaf.free_vars():
@@ -243,24 +266,37 @@ def _decode_split(arg: str, plain: Body, defs: dict, exposed: dict, k_name: str)
                     return True
         return False
 
-    varying = [leaf for leaf in leaves if varies(leaf)]
-    if len(varying) != 1:
+    def raw_slab(leaf: Expression) -> Fold | None:
+        """The raw slab ``leaf`` is the storage cast of."""
+        # The leaf is the argument's own value when the argument is a bare decode, else a name the step defines (the
+        # normal form names every operation node).
+        named = defs.get(leaf.name) if isinstance(leaf, Var) else None
+        decode = named.value if isinstance(named, Assign) else leaf
+        bits = decode.operands[0] if decode.operation is not None and len(decode.operands) == 1 else None
+        if decode.operation is None or decode.operation.decodes is None or not isinstance(bits, Var) or bits.name not in exposed:
+            return None
+        slab = exposed[bits.name].as_slab()
+        if slab is None or (slab.load.dtype is not None and slab.load.dtype.name != decode.operation.decodes):
+            return None
+        return exposed[bits.name]
+
+    if code is None:
+        kept = [leaf for leaf in leaves if varies(leaf)]
+    else:
+        kept = [leaf for leaf in leaves if leaf == Var(code.name) or raw_slab(leaf) is not None]
+        if Var(code.name) not in kept or all(isinstance(leaf, Literal) for leaf in leaves if leaf not in kept):
+            return None  # counted in the unit already, its scales behind the sum
+    decodes = [leaf for leaf in kept if raw_slab(leaf) is not None]
+    if len(decodes) != 1 or len(kept) != 1 + (code is not None):
         return None
-    # The decode is the one varying leaf: the argument's own value when the argument is a bare decode, else a name the
-    # step defines (the normal form names every operation node).
-    named = defs.get(varying[0].name) if isinstance(varying[0], Var) else None
-    decode = named.value if isinstance(named, Assign) else varying[0]
-    code = decode.operands[0] if decode.operation is not None and len(decode.operands) == 1 else None
-    if decode.operation is None or decode.operation.decodes is None or not isinstance(code, Var) or code.name not in exposed:
+    if any(leaf in divisors if leaf in kept else varies(leaf) for leaf in leaves):
         return None
-    slab = exposed[code.name].as_slab()
-    if slab is None or (slab.load.dtype is not None and slab.load.dtype.name != decode.operation.decodes):
-        return None
-    seen = {id(stmt), *(id(member) for member in followed), *([id(named)] if named is not None else [])}
+    inner = plain.backward_cone([leaf.name for leaf in kept if isinstance(leaf, Var)]).members
+    seen = {id(stmt), *(id(member) for member in (*followed, *inner))}
     stmts: list[Statement] = []
     terms: list[Fold] = []
     for leaf in leaves:
-        if leaf is varying[0]:
+        if leaf in kept:
             continue
         for name in leaf.free_vars():
             if name in exposed:
@@ -268,13 +304,21 @@ def _decode_split(arg: str, plain: Body, defs: dict, exposed: dict, k_name: str)
             elif name in defs:
                 stmts.extend(member for member in plain.backward_cone((name,)).members if id(member) not in seen)
                 seen.update(id(member) for member in stmts)
-    if any(id(member) not in seen for member in plain.backward_cone((arg,)).members):
+    if any(id(member) not in seen for member in cone):
         return None
     terms.extend(
         exposed[name] for member in stmts for name in member.deps() if name in exposed and all(exposed[name] is not t for t in terms)
     )
-    factors = tuple((leaf, leaf in divisors) for leaf in leaves if leaf is not varying[0])
-    return exposed[code.name], _Hoist(tuple(dict.fromkeys(terms)), tuple(stmts), factors)
+    factors = tuple((leaf, leaf in divisors) for leaf in leaves if leaf not in kept)
+    hoisted = _Hoist(tuple(dict.fromkeys(terms)), tuple(stmts), factors)
+    if code is None:
+        return raw_slab(decodes[0]), hoisted
+    counted = (
+        Assign(f"{arg}__code", code.value, dtype=code.dtype),
+        Assign(f"{arg}__unit", apply("multiply", decodes[0], PACKED_UNIT), dtype=code.dtype),
+        Assign(f"{arg}__counted", apply("multiply", f"{arg}__code", f"{arg}__unit"), dtype=code.dtype),
+    )
+    return counted, replace(hoisted, factors=(*factors, (Literal(1 / PACKED_UNIT, "float"), False)))
 
 
 def _accums_sum_names(body: Body) -> Body:
@@ -347,12 +391,25 @@ def _factor_products(
     edge_of: dict[str, Fold] = {}
     hoists: dict[str, _Hoist] = {}
     k_name = scope[-1].name
+    raw_names: dict[str, str] = {}  # a split argument's product reads the raw slab, or the counted value, in its place
+    counted: dict[str, tuple[Assign, ...]] = {}
     for arg in computed if hoist else ():
         split = _decode_split(arg, plain, defs, exposed, k_name)
-        if split is not None:
-            edge_of[arg], hoists[arg] = split
-    # A split argument's product reads the raw slab in its place.
-    raw_names = {arg: edge.exposes[0] for arg, edge in edge_of.items()}
+        if split is None:
+            continue
+        reads, hoists[arg] = split
+        if isinstance(reads, Fold):
+            edge_of[arg], raw_names[arg] = reads, reads.exposes[0]
+        else:
+            counted[arg], raw_names[arg] = reads, reads[-1].name
+    if counted:
+        # Two packed operands hold in f16 whatever the model computes in (:data:`PACKED_UNIT`), so a card that multiplies
+        # no bf16 has a tile for them; beside another operand one keeps that operand's type.
+        if all(counted.keys() >= set(_operand_names(product)) for product in products):
+            counted = {arg: tuple(stmt.replace(dtype=F16) for stmt in stmts) for arg, stmts in counted.items()}
+        plain = Body((*(stmt for stmt in plain if id(stmt) not in product_ids), *(stmt for stmts in counted.values() for stmt in stmts)))
+        computed = tuple(raw_names[arg] if arg in counted else arg for arg in computed)
+        cones = {arg: plain.backward_cone((arg,)) for arg in computed}
     products = [product.replace(value=product.value.rename(raw_names)) for product in products]
     # Overlapping cones are one term exposing every root they share members with.
     groups: list[list[str]] = []
@@ -428,6 +485,12 @@ def _hoisted(fold: Fold, names: tuple[str, ...], hoists: dict, axes: tuple, leve
     for index, name in enumerate(names):
         current = inner.get(name, name)
         factors = [factor for hoist in hoists.get(index, ()) for factor in hoist.factors]
+        units = [leaf.value for leaf, divide in factors if isinstance(leaf, Literal) and not divide]
+        if len(units) > 1:  # the units of two packed operands are one constant
+            factors = [
+                *((leaf, divide) for leaf, divide in factors if divide or not isinstance(leaf, Literal)),
+                (Literal(prod(units), "float"), False),
+            ]
         for hoist in hoists.get(index, ()):
             terms.extend(term for term in hoist.terms if all(term is not held for held in terms))
             epilogue.extend(stmt for stmt in hoist.stmts if all(stmt is not held for held in epilogue))
@@ -594,7 +657,7 @@ def scan_from_loop(loop: Loop, axes: tuple = (), levels: tuple = ()) -> tuple[Fo
     # semiring fold canonical BY CONSTRUCTION: the lift body is the products alone, so the bilinear
     # reading is a reading of the stored term and no later pass rewrites the tree into that form.
     # A load over COORDINATES is a slab; a data-dependent GATHER — an index reading a value the step
-    # computes (the packed-pair table read by a decoded code) — is a statement of its cone: the value
+    # computes (a row picked by a loaded index) — is a statement of its cone: the value
     # it reads is not an axis, and a slab would declare it as one. A LOAD defines such a value too:
     # a code read from gmem indexes the next table read, and reading only the arithmetic
     # here left that index declared as a coordinate the kernel could hand no extent.
@@ -655,7 +718,7 @@ def _slabs(step: tuple, known: frozenset[str]) -> tuple[tuple[Fold, ...], Body]:
     """The step's reads as terms and what remains of it: every ``Load`` over COORDINATES becomes a
     SLAB — a term declaring the coordinates it indexes — a load of the kernel's own carried state among
     them. A data-dependent GATHER — an
-    index reading a VALUE, one the step computes (the packed-pair table read by a decoded code) or
+    index reading a VALUE, one the step computes (a row picked by a loaded index) or
     one an enclosing level holds (``known``: an expert's weights picked by a routed index) — is a
     statement of its cone: the value it reads is not an axis, and a slab would declare it as one.
     A LOAD defines such a value too: a code read from gmem indexes the next table read, and reading

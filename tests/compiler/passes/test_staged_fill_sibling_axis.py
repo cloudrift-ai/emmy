@@ -120,13 +120,15 @@ def _packed_matvec():
         f32 in3 = load wsb[n, k / 16]
         fac = multiply(in0, in3)
         u8 in2 = load wbits[n, k / 2]
-        f16 in6 = load pairs[in2 * 2 + k % 2]
+        let i32 low = 4 * (k % 2)
+        i32 code = in2 >> low
+        f16 in6 = from_f4e2m1(code)
         bv = multiply(in6, fac)
         """
     )
-    bits, pairs = cone[3], cone[4]
+    bits = cone[3]
     b = projection(body=cone, results=("bv",))
-    packed = PackedKBlockB(bits=bits, table=pairs, factor=Var("fac"), root="bv", block=16)
+    packed = PackedKBlockB(bits=bits, factor=Var("fac"), root="bv", block=16)
     return contraction(ka, a, (b, "acc")), packed, ka
 
 

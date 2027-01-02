@@ -572,6 +572,9 @@ impl Lowerer {
         if let Some(folded) = self.folded(op, &a, &b)? {
             return Ok(folded);
         }
+        if b.op.int() == Some(0) {
+            return Ok(a);
+        }
         let count = self.as_int(&b, VTy::I32);
         if op == Operation::LeftShift {
             let ty = expression.range(ctx).map_or(a.ty.register(), narrowest);

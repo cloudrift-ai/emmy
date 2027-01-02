@@ -1,6 +1,6 @@
 //! One test per fragment rule and per slab layout: a fragment gathered by its row of the lane-to-element table,
 //! stored through it, computed on and folded along its rows, and Volta's paired slabs; then the byte values (8-bit
-//! floats, e2m1 codes and the pair table). Each counts the instructions the rule writes in the list, and ptxas
+//! floats and e2m1 codes). Each counts the instructions the rule writes in the list, and ptxas
 //! assembles every kernel at `-O0` and at its default level for its own target wherever it is installed.
 
 use crate::inst::Module;
@@ -506,7 +506,6 @@ fn a_swizzled_slab_exchanges_its_chunks() {
 
 const BYTES: Params = &[
     ("x", ParamKind::Input, Some(F32)),
-    ("table", ParamKind::Input, Some(F16)),
     ("q", ParamKind::Output, Some(DType::F8E4M3)),
     ("p", ParamKind::Output, Some(DType::F4E2M1x2)),
     ("o", ParamKind::Output, Some(F32)),
@@ -514,7 +513,7 @@ const BYTES: Params = &[
 
 /// An 8-bit float is its bits in a byte: a cast into it is the hardware's saturating conversion, a cast back goes
 /// through the half of the same value, and a store keeps the byte. The e2m1 encode counts the midpoints below the
-/// magnitude. A load of the pair table computes its value and reads nothing.
+/// magnitude, and the decode of a code moves its bits.
 #[test]
 fn byte_floats_convert_store_and_decode() {
     let statements = "
@@ -526,23 +525,19 @@ fn byte_floats_convert_store_and_decode() {
         i32 c = (i32)code
         f4e2m1x2 pair = (f4e2m1x2)c
         f4e2m1x2 p[t] = pair
-        f16 entry = load table[t]
+        f16 entry = from_f4e2m1(c)
         f32 wide = (f32)entry
         f32 sum = back + wide
         f32 o[t] = sum
     ";
-    let mut interface = super::common::interface(BYTES);
-    interface.params[1] = Param {
-        pair_table: true,
-        ..interface.params[1].clone()
-    };
+    let interface = super::common::interface(BYTES);
     let body = format!("{GRID}\n{}", super::common::indented(statements));
     let module = lowered_in(&body, &interface, Target::Sm(120), EXACT).unwrap();
     assert_eq!(count(&module, "cvt.rn.satfinite.e4m3x2.f32"), 1);
     assert_eq!(count(&module, "cvt.rn.f16x2.e4m3x2"), 1);
     assert_eq!(count(&module, "st.global.u8"), 2);
     assert_eq!(count(&module, "setp.g"), 7, "{:#?}", listing(&module));
-    // The table is never read: the one global load is `x`'s.
+    // The one global load is `x`'s.
     assert_eq!(count(&module, "ld.global"), 1);
     // Before the card has the conversion, the encode is computed from the bits of the f32.
     let older = lowered_in(&body, &interface, Target::Sm(80), EXACT).unwrap();
@@ -550,24 +545,25 @@ fn byte_floats_convert_store_and_decode() {
     assert_eq!(count(&older, "st.global.u8"), 2);
 }
 
-/// A pair of codes read from a weight indexes the pair table by its byte, which is never below zero: the wrap of
-/// the index is gone, the high code is one constant shift, and each half is one exact half multiply with no f32.
+/// The low code of a byte is the byte itself and the high one a constant shift, and each half is one exact half
+/// multiply with no f32.
 #[test]
 fn a_pair_of_codes_decodes_to_halves_by_its_byte() {
     let statements = "
         f4e2m1x2 pair = load w[t]
         i32 c = (i32)pair
-        f16 low, high = load table[2 * ((int)c < 0 ? (int)c + 256 : (int)c)]
+        i32 same = c >> 0
+        i32 up = c >> 4
+        f16 low = from_f4e2m1(same)
+        f16 high = from_f4e2m1(up)
         f16 both = low * high
         f16 o[t] = both
     ";
     let params: Params = &[
         ("w", ParamKind::Input, Some(DType::F4E2M1x2)),
-        ("table", ParamKind::Input, Some(F16)),
         ("o", ParamKind::Output, Some(F16)),
     ];
-    let mut interface = super::common::interface(params);
-    interface.params[1].pair_table = true;
+    let interface = super::common::interface(params);
     let body = format!("{GRID}\n{}", super::common::indented(statements));
     let module = lowered_in(&body, &interface, Target::Sm(70), EXACT).unwrap();
     let lines = listing(&module);

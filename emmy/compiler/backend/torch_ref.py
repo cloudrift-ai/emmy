@@ -157,9 +157,7 @@ def _build_elementwise_table(validate: bool = True) -> dict[str, Callable]:
     def from_f4(a):
         from emmy.compiler.dtype import F4_VALUES  # noqa: PLC0415
 
-        codes = a[0].long()
-        if validate:
-            torch._assert_async(((codes >= 0) & (codes < 16)).all(), "e2m1 codes must be in [0, 16)")
+        codes = a[0].long() & 0xF
         return torch.tensor(F4_VALUES, dtype=torch.float32, device=codes.device)[codes]
 
     return {

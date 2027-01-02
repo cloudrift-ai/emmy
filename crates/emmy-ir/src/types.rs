@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::{DType, promote};
-use crate::elementwise::Operation;
+use crate::elementwise::{ElementwiseOp, Operation};
 use crate::expr::{CastTarget, Expr, Expression, LitType};
 use crate::statement::*;
 use crate::text::print::statement_text;
@@ -472,6 +472,15 @@ impl Scope<'_> {
             Expr::FlatIndex(..) | Expr::Builtin(_) => Ok(()),
             // A reinterpretation reads its operand's bits at whatever dtype holds them.
             Expr::Apply(..) if matches!(value.operation(), Some((Operation::Bitcast, _))) => Ok(()),
+            // The decode of a 4-bit code reads an integer of any width and gives its value at any float type.
+            Expr::Apply(ElementwiseOp::Other(name), operands) if &**name == "from_f4e2m1" => {
+                match operands.iter().find_map(|operand| operand.as_var()) {
+                    Some(name) if !self.dtype(name).is_integer() => {
+                        Err(format!("{name} is no integer, decoded as a 4-bit code"))
+                    }
+                    _ => Ok(()),
+                }
+            }
             // A comparison defines a truth value; its operands compute at one dtype, the first named one's.
             Expr::Apply(_, operands)
                 if value.operation().is_some_and(|(op, _)| op.is_comparison()) =>

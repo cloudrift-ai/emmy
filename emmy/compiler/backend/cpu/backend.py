@@ -19,13 +19,12 @@ import numpy as np
 
 from emmy.compiler.backend import Backend, RunResult
 from emmy.compiler.backend.base import resolve_tune_db
-from emmy.compiler.backend.cpu.codegen import PAIR_TABLE, Unsupported, generate
+from emmy.compiler.backend.cpu.codegen import Unsupported, generate
 from emmy.compiler.backend.cpu.runtime import CpuKernel, NativeProgram, default_threads
 from emmy.compiler.context import Context
 from emmy.compiler.ir.base import ConstantOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.tile.ir import TileOp
-from emmy.compiler.loader.binder import is_f4_pair_table
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 
@@ -154,7 +153,7 @@ def _build(graph: Graph, node, schedule) -> CpuKernel:  # noqa: ANN001
     if any(t is None for t in tensors.values()):
         raise Unsupported("a buffer missing from the graph")
     shapes = {b: tuple(_static_or_name(d) for d in t.shape) for b, t in tensors.items()}
-    dtypes = {b: PAIR_TABLE if is_f4_pair_table(graph.nodes.get(b)) else str(t.dtype) for b, t in tensors.items()}
+    dtypes = {b: str(t.dtype) for b, t in tensors.items()}
     try:
         ir_text, plan = generate(op, shapes, dtypes, schedule)
     except (TypeError, ValueError, KeyError) as exc:

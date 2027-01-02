@@ -50,8 +50,6 @@ pub struct Param {
     /// what flattens the index of a statement that names an element by one coordinate a dimension. Empty where no
     /// statement of the kernel does.
     pub shape: Vec<Expression>,
-    /// Whether the buffer is the e2m1 pair table: a load of it computes its value from the index and reads nothing.
-    pub pair_table: bool,
 }
 
 /// How a paged buffer is cut: its pages are equal, each the buffer's shape with dimension `axis` cut to `size`, and
