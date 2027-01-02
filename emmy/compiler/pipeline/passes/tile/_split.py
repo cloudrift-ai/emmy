@@ -459,7 +459,7 @@ def _affine_state(tile: TileOp):
     states, or a step that is not affine in its state (:meth:`Fold.affine`). The cell a probe packs along is the
     state's row, by what the step does with it (``TileOp.state_roles``) and not by where it stands. A step that
     treats two of the state's own cells alike (one map for every row of a batch) names no row, and is not read. A step
-    that loads another buffer of the kernel's own, a value it keeps, is not read either: what stands in that buffer
+    that loads another buffer the kernel stores is not read either: what stands in that buffer
     may be computed from the state, and the load does not show it."""
     if len(tile.states) != 1 or _keeps_a_value(tile):
         return None
@@ -472,7 +472,7 @@ def _affine_state(tile: TileOp):
 def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredFork] | None:
     """The split fork for a kernel that CARRIES A STATE — the unsplit walk beside one structural
     option per width the step axis divides into — or ``None`` when there is nothing to decide: a
-    step that is not affine in its state, names no one row of it or loads a value the kernel keeps
+    step that is not affine in its state, names no one row of it or loads another buffer the kernel stores
     (:func:`_affine_state`), a block the probe cannot pack (fewer kept than mixed cells), a walk under a free loop of
     more than one coordinate outside the carrying one (:func:`_carrying_body`), stores the parts cannot write side by
     side (:func:`_carry_stores`), a piece of a realized split. Only the
@@ -609,8 +609,7 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
     """The buffers the node of ``tile`` owns for the kernel's own buffers (``TileOp.own_buffers``), named under
     ``prefix``: one per buffer, with a slot for every position a store of it reaches, of the type its loads say. The
     lift adds them to the node. A buffer the node has already under the kernel's own name for it (an output of
-    ``tile``, or of ``declared`` where the tile is not bound to its node yet: a value a cut's arm keeps) needs
-    none."""
+    ``tile``, or of ``declared`` where the tile is not bound to its node yet) needs none."""
 
     def reach(index) -> tuple[Dim, int]:
         """One past the last position ``index`` reaches, and the least that is: every extent is at least one. Over

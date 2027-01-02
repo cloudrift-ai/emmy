@@ -1,13 +1,14 @@
 """Autotuning: which complete schedule rows of a kernel to measure next, given the ones already measured, and which
 kernels a tune of a whole program measures.
 
-``emmy run --tune N`` drives it. A program's tune is the tune of its kernels, each alone: the kernels of the kernel set
-a greedy compile takes, and the kernels of every kernel-set arm that compile met and did not take
-(:func:`kernel_set`), so the compile that follows compares kernel sets whose pieces were all tuned. One kernel's tune
-enumerates it under the greedy kernel set (:func:`schedule_space`) — every complete schedule row, a carried state's
-storage among its sites — measures the prior's ten best rows first, then each batch is the rows with the highest
-expected improvement under a Gaussian process fit to the log latencies measured so far (Bayesian optimization). The
-caller measures — this module never touches the GPU.
+``emmy run --tune N`` drives it. A program's tune is the tune of its kernels, each alone: the kernels of the kernel
+set a greedy compile takes, and the kernels of every kernel-set arm that compile met and did not take
+(:func:`kernel_set`). The kernels of the set the priors would take with nothing measured come before both. So the
+compile that follows compares kernel sets whose pieces were all tuned. One kernel's tune enumerates it under the
+greedy kernel set (:func:`schedule_space`) — every complete schedule row, a carried state's storage among its sites —
+measures the prior's ten best rows first, then each batch is the rows with the highest expected improvement under a
+Gaussian process fit to the log latencies measured so far (Bayesian optimization). The caller measures — this module
+never touches the GPU.
 
 A knob value is split into its parts before the process sees it (``TILE`` ``mma_m16n8k16_f16_f32/f2x4/k2`` → the
 atom, a ``2×4`` fragment count and a ``k2`` step), so two rows that differ in one tile dimension are near each other.
@@ -24,7 +25,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from emmy import config
-from emmy.compiler.pipeline.search.features import Featurizer
+from emmy.compiler.pipeline.search.features import Featurizer, stamps
 
 #: Rows the prior picks before the process has anything to fit.
 START = 10
@@ -32,6 +33,12 @@ START = 10
 ARMS = 8
 #: The rounds a program's tune takes at most: a round measures the forks of the kernel set the last one left.
 ROUNDS = 4
+#: The kernel set the priors take gets one part in this many of the rows the compiled set's first round gets.
+MODEL_SHARE = 4
+#: The compiled set past which that set is not asked for: on a whole layer the compile alone can take an hour.
+MODEL_KERNELS = 30
+#: How many times the statements of the compiled set's largest kernel another kernel may run and still be launched.
+LARGER = 100
 #: Random rows scored per proposal, beside the best row's one-part neighbours.
 _SCORED = 8000
 _PART = re.compile(r"^([a-z_]*?)(\d+)(?:x(\d+))?$")
@@ -74,12 +81,18 @@ class KernelSet:
     decisions: tuple[tuple[object, dict, list], ...]
 
 
-def kernel_set(graph, ctx, db=None, take: dict | None = None, ahead: tuple = ()) -> KernelSet:
-    """The kernel set a greedy compile of ``graph`` takes (measured evidence, then the priors), with the first
-    kernel-set fork it meets decided as ``take`` (an arm's knobs) when one is given: how a tune prices an arm the
-    compile did not take, on the fork's kernel alone. A kernel alone is the program a tune of it measures, and its
-    rows land under the identity the whole program's compile asks for (``slice.single_node_graph``). ``ahead`` are the
-    programs that compute what ``graph`` reads, where it is a kernel alone itself. ``graph`` is lowered in place."""
+def statements(op) -> float:
+    """How many statements the kernel ``op`` runs in all, each as often as its value changes."""
+    return stamps(op).get("S_ext_varying_trips", 0.0)
+
+
+def kernel_set(graph, ctx, db=None, take: dict | None = None, ahead: tuple = (), measured: bool = True) -> KernelSet:
+    """The kernel set a greedy compile of ``graph`` takes (measured evidence, then the priors; the priors alone
+    without ``measured``), with the first kernel-set fork it meets decided as ``take`` (an arm's knobs) when one is
+    given: how a tune prices an arm the compile did not take, on the fork's kernel alone. A kernel alone is the
+    program a tune of it measures, and its rows land under the identity the whole program's compile asks for
+    (``slice.single_node_graph``). ``ahead`` are the programs that compute what ``graph`` reads, where it is a kernel
+    alone itself. ``graph`` is lowered in place."""
     from emmy.compiler.pipeline import TILE_PASSES, Pipeline  # noqa: PLC0415
     from emmy.compiler.pipeline.fork import leaf_knobs  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._subroutine import PIECE  # noqa: PLC0415
@@ -95,7 +108,8 @@ def kernel_set(graph, ctx, db=None, take: dict | None = None, ahead: tuple = ())
     from emmy.compiler.pipeline.search.slice import KernelAlone  # noqa: PLC0415
 
     placement = _load_placement_prior()
-    greedy = greedy_decide(db=db, prior=None, placement_prior=placement)  # no schedule is ranked: the kernels are the answer
+    evidence = db if measured else None
+    greedy = greedy_decide(db=evidence, prior=None, placement_prior=placement)  # no schedule is ranked: the kernels are the answer
     failed = db.failed(ctx) if db is not None else set()
     kernels: dict[str, tuple[object, object]] = {}
     forks: list[tuple[str | None, object, tuple[dict, ...], dict]] = []
@@ -119,12 +133,14 @@ def kernel_set(graph, ctx, db=None, take: dict | None = None, ahead: tuple = ())
         ranked = kernel_set_ranking(fp, placement, failed)
         arms = tuple(leaf_knobs(leaf) for leaf in ranked)
         want, forced[0] = forced[0], None
+        if want is not None and want not in arms:
+            raise ValueError("a kernel it leaves failed to bench")
         chosen = greedy(fp) if want is None else ranked[arms.index(want)]
         forks.append((kernel, program, arms, leaf_knobs(chosen)))
         return chosen
 
     watcher = KernelInventory(on_routing=lambda parent, arm, pieces, _ids: decisions.append((parent, arm, pieces)))
-    Run(pipeline=Pipeline.build(TILE_PASSES).with_strategies(watcher), ctx=ctx, db=db).resolve(graph, decide)
+    Run(pipeline=Pipeline.build(TILE_PASSES).with_strategies(watcher), ctx=ctx, db=evidence).resolve(graph, decide)
     return KernelSet(tuple(kernels.values()), tuple(forks), tuple(decisions))
 
 

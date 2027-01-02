@@ -270,12 +270,13 @@ limit; a worker now holds 0.5 GB after collection and loads a golden when one of
 A worker also keeps nothing from one test to the next that the next test does not need, because it never gives back
 the heap it once used: what a cache freed at the end of the run is still the worker's. The gate builds a golden's
 pools on a forked process that sends back only the pools (40 MB for the RTX 5090's placement pools, where the build
-left 1 GB in the process that ran it). And the root `conftest.py` empties the compiler's process-wide memos after every
-test: the body memos (`emmy_ir.clear_memos`, which also drops the statement wrappers only they kept alive), the pieces
-a cut lifted and the featurizer's schedule geometry. A test meets its own bodies again, the next test seldom does.
-Kept, they filled to their bounds in every worker of a CI run. It then asks glibc to give the freed heap back
-(`malloc_trim`, 2 ms), which glibc does only when asked. Restamping thirty programs of a golden takes the same time
-either way, and ends at 0.35 GB with both after each and 0.8 GB with neither.
+left 1 GB in the process that ran it). And the root `conftest.py` empties the compiler's process-wide memos after
+every test (`ranking.forget_kernels`, which an export worker calls after each pool too): the body memos
+(`emmy_ir.clear_memos`, which also drops the statement wrappers only they kept alive), the pieces a cut lifted and the
+featurizer's schedule geometry. A test meets its own bodies again, the next test seldom does. Kept, they filled to
+their bounds in every worker of a CI run. It then asks glibc to give the freed heap back (`malloc_trim`, 2 ms), which
+glibc does only when asked. Restamping thirty programs of a golden takes the same time either way, and ends at 0.35 GB
+with both after each and 0.8 GB with neither.
 
 Routing every CUDA test onto one chain is what makes a faulting kernel expensive: an illegal or misaligned access
 leaves the context in a STICKY error state that no in-process caller can clear, so every later CUDA call in that

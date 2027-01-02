@@ -239,7 +239,7 @@ def test_strict_result_requires_backends_capture_and_correctness():
         "status": "pass",
         "reference": "eager",
         "rtol": 1e-3,
-        "atol": 1e-3,
+        "atol": {"o": 1e-3},
         "max_abs_error": 0.0,
         "mean_abs_error": 0.0,
         "max_rel_error": 0.0,
@@ -259,7 +259,7 @@ def test_strict_result_requires_every_requested_exact_row():
         "status": "pass",
         "reference": "eager",
         "rtol": 1e-3,
-        "atol": 1e-3,
+        "atol": {"o": 1e-3},
         "max_abs_error": 0.0,
         "mean_abs_error": 0.0,
         "max_rel_error": 0.0,
@@ -277,7 +277,7 @@ def test_strict_result_accepts_same_input_greedy_only_for_reference_free_loop():
         "status": "pass",
         "reference": "same-input-greedy",
         "rtol": 1e-3,
-        "atol": 1e-3,
+        "atol": {"o": 1e-3},
         "max_abs_error": 0.0,
         "mean_abs_error": 0.0,
         "max_rel_error": 0.0,
@@ -314,6 +314,11 @@ def test_strict_result_accepts_same_input_greedy_only_for_reference_free_loop():
         )
         == []
     )
+    # The pick beside itself checks no value: a run that says so has no failure, where eager could not be asked.
+    unchecked = {"status": "unchecked", "reason": "no PyTorch reference: values not checked"}
+    alone = dict(frontend_runnable=False, same_input_reference=True)
+    assert run_mod._strict_benchmark_errors(args, results, bench, True, unchecked, [], **alone) == []
+    assert "strict eager correctness" in " ".join(run_mod._strict_benchmark_errors(args, results, bench, True, unchecked, []))
 
 
 def test_golden_walk_resolves_one_name_in_two_regimes_to_each_regimes_rows(monkeypatch, tmp_path):
@@ -395,7 +400,7 @@ def test_record_latency_ignores_a_child_receipt_of_the_same_target():
     with mock.patch("emmy.compiler.pipeline.search.golden.record_latency", lambda *a, **kw: seen.update(kw)):
         run_mod._record_golden_latency(args, None, {"Emmy": 12.5, "Eager PyTorch": 30.0}, [receipt])
 
-    assert seen["emmy_us"] == 12.5
+    assert seen["latency"].emmy_us == 12.5
     assert seen["knobs"] is None and seen["pins"] is None
 
 
@@ -416,7 +421,7 @@ def test_record_latency_of_a_named_piece_row_is_the_greedy_picks(monkeypatch):
     with mock.patch("emmy.compiler.pipeline.search.golden.record_latency", lambda *a, **kw: seen.update(kw)):
         run_mod._record_golden_latency(args, None, {"Emmy": 309.6, "torch.compile": 328.5}, [piece])
 
-    assert seen["emmy_us"] == pytest.approx(309.6) and seen["tcompile_us"] == 328.5
+    assert seen["latency"].emmy_us == pytest.approx(309.6) and seen["latency"].tcompile_us == 328.5
     assert seen["knobs"] is None
 
 
@@ -443,7 +448,18 @@ def test_record_latency_of_two_measured_schedules_lands_on_the_faster(monkeypatc
         rows = [_timed_row({"WORK": "w4x4"}, 12.0), _timed_row({"WORK": "w4x2"}, 10.0)]
         run_mod._record_golden_latency(args, None, {"torch.compile": 9.0}, rows)
 
-    assert seen["emmy_us"] == pytest.approx(10.0) and seen["knobs"] == {"WORK": "w4x2"} and seen["tcompile_us"] == 9.0
+    assert seen["latency"].emmy_us == pytest.approx(10.0) and seen["knobs"] == {"WORK": "w4x2"} and seen["latency"].tcompile_us == 9.0
+
+
+def test_record_latency_refuses_the_own_time_of_a_row_that_fails_strict(monkeypatch):
+    """A mark belongs to the pick, whose exact version the run checked. A row with other code that is beyond the strict
+    check as well has no such proof, so its own time is not the target's."""
+    _live_lane(monkeypatch, False)
+    args = SimpleNamespace(golden="working.json", realization="mm")
+    row = _timed_row({"WORK": "w4x2"}, 10.0)
+    row.flags.append("strict eager correctness failed: too wrong")
+    with pytest.raises(CommandError, match="its row's own time: strict eager correctness failed"):
+        run_mod._record_golden_latency(args, None, {"torch.compile": 9.0}, [row], {"codes": 0.004})
 
 
 def test_record_latency_of_a_row_the_compile_picked_is_the_time_taken_in_turn_with_torch(monkeypatch):
@@ -459,7 +475,7 @@ def test_record_latency_of_a_row_the_compile_picked_is_the_time_taken_in_turn_wi
         seen = {}
         with mock.patch("emmy.compiler.pipeline.search.golden.record_latency", lambda *a, seen=seen, **kw: seen.update(kw)):
             run_mod._record_golden_latency(args, pick, {"Emmy": 2966.0, "torch.compile": 2592.0}, rows)
-        assert (seen["emmy_us"], seen["knobs"]) == (pytest.approx(us), {"WORK": knobs}), pick
+        assert (seen["latency"].emmy_us, seen["knobs"]) == (pytest.approx(us), {"WORK": knobs}), pick
 
 
 @pytest.mark.parametrize("fast_math", [False, True])
@@ -474,7 +490,7 @@ def test_record_latency_lands_on_the_live_regimes_row(monkeypatch, fast_math):
         run_mod._record_golden_latency(args, None, {"torch.compile": 9.0}, rows)
 
     assert seen["pins"] == {"FAST_MATH": fast_math}
-    assert seen["emmy_us"] == pytest.approx(8.0 if fast_math else 12.0)
+    assert seen["latency"].emmy_us == pytest.approx(8.0 if fast_math else 12.0)
 
 
 def test_record_greedy_is_a_golden_bench_flag(run_cli):
@@ -629,11 +645,10 @@ def test_a_greedy_pick_whose_env_pin_did_not_realize_is_never_recorded(monkeypat
     the recording still filed an f32-accumulate schedule under ``FAST_MATH: true``."""
     realized = [{"WORK": "w4x2", "TILE": "mma_m16n8k16_f16_f32/f2x4/k2", "STAGE": "d2/smem-tma"}]
 
-    assert run_mod.record_refusal(realized, accuracy_error=None) is None
-    assert "accuracy" in run_mod.record_refusal(realized, accuracy_error="max error 0.3")
+    assert run_mod.record_refusal(realized) is None
 
     monkeypatch.setenv("EMMY_TILE", "mma_m16n8k16_f16_f16/f4x8/k4")
-    refusal = run_mod.record_refusal(realized, accuracy_error=None)
+    refusal = run_mod.record_refusal(realized)
     assert refusal is not None
     assert "f16_f16/f4x8/k4" in refusal and "f16_f32/f2x4/k2" in refusal
 

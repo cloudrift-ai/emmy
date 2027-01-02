@@ -153,6 +153,13 @@ class AtomKind:
         return self.operand_dtype("c").nbytes == 2 or (self.is_wgmma and self.operand_dtype("a").nbytes == 1)
 
     @property
+    def sum_registers(self) -> int:
+        """The registers a lane holds for the sum of one cell: its C fragment, and where the cell sums in parts the f32
+        total beside it."""
+        total = self.atom_m * self.atom_n // self.lanes if self.sums_in_parts else 0
+        return self.fragment_registers("c") + total
+
+    @property
     def c_to_a_repack(self) -> bool:
         """Whether this atom has a C→A register repack for the flash P→A handoff.
 

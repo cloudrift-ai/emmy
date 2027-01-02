@@ -89,7 +89,8 @@ def baseline_arguments(parser) -> None:
         "--ptx-baseline",
         metavar="DIR",
         help="Decide every time by the code: a row keeps its measurement when its kernel does the work of the PTX "
-        "`realize --ptx DIR` wrote for it, re-keyed or not, and loses it otherwise. Write the baseline with the "
+        "`realize --ptx DIR` wrote for it, re-keyed or not, and loses it otherwise. A schedule key follows the site it named "
+        "there, where this compiler's place of the same name computes something else. Write the baseline with the "
         "compiler the rows were measured under: it holds the kernels that were timed.",
     )
     parser.add_argument(
@@ -113,11 +114,13 @@ def _restamped(path: Path, document, args) -> tuple:
     (``--ptx-baseline``)."""
     from emmy import config  # noqa: PLC0415
     from emmy.compiler.pipeline.search.golden import restamp  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.golden.realize import baseline_sites  # noqa: PLC0415
     from emmy.compiler.pipeline.search.golden.restamp import carried  # noqa: PLC0415
 
     jobs = getattr(args, "jobs", None)
-    fresh, report = restamp(document, jobs=config.workers() if jobs is None else jobs)
     baseline = getattr(args, "ptx_baseline", None)
+    sites = {} if baseline is None else baseline_sites(Path(baseline), path)
+    fresh, report = restamp(document, jobs=config.workers() if jobs is None else jobs, sites=sites)
     if baseline is None:
         return fresh, report, {}
     fresh, lost = carried(path, document, fresh, report, Path(baseline), jobs=jobs)
@@ -146,6 +149,9 @@ def handle_golden_check(args) -> None:
         counts = tally(document, fresh, report, lost)
         named = [{"row": fresh.rows[index].name, "reason": reason} for index, reason in lost.items()]
         wire.append({"file": str(path), "gpu_name": document.gpu_name, "counts": counts, "lost": named, "report": lines})
+        if alone := counts["kernels no program leads to"]:
+            on_them = counts["decisions on them"], counts["measured rows on them"]
+            logger.warning("%s: no program of the file leads to %d kernels, with %d decisions and %d measured rows", path, alone, *on_them)
         # A re-keyed kernel can keep its body: the fresh lowering's kernel is then not the one its stored definition
         # lifts to, which no file edit expresses, so the report decides as well as the file.
         if fresh == document and not report.changed:
@@ -218,7 +224,8 @@ def handle_golden_realize(args) -> None:
 def listing(path: Path, document) -> list[dict]:
     """One entry per measured row of ``document`` and card it was timed on: the row's own measurement (its kernel's
     time, the reference beside it, the schedules tried) and, where a record run timed the whole row on that card,
-    the row's time beside ``torch.compile`` and eager (``vs_tcompile`` the ratio). A proposal is not listed."""
+    the row's time beside ``torch.compile`` and eager (``vs_tcompile`` the ratio) and its mark where the run did not
+    pass the strict check (``beyond_strict``). A proposal is not listed."""
     out = []
     for row in document.rows:
         measured = row.measurements
@@ -244,6 +251,7 @@ def listing(path: Path, document) -> list[dict]:
                     "tcompile_us": tcompile,
                     "eager_us": latency.eager_us if latency is not None else None,
                     "vs_tcompile": whole / tcompile if whole and tcompile else None,
+                    "beyond_strict": latency.beyond_strict if latency is not None else None,
                     "note": row.note,
                 }
             )
@@ -299,6 +307,7 @@ def _us(value) -> str:
 
 def handle_golden_list(args) -> None:
     from emmy.commands.table import Col, render_table  # noqa: PLC0415
+    from emmy.compiler.backend.correctness import spell_beyond_strict  # noqa: PLC0415
     from emmy.compiler.pipeline.search.golden import GoldenFile  # noqa: PLC0415
 
     if args.missing:
@@ -338,7 +347,7 @@ def handle_golden_list(args) -> None:
         Col("row"),
         *(Col(name, "r") for name in ("emmy_us", "ref_us", "tried", "whole_us", "tcompile_us", "x_tc")),
     ]
-    columns.append(Col("note"))
+    columns += [Col("beyond strict"), Col("note")]
     rows = [
         [
             Path(entry["file"]).stem,
@@ -350,6 +359,7 @@ def handle_golden_list(args) -> None:
             _us(entry["whole_us"]),
             _us(entry["tcompile_us"]),
             "-" if entry["vs_tcompile"] is None else f"{entry['vs_tcompile']:.2f}x",
+            spell_beyond_strict(entry["beyond_strict"]) if entry["beyond_strict"] else "",
             entry["note"] or "",
         ]
         for entry in entries

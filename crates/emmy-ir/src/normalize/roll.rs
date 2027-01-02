@@ -581,16 +581,17 @@ fn reach(
     all
 }
 
-/// The states `sub` may stand on as a step of a chain: the nearest subroutines of its parameters through which alone
-/// `sub` and what stands between the two reach anything older that is a state or computed of one. A step may read
-/// several, none through another: a first step adds what the chain starts from to what it adds itself, and which of the two
-/// is the state only the next step tells. After these come the nearest for a step that also reads what the chain starts
-/// from: a state with none behind it is an input to them. Read off the calls alone: nothing is written out, and whether
-/// the link reads cells that state has is not asked here.
+/// The states `sub` may stand on as a step of a chain: the nearest subroutines of its parameters, none through another, through
+/// which alone `sub` and what stands between the two reach anything older that is a state or computed of one. A step may read
+/// several: a first step adds what the chain starts from to what it adds itself, and which of the two is the state only the
+/// next step tells. With `beside` it may read older ones too, the value its chain starts from or an input with the state's
+/// shape: a run is links of one text, and a text names what its link reads that is older than the state before. Read off the
+/// calls alone: nothing is written out, and whether the link reads cells that state has is not asked here.
 fn states_before(
     sub: &Arc<Subroutine>,
     found: &Called,
     known: &mut HashMap<usize, Arc<HashSet<usize>>>,
+    beside: bool,
 ) -> Vec<Arc<Subroutine>> {
     if !plain(sub) {
         return Vec::new();
@@ -613,49 +614,38 @@ fn states_before(
     // What may be a state, and what is computed of one. Any other subroutine is an input of the chain, which every step
     // may read: the rows of a chunk, one for each step.
     let alike: HashSet<usize> = states.iter().map(|(_, other)| key(other)).collect();
-    // What the chain starts from is a state with none behind it.
-    let later: HashSet<usize> = (alike.iter().copied())
+    let of_a_state: HashSet<usize> = (all.iter())
         .filter(|at| {
-            let (state, _, _) = &found[at];
-            !reach(state, found, known).is_disjoint(&alike)
+            alike.contains(at)
+                || found
+                    .get(at)
+                    .is_some_and(|(sub, _, _)| !reach(sub, found, known).is_disjoint(&alike))
         })
+        .copied()
         .collect();
     // The nearest first: the one that reaches the most.
     states.sort_by_key(|(reached, other)| (std::cmp::Reverse(*reached), other.name));
-    let mut out: Vec<Arc<Subroutine>> = Vec::new();
-    for moving in [alike, later] {
-        let of_a_state: HashSet<usize> = (all.iter())
-            .filter(|at| {
-                moving.contains(at)
-                    || found
-                        .get(at)
-                        .is_some_and(|(sub, _, _)| !reach(sub, found, known).is_disjoint(&moving))
-            })
-            .copied()
-            .collect();
-        let mut nearest: Vec<Arc<Subroutine>> = Vec::new();
-        for (_, state) in &states {
-            if (nearest.iter()).any(|held| reach(held, found, known).contains(&key(state))) {
-                continue;
-            }
-            let older = reach(state, found, known);
-            let between = |at: &usize| *at != key(state) && !older.contains(at);
-            let alone = std::iter::once(&key(sub))
+    let mut nearest: Vec<Arc<Subroutine>> = Vec::new();
+    for (_, state) in states {
+        if (nearest.iter()).any(|held| reach(held, found, known).contains(&key(state))) {
+            continue;
+        }
+        let older = reach(state, found, known);
+        let between = |at: &usize| *at != key(state) && !older.contains(at);
+        let alone = || {
+            std::iter::once(&key(sub))
                 .chain(all.iter().filter(|at| between(at)))
                 .filter_map(|at| found.get(at))
                 .all(|(_, called, _)| {
                     (called.iter())
                         .all(|next| !older.contains(&key(next)) || !of_a_state.contains(&key(next)))
-                });
-            if alone {
-                nearest.push((*state).clone());
-            }
+                })
+        };
+        if beside || alone() {
+            nearest.push(state.clone());
         }
-        out.extend(nearest);
     }
-    let mut met = HashSet::new();
-    out.retain(|state| met.insert(key(state)));
-    out
+    nearest
 }
 
 /// What `sub` computes from `state` on, told by its own statements and by what it calls: a number that two links of one
@@ -847,14 +837,14 @@ impl Chains {
     }
 
     /// Every stretch of two links or more that may be one step.
-    fn candidates(&mut self) -> Vec<Candidate> {
+    fn candidates(&mut self, beside: bool) -> Vec<Candidate> {
         // By their names, and two of one name in the order they are met in, which is the order of the input.
         let mut subs: Vec<(usize, Arc<Subroutine>)> = (self.found.values())
             .map(|(sub, _, place)| (*place, sub.clone()))
             .collect();
         subs.sort_by_key(|(place, sub)| (sub.name, *place));
         for (_, sub) in &subs {
-            let states = states_before(sub, &self.found, &mut self.known);
+            let states = states_before(sub, &self.found, &mut self.known, beside);
             for state in &states {
                 (self.after.entry(key(state)))
                     .or_default()
@@ -1012,8 +1002,8 @@ impl Chains {
 
     /// The run to roll next: one of the smallest step, so that a chain inside the step of another is rolled ahead of it. Of
     /// runs that overlap the longest is taken: two steps that are one another by chance stand in a longer chain.
-    fn next(&mut self, every: &dyn Fn() -> bool) -> Option<Run> {
-        let mut candidates = self.candidates();
+    fn next(&mut self, every: &dyn Fn() -> bool, beside: bool) -> Option<Run> {
+        let mut candidates = self.candidates(beside);
         candidates.sort_by_key(|held| (held.size, std::cmp::Reverse(held.states.len())));
         let mut best: Option<Run> = None;
         for candidate in &candidates {
@@ -1025,7 +1015,7 @@ impl Chains {
             };
             if asked
                 && let Some(run) = self.run(candidate)
-                && (self.walks(&run) || every())
+                && (self.walks(&run) || !beside && every())
                 && (best.as_ref()).is_none_or(|held| run.links.len() > held.links.len())
             {
                 best = Some(run);
@@ -1792,10 +1782,12 @@ fn rolled(body: &Body, run: &Run, turn: usize) -> Result<Option<Body>> {
 /// where it is written out ([`Chains::walks`]), or, where `every` says so, each there is.
 pub(super) fn chains_rolled(body: &Body, every: &dyn Fn() -> bool) -> Result<Body> {
     let mut held = body.clone();
+    // A step that reads older values beside its state is asked for only where no other chain is left.
+    let mut beside = false;
     // Each turn takes one chain away or merges copies, and a kernel reaches only so many subroutines.
     for turn in 0..64 {
         let stored = stored(&held)?;
-        let rolled = match Chains::of(&held, &stored).next(every) {
+        let rolled = match Chains::of(&held, &stored).next(every, beside) {
             None => None,
             Some(run) => rolled(&stored_by_calls(&held, &stored, &run.links), &run, turn)?,
         };
@@ -1804,10 +1796,13 @@ pub(super) fn chains_rolled(body: &Body, every: &dyn Fn() -> bool) -> Result<Bod
             Some(next) => next,
             None => copies_merged(&held)?,
         };
-        if next.ptr_eq(&held) {
+        if !next.ptr_eq(&held) {
+            (held, beside) = (next, false);
+        } else if beside {
             break;
+        } else {
+            beside = true;
         }
-        held = next;
     }
     Ok(held)
 }

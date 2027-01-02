@@ -8,7 +8,7 @@ import pytest
 
 from emmy.compiler.backend.cuda.backend import CudaBackend
 from emmy.compiler.context import Context
-from emmy.compiler.dtype import F32
+from emmy.compiler.dtype import BF16, F32
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.atom import ATOM_REGISTRY
 from emmy.compiler.ir.base import InputOp
@@ -53,12 +53,16 @@ def _turned_seed(text: str):
     return recurrence(body, "acc0", Subroutine("seed", cell, Body((Load(("seed",), "s", (head, value, key)),)), "seed"))
 
 
-def _graph(n: int = 32, *, row_first: bool = False, seed_turned: bool = False, weight: str | None = None) -> Graph:
+def _graph(
+    n: int = 32, *, row_first: bool = False, seed_turned: bool = False, weight: str | None = None, batched: bool = False, weights=F32
+) -> Graph:
     """A delta rule over ``_STEPS`` tokens: ``S = clamp(g) * S + k (v - k S) / 16``, every step's state stored.
     ``row_first`` keeps the state with its cells the other way round, the value ahead of the key: the same step.
     ``seed_turned`` keeps the state as it is and reads its seed from a tensor laid out the other way round.
     ``weight`` is the index of ``w`` in a step that is a product of a weight and the state instead,
-    ``S = clamp(g) * S + w S / 16``, with ``a2`` the state's key and ``a4`` the product's."""
+    ``S = clamp(g) * S + w S / 16``, with ``a2`` the state's key and ``a4`` the product's, and
+    ``weights`` its type.
+    ``batched`` keeps the state, its seed and the output under a batch of one sequence, as a model does."""
     text = f"""
 for a0 in 0..{_STEPS}:
   for a1 in 0..{_HEADS}:
@@ -108,14 +112,20 @@ for a0 in 0..{_STEPS}:
     if row_first:
         text = text.replace("a1, a4, a3]", "a1, a3, a4]").replace("acc0[a0 - 1, a1, a2, a3]", "acc0[a0 - 1, a1, a3, a2]")
         text = text.replace("acc0[a0, a1, a2, a3]", "acc0[a0, a1, a3, a2]")
+    if batched:
+        text = text.replace("acc0[a0 - 1, ", "acc0[a0 - 1, b, ").replace("acc0[a0, ", "acc0[a0, b, ").replace("out[a0, ", "out[a0, b, ")
+        steps, *lines = text.strip().splitlines()
+        text = "\n".join((steps, "  for b in 0..1:", *(f"  {line}" for line in lines)))
     body = _turned_seed(text) if seed_turned else recurrent(text, {"acc0": "s"})
     graph = Graph()
     shapes = {"g": (_HEADS, _STEPS), "k": (_HEADS, _STEPS, n), "s": (_HEADS, n, n), "v": (_HEADS, _STEPS, n)}
     if weight is not None:
         shapes = {"g": shapes["g"], "w": (_HEADS, n, n), "s": shapes["s"]}
+    one = (1,) if batched else ()
+    shapes["s"] = (*one, *shapes["s"])
     for name, shape in shapes.items():
-        graph.add_node(InputOp(), [], Tensor(name, shape, F32), node_id=name)
-    graph.add_node(LoopOp(body=body), list(shapes), Tensor("out", (_STEPS, _HEADS, n, n), F32), node_id="out")
+        graph.add_node(InputOp(), [], Tensor(name, shape, weights if name == "w" else F32), node_id=name)
+    graph.add_node(LoopOp(body=body), list(shapes), Tensor("out", (_STEPS, *one, _HEADS, n, n), F32), node_id="out")
     graph.inputs, graph.outputs = list(shapes), ["out"]
     return graph
 
@@ -191,6 +201,17 @@ def test_the_row_and_the_column_are_what_the_step_does_with_a_cell_not_where_it_
         assert (state.carry.index[column].name, state.carry.index[row].name) == (key, value) and state.batch == (head,)
 
 
+def test_a_batch_of_one_is_no_cell_of_the_state():
+    """A model keeps its state under a batch of one sequence, which every store reads at zero. Registers hold the same
+    matrix, and the row lowers to one loop over the steps."""
+    state = _one_step(32, batched=True).resident_state
+    assert (len(state.carry.index), state.matrix(state.carry.index)) == (5, (3, 4))
+    with pinned_knobs(_row(32, batched=True)):
+        _, kernels = compile_with_kernels(_graph(32, batched=True), ctx=Context.from_target((12, 0)))
+    (kernel,) = kernels.values()
+    assert not statements(kernel, Write) and {store.dst_buffer for store in statements(kernel, RegStore)} == {"out"}
+
+
 def test_a_value_that_does_not_read_the_column_is_computed_once():
     """``k S`` reads the state's row and no column, so it is one product for every column block of the state:
     its atom steps number the product's axis over ``atom_k``, not that times the column blocks."""
@@ -224,10 +245,11 @@ def test_a_states_fragments_become_the_operands_of_the_atom_that_reads_them(name
     assert {len(repack.srcs) for repack in repacks if repack.role == "a"} == {atom.atom_k // atom.atom_n}
 
 
-def test_registers_offer_the_tf32_atom_under_its_gate_and_the_split_to_a_row_alone():
-    """The state is f32, and a TF32 operand is its fragments as they are. The catalog offers the TF32 atom where its
-    gate allows and never the split, which a row or a pin names; what a card's fragments can hold is the same
-    whatever the gate says."""
+def test_registers_offer_an_atom_that_rounds_the_state_under_its_gate_and_the_split_elsewhere():
+    """The state and what it is multiplied by are f32. An atom of 16-bit operands rounds both, and a TF32 one reads ten
+    bits of them, so each is offered where its gate allows, as at any product. Where TF32 is not allowed the catalog
+    offers the split, which loses nothing. What a card's fragments can hold is the same whatever the gates say, and a
+    row that names an atom gets it."""
     from emmy.compiler.ir.schedule.classic import ClassicProblem
 
     tile, ctx = _lifted(32), Context.from_target((12, 0))
@@ -240,12 +262,25 @@ def test_registers_offer_the_tf32_atom_under_its_gate_and_the_split_to_a_row_alo
         problem = ClassicProblem(serial, ctx, row=row or {}, state_stages=(Stage(transport="reg"),), state_tiles=tiles, **gates)
         return {kernel.state_tile.atom.name for kernel in problem.kernel_site.kernels if kernel.state_tile is not None}
 
-    assert "mma_m16n8k8_tf32_f32" in offered(allow_tf32=True) and "mma_m16n8k8_tf32_f32" not in offered(allow_tf32=False)
-    assert "mma_m16n8k8_tf32x3_f32" not in offered(allow_tf32=True)
+    rounding = {"mma_m16n8k16_f16_f32", "mma_m16n8k16_bf16_f32"}
+    assert offered(allow_tf32=False, allow_f32_as_bf16=False, allow_f16_accumulate=False) == {"mma_m16n8k8_tf32x3_f32"}
+    assert offered(allow_tf32=True, allow_f32_as_bf16=True, allow_f16_accumulate=False) == {*rounding, "mma_m16n8k8_tf32_f32"}
+    assert offered(allow_tf32=True, allow_f32_as_bf16=False) == {"mma_m16n8k8_tf32_f32"}
     (key,) = classic_state_tile_keys(serial)
     (split,) = (plan for plan in tiles if plan.atom.name == "mma_m16n8k8_tf32x3_f32" and plan.spell().endswith("/k4"))
-    named = offered(row={key: split.spell()}, allow_tf32=False)
-    assert "mma_m16n8k8_tf32x3_f32" in named and "mma_m16n8k8_tf32_f32" not in named
+    assert offered(row={key: split.spell()}, allow_tf32=True) >= {"mma_m16n8k8_tf32x3_f32"}
+
+
+def test_a_state_times_a_16_bit_weight_takes_that_weights_atom_whatever_the_gates():
+    """A product with a bfloat16 operand is a bfloat16 atom's, as anywhere else. A half would round the weight."""
+    from emmy.compiler.ir.schedule.classic import ClassicProblem
+
+    tile, ctx = _lifted(32, weight=_WEIGHTS["forward"], weights=BF16), Context.from_target((12, 0))
+    serial = launched(tile, "out")
+    states = {"state_stages": (Stage(transport="reg"),), "state_tiles": _resident_tiles(serial, ctx)}
+    problem = ClassicProblem(serial.scheduled(), ctx, allow_tf32=False, allow_f16_accumulate=False, **states)
+    offered = {kernel.state_tile.atom.name for kernel in problem.kernel_site.kernels if kernel.state_tile is not None}
+    assert offered == {"mma_m16n8k16_bf16_f32", "mma_m16n8k8_tf32x3_f32"}
 
 
 @requires_cuda
@@ -259,6 +294,17 @@ def test_a_state_in_registers_matches_the_recurrence(atom, n):
         feed = _feed(n, seed)
         got = np.asarray(backend.run(compiled, input_data=dict(feed))[0].outputs["out"], dtype=np.float64)
         np.testing.assert_allclose(got, _reference(feed), atol=_ATOMS[atom])
+
+
+@requires_cuda
+def test_a_state_under_a_batch_of_one_matches_the_recurrence():
+    atom = "mma_m16n8k16_f16_f32"
+    with pinned_knobs(_row(32, atom, batched=True)):
+        compiled = Pipeline.build(CUDA_PASSES).run(_graph(32, batched=True), ctx=Context.probe())
+    feed = _feed(32)
+    got = CudaBackend().run(compiled, input_data={**feed, "s": feed["s"][None]})[0].outputs["out"]
+    want = _reference(feed)
+    np.testing.assert_allclose(np.asarray(got, dtype=np.float64).reshape(want.shape), want, atol=_ATOMS[atom])
 
 
 @requires_cuda

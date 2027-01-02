@@ -11,35 +11,35 @@ GPU-free.
 
 What a restamp keeps is decided per row, never guessed: a target stands for the fresh kernel that writes its outputs,
 and is re-keyed to it when that kernel writes more (the layer regrouped: two stored targets the fresh lowering merges
-are one kernel, stored once, with the rows of both); a target whose outputs took another name (the lift names the
-buffer a recurrence is stored in after the recurrence) stands for the fresh kernel of its own identity, and keeps its
-body and its rows; a target no fresh kernel writes all the outputs of, and none is under another name (the layer
-split), is dropped with its decisions and rows, since a row is a schedule of one kernel, and the fresh kernels that
-write its outputs are added with no row; a decision the fresh parent no longer
-takes the same way (another arm, another number of pieces) is dropped with its pieces' rows, unless only its seam
-keys moved and another cut of the fresh parent stores the values its stored pieces store or mints exactly those pieces,
-or another value it can keep leaves the stored kernel (:func:`_respelled`); a row whose kernel kept its
-identity and whose keys name the same sites keeps its measurement, and one whose kernel was re-keyed, or whose
-scoped keys were re-spelled onto the nearest offered sites or dropped, keeps its schedule and loses its microseconds
-— a proposal, no evidence until a record run on the card measures it again. Re-keyed means the stored body and the
-fresh lowering are two kernels: their exact identities, both computed now, differ. A change to how identity is
-computed therefore re-keys nothing. A kernel that kept its identity keeps its stored body where that body is the fresh
-one up to its buffers' names: one identity can be minted by several parents, each spelling the body's buffers its own
-way. An identity is of a body written out, so a stored body can hold the fresh kernel's identity and keep other
-subroutines, or none where the fresh one keeps some; such a kernel takes the fresh body and is reported re-written,
-its rows as they are. When the decisions
-that name one stored
-piece (two programs' kernel sets sharing a kernel, say) now mint different kernels, the decisions that still mint
-the stored kernel keep it and its rows, whatever order the file lists them in, and every other decision is
-re-pointed to the kernel it mints; so a restamp of one program and of the whole file agree on whether that
-program's kernel set is current. A row's whole-target latency names the kernel set it timed, and is cleared exactly
-when one of those kernels is re-keyed or dropped. A row's scoped schedule keys address sites of the kernel's tile (a
-path from the root, by operand position), and move with them: a key the kernel's fresh tile no longer offers is re-spelled to
-the one offered key of its family and kind one segment away (:func:`_respelled_keys`), and a key that rule cannot map
-to exactly one site is dropped from its row and named, never guessed. A row's classic schedule is spelled as the offer
-spells the kernel it builds (:meth:`ClassicScheduleCodec.canonical`) and a key no knob declares is dropped, the
-measurement kept; of the rows on one measurement key stands the one a DB import keeps (:func:`_standing`).
-"""
+are one kernel, stored once, with the rows of both); a target whose outputs took another name (the lift names the buffer
+a recurrence is stored in after the recurrence) stands for the fresh kernel of its own identity, and keeps its body and
+its rows; a target no fresh kernel writes all the outputs of, and none is under another name (the layer split), is
+dropped with its decisions and rows, since a row is a schedule of one kernel, and the fresh kernels that write its
+outputs are added with no row; a decision the fresh parent no longer takes the same way (another arm, another number of
+pieces) is dropped with its pieces' rows, unless only its seam keys moved and another cut of the fresh parent stores the
+values its stored pieces store or mints exactly those pieces (:func:`_respelled`), or the parent kept its identity and
+the cut leaves another number of pieces now: then the pieces that stand as stored keep their rows, and a new one has
+none; a row whose kernel kept its identity and whose keys name the same sites keeps its measurement, and one whose
+kernel was re-keyed, or whose scoped keys were re-spelled onto the nearest offered sites or dropped, keeps its schedule
+and loses its microseconds — a proposal, no evidence until a record run on the card measures it again. Re-keyed means
+the stored body and the fresh lowering are two kernels: their exact identities, both computed now, differ. A change to
+how identity is computed therefore re-keys nothing. A kernel that kept its identity keeps its stored body where that
+body is the fresh one up to its buffers' names: one identity can be minted by several parents, each spelling the body's
+buffers its own way. An identity is of a body written out, so a stored body can hold the fresh kernel's identity and
+keep other subroutines, or none where the fresh one keeps some; such a kernel takes the fresh body and is reported
+re-written, its rows as they are. When the decisions that name one stored piece (two programs' kernel sets sharing a
+kernel, say) now mint different kernels, the decisions that still mint the stored kernel keep it and its rows, whatever
+order the file lists them in, and every other decision is re-pointed to the kernel it mints; so a restamp of one program
+and of the whole file agree on whether that program's kernel set is current. A row's whole-target latency names the
+kernel set it timed, and is cleared exactly when one of those kernels is re-keyed or dropped. A row's scoped schedule
+keys address sites of the kernel's tile (a path from the root, by operand position), and move with them: a key the
+kernel's fresh tile no longer offers is re-spelled to the one offered key of its family and kind one segment away
+(:func:`_respelled_keys`), and a key that rule cannot map to exactly one site is dropped from its row and named, never
+guessed. A position can also name another site than it did, which the new tree alone cannot tell: given what each site
+computed before (``sites``, which a PTX baseline holds), a key follows its site (:func:`_followed_sites`). A row's
+classic schedule is spelled as the offer spells the kernel it builds (:meth:`ClassicScheduleCodec.canonical`) and a key
+no knob declares is dropped, the measurement kept; of the rows on one measurement key stands the one a DB import keeps
+(:func:`_standing`)."""
 
 from __future__ import annotations
 
@@ -54,6 +54,7 @@ from itertools import combinations, product
 from math import prod
 from multiprocessing import get_context
 from pathlib import Path
+from types import MappingProxyType
 
 from emmy import config
 from emmy.compiler import pipeline, provenance
@@ -64,9 +65,11 @@ from emmy.compiler.ir.expression import FunctionCallExpression
 from emmy.compiler.ir.loop.assembly import UnfusableStmt
 from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
-from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, unspelled
+from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_node_key, classic_stage_key, unspelled
 from emmy.compiler.ir.stmt import Accum, Assign, Body, written_out
 from emmy.compiler.ir.tile import TileOp
+from emmy.compiler.ir.tile.ops import loaded_buffers
+from emmy.compiler.ir.tile.path import kind as site_kind
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
@@ -77,7 +80,6 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     cuttable_seams,
     joined_halves,
     joined_spelling,
-    kernel_seams,
     realize,
     region_seams,
     stored_as,
@@ -143,7 +145,8 @@ def mint(
     Decisions may follow sibling branches of the root, with at most one route per parent.
     Returns, per route of the path in the order the decisions were taken, the route, whether the fresh lowering
     takes it the same way (``False`` when the fresh parent takes it with another arm — a stale key dropped from a
-    route the cut pass still offers — or mints another number of pieces) and the pieces' fresh definitions.
+    route the cut pass still offers — or mints another number of pieces) and the pieces' fresh definitions, none for
+    another arm.
     With ``document``, fresh pieces align to stored children by exact identity first, then by what they read and
     write, then by order (:func:`_paired`). ``root`` is the kernel ``path[0]`` names as its parent. With ``minted``,
     each piece's tile is recorded there under its exact identity."""
@@ -259,15 +262,16 @@ def _replay(
         if minted is not None:
             minted.update((piece.identity_key(with_io=True), piece) for piece in pieces)
         kernels = [definition(piece) for piece in pieces]
-        same = len(kernels) == len(route.children) and {str(k): str(v) for k, v in arm.items()} == {
-            str(k): str(v) for k, v in route.arm.items()
-        }
+        taken = {str(k): str(v) for k, v in arm.items()} == {str(k): str(v) for k, v in route.arm.items()}
+        same = taken and len(kernels) == len(route.children)
         if same:
             if document is not None:
                 kernels = _paired([document.kernel(ref) for ref in route.children], kernels, frozenset(root.loop_ir["inputs"]))
             for ref, kernel in zip(route.children, kernels, strict=True):
                 ref_of[kernel.exact_identity] = ref
-        out.append((route, same, kernels))
+        elif taken and document is not None:  # the pieces that stand as they are stored keep the decisions on them
+            ref_of.update((_identity(document.kernel(ref)), ref) for ref in route.children)
+        out.append((route, same, kernels if taken else []))
 
     pipeline = Pipeline.build(CUT_PASSES).with_strategies(KernelInventory(on_routing=on_routing))
     graph = None
@@ -422,7 +426,12 @@ def _ahead(document: GoldenFile, jobs: int) -> _Known:
 
 
 def restamp(
-    document: GoldenFile, *, traced: int | None = None, jobs: int | None = None, known: _Known | None = None
+    document: GoldenFile,
+    *,
+    traced: int | None = None,
+    jobs: int | None = None,
+    known: _Known | None = None,
+    sites: Mapping[int, list[dict[str, str]]] = MappingProxyType({}),
 ) -> tuple[GoldenFile, Report]:
     """The golden rewritten onto the fresh lowering of its programs — of traced program ``traced`` alone when
     given — and what that decided. Kernels outside the selected programs carry through unchanged, and so does a
@@ -437,7 +446,10 @@ def restamp(
 
     With ``jobs`` each program is lowered and its decisions taken again in a process of its own, that many side by side,
     and the outcome is the same to the byte on any number (:func:`_ahead`). Without, all of it runs in this process, and
-    the names inside a kernel can follow what the process lowered before."""
+    the names inside a kernel can follow what the process lowered before.
+
+    ``sites`` says what the schedule keys of a row's kernel named in the tree the row was written in (:func:`site_terms`),
+    by the row's position in the file."""
     if known is None:
         known = _Known() if jobs is None or traced is not None else _ahead(document, jobs)
     ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name or None)
@@ -624,12 +636,14 @@ def restamp(
             # A seam a re-keyed parent still offers can name another sibling now (a chain of single cuts peeling the
             # projections off one kernel, in another order), so a spelling whose pieces are neither the stored ones
             # nor read and write as they do is re-spelled like a lost one. So is one whose parent kept its identity
-            # while its pieces did not: a cut of one kernel at one seam mints one set of pieces, so the name moved.
+            # while its pieces did not, in kind or in number: a cut of one kernel at one seam mints one set of pieces,
+            # so the name moved. Where no cut mints the stored pieces, the cut itself builds others now: under one exact
+            # identity a name is of one value, so the decision is the one it was.
             stored = [document.kernel(ref) for ref in route.children]
             wanted = Counter(_identity(kernel) or "" for kernel in stored)
             misnamed = same and not _stands_for(stored, kernels, frozenset(root.loop_ir["inputs"]), shared)
             moved = (
-                same
+                bool(kernels)
                 and _identity(document.kernel(route.parent)) == fresh[route.parent].exact_identity
                 and Counter(kernel.exact_identity for kernel in kernels) != wanted
             )
@@ -643,7 +657,7 @@ def restamp(
                 routing[index] = respelled
                 reached.update({child: respelled for child, via in reached.items() if via is route})
                 same = True
-            if not same:
+            if not same and not moved:
                 routing[index] = None
                 why = unfound or _untaken(document, route, tiles.get(fresh[route.parent].exact_identity))
                 report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: {why}")
@@ -651,8 +665,19 @@ def restamp(
                     fresh.setdefault(child, None)
                     gone.setdefault(child, why)
                 continue
-            for position, (child, kernel) in enumerate(zip(route.children, kernels, strict=True)):
-                minted.setdefault(child, []).append((index, position, kernel))
+            children = route.children
+            if not same:
+                # Another number of pieces: one that stands as it is stored keeps its ref, and with it its rows and the
+                # decisions on it. Every other fresh piece is stored anew, with no row, and the stored ones go.
+                held = {_identity(kernel): kernel.ref for kernel in stored}
+                children = tuple(held[kernel.exact_identity] if kernel.exact_identity in held else entry(kernel) for kernel in kernels)
+                routing[index] = replace(route, children=children)
+                stand = sum(ref in route.children for ref in children)
+                counts = f"{len(children)} pieces now, {len(stored)} before, {stand} stand"
+                report.repointed.append(f"{_label(document.kernel(route.parent))} {dict(route.arm)}: {counts}")
+            for position, (child, kernel) in enumerate(zip(children, kernels, strict=True)):
+                if child in route.children:
+                    minted.setdefault(child, []).append((index, position, kernel))
         for child in [ref for ref, at in depth.items() if at == level + 1]:
             settle(child)
 
@@ -775,7 +800,18 @@ def restamp(
         tile = tile_of(fresh_row.kernel, fresh_row.bindings) if fresh_row.knobs and spelled_here else None
         offered = None if tile is None else offers(tile, fresh_row.bindings)
         changed = False
+
+        def respell(moved: dict[str, str], dropped: list[str], row=row) -> None:
+            nonlocal changed, fresh_row
+            changed |= bool(dropped) or any(old != new for old, new in moved.items())
+            report.respelled_rows.extend(f"{row.name} {old} -> {new}" for old, new in moved.items() if old != new)
+            report.dropped_keys.extend(f"{row.name}: {key} names no site of {_label(document.kernel(row.kernel))}" for key in dropped)
+            fresh_row = replace(fresh_row, knobs={moved[key]: value for key, value in fresh_row.knobs.items() if key not in dropped})
+
         if offered is not None:
+            if before := sites.get(source):
+                asked = "sites", tile.identity_key(with_io=True), tuple(sorted(fresh_row.bindings.items()))
+                respell(*_followed_sites(fresh_row.knobs, before, known.of(asked, lambda tile=tile: site_terms(tile, ctx))))
             # A key whose site offers one value spells nothing: a row that spells that value says it by leaving it out.
             report.respelled_rows.extend(
                 f"{row.name} {key}={value!r}: its site offers this value alone"
@@ -783,11 +819,7 @@ def restamp(
                 if _alone(key, value, offered)
             )
             fresh_row = replace(fresh_row, knobs={key: value for key, value in fresh_row.knobs.items() if not _alone(key, value, offered)})
-            moved, dropped = _respelled_keys(fresh_row.knobs, offered)
-            changed = bool(dropped) or any(old != new for old, new in moved.items())
-            report.respelled_rows.extend(f"{row.name} {old} -> {new}" for old, new in moved.items() if old != new)
-            report.dropped_keys.extend(f"{row.name}: {key} names no site of {_label(document.kernel(row.kernel))}" for key in dropped)
-            fresh_row = replace(fresh_row, knobs={moved[key]: value for key, value in fresh_row.knobs.items() if key not in dropped})
+            respell(*_respelled_keys(fresh_row.knobs, offered))
         if fresh_row.knobs and (row.kernel in scope or traced is None):
             # A value the kernel builder does not read is spelled as the offer spells the kernel it builds, which keeps
             # the measurement: the kernel is the one measured. A whole-file restamp spells the rows of the kernels it
@@ -914,7 +946,8 @@ def carried(
 def tally(document: GoldenFile, fresh: GoldenFile, report: Report, lost: Mapping[int, str]) -> dict[str, int]:
     """What a restamp of ``document`` to ``fresh`` leaves, counted: its kernels, the measured rows that keep their
     time, become proposals and are dropped, by reason, its decisions the same way, its latencies, and the groups (a
-    kernel at one set of sizes in one regime) that hold a measurement. ``lost`` is :func:`carried`'s reasons."""
+    kernel at one set of sizes in one regime) that hold a measurement; and what the file holds of kernels no program of
+    it leads to, which a restamp keeps as they are. ``lost`` is :func:`carried`'s reasons."""
 
     def groups(file: GoldenFile) -> int:
         return len({(row.kernel, knobs_json(row.bindings), knobs_json(regime_pins(row.pins))) for row in file.rows if row.measured})
@@ -923,8 +956,12 @@ def tally(document: GoldenFile, fresh: GoldenFile, report: Report, lost: Mapping
         return sum(len(row.latency or {}) for row in file.rows)
 
     before = sum(row.measured for row in document.rows)
+    reached = {ref for target in document.targets() for ref in document.kernel_set(target.ref)}
     out = Counter(
         {
+            "kernels no program leads to": sum(kernel.ref not in reached for kernel in document.kernels),
+            "decisions on them": sum(route.parent not in reached for route in document.routing),
+            "measured rows on them": sum(row.measured and row.kernel not in reached for row in document.rows),
             "kernels": len(document.kernels),
             "kernels after": len(fresh.kernels),
             "kernels re-keyed": len(report.rekeyed),
@@ -982,12 +1019,7 @@ def _respelled(
     tried where :data:`RESPELL_TRIES` allows it. A cut of ten seams has more, so there the subroutines of each workspace
     are found one workspace at a time, the rest as the best cut so far has them: the pieces of a cut mostly stand apart.
     Of the cuts that stand for the decision, the route is the one with the most pieces that read and compute what a
-    stored one does (:func:`_content`), and none is where several are that and mint other kernels.
-
-    A route that keeps values mints no piece of them to find it by: the parent itself keeps them. So each value the
-    fresh parent can keep and the route does not name is tried in the place of a key the parent no longer offers, a cut
-    the route names beside them standing as it is named, and the route whose kernels are the stored ones is the
-    decision."""
+    stored one does (:func:`_content`), and none is where several are that and mint other kernels."""
     route, stopped = path[-1], f"the respell stopped at {RESPELL_TRIES} cuts"
     tile = tiles.get(parent.exact_identity)
     if tile is None or tile.loop is None:
@@ -1001,19 +1033,6 @@ def _respelled(
                 if taken is candidate and same:
                     tiles.update(found)
                     return candidate, kernels
-    if "keep" in route.arm.values():
-        offered = [seam.spelling for seam in kernel_seams(tile) if "keep" in seam.values]
-        named = {key: value for key, value in route.arm.items() if value != "keep" or key in offered}
-        free = [key for key in offered if key not in named]
-        for tried, chosen in enumerate(combinations(free, len(route.arm) - len(named))):
-            if tried == RESPELL_TRIES:
-                return stopped
-            candidate, found = replace(route, arm={**named, **dict.fromkeys(chosen, "keep")}), {}
-            for taken, same, kernels in mint(root, [*path[:-1], candidate], ctx, document=document, minted=found):
-                if taken is candidate and same and Counter(kernel.exact_identity for kernel in kernels) == want:
-                    tiles.update(found)
-                    return candidate, kernels
-        return None
     inputs, shared = frozenset(root.loop_ir["inputs"]), _shared(document)
     kept = set(document.kernel(route.parent).loop_ir["outputs"])
     node = Node(id=next(iter(tile.outputs)), op=tile, inputs=list(tile.inputs), outputs=tuple(tile.outputs.values()))
@@ -1172,8 +1191,6 @@ def _untaken(document: GoldenFile, route: RoutingRow, tile: TileOp | None) -> st
     and none of them gives these pieces, which is the one that can be a fault of the search."""
     if tile is None or tile.loop is None:
         return "the fresh parent is no kernel a cut takes"
-    if "keep" in route.arm.values():
-        return "the parent keeps no value that leaves this kernel"
     kept = set(document.kernel(route.parent).loop_ir["outputs"])
     written = [(name, size) for ref in route.children for name, (_dtype, size) in _written(document.kernel(ref)).items()]
     stored = Counter(size for name, size in written if name not in kept)
@@ -1202,6 +1219,57 @@ def _alone(key: str, value: object, offered: Mapping[str, tuple[str, ...]]) -> b
 def _offers(tile: TileOp, ctx) -> dict[str, tuple[str, ...]]:
     """What each schedule key of ``tile``'s kernel offers on ``ctx``'s card, over every term it is offered on."""
     return {key: values for _, each in kernel_offers(tile, ctx) for key, values in each.items()}
+
+
+def site_terms(tile: TileOp, ctx: Context) -> list[dict[str, str]]:
+    """What each schedule key of ``tile`` names, for every term the kernel is offered on: the kind of its site, the length
+    of the site's loop and the loads below it, each coordinate by the lengths of the loops in it. It holds no
+    position and no name of a loop or a value, so two trees that build one kernel say the same of a site wherever it stands. The key of a
+    carried state is the state's content already and is left out."""
+    return [_site_term(problem.tile) for problem, _ in kernel_offers(tile, ctx)]
+
+
+def _site_term(tile) -> dict[str, str]:
+    lengths = {axis.name: str(axis.extent) for axis in tile.axes}
+
+    def coordinate(index) -> str:
+        return " ".join(sorted(lengths.get(word, word if word.isdigit() else "_") for word in re.findall(r"\w+", str(index))))
+
+    def computes(node_id: int) -> str:
+        site = tile.sites[node_id]
+        loads = {f"{_CONTENT.sub('', load.input)}[{'; '.join(map(coordinate, load.index))}]" for load in loaded_buffers(site.node)}
+        return f"{site_kind(site.node)} {lengths.get(site.axis, '-')} {' '.join(sorted(loads))}"
+
+    nodes = ((classic_node_key(tile, family, site), site) for family in ("TILE", "REDUCE") for site in tile.family_sites[family])
+    edges = ((classic_stage_key(tile, edge), edge[0]) for edge in tile.stage_edges)
+    return {key: computes(site) for key, site in (*nodes, *edges)}
+
+
+#: What a buffer's name holds of a kernel's content: the name of a subroutine, and the hash of a buffer of the kernel's own.
+_CONTENT = re.compile(r"(?:_[0-9a-f]{10}__)?s_[0-9a-f]{12}|(?<=_)[0-9a-f]{10}(?=__s_|_)")
+
+
+def _followed_sites(
+    knobs: Mapping[str, object], before: list[dict[str, str]], now: list[dict[str, str]]
+) -> tuple[dict[str, str], list[str]]:
+    """Each key of a row by the key its site has now, and the keys whose name went to another site of the row. ``before``
+    and ``now`` are the kernel's :func:`site_terms` in the tree the row was written in and in this one. Sites that compute
+    the same are taken in their order; where there are more or fewer of them now, and where none computes that any more,
+    the key stands for :func:`_respelled_keys` to place."""
+    was = max(before, key=lambda term: sum(key in term for key in knobs))
+
+    def followed(term: dict[str, str]) -> dict[str, str]:
+        moved = {}
+        for key in knobs:
+            if key in was:
+                old, new = ([k for k in each if family_of(k) == family_of(key) and each[k] == was[key]] for each in (was, term))
+                if len(old) == len(new):
+                    moved[key] = new[old.index(key)]
+        return moved
+
+    moved = max(map(followed, now), key=len)
+    taken = set(moved.values())
+    return {key: moved.get(key, key) for key in knobs}, [key for key in knobs if key not in moved and key in taken]
 
 
 def _respelled_keys(knobs: Mapping[str, object], offered: Collection[str]) -> tuple[dict[str, str], list[str]]:

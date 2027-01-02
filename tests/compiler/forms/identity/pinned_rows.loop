@@ -1,0 +1,186 @@
+# A row where its test pins it, and the last row of a range: laws 1 and 2 of `Core/TestedTrips` in the proofs. The loops have
+# more than eight trips, so their trips stay open in a key.
+
+# Under `i == 1` the row `i` is the row 1.
+# kernel
+for i in 0..64:
+  for j in 0..64:
+    f32 x = load X[i, j]
+    let f32 z = 0.0
+    v = select:
+      x when i == 1
+      z when true
+    O[i, j] = v
+# same
+for i in 0..64:
+  for j in 0..64:
+    f32 x = load X[1, j]
+    let f32 z = 0.0
+    v = select:
+      x when i == 1
+      z when true
+    O[i, j] = v
+# apart
+for i in 0..64:
+  for j in 0..64:
+    f32 x = load X[2, j]
+    let f32 z = 0.0
+    v = select:
+      x when i == 1
+      z when true
+    O[i, j] = v
+# apart
+for i in 0..64:
+  for j in 0..64:
+    f32 x = load X[1, j]
+    let f32 z = 0.0
+    v = select:
+      x when i == 2
+      z when true
+    O[i, j] = v
+
+# The last of 64 rows is the row past the 62 others, however the test says it, and the first is the row below one.
+# kernel
+for i in 0..64:
+  for j in 0..64:
+    f32 x = load X[i, j]
+    let f32 z = 0.0
+    v = select:
+      x when i == 63
+      z when true
+    O[i, j] = v
+# same
+for i in 0..64:
+  for j in 0..64:
+    f32 x = load X[i, j]
+    let f32 z = 0.0
+    v = select:
+      x when 62 < i
+      z when true
+    O[i, j] = v
+# same
+for i in 0..64:
+  for j in 0..64:
+    f32 x = load X[63, j]
+    let f32 z = 0.0
+    v = select:
+      x when i >= 63
+      z when true
+    O[i, j] = v
+# apart
+for i in 0..64:
+  for j in 0..64:
+    f32 x = load X[i, j]
+    let f32 z = 0.0
+    v = select:
+      x when 61 < i
+      z when true
+    O[i, j] = v
+
+# kernel
+for i in 0..64:
+  for j in 0..64:
+    f32 x = load X[i, j]
+    let f32 z = 0.0
+    v = select:
+      x when i == 0
+      z when true
+    O[i, j] = v
+# same
+for i in 0..64:
+  for j in 0..64:
+    f32 x = load X[0, j]
+    let f32 z = 0.0
+    v = select:
+      x when i < 1
+      z when true
+    O[i, j] = v
+# apart
+for i in 0..64:
+  for j in 0..64:
+    f32 x = load X[0, j]
+    let f32 z = 0.0
+    v = select:
+      x when i < 2
+      z when true
+    O[i, j] = v
+
+# One row past the end of the range the test is another one: nine rows, and ten.
+# kernel
+for i in 0..10:
+  for j in 0..10:
+    f32 x = load X[i, j]
+    let f32 z = 0.0
+    v = select:
+      x when 7 < i
+      z when true
+    O[i, j] = v
+# same
+for i in 0..10:
+  for j in 0..10:
+    f32 x = load X[i, j]
+    let f32 z = 0.0
+    v = select:
+      x when i >= 8
+      z when true
+    O[i, j] = v
+# apart
+for i in 0..10:
+  for j in 0..10:
+    f32 x = load X[i, j]
+    let f32 z = 0.0
+    v = select:
+      x when i == 8
+      z when true
+    O[i, j] = v
+
+# The row stands inside a fold and under a function too. The loop of the fold has its own trip, and a number put in for the row is
+# none for that: the sum over `X[i, c]` is the sum over `X[5, c]`, and not one over `X[c, c]` or sixteen times `X[5, 5]`.
+# kernel
+for i in 0..64:
+  for j in 0..64:
+    for c in 0..16:
+      f32 w = load X[i, c]
+      y = exp(w)
+      x <- add(x, y) over c
+    let f32 z = 0.0
+    v = select:
+      x when i == 5
+      z when true
+    O[i, j] = v
+# same
+for i in 0..64:
+  for j in 0..64:
+    for c in 0..16:
+      f32 w = load X[5, c]
+      y = exp(w)
+      x <- add(x, y) over c
+    let f32 z = 0.0
+    v = select:
+      x when i == 5
+      z when true
+    O[i, j] = v
+# apart
+for i in 0..64:
+  for j in 0..64:
+    for c in 0..16:
+      f32 w = load X[c, c]
+      y = exp(w)
+      x <- add(x, y) over c
+    let f32 z = 0.0
+    v = select:
+      x when i == 5
+      z when true
+    O[i, j] = v
+# apart
+for i in 0..64:
+  for j in 0..64:
+    for c in 0..16:
+      f32 w = load X[5, 5]
+      y = exp(w)
+      x <- add(x, y) over c
+    let f32 z = 0.0
+    v = select:
+      x when i == 5
+      z when true
+    O[i, j] = v

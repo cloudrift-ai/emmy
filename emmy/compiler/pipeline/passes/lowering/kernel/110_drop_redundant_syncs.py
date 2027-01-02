@@ -4,7 +4,7 @@ A materializer that stages smem emits a defensive ``Sync()`` at several
 template boundaries (stage prologue, combine, TMA wait). Many collapse: two
 consecutive ``Sync``s are one, and a leading ``Sync`` before any smem access
 fences nothing, unless it stands between a store of a buffer and a load of it
-(a value the kernel keeps, stored by one thread and loaded by another). This
+(a buffer of the kernel's own, stored by one thread and loaded by another). This
 Kernel-IR peephole runs after materialize and before the CUDA lowering.
 
 Scope: the immediate body of each :class:`Tile` (the thread-schedule
@@ -66,7 +66,7 @@ def _drop_redundant_syncs(body: tuple[Statement, ...], own: frozenset[str] = fro
       entry no thread can hold a stale view of smem because nothing has
       been written yet. One that stands after a store of a buffer of ``own``
       (``_siblings.own_buffers``) and ahead of a load of it stays: it fences
-      a value the kernel keeps.
+      a cell another thread stored.
 
     Body-level only (no descent into nested ``Loop`` / ``Cond`` bodies);
     the bulk of redundant syncs come from materializer templates that emit

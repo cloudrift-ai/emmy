@@ -20,8 +20,8 @@ from emmy.compiler.pipeline.passes.tile._fromloop import in_order
 def with_barriers(stmts: Iterable[Statement], spread: Callable[[Statement], bool], buffers: Collection[str]) -> list[Statement]:
     """``stmts``, the statements of one scope every thread of a block runs, with a barrier ahead of each one that
     reads one of ``buffers`` (:func:`own_buffers`) an earlier statement ``spread`` over the block's threads wrote:
-    another thread may have written the cell it reads. A kernel that keeps a value stores a buffer in one loop and
-    loads it in the next. A loop whose rounds run in order is fenced inside too."""
+    another thread may have written the cell it reads. A kernel that runs a recurrence stores the state in one
+    loop and may load it in the next. A loop whose rounds run in order is fenced inside too."""
     out: list[Statement] = []
     written: set[str] = set()
     for stmt in stmts:
@@ -40,7 +40,7 @@ def with_barriers(stmts: Iterable[Statement], spread: Callable[[Statement], bool
 
 def own_buffers(stmts: Iterable[Statement], outputs: Iterable[str]) -> tuple[str, ...]:
     """The buffers of ``outputs``, in their order, that ``stmts`` store and load again: each a buffer of the kernel's
-    own (``TileOp.own_buffers`` on the term), a value it keeps or a state whose steps it runs itself. A shared-memory
+    own (``TileOp.own_buffers`` on the term), as a state whose steps it runs itself. A shared-memory
     slab is no output: the tier that stages into it places its own barriers."""
     stmts = tuple(stmts)
     written, read = set().union(*map(stored, stmts)), set().union(*map(loaded, stmts))
