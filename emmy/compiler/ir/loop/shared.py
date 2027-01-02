@@ -562,9 +562,10 @@ class Writer:
 
             def scan(inst, top: bool) -> None:
                 func = g.funcs[inst[0]]
-                number = func[0] == "op" and not func[3] and re.fullmatch(r"-?\d[\w.+-]*|__p\d+__", func[2])
+                number = func[0] == "op" and not func[3] and (func[1].startswith("let ") or re.fullmatch(r"-?\d[\w.+-]*", func[2]))
                 if inst in seen or (number and top and not here_now):
-                    return  # A number or a coordinate is written beside each value that reads it: alone ahead of a loop, it ends the nest.
+                    return  # A number, and what is computed from coordinates alone, is written beside each value that reads it. Ahead of
+                    # a loop it would end the nest, and the lift would take it for an operand to stage.
                 seen.add(inst)
                 if inst in here:
                     here[inst]["at"] = min(here[inst]["at"], d.at)
