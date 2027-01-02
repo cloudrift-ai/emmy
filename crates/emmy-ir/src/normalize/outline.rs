@@ -7,7 +7,8 @@
 //!
 //! A value is made a subroutine with everything it is computed from, the values it reads first, so a subroutine calls
 //! the ones its value reads. Its parameters are what its body reads of the loops around it, as it reads them: a
-//! column read at `2 * a + b` is a value over the columns, and a key head read at `h / 2` a value over the key heads
+//! column read at `2 * a + b` is a value over the columns, and a key head read at `h / 2` a value over the key heads. Of
+//! two such boxes the value is over the one of fewer cells, so head and column in one loop or in two are one value
 //! ([`over_what_it_reads`]). Two values whose bodies are one text over their parameters are calls of one
 //! subroutine, over the box of what the calls read between them ([`Outline::boxed`]), and so are two that are one value over
 //! the same cells however each is spelled ([`super::one_value`]).
@@ -229,7 +230,12 @@ impl Outline {
         {
             return Ok(None);
         }
-        let (value, args, axes) = over_what_it_reads(&as_read(&cone, &[root]), ctx, around);
+        let Over {
+            body: value,
+            args,
+            axes,
+            ..
+        } = over_what_it_reads(&as_read(&cone, &[root]), ctx, around)?;
         let of = |body| Subroutine::new(Name::new("_value"), axes.clone().into(), body, root, None);
         let content = key(&*canonical_subroutine(&of(value.clone())?)?);
         let made = match self.one.get(&content) {
@@ -508,15 +514,61 @@ fn standing_as(body: &Body, given: &Body) -> Body {
 
 // --- the parameters of a value ---------------------------------------------------------------------------
 
+/// A value over the parameters its body has: the body, what its reader passes each, and an axis for each.
+struct Over {
+    body: Body,
+    args: Vec<Expression>,
+    axes: Vec<Arc<Axis>>,
+    /// The cells of the box of the parameters, a loop of a named size left out.
+    cells: i128,
+}
+
+/// `cone` over the parameters it reads ([`over_loops`]), or over those it has where each loop it reads by its first
+/// digits alone is the loop of those ([`first_digits`]), if their box has fewer cells. A head `c / 128` beside the key
+/// column `128 * (c / 384) + k` is a box of 48 heads by 2,048 columns. Read of the 48 heads the column is `k` beside its
+/// head, and the value is over 48 by 128, the cells a reader loads.
+fn over_what_it_reads(cone: &Body, ctx: &SimplifyCtx, around: &[Arc<Axis>]) -> Result<Over> {
+    let plain = over_loops(cone, ctx, around);
+    let digits = first_digits(cone, around);
+    if digits.is_empty() {
+        return Ok(plain);
+    }
+    let times = |op, name: &Name, by: i64| {
+        Expression::apply(op, vec![Expression::var(name), Expression::int(by)])
+    };
+    let of = (digits.iter())
+        .map(|(axis, by)| (axis.name, times(Operation::Multiply, &axis.name, *by)))
+        .collect();
+    let ctx = (digits.iter()).fold(ctx.clone(), |ctx, (axis, _)| {
+        extend_simplify_ctx(&ctx, axis)
+    });
+    let around: Vec<Arc<Axis>> = (around.iter())
+        .map(|axis| {
+            let held = digits.iter().find(|(digit, _)| digit.name == axis.name);
+            held.map_or_else(|| axis.clone(), |(digit, _)| digit.clone())
+        })
+        .collect();
+    let mut read = over_loops(
+        &super::simplify_in(&cone.substitute(&of), &ctx)?,
+        &ctx,
+        &around,
+    );
+    if read.cells >= plain.cells {
+        return Ok(plain);
+    }
+    // The reader passes the digits of its own loop.
+    let passed = (digits.iter())
+        .map(|(axis, by)| (axis.name, times(Operation::Divide, &axis.name, *by)))
+        .collect();
+    (read.args.iter_mut()).for_each(|arg| *arg = arg.substitute(&passed));
+    Ok(read)
+}
+
 /// `cone` with each expression it reads of the loops `around` it a parameter: the expressions, in the order the cone
 /// reads them, and an axis for each parameter. Where the box of those expressions has more cells than the loops
 /// themselves, as a row beside its quotient has, the parameters are the loops. The axis of a loop of a named size is
 /// that loop's; of any other the extent is not told here.
-fn over_what_it_reads(
-    cone: &Body,
-    ctx: &SimplifyCtx,
-    around: &[Arc<Axis>],
-) -> (Body, Vec<Expression>, Vec<Arc<Axis>>) {
+fn over_loops(cone: &Body, ctx: &SimplifyCtx, around: &[Arc<Axis>]) -> Over {
     let mut taken = Arguments {
         around: (around.iter())
             .map(|axis| (axis.name, axis.extent.clone()))
@@ -526,15 +578,15 @@ fn over_what_it_reads(
         alone: HashSet::new(),
         args: Vec::new(),
     };
-    let mut out = taken.over(cone);
-    taken.told_by_others(&mut out, told_by);
+    let mut body = taken.over(cone);
+    taken.told_by_others(&mut body, told_by);
     while taken.wider_than_its_loops() {
         taken.args.clear();
-        out = taken.over(cone);
-        taken.told_by_others(&mut out, told_by);
+        body = taken.over(cone);
+        taken.told_by_others(&mut body, told_by);
     }
     // Asked last: the half and the eighth of a loop beside its last digit are that loop, and it is taken for them above.
-    taken.told_by_others(&mut out, told_by_first_digits);
+    taken.told_by_others(&mut body, told_by_first_digits);
     let axes = (taken.args.iter().enumerate())
         .map(|(place, arg)| {
             let named = arg.as_var().map(|name| &taken.around[name]);
@@ -543,7 +595,53 @@ fn over_what_it_reads(
             Axis::new(&format!("{}{place}", taken.stem), extent, None)
         })
         .collect();
-    (out, taken.args, axes)
+    let cells = (taken.args.iter())
+        .filter(|arg| taken.ranged(arg))
+        .filter_map(|arg| Span::of(arg, ctx))
+        .fold(1, |cells, span| {
+            i128::saturating_mul(cells, span.extent().into())
+        });
+    Over {
+        body,
+        args: taken.args,
+        axes,
+        cells,
+    }
+}
+
+/// The loops of `around` that `cone` reads by their first digits alone, each as the loop of those: every read of it is a
+/// quotient, and the greatest number that divides them all, over 1, is what the digits are behind. The axis keeps the
+/// name.
+fn first_digits(cone: &Body, around: &[Arc<Axis>]) -> Vec<(Arc<Axis>, i64)> {
+    fn reads(read: &Expression, by: &mut HashMap<Name, i64>) {
+        if let Some((Operation::Divide | Operation::FloorDivide, [of, over])) = read.operation()
+            && let (Some(name), Some(over)) = (of.as_var(), over.int_literal())
+        {
+            let held = by.entry(*name).or_insert(0);
+            *held = divisor(*held, over);
+            return;
+        }
+        if let Some(name) = read.as_var() {
+            by.insert(*name, 1);
+        }
+        read.each_child(&mut |child| reads(child, by));
+    }
+    let mut by = HashMap::new();
+    for stmt in cone.iter_stmts() {
+        stmt.own_expressions()
+            .iter()
+            .for_each(|read| reads(read, &mut by));
+        stmt.binds_axes().iter().for_each(|name| {
+            by.insert(*name, 1);
+        });
+    }
+    (around.iter())
+        .filter_map(|axis| {
+            let (by, extent) = (*by.get(&axis.name)?, axis.extent.as_static()?);
+            let digits = Dim::static_((extent + by - 1) / by);
+            (by > 1).then(|| (Axis::new(&axis.name, digits, None), by))
+        })
+        .collect()
 }
 
 struct Arguments<'a> {
@@ -1308,6 +1406,38 @@ mod tests {
         );
     }
 
+    /// A head of six reads the keys of its group of two, `4 * (h / 2) + k`. The value is over heads and `k`, the cells its
+    /// readers load, and not over each head and every key column: also where a reader has head and column in one loop.
+    #[test]
+    fn a_value_read_at_the_keys_of_its_own_group_is_over_those_keys() {
+        let value = |head: &str, key: &str, deep: &str| {
+            format!(
+                "{deep}for v in 0..5:\n{deep}  f32 a = load A[{head}, v]\n{deep}  f32 b = load K[{key}, v]\n{deep}  p = a * b\n{deep}  y <- add(y, p) over v\n"
+            )
+        };
+        let reader = |head: &str, group: &str, column: &str| {
+            let y = value(head, &format!("4 * ({group}) + k"), "    ");
+            format!(
+                "  for k in 0..4:\n{y}    f32 s = load S[{head}, k, {column}]\n    q = y * s\n    z <- add(z, q) over k\n"
+            )
+        };
+        let apart = format!(
+            "for h in 0..6:\n  for j in 0..4:\n{}    O[h, j] = z",
+            reader("h", "h / 2", "j")
+                .replace("\n  ", "\n    ")
+                .replacen("  for k", "    for k", 1)
+        );
+        let joined = format!(
+            "for c in 0..24:\n{}  O[c] = z",
+            reader("c / 4", "c / 8", "c % 4")
+        );
+        for text in [&apart, &joined] {
+            let out = body_text(&reductions_outlined(&body(text)).unwrap()).unwrap();
+            assert!(out.contains("(p0 in 0..6, p1 in 0..4) -> "), "{out}");
+            assert!(!out.contains("in 0..12"), "{out}");
+        }
+    }
+
     /// A total a later loop goes on with is not cut out rounded by the reader behind both.
     #[test]
     fn a_total_a_later_loop_goes_on_with_is_not_cut_out_rounded() {
@@ -1413,9 +1543,13 @@ mod tests {
         let halved = "(p0 in 0..8, p1 in 0..6, p2 in 0..6): v4 <- add(v4, v3) over v0";
         assert_eq!(scores("v / 16, d", "v / 32, d"), halved);
         assert_eq!(scores("16 * (v / 16) + d", "16 * (v / 32) + d"), halved);
-        // Three query heads a pair of key heads: neither tells the other.
+        // Three query heads a pair of key heads: neither tells the other, and the eights of the column tell both in
+        // fewer cells than 8 by 6.
         let apart = scores("v / 16, d", "v / 24, d");
-        assert!(apart.starts_with("(p0 in 0..8, p1 in 0..6, p2 in 0..6, p3 in 0..6)"));
+        assert!(
+            apart.starts_with("(p0 in 0..16, p1 in 0..6, p2 in 0..6)"),
+            "{apart}"
+        );
         // A packed weight's column by its byte, its half of the byte and its block of scales is the column.
         let weight = outlined(
             "for r in 0..8:\n  for c in 0..4:\n    for k in 0..64:\n      b = load B[r, k / 2]\n      h = load T[b, k % 2]\n      \

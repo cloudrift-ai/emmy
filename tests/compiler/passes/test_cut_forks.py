@@ -644,6 +644,71 @@ def test_a_piece_of_a_flat_index_loads_the_rows_the_calls_read() -> None:
     _assert_cut_computes_the_kernel(lifted, fragment, seed=0)
 
 
+#: Six heads in groups of two over three groups of four keys: a head's products with its own group's keys, each times the
+#: state, for a reader that has head and column in one loop.
+_ONE_LOOP = """\
+for c in 0..24:
+  for k in 0..4:
+    for v in 0..5:
+      a = load A[c / 4, v]
+      b = load K[4 * (c / 8) + k, v]
+      p = a * b
+      y <- add(y, p) over v
+    s = load S[c / 4, k, c % 4]
+    q = y * s
+    z <- add(z, q) over k
+  out[c] = z
+"""
+#: The same value for a second reader that has head and column in two loops.
+_TWO_LOOPS = """\
+for h in 0..6:
+  for j in 0..4:
+    for k2 in 0..4:
+      for v2 in 0..5:
+        a2 = load A[h, v2]
+        b2 = load K[4 * (h / 2) + k2, v2]
+        p2 = a2 * b2
+        y2 <- add(y2, p2) over v2
+      s2 = load S[h, k2, j]
+      q2 = y2 * s2
+      z2 <- add(z2, q2) over k2
+    e = exp(z2)
+    out2[h, j] = e
+"""
+#: A second reader of every key at each head.
+_EVERY_KEY = """\
+for h in 0..6:
+  for w in 0..12:
+    for v2 in 0..5:
+      a2 = load A[h, v2]
+      b2 = load K[w, v2]
+      p2 = a2 * b2
+      y2 <- add(y2, p2) over v2
+    e = exp(y2)
+    out2[h, w] = e
+"""
+
+
+@pytest.mark.parametrize(
+    ("second", "out2", "cells"),
+    [("", None, [(4, 6)]), (_TWO_LOOPS, (6, 4), [(4, 6)]), (_EVERY_KEY, (6, 12), [(4, 6), (6, 12)])],
+    ids=["one reader", "a second reader of the same cells", "a second reader of every key"],
+)
+@pytest.mark.parametrize("groups", [3, 4], ids=["every group read", "a group nobody reads"])
+def test_a_value_read_at_its_own_groups_keys_is_stored_over_those(second: str, out2, cells, groups: int) -> None:
+    """The value depends on the head and on a key column, and a reader loads four columns a head: those of its group.
+    Stored over head and column it would hold every group's, three times the cells anyone loads. Where another reader
+    loads every column, that one's value is stored over all of them."""
+    outputs = {"out": (24,), **({"out2": out2} if out2 else {})}
+    lifted, root = _lifted(_hand_written(_ONE_LOOP + second, {"A": (6, 5), "K": (4 * groups, 5), "S": (6, 4, 4)}, outputs))
+    seams = [seam for seam in cuttable_seams(root.op) if seam.target is not None and _loaded(seam.target) == {"A", "K"}]
+    assert sorted(_extents(seam) for seam in seams if _reduces(seam)) == cells
+    fragment = realize(root, tuple(seam for seam in seams if _reduces(seam)))
+    for producer in _producers(fragment):
+        assert _rows_loaded(producer.op.loop_body, "K") == set(range(12))
+    _assert_cut_computes_the_kernel(lifted, fragment, seed=0)
+
+
 #: A value over four rows of eight, called at the quotient and the remainder of a flat index of 31 cells and at its
 #: rows: no call is at the last cell, which loads the row past a buffer of 31 rows.
 _FLAT_FORM = """\
