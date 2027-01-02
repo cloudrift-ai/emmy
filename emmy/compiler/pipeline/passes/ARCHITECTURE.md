@@ -336,7 +336,8 @@ The buffer holds the value over its box, each load and each read of a recurrence
 Where `keep` is legal is read off the kernel, not tried (`_can_keep`): the buffer has a type, a value of a step is
 stored at a step the body holds (`stepped_at`), and one block owns each cell of the buffer with every reader of it —
 each grid loop a call of the value reads, every call takes bare at one parameter. The kernel `keep` leaves has its
-placement decided: no cut of a kernel that loads what it stores is offered. One decision may keep a value beside a cut;
+placement decided: no cut of a kernel that loads what it stores is offered. The same holds for such a
+kernel read from a file, where its body says so (`_stores_its_own`). One decision may keep a value beside a cut;
 a cut of what the value reads changes the value, so no piece holds it and the decision is refused. What a cut value may
 read is nothing kept (`reads_kept`): a kept buffer is the kernel's own, which no other kernel reads, so a decision that
 keeps a value and cuts one that reads it names nothing. `arm` builds no arm for it and a pin of it is refused with that
