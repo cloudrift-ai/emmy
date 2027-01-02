@@ -278,8 +278,8 @@ def strict_correctness_proof(
     reference is itself a low-precision evaluation, so a different summation order can round a few
     elements one step apart from it — visible past the elementwise rule after a later cancellation —
     without being any less accurate. When the elementwise rule fails and ``exact_out`` is given, the
-    proof passes only if every output passes one of two rules against the exact values. Both require
-    the candidate's mean absolute error to sit at most ``_EXACT_MEAN_SLACK`` above the reference's.
+    proof passes only if every output that failed it passes one of two rules against the exact values. Both
+    require the candidate's mean absolute error to sit at most ``_EXACT_MEAN_SLACK`` above the reference's.
 
     - Largest error: the candidate's largest absolute error is at most the reference's plus one
       rounding step of the output's format (``formats``) at the exact value of the candidate's worst
@@ -340,6 +340,7 @@ def strict_correctness_proof(
     abs_sum = 0.0
     count = 0
     failure = failure_at_atol = None
+    beyond = set()
     structural = False
     one_code = {}
     limits = {}
@@ -369,6 +370,7 @@ def strict_correctness_proof(
             if over and exact_out is None and fmt in QUANTIZED_FORMATS and np.all(_adjacent_codes(actual, expected, fmt)):
                 one_code[name] = int((actual != expected).sum())
             elif over:
+                beyond.add(name)
                 failure = failure or over
                 failure_at_atol = failure_at_atol or _beyond(name, actual, expected, reference, rtol, atol)
 
@@ -378,7 +380,7 @@ def strict_correctness_proof(
         if values is None:
             failure, limits = failure_at_atol, dict.fromkeys(limits, atol)
         else:
-            exact = _exact_error_comparison(outputs, refs, values, names, formats or {})
+            exact = _exact_error_comparison(outputs, refs, values, names, formats or {}, beyond)
             failure = None if exact["candidate_no_less_accurate"] else failure
     partial = compared_in_part(dict(zip(names, refs, strict=True)))
     proof = {
@@ -422,8 +424,9 @@ def _exact_outputs(frontend, input_tensors: dict, result_outputs: dict) -> dict:
 
 
 #: How far above the reference's mean absolute error, relative to it, a candidate's may sit against the exact values
-#: and still count as no less accurate: rounding-level reorderings move it by hundredths of a percent.
-_EXACT_MEAN_SLACK = 0.01
+#: and still count as no less accurate. The ratio moves with the inputs: on an output of 5,120 values two runs as
+#: accurate as each other read 4% apart from one set of random inputs to the next, on a large output 0.1%.
+_EXACT_MEAN_SLACK = 0.05
 
 
 def _rounding_step(value: float, fmt: str | None) -> float:
@@ -474,9 +477,10 @@ def _errors_over_reference(per_output: dict) -> dict | None:
     return {f"{kind}_error": max(stats[f"candidate_{kind}"] / stats[f"reference_{kind}"] for stats in failed) for kind in ("mean", "max")}
 
 
-def _exact_error_comparison(outputs: dict, refs: list, exact_out, names: list, formats: dict) -> dict:
+def _exact_error_comparison(outputs: dict, refs: list, exact_out, names: list, formats: dict, beyond: set[str]) -> dict:
     """The candidate's and the reference's largest and mean absolute errors against a high-precision evaluation,
-    per output, and whether the candidate is no less accurate on every one (see ``strict_correctness_proof``)."""
+    per output, and whether the candidate is no less accurate on every one in ``beyond``, the outputs that left their
+    elementwise limit (see ``strict_correctness_proof``)."""
     import numpy as np  # noqa: PLC0415
 
     exacts = (
@@ -506,7 +510,8 @@ def _exact_error_comparison(outputs: dict, refs: list, exact_out, names: list, f
             one_code = stats["beyond_one_code"] == 0 and stats["candidate_misses"] <= stats["reference_misses"]
         else:
             one_code = False
-        stats["passes"] = bool((largest or one_code) and stats["candidate_mean"] <= stats["reference_mean"] * (1 + _EXACT_MEAN_SLACK))
+        no_worse = (largest or one_code) and stats["candidate_mean"] <= stats["reference_mean"] * (1 + _EXACT_MEAN_SLACK)
+        stats["passes"] = bool(name not in beyond or no_worse)
         per_output[name] = stats
         ok = ok and stats["passes"]
     return {"per_output": per_output, "candidate_no_less_accurate": bool(ok)}
