@@ -337,6 +337,13 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
     return (*(seam for seam in _value_seams(tile) if "cut" in seam.values), *region_seams(tile))
 
 
+def _stores_its_own(tile: TileOp) -> bool:
+    """Whether ``tile``'s Loop body stores a buffer of the kernel's own, as the body of a kept kernel does and one that
+    spells its states as buffers. Such a kernel has no seam, a value or an output region: what it stores for itself
+    it loads again, and a piece of it would load a buffer that another piece stores and no other kernel reads."""
+    return any(write.output in tile.own_buffers for write in tile.loop.body.iter_of_type(Write))
+
+
 def _value_seams(tile: TileOp) -> list[Seam]:
     """Each value of ``tile``'s kernel that is a seam, with the values its key takes, by one rule: ``cut`` where a
     piece can compute the value ahead of its readers, ``keep`` where none can and the kernel can store it once for
@@ -355,7 +362,10 @@ def _value_seams(tile: TileOp) -> list[Seam]:
     reads, the recurrence included. No piece computes ahead a value of a step, which reads its recurrence a step back.
     In a kernel that runs its recurrences itself a value of a step, and a value that calls a recurrence, is kept where
     one block owns it: the kernel computes it once into a buffer of its own and every reader loads it
-    (:func:`kept_kernel`). A value a piece can compute and the kernel can keep takes both."""
+    (:func:`kept_kernel`). A value a piece can compute and the kernel can keep takes both. A kernel that stores its
+    own buffers in its body has none (:func:`_stores_its_own`)."""
+    if _stores_its_own(tile):
+        return []
     body = outlined(tile)
     carried = recurrences(body)
     stored = _stored_whole(body)
@@ -600,7 +610,10 @@ def region_seams(tile: TileOp, cut: tuple = ()) -> tuple[Seam, ...]:
     outputs whose stores compute nothing in common with the other stores, each group a seam, named by
     :func:`region_name`. In a kernel with no key ``store.<n>`` is the region of its ``n``-th output by role
     (:func:`_roles`), a name no kernel with a key offers. A value two stores call keeps them in one region until a cut of the same
-    decision stores it; then each reads the workspace and they part."""
+    decision stores it; then each reads the workspace and they part. None where the kernel stores its own buffers in its
+    body (:func:`_stores_its_own`)."""
+    if _stores_its_own(tile):
+        return ()
     body = outlined(tile)
     if cut:
         _, body = cut_subroutines(body, {target: f"_{at}" for at, target in enumerate(cut)})
