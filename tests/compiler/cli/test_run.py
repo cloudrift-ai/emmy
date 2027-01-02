@@ -1149,6 +1149,28 @@ def test_strict_correctness_proof_weighs_a_rounding_flip_against_fp64():
     assert strict_correctness_proof(biased, eager, exact_out=exact)["status"] == "fail"
 
 
+def test_a_failed_strict_proof_says_how_far_beyond_eagers_error_it_is():
+    """The distance is the worst failing output's mean and largest error over eager's. A proof that passes has none, nor
+    has one with no exact values, with an exact reference to divide by, or compared in part."""
+    from emmy.compiler.backend.correctness import BEYOND_STRICT, strict_correctness_proof, within_mark
+
+    exact = {"o": np.array([1.0, 2.0, 3.0, 4.0]), "p": np.array([1.0])}
+    eager = {"o": exact["o"] + 0.01, "p": np.array([1.001])}
+
+    def distance(error, **kwargs):
+        candidate = {"o": exact["o"] + error, "p": np.array([1.0])}
+        return strict_correctness_proof(candidate, eager, **{"exact_out": exact, **kwargs}).get("beyond_strict")
+
+    near = distance(np.array([0.012, 0.012, 0.012, 0.016]))
+    assert near == pytest.approx({"mean_error": 1.3, "max_error": 1.6}) and not within_mark(near)
+    assert within_mark(distance(-0.014)) and not within_mark(distance(-0.016)), BEYOND_STRICT
+    assert distance(-0.009) is None and distance(-0.014, exact_out=None) is None
+    assert strict_correctness_proof({"o": exact["o"] + 0.01}, {"o": exact["o"]}, exact_out={"o": exact["o"]}).get("beyond_strict") is None
+    nan = {**eager, "p": np.array([np.nan])}
+    partly = strict_correctness_proof({"o": exact["o"] - 0.014, "p": np.array([np.nan])}, nan, exact_out=exact)
+    assert partly["status"] == "fail" and "beyond_strict" not in partly
+
+
 def test_strict_proof_allows_one_rounding_step_above_the_references_largest_error():
     """A bf16 candidate whose worst element sits at a larger magnitude than the reference's may exceed the reference's
     largest error against FP64 by one bf16 ULP there, when its mean error is no worse. Several ULPs, a worse mean, or
@@ -1335,13 +1357,19 @@ def test_strict_proof_adopts_the_candidates_fp4_codes_at_an_activation_quantize(
 
     wrong = {"y": outputs["y"].copy()}
     wrong["y"].flat[5] += 0.01 * float(np.abs(outputs["y"]).max())
-    assert strict_eager_proof(g, inputs, wrong, g, taps)[0]["status"] == "fail"
+    proof = strict_eager_proof(g, inputs, wrong, g, taps)[0]
+    assert proof["status"] == "fail" and "codes" not in proof["beyond_strict"]
 
     far = {**taps, bits: taps[bits].copy()}
     far[bits].flat[0] = (int(taps[bits].flat[0]) & 0xF0) | (code + 2 if code & 7 < 6 else code - 2)
     proof = strict_eager_proof(g, inputs, outputs, g, far)[0]
     assert proof["status"] == "fail" and f"quantize node {bits!r}: 1/" in proof["error"], proof
     assert proof["quantize_nodes"][bits]["beyond_one_code"] == 1
+    assert "beyond_strict" not in proof, "a code and the output computed from another"
+    fed = {f"{name}_candidate": torch.from_numpy(v) for name, v in far.items()}
+    outputs = {"y": evaluate(_graft_candidate(g, quantized), {**inputs, **fed})[0].astype(np.float32)}
+    proof = strict_eager_proof(g, inputs, outputs, g, far)[0]
+    assert proof["status"] == "fail" and proof["beyond_strict"] == {"codes": 1 / proof["quantize_nodes"][bits]["values"]}
 
 
 def test_quantize_tap_codes_pass_within_one_code_and_fail_beyond():
@@ -2895,8 +2923,8 @@ def test_write_ab_json_greedy_isolated_block(tmp_path):
     rec = json.loads((tmp_path / "ab.json").read_text())
     assert rec["backends"]["Eager PyTorch"] == {
         "latency_us": 100.0,
-        "captured": False,
-        "timing_semantics": "uncaptured_forward",
+        "captured": True,
+        "timing_semantics": "captured_whole_forward",
         "speedup_vs_eager": 1.0,
     }
     assert rec["backends"]["torch.compile"]["speedup_vs_eager"] == 2.0

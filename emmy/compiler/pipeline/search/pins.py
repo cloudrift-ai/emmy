@@ -83,7 +83,7 @@ def spelled_arm(fp, row) -> tuple[object, dict[str, str]] | None:
     follows a record's route and knobs through it.
     Nothing is installed on the kernel; the pieces an arm mints are brand-new kernels whose own forks consult their
     own rows."""
-    from emmy.compiler.pipeline.fork import leaf_knobs  # noqa: PLC0415
+    from emmy.compiler.pipeline.fork import leaf_knobs, left_out  # noqa: PLC0415
 
     arms = [(option, {str(key): str(value) for key, value in leaf_knobs(option).items()}) for option in fp.leaves()]
     keys = {key for _, knobs in arms for key in knobs}
@@ -108,7 +108,8 @@ def spelled_arm(fp, row) -> tuple[object, dict[str, str]] | None:
             return None
         try:
             built.expand()  # a value kept beside a cut is kept by the piece that holds it, where one still does
-        except (ValueError, NotSupported):
+        except (ValueError, NotSupported) as refused:
+            left_out(fp.root_op.name, taken, refused)
             return None
         return built, dict(built.knobs)
     key = next((key for key in sorted(keys) if family_of(key) == "REDUCE"), None)
