@@ -46,6 +46,9 @@ pub(super) fn half_bits(ty: VTy, value: f64) -> u16 {
 /// The operation that encodes a value as its 4-bit e2m1 code.
 pub(super) const TO_E2M1: &str = "to_f4e2m1";
 
+/// The operation that decodes the 4-bit e2m1 code in the low four bits of an integer.
+const FROM_E2M1: &str = "from_f4e2m1";
+
 /// The first compute capability with the conversions between 8-bit floats and wider ones.
 pub(super) const SM_ADA: u32 = 89;
 
@@ -263,6 +266,19 @@ impl Lowerer {
                 let code = self.e2m1_code(args, ctx)?;
                 let inst = Inst::new(Opcode::Cvt(Ty::U32), Ty::F32, Vec::new(), vec![code.into()]);
                 Ok(self.b.value(inst.rounded(Round::Rn), Bank::F32).into())
+            }
+            // The value of an e2m1 code, which is exact in each float type.
+            Expr::Apply(ElementwiseOp::Other(name), args)
+                if &**name == FROM_E2M1 && args.len() == 1 =>
+            {
+                let code = self.int(&args[0], ctx)?;
+                let op = self.as_int(&code, VTy::U32);
+                let code = self.register(&Val { op, ty: VTy::U32 });
+                if ty == VTy::F16 {
+                    return Ok(self.e2m1_half(code).into());
+                }
+                let value = self.e2m1_value(code);
+                Ok(self.converted(Val::reg(value, VTy::F32), ty))
             }
             Expr::Apply(ElementwiseOp::Other(name), _) => {
                 Err(self.no_rule(format_args!("the operation {name}")))

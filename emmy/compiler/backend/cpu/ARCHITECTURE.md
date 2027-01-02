@@ -73,7 +73,7 @@ body with the reduce index spelled `16 * block + lane` and simplified, so a bloc
 the lane and is decoded once a block, and the lanes read consecutive bytes. The block loop is marked for LLVM's
 straight-line vectorizer, not its loop vectorizer, which packs the lanes into vectors.
 
-On AArch64 an NVFP4 reduce body (`acc += x * (pair[bits] * scale)`) skips the lane copies: each block of 16 weights
+On AArch64 an NVFP4 reduce body (`acc += x * (from_f4e2m1(bits >> shift) * scale)`) skips the lane copies: each block of 16 weights
 loads its 8 bytes once and decodes them with one `tbl` table lookup, since every e2m1 value is an f16 whose low byte
 is zero. The block's scale decodes once per column and the weights once per tile column, and every cell takes one
 16-lane FMA into the same lanes. A row reduction or serial kernel over such a body (one static row) runs the same
@@ -93,9 +93,7 @@ block step, its lanes added into the running value after the loop. Elsewhere the
 - `exp` is a Cephes polynomial and `from_f8e4m3` integer arithmetic, so they vectorize; `erf`, `tanh`, `sin`,
   `cos`, `log1p` call libm. An NVFP4 block's scale, one scalar a block, decodes `from_f8e4m3` from a 256-entry table
   of the same values instead.
-- A lookup into the e2m1 pair table an NVFP4 weight decodes through — a constant the loader builds, which the backend
-  recognizes by its values (`loader.binder.is_f4_pair_table`) — is emitted as the arithmetic decode of the indexed
-  nibble, never a load.
+- `from_f4e2m1`, the decode of the 4-bit code an NVFP4 weight's byte holds, is integer arithmetic too.
 
 ## Running (`runtime.py`)
 

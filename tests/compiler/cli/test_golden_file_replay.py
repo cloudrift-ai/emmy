@@ -401,9 +401,9 @@ def test_kernel_selector_reconstructs_only_the_exact_derived_piece(tmp_path, cap
 
 
 def test_a_cut_piece_reads_its_programs_constants():
-    """A piece of a cut is stored as a body of its own, whose weights and tables are plain inputs. The program a bench
+    """A piece of a cut is stored as a body of its own, whose weights and scales are plain inputs. The program a bench
     starts from binds each to what the target it was cut from reads there, so an input the program fixes is never drawn
-    at random: a schedule that decodes the packed bytes itself, without the table, then gives what the table gives."""
+    at random."""
     from emmy.compiler.pipeline.search.golden.realize import realized
     from emmy.compiler.pipeline.search.golden.restamp import isolated_program
 
@@ -413,7 +413,7 @@ def test_a_cut_piece_reads_its_programs_constants():
     for row in document.rows:
         piece = document.kernel(row.kernel)
         graph = isolated_program(document, piece, row.bindings)
-        assert graph.inputs == ["x"] and len(piece.loop_ir["inputs"]) == 5
+        assert graph.inputs == ["x"] and len(piece.loop_ir["inputs"]) == 4
         assert row.knobs["STAGE"] == "d2/smem-async" and realized(document, row) is None
 
 

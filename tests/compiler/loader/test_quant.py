@@ -326,13 +326,9 @@ def test_spell_nvfp4_inputs_decodes_two_tensors_with_their_own_global_scales():
     assert graph.inputs == ["x", "w", "w_scale", "w_scale_2"]
     assert [graph.nodes[n].output.dtype.name for n in graph.inputs[1:]] == ["f4e2m1x2", "f8e4m3", "f32"]
 
-    from emmy.compiler.loader.binder import evaluate_source_graph
-
     x = np.linspace(-1, 1, np.prod(shape), dtype=np.float32).reshape(shape)
     expected = x * np.concatenate([dequantize_nvfp4(*h) for h in halves])
-    # The e2m1 pair table is a computed constant: the loader evaluates it at bind time.
-    table = evaluate_source_graph(graph.nodes["w_f4_pairs"].op.source_graph, {})
-    feed = {"x": x, "w": packed, "w_scale": scale_bits, "w_scale_2": scale_2, "w_f4_pairs": table}
+    feed = {"x": x, "w": packed, "w_scale": scale_bits, "w_scale_2": scale_2}
     from emmy.compiler.backend.numpy.backend import NumpyBackend
 
     backend = NumpyBackend()
@@ -434,12 +430,10 @@ def test_spell_nvfp4_inputs_takes_a_stacked_expert_tensor():
     assert tuple(d.as_static() for d in graph.nodes["w_scale_2"].output.shape) == (3, 8, 1)
 
     from emmy.compiler.backend.numpy.backend import NumpyBackend
-    from emmy.compiler.loader.binder import evaluate_source_graph
 
     x = np.linspace(-1, 1, np.prod(shape), dtype=np.float32).reshape(shape)
     expected = x * np.stack([dequantize_nvfp4(*e) for e in experts])
-    table = evaluate_source_graph(graph.nodes["w_f4_pairs"].op.source_graph, {})
-    feed = {"x": x, "w": packed, "w_scale": scale_bits, "w_scale_2": scale_2, "w_f4_pairs": table}
+    feed = {"x": x, "w": packed, "w_scale": scale_bits, "w_scale_2": scale_2}
     backend = NumpyBackend()
     compiled = backend.compile(graph)
     result, _ = backend.run(compiled, input_data=feed)
@@ -1688,11 +1682,9 @@ def test_spell_nvfp4_respects_ignore(tmp_path):
 
 
 def test_spell_nvfp4_casts_only_where_the_dtype_changes(tmp_path):
-    """Every ``copy`` the cone spells must change its dtype. The cone's two cast arms (the
-    pair table's cast off f32, the fused scale's cast off f16) fire only when the promised
-    dtype differs; an arm firing without a dtype change is a redundant identity node the
-    packed-B reading then has to look through. (The arms once compared a ``DataType``
-    against a string — never equal — so both always fired.)"""
+    """Every ``copy`` the cone spells must change its dtype. The cone's cast arm (the fused
+    scale's cast off f16) fires only when the promised dtype differs; firing without a dtype change
+    it is a redundant identity node the packed-B reading then has to look through."""
 
     def all_graphs(root):
         yield root
@@ -1952,7 +1944,7 @@ def test_spelled_nvfp4_matmul_fuses_into_one_loop(tmp_path):
     loops = [nid for nid, n in lowered.nodes.items() if type(n.op).__name__ == "LoopOp"]
     assert len(loops) == 1, f"decode did not fuse into the matmul loop nest: {loops}"
     consts = {nid for nid, n in lowered.nodes.items() if isinstance(n.op, ConstantOp)}
-    assert consts == {"w_bits", "w_f4_pairs", "w_scale_bits", "w_scale_2"}
+    assert consts == {"w_bits", "w_scale_bits", "w_scale_2"}
 
 
 def test_is_quantized_dir_recognizes_nvfp4(tmp_path):

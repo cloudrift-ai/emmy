@@ -27,7 +27,6 @@ from emmy.compiler.ir.kernel.interface import buffer_dtypes, kernel_interface
 from emmy.compiler.ir.kernel.ir import Grid, RegStore, TmaDescriptor, tile_is_static, tile_n_dim, tile_n_elements
 from emmy.compiler.ir.pure.fold import EXTENTS
 from emmy.compiler.ir.stmt import Load, Write, ZeroPrologue, check_input
-from emmy.compiler.loader.binder import is_f4_pair_table
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.lowering.cuda._helpers import atomic_outputs as _atomic_outputs
 from emmy.compiler.pipeline.passes.lowering.cuda._helpers import paged_buffers
@@ -161,14 +160,12 @@ def rewrite(match: Match, root: Node, ctx) -> CudaOp | None:
         zeroed = sorted(names & {*_atomic_outputs(kernel), *(zp.dst for zp in kernel.body.iter_of_type(ZeroPrologue))})
         if zeroed:
             raise NotImplementedError(f"paged buffer(s) {zeroed} are zero-initialized per launch, which has no page table to clear")
-    pair_tables = frozenset(n for n in kernel.inputs if is_f4_pair_table(match.graph.nodes.get(n)))
     graph_kernel = kernel
     kernel, slots = _slotted(kernel)
     tma_descs = _tma_descriptors(kernel)
     back = {slot: buffer for buffer, slot in slots.items()}
     tensors = {**kernel.inputs, **kernel.outputs}
     paged = tuple((slots.get(n, n), axis, page, whole) for n, axis, page, whole in paged)
-    pair_tables = frozenset(slots.get(n, n) for n in pair_tables)
     # The input check of whatever generates this kernel's code: the body says every type and every conversion, every
     # access of a buffer that is one allocation holds one flat index, and no loop asks for unrolling.
     split_pages = [n for n, _, _, whole in paged if not whole]
@@ -191,7 +188,7 @@ def rewrite(match: Match, root: Node, ctx) -> CudaOp | None:
     # launch-encoded ``CUtensorMap`` device arrays); the symbolic ``int`` args are tail-appended in ``_launch``. A
     # paged operand binds its page TABLE, not the buffer: the name in ``arg_order`` is what the launcher looks up in
     # ``arrays``, so the rename is the whole runtime change.
-    interface = kernel_interface(kernel, tensors, runtime_args, {n: (axis, page, whole) for n, axis, page, whole in paged}, pair_tables)
+    interface = kernel_interface(kernel, tensors, runtime_args, {n: (axis, page, whole) for n, axis, page, whole in paged})
     source, dependent_launch = ptx.compile_kernel(
         kernel,
         interface,

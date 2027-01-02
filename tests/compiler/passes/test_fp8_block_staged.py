@@ -117,7 +117,7 @@ def test_a_factor_that_computes_with_k_is_no_block_scale(scale_index, position, 
 
 def test_the_cut_linear_lowers_to_the_fp8_byte_slab(tmp_path):
     """Under a copy stage the weight stages as raw e4m3 bytes in padded rows beside an f32 scale
-    slab, and one drain reads both; no 16-bit weight tile and no packed-pair table appear."""
+    slab, and one drain reads both; no 16-bit weight tile and no packed pair appear."""
     graph, _, _ = _linear(tmp_path)
     kernels = _lower(graph, _pins("cut", "d2/smem-async", graph=graph))
     b_loads = [load for load in statements(kernels, FragmentLoad) if load.role == "b"]
@@ -128,7 +128,7 @@ def test_the_cut_linear_lowers_to_the_fp8_byte_slab(tmp_path):
     # tile_n = 32 rows of (128 bytes + the 16 B pad), two ring slots; one f32 scale per row.
     slabs = {smem.name: (smem.dtype.name, math.prod(smem.extents)) for smem in statements(kernels, Smem)}
     assert slabs["_b_smem"] == ("f8e4m3", 9216) and slabs["_bs_smem"] == ("f32", 32)
-    assert not [load for load in statements(kernels, FragmentLoad) if load.src_dtype.name.startswith("f4")], "no packed-pair table"
+    assert not [load for load in statements(kernels, FragmentLoad) if load.src_dtype.name.startswith("f4")], "no packed pair"
 
 
 def test_a_split_slice_one_block_long_lowers_to_the_fp8_byte_slab(tmp_path):

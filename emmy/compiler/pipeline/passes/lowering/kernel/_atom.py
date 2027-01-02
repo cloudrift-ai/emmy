@@ -1301,8 +1301,8 @@ def _packed_operands(
     and combine at the fragment: the BITS copy verbatim (one byte per
     ``per_byte`` K elements, so the slab is a half or a quarter of a 16-bit one's width and the
     copy moves that much less traffic), and the block SCALES are decoded once per k block into
-    their own small slab — at the fragment dtype for a packed pair, whose fused scale the declared
-    program rounds to it, and at f32 for an fp8 byte, whose scale multiplies the decoded value
+    their own small slab — at the fragment dtype for a packed pair, which holds its decoded scale
+    exactly, and at f32 for an fp8 byte, whose scale multiplies the decoded value
     before the round. The drain reads both and does the decode-and-scale per fragment element;
     nothing ever materializes a decoded weight tile.
 
@@ -1373,15 +1373,7 @@ def _packed_operands(
 
         def scale_value(k0, row, col):
             k = BinaryExpression("+", k0, BinaryExpression("*", col, Literal(block, "int")))
-            # The slab is CTA-shared across the m rows, so the factor cone's VALUE is m-invariant —
-            # but m can still appear SYNTACTICALLY, by the second route :func:`_sibling_sigma`
-            # describes: a placement cut materializes the weight's per-tensor scale into a
-            # workspace indexed by the kernel's outer free axes, and the cone reads it back as
-            # ``ws[m]``. Leaving m free emits an undefined identifier (nvfp4 Qwen3-8B's M=1
-            # v_proj: ``identifier "_um" is undefined``, the elided unit row being the tiled m
-            # side). The substitution is hygienic like the compute fill's own above: nothing in a
-            # block-scale factor cone re-binds these names today, but the safe spelling costs
-            # nothing and the cone is whatever the speller wrote.
+            # The slab is CTA-shared across the m rows: m can stand in the cone only as a residue (:func:`_sibling_sigma`).
             sigma = Sigma({n.axis.name: n_coord(row), k_axis.name: k, **_sibling_sigma(m)})
             return [s.substitute(sigma) for s in factor_cone], factor_name
 
@@ -1448,7 +1440,7 @@ def _block_scaled_operands(
     adds its own two, so a plain matmul stages four and a fused gate⊗up MLP edge stages six. Where
     the packed byte-slab stage next door has two-and-a-fill, these are verbatim
     copies: both operands' codes and both operands' raw e4m3 block scales are stored bytes. The
-    instruction applies the scales itself, so the fill that stage needs to evaluate a fused scale
+    instruction applies the scales itself, so the fill that stage needs to decode a scale
     has nothing left to compute, and the drain never materializes a decoded value on either side.
 
     Every slab addresses through its own ``Load``'s index, σ-evaluated — never a fresh spelling
@@ -1730,40 +1722,14 @@ def _staged(ops: _AtomOps, cells, offset, mn: tuple[Side, Side]):
             if not fills
             else SyncTransport(operands=fills, copy_operands=copies, inputs=ops.inputs, **common)
         )
-        # The per-tensor scale levels, applied once per output element after the K-loop. The cell
-        # multiplies the RAW e4m3 block scales into each block's sum and knows nothing of the
-        # second level, so a factor that the operand's own chain applies per element has to land
-        # here instead. It is synthesized rather than read off the term: the term spells that
-        # factor INSIDE a rounding to the fragment dtype, which nothing can hoist out of, so no
-        # epilogue at the tile layer names it. The emitted cell is therefore not a
-        # rounding-for-rounding account of the declared program, and its parity is a tolerance
-        # rather than the exact oracle.
-        # One residue chain PER CHANNEL: the A-side factors are shared, each channel's weight-side
-        # factors are its own. Folding them all into a single product would apply one channel's
-        # per-tensor scale to the other, which is wrong by a scalar and invisible in the emitted
-        # source — only numerical parity catches it.
-        alpha_stmts: list[Statement] = []
-        alpha_of: list[str] = []
-        counter = 0
-        for side in bs_pair.b:
-            alpha = ""
-            for ld in (*bs_pair.a.alpha, *side.alpha):
-                leaf = f"_bs_alpha_l{counter}"
-                alpha_stmts.append(Load(names=(leaf,), input=ld.input, index=ld.index, dtype=ld.dtype))
-                step = f"_bs_alpha{counter}"
-                alpha_stmts.append(Assign(step, Var(leaf)) if not alpha else Assign(step, apply("multiply", alpha, leaf)))
-                alpha = step
-                counter += 1
-            alpha_of.append(alpha)
+        # The cell multiplies the raw block scales, so the constant each operand counts its values in lands here.
         finalize = [
-            *alpha_stmts,
-            *(
-                FragmentApply(out=cf, op=ElementwiseImpl("multiply"), args=fragment_args((cf, alpha_of[f]), (FRAG, UNIFORM)), in_place=True)
-                for f in range(len(ops.channels))
-                for i in range(mn[0].reg)
-                for j in range(mn[1].reg)
-                for cf in (_fold_frag(ops.frag(f"_c{i}_{j}"), f),)
-            ),
+            FragmentApply(out=cf, op=ElementwiseImpl("multiply"), args=fragment_args((cf, unit), (FRAG, UNIFORM)), in_place=True)
+            for f, side in enumerate(bs_pair.b)
+            for unit in (Literal(bs_pair.a.unit * side.unit, "float"),)
+            for i in range(mn[0].reg)
+            for j in range(mn[1].reg)
+            for cf in (_fold_frag(ops.frag(f"_c{i}_{j}"), f),)
         ]
     elif packed is not None or stage.transport == "smem" or stage.smem:
         if packed is not None:
@@ -1896,8 +1862,8 @@ def _staged(ops: _AtomOps, cells, offset, mn: tuple[Side, Side]):
         carried=ops.carried_drain(operands, mn) if isinstance(transport, CpAsyncTransport) else None,
         in_flight=ops.in_flight_drain(operands, mn),
     )
-    # The block-scaled cell's per-tensor scale levels land on the output fragments here — after
-    # the K-loop, before the sink.
+    # The constant the block-scaled cell's operands are counted in lands on the output fragments here — after the K-loop,
+    # before the sink.
     return pre, [*region, *finalize]
 
 

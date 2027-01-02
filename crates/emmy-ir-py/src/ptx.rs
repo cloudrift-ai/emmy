@@ -40,7 +40,6 @@ fn param(value: &Bound<'_, PyAny>) -> PyResult<Param> {
             .map(|(axis, size, whole)| Page { axis, size, whole }),
         align: value.getattr("align")?.extract()?,
         shape: shape?,
-        pair_table: value.getattr("pair_table")?.extract()?,
     })
 }
 
