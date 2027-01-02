@@ -427,7 +427,7 @@ impl Pins {
         let mut out = Adding(Vec::new(), Some(held.literal));
         for (term, by) in &held.terms {
             let factors = table(|t| t.term_of(*term).0.clone());
-            let held = self.product(&factors, |out, by| symbol::times(out, by));
+            let held = self.product(&factors, symbol::times);
             out.take(&held, by);
         }
         let out = out.whole();
