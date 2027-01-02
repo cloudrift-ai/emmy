@@ -761,7 +761,7 @@ copied once per attempt and resolved in place — no per-fork copies.
 in the current process, or one selected with `--realization NAME`. A named realization benches as a pinned row
 whatever its measurement state; the whole-file walk benches a name's verified rows and skips its proposals (the
 unmeasured rows). The ordinary strict run accepts only captured whole-forward
-timing with direct eager correctness at `rtol=atol=1e-3`. Process isolation and repeated observations come from
+timing with direct strict eager correctness. Process isolation and repeated observations come from
 independent command invocations, not a second orchestration layer inside `run`.
 
 **Greedy compares complete rows.** A branch carries only a partial schedule and is not a valid prior input. Measured
@@ -912,7 +912,9 @@ runs in 9 us lost at 60 to 500 us, so the kernel set that merges it lost before 
 several kernels therefore tunes kernels, never sets (`autotune.kernel_set`, driven by `run`): each kernel of the
 kernel set the greedy compile takes, alone, then the kernels each untaken arm of each fork that compile met leaves —
 the arm taken on the fork's kernel alone, its pieces deciding their own forks as a deploy would — with every decision
-whose pieces hold rows stored as a routing row. Nothing new decides: the compile that follows reads those rows at
+whose pieces hold rows stored as a routing row. Before those it times the kernel set the priors take with nothing
+measured (`kernel_set(measured=False)`), the one way a stored set that few schedules were tried for meets another set
+as a whole. Nothing new decides: the compile that follows reads those rows at
 the same forks through the same measured pick (Part 3), and an arm with an unmeasured piece stays off the measured
 ballot. The arms are ranked by the placement prior (`policy/greedy.kernel_set_ranking`, the ranking whose first is
 the greedy pick), which only orders what is measured first and bounds how many arms a fork has measured; it prices
@@ -1300,8 +1302,10 @@ each value the fresh parent can keep is tried in the place of a key it no longer
 stored kernel is the decision; a seam a re-keyed parent still offers but whose pieces are
 neither the stored ones nor read and write as they do (a chain of single cuts peeling the projections off one kernel,
 in another order) is re-spelled the same way — and is otherwise dropped with its pieces' rows, as is a decision the
-fresh parent takes with another arm or that mints another number of pieces; a row whose kernel was re-keyed keeps its
-schedule and loses its measurement — a proposal,
+fresh parent takes with another arm, or one that mints another number of pieces of a re-keyed parent. Of a parent that
+kept its exact identity such a decision is the one it was, since a cut's name is of one value there: the pieces that
+stand as they are stored keep their rows and the decisions on them, a new piece comes in with no row, and one that goes
+takes its own rows along; a row whose kernel was re-keyed keeps its schedule and loses its measurement — a proposal,
 no evidence until a record run on the card measures it again. A row's schedule is spelled as the offer spells the
 kernel it builds (`ClassicScheduleCodec.canonical`: a value the kernel builder does not read takes the one the offer
 keeps), and a key no registered knob declares is dropped; both keep the measurement, since the kernel is the one
@@ -1361,16 +1365,18 @@ compiled, repeated O3 `same-input-greedy` row as its reference only when the can
 identical deterministic inputs, their outputs pass the normal accuracy policy, and the model report discloses that
 this checks compiler-configuration parity rather than independent framework correctness.
 
-**A kernel benched alone reads what its program computes.** A cut stores a value in a buffer, a sum of squares say,
-and random numbers in its place are inputs no program gives: a root of a negative sum is NaN, and a check of NaN
-proves nothing. So a bench of one piece of a cut (`run --kernel`) or a tune of one kernel of a program first runs the
-kernels ahead of it, once, on random inputs of the program (`slice.producers_graph`; for a stored piece the program is
-its target under its recorded decisions, `restamp.producing_program`), and every row of the session reads what they
-stored. The kernels ahead take measured schedules, or the prior's pick of a small draw, since nobody times them; both
-sides of the comparison read the same values, whatever they are. Where one of them does not compile, fails or hangs,
-nothing is benched and the bench names the reason: the piece earns no row, no verdict and no failure. A piece whose
-recorded decisions no longer make it, or that no decision reaches, reads random inputs and says so. The end of a range
-alone stays the bench's own, the longest walk (`compare._range_end_inputs`), since the time depends on it.
+**A kernel benched alone reads what its program computes.** A cut stores a value in a buffer, a sum of squares say, and
+random numbers in its place are inputs no program gives: a root of a negative sum is NaN, and a check of NaN proves
+nothing. So a bench of one piece of a cut (`run --kernel`) or a tune of one kernel of a program first runs the kernels
+ahead of it, once, on random inputs of the program (`slice.producers_graph`; for a stored piece the program is its
+target under its recorded decisions, `restamp.producing_program`), and every row of the session reads what they stored.
+The kernels ahead take measured schedules, or the prior's pick of a small draw, since nobody times them; both sides of
+the comparison read the same values, whatever they are. Where one of them does not compile, fails or hangs, nothing is
+benched and the bench names the reason: the piece earns no row, no verdict and no failure. A piece whose recorded
+decisions no longer make it, or that no decision reaches, reads random inputs and says so. The end of a range alone
+stays the bench's own, the longest walk (`compare._range_end_inputs`), since the time depends on it. The states a kernel
+runs are its own and no data of the program: a slice lists them neither as an output of the kernel nor as an input of
+the next, so a schedule lays them out alone as it does in the program.
 
 **A matmul golden's layout is part of what it measures.** The embedded Torch IR spells the serving Linear layout — B
 given `(N, K)`, contracted as `x @ w.T`; the traced contraction carries `b_trans`. The warp tier stages it like any

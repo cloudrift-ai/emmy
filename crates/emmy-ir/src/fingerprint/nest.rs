@@ -1,6 +1,8 @@
 //! A loop whose trip is read by its quotients, as the nest it stands for.
 //!
-//! The key of a kernel is taken of its body in digits, so the loop and its nest have one key.
+//! The key of a kernel is taken of its body in digits, so the loop and its nest have one key. A nest that a fold runs on
+//! across is made its one loop first ([`running_as_loops`]), so that every nest of one loop is the same body before a
+//! digit is cut.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -105,6 +107,159 @@ pub(super) fn one_by_one(body: &Body) -> Result<Body> {
         }
     })?;
     Ok(parted(&made))
+}
+
+/// `body` with each nest of two loops whose folds run on from the outer loop into the inner one written as the one
+/// loop it stands for: a loop over the trips of both, its trip divided by the trips of the inner loop in place of the
+/// outer trip, and the rest of that in place of the inner one. The folds then take the trips in the order they took
+/// them, so nothing is grouped anew. It stands ahead of every reading of digits, so that the loop and its nest are one
+/// body before a digit is cut, whatever the number of blocks.
+///
+/// The nest is taken where the inner loop does not start its folds again, both loops run from nought and neither is a
+/// slice, each fold of the inner loop is one over both, and what stands beside the inner loop is a value that reads no
+/// fold.
+pub(super) fn running_as_loops(body: &Body) -> Result<Body> {
+    joined(body, &SimplifyCtx::empty())
+}
+
+fn joined(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
+    let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
+    let mut changed = false;
+    for stmt in body.stmts() {
+        let Statement::Loop(l) = &**stmt else {
+            out.push(stmt.clone());
+            continue;
+        };
+        let inner = joined(&l.body, &ranged([&l.axis], ctx))?;
+        let held = match inner.ptr_eq(&l.body) {
+            true => l.clone(),
+            false => Loop {
+                body: inner,
+                ..l.clone()
+            },
+        };
+        let made = one_loop(&held, ctx)?;
+        changed |= made.is_some() || !held.body.ptr_eq(&l.body);
+        out.push(Arc::new(Statement::Loop(made.unwrap_or(held))));
+    }
+    Ok(match changed {
+        true => body.rebuilt(out),
+        false => body.clone(),
+    })
+}
+
+/// The loop that `l` and the one loop in it stand for, where its folds run on across both.
+fn one_loop(l: &Loop, ctx: &SimplifyCtx) -> Result<Option<Loop>> {
+    let plain = |l: &Loop| l.range.is_none() && l.step.is_none() && l.axis.window.is_none();
+    let stmts = l.body.stmts();
+    let mut loops = stmts.iter().filter_map(|stmt| match &**stmt {
+        Statement::Loop(inner) => Some(inner),
+        _ => None,
+    });
+    let (Some(inner), None) = (loops.next(), loops.next()) else {
+        return Ok(None);
+    };
+    let Some(count) = inner.axis.extent.as_static().filter(|count| *count > 0) else {
+        return Ok(None);
+    };
+    if inner.seed || !plain(l) || !plain(inner) {
+        return Ok(None);
+    }
+    let (outer, within) = (l.axis.name, inner.axis.name);
+    // Each fold of the nest is a statement of the inner loop, over both loops, the outer one first.
+    let runs_on = |accum: &Accum| {
+        let at = accum.axes.iter().position(|axis| *axis == outer);
+        accum.base.is_none() && at.is_some_and(|at| accum.axes.get(at + 1) == Some(&within))
+    };
+    let mut folds: HashSet<Name> = HashSet::new();
+    for stmt in inner.body.stmts() {
+        if let Statement::Accum(accum) = &**stmt {
+            if !runs_on(accum) {
+                return Ok(None);
+            }
+            folds.insert(accum.name);
+        }
+    }
+    let deeper = inner
+        .body
+        .iter_stmts()
+        .into_iter()
+        .filter(|stmt| match &**stmt {
+            Statement::Accum(accum) => accum
+                .axes
+                .iter()
+                .any(|axis| *axis == outer || *axis == within),
+            _ => false,
+        });
+    if folds.is_empty() || deeper.count() != folds.len() {
+        return Ok(None);
+    }
+    // What stands beside the inner loop is a value that reads no fold: it is computed in every trip then.
+    let beside = stmts
+        .iter()
+        .filter(|stmt| !matches!(&***stmt, Statement::Loop(_)));
+    for stmt in beside {
+        let value = matches!(
+            &**stmt,
+            Statement::Load(_) | Statement::Assign(_) | Statement::Let(_)
+        );
+        if !value || free_names(stmt).iter().any(|name| folds.contains(name)) {
+            return Ok(None);
+        }
+    }
+    let name = Name::from(format!("{outer}__{within}__on"));
+    let extent = match l.axis.extent.as_static() {
+        Some(blocks) => Dim::static_(blocks * count),
+        None => {
+            let blocks = l.axis.extent.expression.clone();
+            let trips = Expression::binary(Operation::Multiply, blocks, Expression::int(count));
+            Dim::new(trips, l.axis.extent.hint.map(|hint| hint * count))
+        }
+    };
+    let axis = Axis::new(name.as_str(), extent, None);
+    let trip = || Expression::var(name.as_str());
+    let at = HashMap::from([
+        (
+            outer,
+            Expression::binary(Operation::FloorDivide, trip(), Expression::int(count)),
+        ),
+        (
+            within,
+            Expression::binary(Operation::Remainder, trip(), Expression::int(count)),
+        ),
+    ]);
+    let mut all: Vec<Arc<Statement>> = Vec::new();
+    for stmt in stmts {
+        match &**stmt {
+            Statement::Loop(inner) => all.extend(inner.body.stmts().iter().cloned()),
+            _ => all.push(stmt.clone()),
+        }
+    }
+    let body = placed(&Body::new(all), &at).map_stmts(&mut |stmt| match &**stmt {
+        Statement::Accum(accum) if folds.contains(&accum.name) => {
+            let mut accum = accum.clone();
+            let mut axes: Vec<Name> = Vec::new();
+            for axis in accum.axes.iter() {
+                let axis = if *axis == outer || *axis == within {
+                    name
+                } else {
+                    *axis
+                };
+                if axes.last() != Some(&axis) {
+                    axes.push(axis);
+                }
+            }
+            accum.axes = axes.into_iter().collect();
+            Some(Arc::new(Statement::Accum(accum)))
+        }
+        _ => Some(stmt.clone()),
+    });
+    let body = simplify_in(&body, &ranged([&axis], ctx))?;
+    Ok(Some(Loop {
+        axis,
+        body,
+        ..l.clone()
+    }))
 }
 
 /// The numbers that a subroutine divides by, by the object it is.

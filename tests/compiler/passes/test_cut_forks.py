@@ -562,12 +562,71 @@ def _loaded(target) -> set[str]:
     return {stmt.input for stmt in target.body.iter() if isinstance(stmt, Load)}
 
 
+#: A projection of 32 rows whose weight has a scale for every four rows, stored whole, beside eight rows of it from row
+#: ``{first}`` on, in two heads of four columns, with the scale of their block in ``{scale}``.
+_BLOCK_SCALED = """\
+for p in 0..32:
+  for k in 0..8:
+    a = load X[k]
+    b = load W[p, k]
+    c = load S[p / 4, k / 2]
+    d = b * c
+    e = a * d
+    s <- add(s, e) over k
+  out[p] = s
+for h in 0..2:
+  for q in 0..4:
+    for j in 0..8:
+      a1 = load X[j]
+      b1 = load W[4 * h + q + {first}, j]
+      c1 = load S[{scale}, j / 2]
+      d1 = b1 * c1
+      e1 = a1 * d1
+      t <- add(t, e1) over j
+    u = t * t
+    out2[h, q] = u
+"""
+
+
+def _block_scaled(first: int, scale: str) -> tuple[Graph, Node, Seam, Seam]:
+    """The kernel :data:`_BLOCK_SCALED`, with the seam of the whole projection and the one of its eight rows."""
+    inputs = {"X": (8,), "W": (32, 8), "S": (8, 4)}
+    lifted, root = _lifted(_hand_written(_BLOCK_SCALED.format(first=first, scale=scale), inputs, {"out": (32,), "out2": (2, 4)}))
+    sums = [seam for seam in cuttable_seams(root.op) if seam.target is not None and "W" in _loaded(seam.target)]
+    whole, part = sorted(sums, key=lambda seam: len(seam.target.axes))
+    return lifted, root, whole, part
+
+
+@pytest.mark.parametrize("both", [False, True], ids=["the-whole-alone", "the-whole-and-the-part"])
+def test_a_part_of_a_block_scaled_projection_is_read_from_the_stored_whole(both: bool) -> None:
+    """Rows 16 to 23 of a projection whose weight has a scale for each block of rows are a cut of their own, and a cut that
+    stores the whole projection reads them from it: one kernel reads the weight, whether the decision names the part too
+    or not."""
+    lifted, root, whole, part = _block_scaled(16, "h + 4")
+    fragment = realize(root, (whole, part) if both else (whole,))
+    assert [_shape(node.output) for node in _producers(fragment)] == [(32,)]
+    assert sum("W" in node.inputs for node in fragment.nodes.values()) == 1
+    _assert_cut_computes_the_kernel(lifted, fragment, seed=0)
+    # The part alone is a cut too: its rows are all it computes.
+    alone = realize(root, (part,))
+    assert [_shape(node.output) for node in _producers(alone)] == [(2, 4)]
+    _assert_cut_computes_the_kernel(lifted, alone, seed=0)
+
+
+@pytest.mark.parametrize("first, scale", [(18, "h + 4"), (16, "h + 3")], ids=["rows-across-two-blocks", "the-scale-of-another-block"])
+def test_rows_with_the_scale_of_another_block_are_computed_by_themselves(first: int, scale: str) -> None:
+    lifted, root, whole, part = _block_scaled(first, scale)
+    fragment = realize(root, (whole, part))
+    assert sorted(_shape(port) for node in _producers(fragment) for port in node.outputs) == [(2, 4), (32,)]
+    _assert_cut_computes_the_kernel(lifted, fragment, seed=0)
+
+
 @pytest.mark.xfail(
     strict=True,
     raises=ValueError,
     reason=(
         "known gap (#1710, value-twice): a value the kernel reads at some of the cells of another one is a cut of its "
-        "own, so a kernel that takes both computes those cells twice; main offers one. It waits for the owner: one cut "
+        "own, where main offered one for both. It waits for the owner: one cut "
         "for both takes away the choice to cut the narrow one alone"
     ),
 )
@@ -1863,7 +1922,7 @@ def _history_window_projection_graph() -> Graph:
     raises=AssertionError,
     reason=(
         "known gap (#1710, value-twice): a value the kernel reads at some of the cells of another one is a cut of its "
-        "own, so a kernel that takes both computes those cells twice; main offers one. It waits for the owner: one cut "
+        "own, where main offered one for both. It waits for the owner: one cut "
         "for both takes away the choice to cut the narrow one alone"
     ),
 )

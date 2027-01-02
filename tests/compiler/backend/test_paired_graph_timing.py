@@ -142,6 +142,47 @@ def test_a_backend_that_cannot_be_captured_has_its_reason_and_no_time(monkeypatc
     assert len(calls) == 1, "nothing is benched again"
 
 
+def test_a_failed_capture_leaves_the_other_windows_on_the_programs_stream(monkeypatch, fake_cuda):
+    """PyTorch puts the stream back only after it ended the capture. Where that failed, eager was timed on the capture
+    stream, which does not wait for Emmy's launches, and read 1,145 us instead of 581 on a V100, as captured."""
+    import torch
+
+    current, recorded = ["program"], []
+
+    @contextmanager
+    def stream(to):
+        before, current[0] = current[0], to
+        try:
+            yield
+        finally:
+            current[0] = before
+
+    @contextmanager
+    def graph(g):
+        before, current[0] = current[0], "capture"
+        fake_cuda.active = g
+        yield
+        fake_cuda.active = None
+        if g.calls[0] == "compiled":
+            raise RuntimeError("operation failed due to a previous error during capture")
+        current[0] = before
+
+    async def bench(graph, *, on_iter, **kwargs):
+        for batch in (1, 8, 8, 8, 8):
+            on_iter(batch)
+        return _result()
+
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda: SimpleNamespace(wait_stream=lambda _other: None, name=current[0]))
+    monkeypatch.setattr(torch.cuda, "stream", lambda to: stream(getattr(to, "name", "side")))
+    monkeypatch.setattr(torch.cuda, "graph", graph)
+    record = torch.cuda.Event.record
+    monkeypatch.setattr(torch.cuda.Event, "record", lambda event: (recorded.append(current[0]), record(event)))
+    fake_cuda.elapsed = lambda index: 0.016
+    results, _, captured = _compared(fake_cuda.fns, bench)
+    assert isinstance(results["compiled"], compare_mod.BackendFailure) and results["eager"] == 2.0 and captured
+    assert recorded and set(recorded) == {"program"}
+
+
 def test_emmy_has_no_time_where_its_own_capture_failed(fake_cuda):
     async def bench(graph, *, on_iter, **kwargs):
         on_iter(1)
