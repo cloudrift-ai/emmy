@@ -47,7 +47,7 @@ see "The decision procedure".
 | **A kernel as nests:** `Core/Reader`, `Core/Nested`, `Core/NestedFinds`, `Core/NestedExamples`, `Core/Clamp` | | |
 | Which nests of loops say what a kernel stores, and when are they found? | `nested_says`, `nested_finds` | The cells are nests, and the loads tell the loops of each reduction apart |
 | Why does a thing have one form? | The reader sees the meaning alone: `Reader.one_form`. More guesses change no form: `first_grows` | Nothing |
-| **The key:** `Core/FreeTrips`, `Core/RunningSum`, `Core/OtherTrip`, `Core/FreeKernel`, `Core/FreeKey`, `Core/FreeTripsExamples`, `Core/KeyDecides`, `Core/Hash`, `Core/HashExamples`, `Core/HashLabels`, `Core/Leaves`, `Core/OwnFolds` | | |
+| **The key:** `Core/FreeTrips`, `Core/RunningSum`, `Core/OtherTrip`, `Core/FreeKernel`, `Core/FreeKey`, `Core/FreeTripsExamples`, `Core/KeyDecides`, `Core/Hash`, `Core/HashExamples`, `Core/HashLabels`, `Core/Leaves`, `Core/OwnFolds`, `Core/TestedTrips`, `Core/TestedTripsExamples` | | |
 | Is one key with every trip free one kernel? | Yes, up to names and at every size: `free_kernel` | No two buffers of a kernel have one label, and the named sizes are free |
 | May a loop be run once, with its trip kept free? | Yes, to any depth: `free_key`, `free_tells`, `free_decides` | A loop has another number than a loop around it that its body depends on, and its fold says which |
 | May the step of a recurrence be run once, at a free step and a free cell? | Yes, also inside loops and other recurrences: `free_key`, with `walk_step` for what a recurrence computes | It is legal: a step reads the steps ahead of it. Its names have numbers that nothing else in it has. Where a test is settled by its range, every read is inside the range: `walk_inside` |
@@ -55,6 +55,8 @@ see "The decision procedure".
 | What does a key have to say of one total of a loop whose folds read each other? | The folds that it reads, and those that they read, in any order: `own_folds`. One that reads no other is a plain reduction: `plain_total` | Exact numbers. For a maximum in a type that keeps the order: `rounded_maximum` |
 | When is such a loop, cut in two, one loop for a total? | Where each of those folds goes on from what the first part left in it: `cut_own` | Nothing of the other folds |
 | May a rule write the body of a loop again, with `a + d` or `d - a` for the trip `a`? | Yes: `put_value`, and for a whole loop `moved_inside`, `turned_inside` | No loop inside has the name of a trip that the new formula reads |
+| Under `i == 1`, may a key read `X[1]` for `X[i]`? | Yes, in all that the test picks between: `pinned`, `pinned_times`, `pinned_choice` | Nothing for a number. For another name, that no loop shares its number: `put_right` |
+| May a key tell a test by the trips it holds on? | Yes: `one_test`, and `alike_key` for the kernel. One spelling for each set of trips: `spell_holds`, `spelled_once` | The value is read inside the range alone. One spelling only from three trips on |
 | Which buffer is which then, and which buffers are dead? | Those with one label: `free_match`, `search_ends`. A new label tells: `dead_told` | Labels that differ for all live buffers. For `dead_told`, for all buffers |
 | Do the names of the buffers move a key? | No: `names_free`, `fingerprint_renamed` | Seeds by the labels |
 | May first labels come from what is declared, and only tied buffers be marked? May one pass give several runs? | Yes: `short_search`, `round_follows`, `side_by_side` | What is declared moves with its buffer, dead buffers are out, and all runs of a pass take the trips, cells and branches of one |
@@ -455,6 +457,57 @@ the totals of two loops, each with a sum and the maximum. The step may be any, a
   another number than one that is rounded once (the examples). That a key takes the trips of a sum at one type for one
   collection, rounded once, is a rule of the key and nothing that is proved here. By `own_folds` it holds for a sum
   beside other folds exactly where it holds for a loop with that sum alone.
+
+### A test of a trip
+
+`i == 1 ? X[i] : 0` and `i == 1 ? X[1] : 0` are one value, and over nine trips so are the tests `7 < i` and `i == 8`.
+With the trip free they have different texts. Two laws inside the key bring them together (`Core/TestedTrips`). Both are
+one statement: **a value may be written in any way that is right where it is read** (`Alike`), inside the ranges of the
+loops around it and under the tests around it. It goes through a choice, a loop, a loop written as `S(b) - S(a)`, and a
+recurrence (`alike_choose`, `alike_fold`, `alike_between`, `alike_recurrence`). If two kernels have one key once each is
+written its own way, they are one kernel, at every size (`alike_key`).
+
+**1. Under a test that holds a trip at one number, the trip is that number** (`pinned`).
+
+- *It is so in everything that the flag of the test multiplies* (`pinned_times`). A choice is `y + flag * (x - y)`, so
+  the number goes into the whole difference, and into `y` there (`pinned_choice`). To put it in the arm `x` alone is
+  right, and misses that `i == 1 ? X[1] : X[i]` is `X[i]`. Nothing is said of the `y` outside, nor under `i != 1`.
+- *No loop is numbered again,* since a number reads no trip (`put_right`). Nor does this law ask for a range.
+- **With another trip in the place of the number it is not enough to put it in.** Under `a == b`, `b` for `a` is the
+  right value. But a loop inside that did not read `b` may have the number of `b`. Then the sum over `c` of `X[b]` has
+  the key of the sum of `X[c]` (`Core/TestedTripsExamples`). A named size is safe, as no loop has its number.
+- **In a finished key the number goes in for the coordinate, and not for a loop inside that has the same number.** Such
+  a loop is right, if it does not read the coordinate, and there the number means its own trip (the same examples). A
+  key that calls coordinates and trips by two kinds of names has no such loop.
+- *For the trip of a fold it is right too, and need not help.* A key that cuts a loop where a test of its trip turns has
+  two forms for one sum then. So a key may keep to the coordinates of stored cells.
+- *It is a law of trips and not of loaded values.* Under `x == 0.0` a float `x` may be `-0.0`.
+- *Infinities.* `pinned` is on the choice, which takes one arm, so it holds whatever the other arm is. `pinned_times`
+  has 0 times a value as 0, and the values here have no infinity.
+
+**2. A test is the trips that it holds on** (`one_test`, and `other_test` with the arms swapped).
+
+- *At the end of a range* (`range_end`). Let `x` be a whole number of trips, coordinates and sizes. If it is never above
+  0, `x < 0` is the opposite of `x == 0`. If it is never below -1, `x < 0` is `x + 1 == 0`. If it is only ever -1 or 0,
+  both are right, and a key has to choose.
+- *One spelling:* over the trips from `a` up to `b`, a test that holds on the first trip alone, or on the last alone, is
+  `i == a` or `i == b - 1`, and one that holds on all but one of these is its opposite. All others stay as they are
+  (`TripTest.spell`). It says what the test said, whatever the ends are (`spell_holds`). From three trips on two tests
+  against numbers have one spelling exactly if they hold on the same trips (`spelled_once`).
+- *The ends may be named sizes or trips around.* `N - 2 < i` is `i == N - 1` at every size `N`, and `i < a + 1` is
+  `i == a`. What has to be known is that `i` is never below `a`, or never past `N - 1`.
+- **It is right inside the range alone.** Over ten trips `7 < i` is not `i == 8`. So a value that was spelled for one
+  range must not be read at a trip outside of it: a recurrence has to refuse that, as for a settled test
+  (`alike_recurrence`). In `S(b) - S(a)` the trips outside fall out (`alike_between`).
+- *A loop that is cut loses nothing by it.* If a cut makes a test hold on one trip alone at an end of a part, then
+  that test is settled in the part beside it, and the two parts had two bodies ahead of this law. That is argued.
+
+**The second law comes first,** since it makes `i == 8` of `7 < i`, and the first asks for that. Under the test the
+other tests of the same trip are then tests of a number.
+
+*What one key does not say here:* that the two kernels read the same cells. `X[3]`, loaded ahead of the test at every
+trip, has the key of `X[i]` under `i == 3`. At a size of 2 the first reads past the end of `X`, and the second never
+does. A load here is a symbol of its place, and knows no end of a buffer.
 
 ### Every named size is free
 
@@ -953,6 +1006,7 @@ named.
 | *The name of a loop.* A loop that is told by its depth needs the depth at which the loops of the sum start | The names are given in the theorems | In `kernels.json`: "A maximum of the row ahead of the loop, or of the cell in it: loops counted from outside have one name" |
 | *The folds that a total is told with.* They are all that it reads, and all that those read. A loop that is cut is one loop only where each of them goes on | `own_folds`, `cut_own` | In `kernels.json`: "A sum that goes on in a second loop, and the maximum that it reads goes on too or starts again" |
 | *A test, a clamp or a quotient on a trip or a size.* It is a symbol of its operands, unless it comes out one way at every size and every trip. No list of sizes settles it | `free_kernel` has each size free. That bounds settle a test rightly is not proved | "A test between two sizes of the list", "A clamp above the list", "A remainder in the middle", "A divisor that does not divide 430080", "A test of a trip against a number that no size of the list reaches", "A test of a trip against a number past 2^44", "A test of a quotient, where the end of the loop is not known". In `kernels.json`: "A test of a trip that starts at a remainder, or none" |
+| *A test spelled by its range, and a trip read as the number that a test holds it at.* The range is that of every read of the value. The number goes in where the flag of the test multiplies, and another trip does not go in at all | The conditions of `one_test`, `pinned_times` and `put_right` | `Core/TestedTripsExamples`: a test over nine trips that is read over ten, and the number of another trip that a loop inside has |
 | *A dead buffer.* It is asked for with all labels different | The condition of `dead_told` | "Two buffers that do not move the key while two others have one label" |
 | *Tied buffers.* With one label for two of them a key only proposes | `free_labelled`, and the condition of `free_kernel` | "Two buffers that change places in both kernels" |
 | *The arithmetic of the hash.* Two whole numbers that lie a multiple of its prime apart are two numbers, so a literal is kept as an exact number beside the hash | Nowhere: values are exact in the proofs, and the chance is argued. The pairs guard the arithmetic of a program alone | In `kernels.json`, for the prime `2^61 - 1`: "A cell, or the cell 2^61 - 1 behind it", "A factor of 2^61, or none", "2^61 more, or 1 more", "A maximum with the least normal number, or with 2^122 times that" |

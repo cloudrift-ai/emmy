@@ -170,6 +170,7 @@ pub use canonical::{
 };
 pub use definitions::one_operation_per_definition;
 pub use masks::read_where_used;
+pub use one_value::parts_of;
 use simplify::offsets_added;
 pub use simplify::simplify_body;
 pub(crate) use simplify::simplify_in;

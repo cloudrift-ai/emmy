@@ -365,6 +365,24 @@ def test_a_piece_nobody_timed_or_decided_teaches_nothing():
     assert taught() == ["place"]
 
 
+@pytest.mark.parametrize("pieces, counted", [((0,), True), ((0, 1, 0), False)], ids=["faster", "slower"])
+def test_a_second_timed_decision_counts_where_it_beats_the_first(pieces, counted):
+    """Two decisions on one kernel share a piece, so the way down to its row names one of them. The other one counts as taken
+    too, and is the label, where the sum of its pieces is the faster one."""
+    document = replace(GoldenFile.load(corpus.CASES_DIR / _CUT, repository=False), gpu_name=CARDS[7, 0])
+    first, second = document.routing[0], {"REDUCE": "g2k"}
+    document.add_routing(replace(first, arm=second, children=tuple(first.children[i] for i in pieces)))
+    row = replace(document.rows[0], measurements=Measurements(emmy_us=5.0))
+    document.rows[:] = [replace(row, kernel=ref, name=f"piece{ref}") for ref in first.children]
+    db = SearchDB()
+    import_rows(db, regime_context(document, row.pins), document, document.rows, source="golden:case")
+
+    parent = document.identities()[first.parent]
+    [pool] = [pool for pool in placement_pools(db, golden_pools(db)[0]) if pool.kernel.exact_identity == parent]
+    assert (pool.rows[0].knobs == second) == counted
+    assert len([taken for taken in db.iter_taken() if taken[2] == parent]) == 1 + counted
+
+
 def test_a_layout_decision_on_another_kernel_steers_no_cut():
     """A layout decision spells several keys, like a several-seam cut, but cuts nothing: one recorded on another
     kernel of the card leaves this kernel's walk as it was."""

@@ -362,7 +362,7 @@ def test_the_sum_of_an_fp8_cell_ends_every_64_terms() -> None:
             added = [(stmt.out, stmt.op.name) for stmt in drain[at + 1 : at + 9]]
             assert added == ([(f"_c0_{j}", "add") for j in range(8)] if parts else [])
         assert set(cells[0].c_frags) == {f"_ch0_{j}" if parts else f"_c0_{j}" for j in range(8)}
-        assert atom.sums_in_parts == parts
+        assert atom.sums_in_parts == parts and atom.sum_registers == (8 if parts else 4)
 
 
 def test_a_computed_n_contiguous_b_fills_atom_major() -> None:

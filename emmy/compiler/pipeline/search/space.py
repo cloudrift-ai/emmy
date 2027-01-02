@@ -36,12 +36,8 @@ logger = logging.getLogger(__name__)
 PLACE = Knob(
     "PLACE",
     KnobType.STR,
-    hints=("fuse", "cut", "keep"),
-    help=(
-        "Where a subroutine is computed: in each reader (fuse), in a kernel of its own that stores a workspace (cut), "
-        "or, for a value of a step or one that reads a recurrence the kernel runs itself, by the kernel into a buffer "
-        "of its own that every reader loads (keep)."
-    ),
+    hints=("fuse", "cut"),
+    help=("Where a subroutine is computed: in each reader (fuse), or in a kernel of its own that stores a workspace (cut)."),
 )
 
 LAYOUT = Knob(
@@ -127,19 +123,19 @@ WORK = Knob(
 
 
 def _raster_features(val) -> dict[str, float]:
-    """The ``RASTER`` sub-features for the priors — the stripe group size (``0.0`` = the flat
-    N-fastest order) and the orientation flag (``1.0`` = ``gn``, the transposed grouping)."""
+    """The ``RASTER`` sub-feature for the priors: the stripe group size, ``0.0`` the flat N-fastest order. The transposed
+    grouping (``gn``) is never offered, only taken where a row names it, so no fit sees one to tell it apart."""
     if not val:
-        return {"D_raster_group": 0.0, "D_raster_gn": 0.0}
+        return {"D_raster_group": 0.0}
     from emmy.compiler.ir.schedule import Raster  # noqa: PLC0415 — deferred: schedule imports this module
 
     try:
         r = Raster.parse(str(val))
     except ValueError:
-        return {"D_raster_group": 0.0, "D_raster_gn": 0.0}
+        return {"D_raster_group": 0.0}
     if r.is_direct:
-        return {"D_raster_group": 0.0, "D_raster_gn": 0.0}
-    return {"D_raster_group": float(r.group), "D_raster_gn": 1.0 if r.orient == "n" else 0.0}
+        return {"D_raster_group": 0.0}
+    return {"D_raster_group": float(r.group)}
 
 
 RASTER = Knob(

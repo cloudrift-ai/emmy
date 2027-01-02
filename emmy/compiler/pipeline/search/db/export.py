@@ -96,7 +96,8 @@ def placement_pools(db: SearchDB, pools: list[GoldenPool]) -> list[GoldenPool]:
     """The kernels whose kernel-set forks the placement space ranks, each a pool whose one row is the kernel-set
     decision a golden took on it — ``PLACE`` seams cut or values kept, a ``REDUCE`` split or a ``LAYOUT`` — or no
     row where the golden took the fuse arm: every kernel a golden took a decision on, on the card and at the sizes it
-    took it (``taken``; of two decisions on one kernel there, the one over more seams), then every golden pool (a
+    took it (``taken``; of several decisions on one kernel there, the fastest, and of those without a time the one over
+    more seams), then every golden pool (a
     piece a cut minted included — it is a kernel with forks of its own, walked from its own definition). What the
     golden did is the label, and an arm the DB prices within measurement noise of the best one is right too
     (``GoldenPool.priced``, ``ranking.priced_arms``): of the decisions the card's own golden took, so what is right for
@@ -114,9 +115,14 @@ def placement_pools(db: SearchDB, pools: list[GoldenPool]) -> list[GoldenPool]:
     own: dict[str, set[tuple[str, str]]] = {}
     for gpu, _cc, kernel, _bindings, arm, *_ in taken:
         own.setdefault(gpu, set()).add((kernel, row_text(arm)))
+    decided = []
     for gpu, cc, kernel, bindings, arm, cold_cache, precision, source in taken:
         row = GoldenRow({k: str(v) for k, v in arm.items()}, math.nan, source)  # a mark: a decision has no time
-        add(GoldenPool(gpu, divmod(cc, 10), regime_of(cold_cache, precision), kernels[kernel], bindings, (row,)), source)
+        pool = GoldenPool(gpu, divmod(cc, 10), regime_of(cold_cache, precision), kernels[kernel], bindings, (row,))
+        times = db.priced_arms(pool_context(pool), kernel, bindings=bindings, held=own[gpu])
+        decided.append((min((us for other, us in times if other == arm), default=math.inf), pool, source))
+    for _us, pool, source in sorted(decided, key=lambda one: one[0]):
+        add(pool, source)
     for pool in pools:
         add(replace(pool, rows=()), pool.rows[0].source)
     constants = db.constants()

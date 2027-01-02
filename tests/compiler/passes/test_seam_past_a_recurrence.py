@@ -10,7 +10,6 @@ buffer has no reader outside its kernel."""
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from emmy.compiler.context import Context
 from emmy.compiler.dtype import F32
@@ -24,11 +23,9 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._subroutine import (
     _ahead_of_a_sweep,
-    arm,
     cuttable_seams,
     kernel_seams,
     outlined,
-    reads_kept,
     reduction,
 )
 from emmy.compiler.pipeline.search.pins import pinned_knobs
@@ -131,7 +128,6 @@ def test_a_value_that_calls_a_recurrence_is_a_seam_the_cut_takes() -> None:
     squares = _squares(tile)
     assert recurrences(squares.target.body), "the sum reads the state"
     assert squares.target in _ahead_of_a_sweep(outlined(tile))
-    assert "cut" in squares.values
 
 
 def test_every_arm_the_cut_offers_builds() -> None:
@@ -140,7 +136,7 @@ def test_every_arm_the_cut_offers_builds() -> None:
     from emmy.compiler.backend.cuda import ptxas  # noqa: PLC0415
 
     seams = kernel_seams(_root().op)
-    for pins in ({"PLACE": "fuse"}, *({seam.spelling: value} for seam in seams for value in seam.values[1:])):
+    for pins in ({"PLACE": "fuse"}, *({seam.spelling: "cut"} for seam in seams)):
         with pinned_knobs({"FAST_MATH": False, **pins}):
             built = Pipeline.build(CUDA_PASSES).run(_graph(), ctx=_CTX)
         kernels = [node.op for node in built.nodes.values() if isinstance(node.op, CudaOp)]
@@ -150,49 +146,16 @@ def test_every_arm_the_cut_offers_builds() -> None:
                 ptxas.compile_to_cubin(kernel.kernel_source, kernel.kernel_name)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, no-keep): kernel_seams offers no `keep` for a value of a hand-written recurrence's "
-        "step, so the kernel computes it in each reader; main keeps it in a buffer"
-    ),
-)
-def test_a_cut_that_reads_a_kept_value_is_no_decision() -> None:
-    """One block owns the head, so the kernel can keep the scaled cells. A cut of a value that reads them would leave a
-    piece reading a buffer of the kernel's own: no arm offers it, and a pin of it is refused with that reason."""
-    root = _root()
-    seams = kernel_seams(root.op)
-    keeps = [seam for seam in seams if "keep" in seam.values]
-    cuts = tuple(seam for seam in seams if "cut" in seam.values and seam.target is not None)
-    pairs = [(kept, cut) for kept in keeps for cut in cuts if reads_kept(root.op, (cut,), (kept,))]
-    assert pairs
-    kept, cut = pairs[0]
-    assert arm(root, {kept.spelling: "keep", cut.spelling: "cut"}) is None
-    with pinned_knobs({"FAST_MATH": False, kept.spelling: "keep", cut.spelling: "cut"}), pytest.raises(ValueError, match="keeps"):
-        Pipeline.build(CUDA_PASSES).run(_graph(), ctx=_CTX)
-
-
 def _decisions() -> list[dict[str, str]]:
-    """The sum cut, the sum cut with the recurrence (whose piece stores the last state once, so neither the sum's
-    piece nor the rest runs the steps again), and the scaled cells kept."""
+    """The sum cut, and the sum cut with the recurrence, whose piece stores the last state once, so neither the sum's
+    piece nor the rest runs the steps again."""
     tile = _root().op
     squares, recurrence = _squares(tile), _recurrence(tile)
-    decisions = [{squares.spelling: "cut"}, {squares.spelling: "cut", recurrence.spelling: "cut"}]
-    keeps = [seam for seam in kernel_seams(tile) if "keep" in seam.values]
-    return decisions + [{seam.spelling: "keep"} for seam in keeps]
+    return [{squares.spelling: "cut"}, {squares.spelling: "cut", recurrence.spelling: "cut"}]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known gap (#1710, no-keep): kernel_seams offers no `keep` for a value of a hand-written recurrence's "
-        "step, so the kernel computes it in each reader; main keeps it in a buffer"
-    ),
-)
 @requires_cuda
-def test_the_sum_cut_or_the_cells_kept_matches_eager() -> None:
+def test_the_sum_cut_matches_eager() -> None:
     from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
     from emmy.compiler.pipeline import LOWERING_PASSES  # noqa: PLC0415
 
@@ -202,9 +165,7 @@ def test_the_sum_cut_or_the_cells_kept_matches_eager() -> None:
     groups = scaled.reshape(2, 2, 4)
     peak = np.abs(groups).max(2)
     want = {"m": peak, "out": groups / peak[:, :, None]}
-    decisions = _decisions()
-    assert len(decisions) == 3
-    for decision in decisions:
+    for decision in _decisions():
         with pinned_knobs({"FAST_MATH": False, **decision}):
             result, _ = run_program(Pipeline.build(LOWERING_PASSES).run(_graph()), dict(arrays))
         for name, value in want.items():

@@ -32,6 +32,7 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     cuttable_seams,
     join_pairs,
     joined_spelling,
+    kernel_seams,
     realize,
     reduction,
     region_seams,
@@ -43,7 +44,6 @@ from emmy.compiler.pipeline.search.golden import Measurements, Row, evidence_sco
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from emmy.compiler.wire import kernel_tile
 from tests.compiler.helpers import case_target_tile, direct_classic_leaf, inventory_document, requires_cuda
-from tests.compiler.passes.test_kept_value import _KEPT, _TWO_KEPT, _keeps, _mixed, _walk
 
 _CTX = Context.from_target((12, 0))
 _CUT = import_module("emmy.compiler.pipeline.passes.tile.cut.030_cut")
@@ -562,12 +562,98 @@ def _loaded(target) -> set[str]:
     return {stmt.input for stmt in target.body.iter() if isinstance(stmt, Load)}
 
 
+#: A recurrence of three steps whose states are a buffer the body stores and loads, and a value over its last state.
+_STORED_STATES = """\
+for a in 0..4:
+  i = load x[a]
+  states[0, a] = i
+for t in 0..3:
+  for a in 0..4:
+    v = load states[t, a]
+    w = load y[t, a]
+    u = v + w
+    states[t + 1, a] = u
+for a in 0..4:
+  r = load states[3, a]
+  q = load z[a]
+  p = r * q
+  out[a] = p
+"""
+
+
+def test_a_kernel_that_stores_its_states_in_its_body_offers_no_cut() -> None:
+    """A stored kernel can spell its states as a buffer it stores and loads. That buffer is no output of the program, so
+    no piece can store it for another: the kernel has no output region beside its output's, and no seam at all."""
+    _, root = _lifted(_hand_written(_STORED_STATES, {"x": (4,), "y": (3, 4), "z": (4,)}, {"out": (4,)}))
+    assert root.op.own_buffers == ("states",)
+    assert kernel_seams(root.op) == region_seams(root.op) == ()
+
+
+#: A projection of 32 rows whose weight has a scale for every four rows, stored whole, beside eight rows of it from row
+#: ``{first}`` on, in two heads of four columns, with the scale of their block in ``{scale}``.
+_BLOCK_SCALED = """\
+for p in 0..32:
+  for k in 0..8:
+    a = load X[k]
+    b = load W[p, k]
+    c = load S[p / 4, k / 2]
+    d = b * c
+    e = a * d
+    s <- add(s, e) over k
+  out[p] = s
+for h in 0..2:
+  for q in 0..4:
+    for j in 0..8:
+      a1 = load X[j]
+      b1 = load W[4 * h + q + {first}, j]
+      c1 = load S[{scale}, j / 2]
+      d1 = b1 * c1
+      e1 = a1 * d1
+      t <- add(t, e1) over j
+    u = t * t
+    out2[h, q] = u
+"""
+
+
+def _block_scaled(first: int, scale: str) -> tuple[Graph, Node, Seam, Seam]:
+    """The kernel :data:`_BLOCK_SCALED`, with the seam of the whole projection and the one of its eight rows."""
+    inputs = {"X": (8,), "W": (32, 8), "S": (8, 4)}
+    lifted, root = _lifted(_hand_written(_BLOCK_SCALED.format(first=first, scale=scale), inputs, {"out": (32,), "out2": (2, 4)}))
+    sums = [seam for seam in cuttable_seams(root.op) if seam.target is not None and "W" in _loaded(seam.target)]
+    whole, part = sorted(sums, key=lambda seam: len(seam.target.axes))
+    return lifted, root, whole, part
+
+
+@pytest.mark.parametrize("both", [False, True], ids=["the-whole-alone", "the-whole-and-the-part"])
+def test_a_part_of_a_block_scaled_projection_is_read_from_the_stored_whole(both: bool) -> None:
+    """Rows 16 to 23 of a projection whose weight has a scale for each block of rows are a cut of their own, and a cut that
+    stores the whole projection reads them from it: one kernel reads the weight, whether the decision names the part too
+    or not."""
+    lifted, root, whole, part = _block_scaled(16, "h + 4")
+    fragment = realize(root, (whole, part) if both else (whole,))
+    assert [_shape(node.output) for node in _producers(fragment)] == [(32,)]
+    assert sum("W" in node.inputs for node in fragment.nodes.values()) == 1
+    _assert_cut_computes_the_kernel(lifted, fragment, seed=0)
+    # The part alone is a cut too: its rows are all it computes.
+    alone = realize(root, (part,))
+    assert [_shape(node.output) for node in _producers(alone)] == [(2, 4)]
+    _assert_cut_computes_the_kernel(lifted, alone, seed=0)
+
+
+@pytest.mark.parametrize("first, scale", [(18, "h + 4"), (16, "h + 3")], ids=["rows-across-two-blocks", "the-scale-of-another-block"])
+def test_rows_with_the_scale_of_another_block_are_computed_by_themselves(first: int, scale: str) -> None:
+    lifted, root, whole, part = _block_scaled(first, scale)
+    fragment = realize(root, (whole, part))
+    assert sorted(_shape(port) for node in _producers(fragment) for port in node.outputs) == [(2, 4), (32,)]
+    _assert_cut_computes_the_kernel(lifted, fragment, seed=0)
+
+
 @pytest.mark.xfail(
     strict=True,
     raises=ValueError,
     reason=(
         "known gap (#1710, value-twice): a value the kernel reads at some of the cells of another one is a cut of its "
-        "own, so a kernel that takes both computes those cells twice; main offers one. It waits for the owner: one cut "
+        "own, where main offered one for both. It waits for the owner: one cut "
         "for both takes away the choice to cut the narrow one alone"
     ),
 )
@@ -891,38 +977,6 @@ def test_a_moved_seam_is_re_spelled_by_the_pieces_it_minted() -> None:
     assert fresh == document
     assert report.respelled == [f"{document.kernel(route.parent).name} { {_STALE: 'cut'} } -> { {score: 'cut'} }"]
     assert not report.dropped_routes and not report.rekeyed and not report.demoted
-
-
-@pytest.mark.parametrize("position", range(2))
-def test_a_moved_keep_is_re_spelled_by_the_kernel_it_left(position: int) -> None:
-    """A decision that keeps a value mints no piece to find it by: it leaves one kernel, the parent that keeps the
-    value. The restamp tries each value the fresh parent can keep in the place of the key it no longer offers, takes
-    the one whose kernel is the stored one, and keeps that kernel and its measured row. The kernel here can keep a
-    value of each of its two states' steps, and the two are one content, so the stored kernel alone says which."""
-    graph = _traced(_TWO_KEPT)
-    seams = _keeps(_walk(graph.copy()).op)
-    names = [seam.target.name for seam in seams]
-    keeps = [seam.spelling for seam in seams if names.count(seam.target.name) > 1]
-    assert len(keeps) == 2 and len(set(names)) == 1
-    document, route = _routed(inventory_document(graph, (12, 0)), {keeps[position]: "keep"})
-    moved = replace(document, routing=[replace(route, arm={_STALE: "keep"})])
-    fresh, report = restamp(moved)
-    assert fresh == document
-    assert report.respelled == [f"{document.kernel(route.parent).name} { {_STALE: 'keep'} } -> { {keeps[position]: 'keep'} }"]
-    assert not report.dropped_routes and not report.rekeyed and not report.demoted
-
-
-def test_a_moved_keep_is_re_spelled_beside_the_cut_its_decision_takes() -> None:
-    """A decision that cuts a seam and keeps a value beside it names both. Where the key of the kept value moved and
-    the cut's did not, the cut stands as it is named and the value is found by the kernels the decision left."""
-    graph = _traced(_KEPT)
-    arm = _mixed(_walk(graph.copy()))
-    document, route = _routed(inventory_document(graph, (12, 0)), arm)
-    stale = {**{key: value for key, value in arm.items() if value == "cut"}, _STALE: "keep"}
-    fresh, report = restamp(replace(document, routing=[replace(route, arm=stale)]))
-    assert fresh == document
-    assert report.respelled == [f"{document.kernel(route.parent).name} {stale} -> {arm}"]
-    assert not report.dropped_routes
 
 
 def test_a_respell_that_stops_at_its_bound_says_so(monkeypatch) -> None:
@@ -1863,7 +1917,7 @@ def _history_window_projection_graph() -> Graph:
     raises=AssertionError,
     reason=(
         "known gap (#1710, value-twice): a value the kernel reads at some of the cells of another one is a cut of its "
-        "own, so a kernel that takes both computes those cells twice; main offers one. It waits for the owner: one cut "
+        "own, where main offered one for both. It waits for the owner: one cut "
         "for both takes away the choice to cut the narrow one alone"
     ),
 )

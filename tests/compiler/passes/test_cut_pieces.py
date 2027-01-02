@@ -749,7 +749,7 @@ def test_a_cut_pin_that_names_no_seam_is_refused(pin: str) -> None:
     """``cut`` names its seam: a bare ``PLACE=cut``, and ``PLACE@<name>=cut`` with no seam after the kernel's name,
     say which seam of no kernel."""
     _, root = _requant_kernel()
-    with pytest.raises(ValueError, match="'cut' or 'keep' at a seam"):
+    with pytest.raises(ValueError, match="'cut' at a seam"):
         _pinned_requant_cut({"PLACE" if pin == "PLACE" else f"PLACE@{root.op.name}": "cut"})
 
 
