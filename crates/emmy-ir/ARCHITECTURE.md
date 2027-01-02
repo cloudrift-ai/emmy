@@ -236,6 +236,9 @@ body is an error, since a chain read at two cells doubles at every link and woul
 `stored_subroutine` gives the value a loop stores as a subroutine of its cell, where each entry of the cell is a loop or
 a number. `reductions_outlined` (`normalize/outline.rs`) is the kernel a cut reads: each reduction, and each value that
 reads fewer coordinates than its reader or goes into two computations, a call of a subroutine over what its body reads.
+Loops a value reads only together, in one sum that takes one number at several of their trips, are one coordinate of
+it: `exp(x[i + w])` is a value over the cells of `x`, called at `i + w`, while the digits of a loop, `16 * b + r`, take
+each number once and stay two.
 What the other parameters tell is no parameter: two query heads that share a key head read it as half their own number,
 so a score is over the query heads and not over the key heads beside them, and a column tells the block of columns a
 scale is read for. A subroutine is named by a hash of its text (`normalize/subroutines.rs`), so two spellings of one

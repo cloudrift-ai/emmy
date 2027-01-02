@@ -645,3 +645,110 @@ def test_measured_evidence_is_read_from_a_db_instance() -> None:
     assert {path for path, source in sources.items() if re.search(r"\.measurements\b", source)} == _GOLDEN_MEASUREMENT_READERS
     scans = re.compile(r"\b(?:GoldenFile|documents_for_card|iter_perf_rows|iter_routing|iter_kernels)\b")
     assert not {path: found for path in _COMPILE_PATH if (found := sorted(set(scans.findall(sources[path]))))}
+
+
+# --- the boundary between Loop IR and Tile IR ----------------------------------------------------------------------
+#
+# Loop IR states the facts of a computation and Tile IR takes the decisions (the IR ``ARCHITECTURE.md``, "The boundary
+# between Loop IR and Tile IR"). The Tile side is the Tile IR, its terms, the schedule model and the tile passes.
+
+_TILE_SIDE = ("emmy/compiler/ir/tile", "emmy/compiler/ir/pure", "emmy/compiler/ir/schedule", "emmy/compiler/pipeline/passes/tile")
+_LOOP_SIDE = ("emmy.compiler.ir.stmt", "emmy.compiler.ir.loop")
+
+# A reading answers a question about a kernel, or gives the kernel in another spelling of the same computation.
+_READINGS = {
+    # What the kernel computes, in the spelling a reader asks for.
+    *("written_out", "expand_calls", "steps_written_out", "loops_in_their_digits", "loops_shared", "loops_apart"),
+    *("copies_read_through", "typed", "simplify_body", "optimize_body", "canonical_subroutine"),
+    # Its seams: each reduction and each value that is repeated work, a subroutine over its own coordinates.
+    *("reductions_outlined", "stored_value"),
+    # Its recurrences, their steps and where a state is read.
+    *("recurrences", "definitions", "fed", "own_steps", "in_step", "next_step", "stepped_at", "state_step", "read_where_used"),
+    # Where its loops and the cells of a stored value stand.
+    *("nest_of", "walk_orders", "workspace_cell"),
+    # Which kernel it is: the key.
+    "labelled_key",
+}
+# A writer writes the kernels a decision of Tile IR asks for: the pieces of a cut, the storage of a state.
+_WRITERS = {
+    *("cut_subroutines", "storing", "storing_value", "clamped"),
+    *("recurrence", "storing_nests", "seeds_stored", "seeded", "over_shared_loops"),
+}
+# The statement vocabulary's own helpers: a text, a type, the names a statement reads.
+_VOCABULARY = {"parse_body", "pretty_body", "dtype_promote", "free_names", "exposed_defines", "in_store_order"}
+
+
+def _taken_from_the_loop_side(path: pathlib.Path) -> set[str]:
+    """The functions ``path`` takes from the Loop side: the lower-case names it imports from the statement package and
+    the loop package, and the functions of the extension it calls by name."""
+    tree = ast.parse(path.read_text())
+    taken = {name for module, names in _imports(path) if module.startswith(_LOOP_SIDE) for name in names if name[:1].islower()}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in ("ir", "_ir", "emmy_ir"):
+            taken |= {node.attr} if node.attr[:1].islower() else set()
+    return taken - {"emmy_ir"}
+
+
+def test_the_tile_side_takes_readings_and_writers_from_the_loop_side_and_no_third_kind() -> None:
+    """What crosses the boundary is these lists. A reading states a fact, a writer carries out a decision, and a name
+    added to either is a change to the boundary: it says which kind it is here."""
+    taken: set[str] = set()
+    for side in _TILE_SIDE:
+        for py in sorted((_REPO_ROOT / side).rglob("*.py")):
+            taken |= _taken_from_the_loop_side(py)
+    assert not _READINGS & _WRITERS
+    assert taken == _READINGS | _WRITERS | _VOCABULARY, (
+        f"not in the lists: {sorted(taken - _READINGS - _WRITERS - _VOCABULARY)}; "
+        f"listed and no longer taken: {sorted((_READINGS | _WRITERS | _VOCABULARY) - taken)}"
+    )
+
+
+_OPERATION = "add|subtract|multiply|divide|maximum|minimum|negative|copy|floor_divide|remainder|exp|sum|prod|amax|fmax|fmin"
+_NAMED_IN_PYTHON = re.compile(rf'(==|!=|\bin)\s*\(?\s*\(?\s*"({_OPERATION})"|\.chain\("({_OPERATION})"\)')
+_NAMED_IN_RUST = re.compile(rf'(==|!=)\s*"({_OPERATION})"|"({_OPERATION})"\s*(\||=>|\))|\(\s*"({_OPERATION})"\s*,')
+
+# The lines of the Tile side that ask an operation for its name, per file. Each is a law or a fact asked the wrong
+# way: whether a reduction is a sum, whether a value is linear in an operand, which summands a sum has. The table of
+# operations states the laws (``elementwise.rs``), and a line that asks it instead leaves this list.
+_LAWS_ASKED_BY_NAME = {
+    "emmy/compiler/ir/schedule/classic/refusals.py": 1,  # the tensor-core atom's one semiring: a fact of the card
+    "emmy/compiler/ir/schedule/mask.py": 1,
+    "emmy/compiler/ir/schedule/packing.py": 1,
+    "emmy/compiler/ir/schedule/staging.py": 2,
+    "emmy/compiler/pipeline/passes/tile/_compose_walk.py": 1,
+    "emmy/compiler/pipeline/passes/tile/_fromloop.py": 2,
+    "emmy/compiler/pipeline/passes/tile/_split.py": 5,
+    "emmy/compiler/pipeline/passes/tile/_subroutine.py": 1,
+    "emmy/compiler/pipeline/passes/tile/_twist.py": 1,
+    "crates/emmy-pure/src/readings.rs": 8,
+    # Tile IR deciding that two sums are one value by their summands: sameness and a law at once.
+    "crates/emmy-pure/src/same.rs": 6,
+}
+
+
+def test_the_tile_side_asks_the_table_for_a_law_except_where_listed() -> None:
+    """No Tile IR code knows algebra by the name of an operation. The places that still do are this list, each with
+    its number of lines, and the list only gets shorter: a fixed place leaves it in the change that fixes it."""
+    found: dict[str, int] = {}
+    for side in _TILE_SIDE:
+        for py in sorted((_REPO_ROOT / side).rglob("*.py")):
+            lines = [line for line in py.read_text().splitlines() if not line.lstrip().startswith("#")]
+            if count := sum(1 for line in lines if _NAMED_IN_PYTHON.search(line)):
+                found[str(py.relative_to(_REPO_ROOT))] = count
+    for rs in sorted((_REPO_ROOT / "crates" / "emmy-pure" / "src").glob("*.rs")):
+        lines = [line for line in rs.read_text().split("#[cfg(test)]")[0].splitlines() if not line.lstrip().startswith("//")]
+        if count := sum(1 for line in lines if _NAMED_IN_RUST.search(line)):
+            found[str(rs.relative_to(_REPO_ROOT))] = count
+    assert found == _LAWS_ASKED_BY_NAME
+
+
+def test_distribution_is_stated_once_in_the_table_of_operations() -> None:
+    """That ``multiply`` distributes over ``add`` is a law, so the table of operations states it and the reading of
+    a contraction, in the crate and in Python, asks the table."""
+    from emmy.compiler.ir.elementwise import ElementwiseImpl
+
+    assert ElementwiseImpl("multiply").distributes_over(ElementwiseImpl("add"))
+    assert not ElementwiseImpl("add").distributes_over(ElementwiseImpl("maximum")), "stated when a reader asks for it"
+    readings = (_REPO_ROOT / "crates" / "emmy-pure" / "src" / "readings.rs").read_text()
+    assert "op.distributes_over(plus)" in readings and "fn distributes_over" not in readings
+    assert '"multiply"' not in (_REPO_ROOT / "emmy" / "compiler" / "ir" / "elementwise.py").read_text().split("_SEMIRING")[1].split("\n")[0]

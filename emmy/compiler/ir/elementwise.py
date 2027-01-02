@@ -25,7 +25,7 @@ import numpy as np
 
 from emmy.compiler.dtype import DataType, decode_f4, decode_f8, encode_f4, encode_f8, held
 from emmy.compiler.wire import Wire
-from emmy.emmy_ir import ASSOCIATIVE_OPS, COMMUTATIVE_OPS, LOOP_OPS, OP_ALIASES, OP_IDENTITY, SELECTING_OPS
+from emmy.emmy_ir import ASSOCIATIVE_OPS, COMMUTATIVE_OPS, LOOP_OPS, OP_ALIASES, OP_IDENTITY, OPS_DISTRIBUTING_OVER, SELECTING_OPS
 
 
 # Names whose callable isn't a plain ``getattr(np, name)`` — non-numpy
@@ -147,10 +147,9 @@ class ElementwiseImpl(Wire):
     _SELECTING: frozenset[str] = SELECTING_OPS
     # semiring pairing — a reduce combine ``⊕`` mapped to the products ``⊗``
     # that distribute over it (``a·(b⊕c) == a·b ⊕ a·c``), so a contraction
-    # ``Σ_k a⊗b`` is a matmul over ``⊕``. Only ``(+, ×)`` is exercised today;
-    # the table is *data* so tropical ``(min, +)`` etc. is a one-line add when a
-    # consumer exists — but DO NOT add unused semirings (simplicity-first).
-    _SEMIRING: dict[str, frozenset[str]] = {"add": frozenset({"multiply"})}
+    # ``Σ_k a⊗b`` is a matmul over ``⊕``. The crate's table of operations states the law; only ``(+, ×)`` is
+    # stated today, and a pair no consumer reads is not added.
+    _SEMIRING: dict[str, frozenset[str]] = dict(OPS_DISTRIBUTING_OVER)
     # Storage-decode ops — op name → the bits-carrier storage dtype token the op is
     # the decode cast for. This is the trait storage lowering keys on instead of op-name lists: a new storage
     # format registers its decode op here (one ``_NAME_TO_FN`` entry + one row)

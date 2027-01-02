@@ -960,6 +960,65 @@ like any pre-fusion graph. A fold starts from its operation's identity as its ty
 integer type holds no infinity and no stand-in for one, so an integer maximum starts from the type's lowest value and a
 minimum from its highest, as a scan's seed and the PTX compiler's integer states do.
 
+## The boundary between Loop IR and Tile IR
+
+**Loop IR states the facts of a computation. Tile IR takes the decisions. Only facts cross the boundary.**
+
+A fact is true of the computation on any card and at any size: which values there are and which of them are one value,
+what each value reads, how values are combined and by which laws, and what is stored where. The key says which values
+are one, the crate's table of operations (`elementwise.rs`) states the laws, and the readings of the crate's
+`normalize` module give the rest. A decision picks one way to run the computation among the ways the facts allow, by
+evidence: a knob, a pin, a measured row. Each fact opens a set of decisions, and a decision no fact opens is not
+offered.
+
+| Fact | Where Loop IR states it | Decisions it opens |
+|---|---|---|
+| A value's own coordinates, where its reader has more: one loop of several, a quotient of a loop, a sum of loops that takes one number at several trips | the cut's reading (`reductions_outlined`): the value is a subroutine over its coordinates | compute it where it is read, or once per cell in a workspace (a cut) |
+| The stored cells are independent | a plain loop around a store | the grid, and what runs in parallel |
+| A reduction is a monoid: associative, with a neutral start | `Accum.op`, by the table | the order of its trips, blocks and their merge, cooperating threads, a split across kernels |
+| An operation distributes over a reduction | the table (`distributes_over`) | a contraction: tiled products and the tensor-core atoms |
+| Two reductions, one reading the other, are one monoid | a twist recipe | one pass or two |
+| Every prefix of a reduction is stored | a store inside the reduce loop | a serial fold, or a prefix scan in a warp |
+| A recurrence: steps in order, the step any computation | a subroutine with a seed | its steps inside the kernel, or one launch a step |
+| An index takes each cell once, or several times | the index, exact under the ranges around it | which loops are one loop; a window |
+| A test reads coordinates alone | a select or a range | a shorter range, or a mask |
+
+**Tile IR may use** the facts and what follows from them (that a monoid splits into blocks follows), the sizes, the
+card and the evidence.
+
+**Tile IR may not derive:**
+
+- **Sameness.** Whether two values, or two kernels, are one is the key's answer. No Tile IR code compares two terms
+  to decide it.
+- **A law.** No Tile IR code knows algebra by the name of an operation or by the shape of an expression. It asks the
+  table, or reads a fact stated on the value.
+- **What a value reads.** A value's coordinates are stated, and never found a second time.
+- **Meaning from order.** The order of the statements and of the loops it is handed is not information: two spellings
+  of one kernel lift to one tile.
+
+**Loop IR may not state a decision:** no order of loops but the one the computation fixes (the steps of a recurrence,
+the prefixes of a scan), no subroutine made for cost, and no form picked for speed. That is the rule that
+normalization carries no knob, seen from the other side.
+
+**A decision that changes the kernels is carried out on the Loop side.** A cut and a split are decisions of Tile IR.
+It names the seam, the Loop side writes the pieces (`cut_subroutines`, the storing kernel of a recurrence), and each
+piece is lifted again. So the Loop side gives the Tile side two kinds of entry and no third: a reading, which answers a
+question about a kernel, and a writer, which writes the kernel a decision asks for.
+`tests/architecture/test_layering.py` pins both lists, and a new entry is a change to the boundary.
+
+**Where the code breaks the contract today.** The same test names each place, and a place that is fixed leaves the
+list in the change that fixes it:
+
+- The boundary carries a loop nest, and a nest has an order. The lift reads the grid off the first store, so loops in
+  another order lift to the same tile. Two reductions or two operands in another order do not.
+- Tile IR decides sameness itself: the terms of the `emmy-pure` crate are compared by their canonical text, and sums
+  by their summands (`same.rs`), a second statement of the laws of a sum.
+- Tile IR finds a recipe by the shape of an expression (`Fold.fuse`).
+- Some Tile IR code asks an operation for its name where the question is a law: whether a reduction is a sum, whether
+  a value is linear in an operand.
+- A subroutine of repeated work is seen by the cut alone. The lift writes every call out again, so a schedule cannot
+  keep such a value for a few steps (a window's running state).
+
 ## `tile/`
 
 Tile IR stores the complete inner loop nest as one tree of `Fold` terms. The Loop IR boundary peels the outer parallel
