@@ -113,8 +113,10 @@ def import_rows(
     """File ``document``'s kernels and decisions, and ``rows`` of it as ``perf`` rows under ``ctx``, ``source`` on
     every row. Returns the perf rows written: an unmeasured row is a proposal, not evidence. Measured or not, a
     row says its kernel is in the file under ``ctx`` at its sizes, so every decision on the way down to it
-    (:meth:`GoldenFile.path_to`) is one the file took there. ``arms`` are the decisions' arms (:func:`arms_by_key`),
-    where the caller has them."""
+    (:meth:`GoldenFile.path_to`) is one the file took there. So is every decision whose pieces all have a time there and
+    beat the whole kernel's time and that of every decision on such a way: two decisions share a piece, and the one way
+    down to it names one of them. Where neither has a time, nothing says that the decision is a good one.
+    ``arms`` are the decisions' arms (:func:`arms_by_key`), where the caller has them."""
     db.recall(document.kernels)
     identity = document.identities(keys=True)
     arms = arms_by_key(document) if arms is None else arms
@@ -127,7 +129,7 @@ def import_rows(
     for route in document.routing:
         if (arm := arms.get((route.parent, row_text(route.arm)))) is not None:
             db.record_routing(RoutingRow(identity[route.parent], arm, tuple(identity[child] for child in route.children)), source=source)
-    written = 0
+    written, on_the_way = 0, set()
     for row in rows:
         if row.kernel not in identity:
             continue
@@ -136,6 +138,7 @@ def import_rows(
             if (arm := arms.get((route.parent, row_text(route.arm)))) is not None and sizes <= row.bindings.keys():
                 bindings = sizes_of(route.parent, {var: row.bindings[var] for var in sizes})
                 db.record_taken(ctx, identity[route.parent], bindings=bindings, arm=arm, source=source)
+                on_the_way.add((identity[route.parent], knobs_json(bindings), row_text(arm)))
         if row.measurements is None or row.knobs is None:
             continue
         db.record_perf(
@@ -148,6 +151,19 @@ def import_rows(
             source=source,
         )
         written += 1
+    own = {(identity[route.parent], row_text(arm)) for route in document.routing if (arm := arms.get((route.parent, row_text(route.arm))))}
+    at = list({knobs_json(row.bindings): row.bindings for row in rows if row.measurements is not None}.values())
+    for parent in {route.parent for route in document.routing if route.parent in identity}:
+        sizes = symbolic_vars(document.kernel(parent).loop_ir)
+        for bindings in {knobs_json(b): b for row in at if sizes <= row.keys() for b in [{var: row[var] for var in sizes}]}.values():
+            bindings = sizes_of(parent, bindings)
+            priced = db.priced_arms(ctx, identity[parent], bindings=bindings, held=own)
+            known = [us for arm, us in priced if (identity[parent], knobs_json(bindings), row_text(arm)) in on_the_way]
+            if (whole := db.whole_time(ctx, identity[parent], bindings=bindings)) is not None:
+                known.append(whole)
+            for arm, us in priced:
+                if known and us < min(known):
+                    db.record_taken(ctx, identity[parent], bindings=bindings, arm=arm, source=source)
     return written
 
 

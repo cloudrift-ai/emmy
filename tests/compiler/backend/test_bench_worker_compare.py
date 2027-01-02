@@ -178,6 +178,65 @@ def test_worker_wall_timeout_error_carries_stderr_tail() -> None:
         asyncio.run(_job_then_close(worker, {"torch_spec": None, "kwargs": {}}, wall_timeout_s=2.0))
 
 
+@pytest.mark.parametrize("hangs", ["never", "waiting", "holding"])
+def test_the_time_limit_of_a_job_stands_still_while_it_waits_for_the_gpu_lock(monkeypatch, hangs) -> None:
+    """A job that waits for another process's bench is as far from its limit as before, and one ended in its wait says
+    so: its kernels never ran. Once it holds the lock the limit counts again."""
+    from emmy.compiler.backend.cuda import program
+    from emmy.compiler.backend.gpu_lock import GpuLockTimeout
+
+    child = textwrap.dedent(
+        f"""
+        import pickle, sys, time
+        def send(resp):
+            body = pickle.dumps(resp)
+            sys.stdout.buffer.write(len(body).to_bytes(8, "little") + body)
+            sys.stdout.flush()
+        send({{"waiting": True}})
+        time.sleep(600 if {hangs == "waiting"} else 3)
+        send({{"waiting": False}})
+        time.sleep(600 if {hangs == "holding"} else 0)
+        send({{"ok": True, "result": "R"}})
+        sys.stdin.buffer.read()
+        """
+    )
+    monkeypatch.setattr(program, "_LOCK_WAIT_S", 2.0 if hangs == "waiting" else 60.0)
+    job = _job_then_close(_scripted_worker(child), {"torch_spec": None}, wall_timeout_s=2.0)
+    if hangs == "never":
+        assert asyncio.run(job)["result"] == "R"
+        return
+    with pytest.raises(RuntimeError, match="GPU lock" if hangs == "waiting" else "wall budget") as failure:
+        asyncio.run(job)
+    assert isinstance(failure.value, GpuLockTimeout) == (hangs == "waiting")
+
+
+def test_a_process_says_when_it_waits_for_the_gpu_lock_and_when_it_holds_it(monkeypatch, tmp_path) -> None:
+    import threading
+
+    from filelock import FileLock
+
+    from emmy.compiler.backend import gpu_lock
+
+    told, taken = [], threading.Event()
+    monkeypatch.setenv("EMMY_GPU_LOCK", str(tmp_path / "gpu.lock"))
+    monkeypatch.setattr(gpu_lock, "_device_scoped", lambda path: path)
+    monkeypatch.setattr(gpu_lock, "on_wait", told.append)
+    with gpu_lock.gpu_lock(), gpu_lock.gpu_lock():
+        assert not told, "a free lock is no wait"
+
+    def another_process() -> None:
+        with FileLock(tmp_path / "gpu.lock"):
+            taken.set()
+            time.sleep(0.5)
+
+    other = threading.Thread(target=another_process)
+    other.start()
+    taken.wait()
+    with gpu_lock.gpu_lock():
+        assert told == [True, False]
+    other.join()
+
+
 async def _job_then_close(worker, req: dict, *, wall_timeout_s: float):
     """Run one job and tear the worker down inside the same event loop (its subprocess
     transport binds to the loop)."""
@@ -553,7 +612,7 @@ def test_run_job_trace_args_strict_accuracy_records_direct_proof(monkeypatch) ->
             "status": "pass",
             "reference": "eager",
             "rtol": 1e-3,
-            "atol": 1e-3,
+            "atol": {"o": 1e-3},
             "max_abs_error": 0.0,
             "mean_abs_error": 0.0,
             "max_rel_error": 0.0,
@@ -890,6 +949,69 @@ def test_the_schedules_of_one_kernel_start_from_bytes_made_once_outside_the_gpu_
     for launch in (program.run_program, program.benchmark_program):
         with pytest.raises(InterruptedError):
             launch(None)
+
+
+def test_every_torch_forward_outside_the_timed_loop_holds_the_gpu_lock(monkeypatch) -> None:
+    """Two benches with one ``EMMY_GPU_LOCK`` ran at once on a V100 and every side read twice too long: the timed loop
+    held the lock, and the reference forward, Inductor's autotune and its warmup did not."""
+    import contextlib
+    from types import SimpleNamespace
+
+    import torch
+
+    import emmy.commands.compile as compile_mod
+    from emmy.compiler.backend import gpu_lock, torch_ref
+    from emmy.compiler.backend.cuda import backend as backend_mod
+    from emmy.compiler.backend.cuda import compare
+    from emmy.compiler.backend.cuda._bench_worker import _run_job
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.ir.tensor.ir import ElementwiseOp
+    from emmy.compiler.tensor import Tensor
+
+    held, seen = [0], []
+
+    @contextlib.contextmanager
+    def lock():
+        held[0] += 1
+        yield
+        held[0] -= 1
+
+    def forward(x):
+        seen.append(held[0] > 0)
+        return x * x
+
+    async def timed(*_args, torch_fns, **_kwargs):
+        assert not held[0], "the timed loop takes the lock for itself"
+        return dict.fromkeys(torch_fns, 1.0), BenchmarkResult(time_ms=1.0, captured=True), True
+
+    x = torch.arange(8.0)
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (8,)), node_id="x")
+    graph.add_node(ElementwiseOp("multiply"), ["x", "x"], Tensor("y", (8,)), node_id="y")
+    graph.inputs, graph.outputs = ["x"], ["y"]
+    backend = SimpleNamespace(
+        run=lambda _graph, *, input_data, taps=(): (SimpleNamespace(outputs={"y": (x * x).numpy()}, taps={}, time_ms=1.0), None)
+    )
+    monkeypatch.setattr(gpu_lock, "gpu_lock", lock)
+    monkeypatch.setattr(torch, "compile", lambda module, **_kwargs: module)
+    monkeypatch.setattr(compare, "to_cuda_tensor", lambda *_args: x)
+    monkeypatch.setattr(torch_ref, "build_callable", lambda *_args, **_kwargs: (forward, (x,)))
+    monkeypatch.setattr(compare, "_bench_interleaved", timed)
+    results, *_ = asyncio.run(
+        compare.bench_lowered_vs_torch(graph, graph, backend, seed=0, do_bench=True, warmup=2, iters=1, bench_backends="eager,tcompile")
+    )
+    assert results.keys() == {"Eager PyTorch", "torch.compile"}
+    assert len(seen) == 1 + 7 + 2 and all(seen), "the reference, torch.compile's warmup and its check"
+
+    monkeypatch.setattr(compile_mod, "load_or_trace", lambda _ns: (None, None, (forward, (x,), {})))
+    monkeypatch.setattr(backend_mod, "CudaBackend", lambda **_kwargs: backend)
+    monkeypatch.setattr("emmy.compiler.loader.binder.bind_inputs", lambda *_args, **_kwargs: {"x": x.numpy()})
+    monkeypatch.setattr("emmy.compiler.backend.correctness.eager_output", lambda module, args, _kwargs: module(*args))
+    seen.clear()
+    request = {"graph": graph, "torch_spec": ("trace_args", {}), "bench_backends": "eager", "warmup": 1, "iters": 1, "accuracy": True}
+    monkeypatch.setattr(compare, "bench_full_model_real", lambda *args, **kwargs: timed(torch_fns=("eager",)))
+    asyncio.run(_run_job(request))
+    assert seen == [True]
 
 
 def test_a_kernel_alone_reads_what_the_kernels_ahead_store() -> None:

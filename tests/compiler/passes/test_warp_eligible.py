@@ -10,18 +10,24 @@ the 3.5 µs mma golden, ~330x). Nothing carries it now: the featurizer asks the 
 
 from __future__ import annotations
 
+import math
+
+import pytest
+
 from emmy.compiler import dtype as _dt
 from emmy.compiler.context import Context
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import InputOp
+from emmy.compiler.ir.cuda.ir import CudaOp
 from emmy.compiler.ir.frontend.ir import MatmulOp
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.ir.tile import Placement, TileOp
-from emmy.compiler.pipeline import TILE_PASSES, Pipeline
+from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.fork import Fork, leaf_knobs
 from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.features import Featurizer
+from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.terms import contraction, projection, slab
 
 
@@ -100,3 +106,80 @@ def test_typed_literal_operands_preserve_the_tensor_core_feature():
     featurizer = Featurizer.of(Context.from_target((8, 0)))
     assert featurizer.warp_eligible(tile)
     assert featurizer.features(tile)["S_warp_eligible"] == 1.0
+
+
+def test_the_register_fill_counts_every_product_of_the_kernel() -> None:
+    """One tile on two kernels: the sum of one product, and the sums of two that share an operand. Both sums' fragments
+    are live together, so the second fills the registers nearly twice as far; the operand they share counts once. A cell
+    that sums at f16 holds its f32 sum beside the f16 one, so it fills more than the cell that sums at f32."""
+    from emmy.commands.trace import graph_from_code
+
+    matrix = "torch.randn(64, 64, dtype=torch.float16)"
+    rows = [{"WORK": "w4x2", "TILE": f"mma_m8n8k4_f16_{sums}/f4x4/k8"} for sums in ("f32", "f16")]
+    ctx = Context.from_target((7, 0), gpu_name="Tesla V100-SXM2-16GB")
+    fills = []
+    for value in ("x @ a", "(x @ a) * (x @ b)"):
+        code = (
+            "import torch, torch.nn as nn\nclass M(nn.Module):\n    def forward(self, x, a, b):\n"
+            f"        return {value}\nM()({matrix}, {matrix}, {matrix})"
+        )
+        with pinned_knobs({"PLACE": "fuse"}):
+            graph = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph_from_code(code)[0], ctx=ctx)
+        (node,) = [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]
+        fills += [Featurizer.of(ctx).features(node.op.with_io(graph, node), row)["D_register_fill"] for row in rows]
+    # Of 255 registers: 4 fragments of 2 for the shared operand, and for each product 4 of 2 and 16 sums, of 8 at f32 and
+    # of 4 more at f16.
+    assert fills == [(8 + n * (8 + 16 * held)) / 255 for n in (1, 2) for held in (8, 8 + 4)]
+
+
+def test_the_block_count_of_a_row_is_the_launchs() -> None:
+    """The occupancy columns count the blocks the kernel is launched with, each side rounded up: 80 rows under a tile of 48
+    take two blocks, not 1.67. A count without the rounding takes a tile that overhangs the output for a fuller wave."""
+    ctx = Context.from_target((12, 0), gpu_name="NVIDIA GeForce RTX 5090")
+    for tile, blocks in (("f3x2", 2 * 4), ("f3x4", 2 * 2), ("f1x1", 5 * 8)):
+        row = {"WORK": "w1x1", "TILE": f"mma_m16n8k16_f16_f32/{tile}", "STAGE": "", "REDUCE": "", "RASTER": ""}
+        with pinned_knobs({"PLACE": "fuse", **row}):
+            (kernel,) = [
+                n.op
+                for n in Pipeline.build(CUDA_PASSES).run(_matmul_graph(80, 64, 64, "fp16"), ctx=ctx).nodes.values()
+                if isinstance(n.op, CudaOp)
+            ]
+            tiled = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(_matmul_graph(80, 64, 64, "fp16"), ctx=ctx)
+        (node,) = [node for node in tiled.nodes.values() if isinstance(node.op, TileOp)]
+        columns = Featurizer.of(ctx).features(node.op.with_io(tiled, node), row)
+        assert math.prod(math.prod(side) for side in kernel.grid) == blocks == round(2 ** columns["D_log2_ctas"])
+
+
+@pytest.mark.parametrize(
+    "value, row, launch",
+    [
+        (
+            "(x / (x * x).sum(-1, keepdim=True)) @ a",
+            {"WORK": "w2x2", "TILE": "mma_m16n8k16_f16_f32/f2x2/k4", "STAGE": "d1/smem"},
+            (32, 128),
+        ),
+        ("x @ a", {"WORK": "", "TILE": "f2x2"}, (64, 256)),
+        ("x @ a", {"WORK": "t16x8", "TILE": "f2x4", "STAGE": "d1/smem"}, (64, 128)),
+    ],
+    ids=["a tile beside two sums", "no threads named", "a scalar tile"],
+)
+def test_the_columns_of_a_tiled_row_are_its_launchs(value: str, row: dict, launch: tuple[int, int]) -> None:
+    """The blocks and the threads of a row with a tile are those the kernel is launched with. The first is a normalized row
+    times a matrix: two places of the same sum have no tile and run in the blocks of the tiled product. Counted once
+    for each place, a sum had a block for every output cell, and the three counts were multiplied."""
+    from emmy.commands.trace import graph_from_code
+    from emmy.compiler.pipeline.search.autotune import kernel_set
+
+    matrix = "torch.randn(256, 256, dtype=torch.float16)"
+    code = (
+        f"import torch, torch.nn as nn\nclass M(nn.Module):\n    def forward(self, x, a):\n        return {value}\nM()({matrix}, {matrix})"
+    )
+    ctx = Context.from_target((9, 0), gpu_name="NVIDIA H100 80GB")
+    row = {"RASTER": "", **row}
+    with pinned_knobs({"PLACE": "fuse", **row}):
+        ((scheduled, _),) = kernel_set(graph_from_code(code)[0], ctx).kernels
+        compiled = Pipeline.build(CUDA_PASSES).run(graph_from_code(code)[0], ctx=ctx)
+    (kernel,) = [node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
+    assert tuple(math.prod(math.prod(side) for side in sides) for sides in (kernel.grid, kernel.block)) == launch
+    columns = Featurizer.of(ctx).features(scheduled, row)
+    assert (round(2 ** columns["D_log2_ctas"]), columns["D_threads"]) == launch

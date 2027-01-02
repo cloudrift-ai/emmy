@@ -249,6 +249,18 @@ def _f32_as_bf16_atoms(tile: TileOp, target, node) -> tuple[str, ...]:
     return atoms_for(BF16, ctx=target) if _f32_product(tile, target, node) else ()
 
 
+def _rounding_state_atoms(tile: TileOp, target) -> tuple[str, ...]:
+    """The atoms of 16-bit operands that would round a product in the step of ``tile``, whose state registers hold as
+    f32: the type is not the one that product takes its cells of (:func:`_family_dtype`), which for f32 operands alone
+    is f32. Registers run every product of the step with one atom."""
+    from emmy.compiler.ir.tile.ops import edge_dtypes  # noqa: PLC0415 — tile.ops reads this package; module level would cycle
+
+    nodes = [tile.sites[site].node for site in tile.contractions]
+    families = {_family_dtype(tile, node, target, edge_dtypes(node.operands[0], tile.loaded)[0]) for node in nodes}
+    rounding = [dtype for dtype in (F16, BF16) if families - {dtype, None}]
+    return tuple(name for dtype in rounding for acc in (F32, dtype) for name in atoms_for(dtype, acc=acc, ctx=target))
+
+
 def _fragment_rows_refusal(tile: TileOp) -> str | None:
     """Why the M rows of a C fragment would have nowhere to land.
 
@@ -847,9 +859,8 @@ def _wgmma_register_refusal(node: Fold, plan: Tile) -> str | None:
     if not (plan.is_warp and plan.atom.is_wgmma):
         return None
     channels = max(1, len(node.bilinear_channels()))
-    sums = channels * (2 if plan.atom.sums_in_parts else 1)  # a partial sum beside each total
-    required = sums * plan.reg_m * plan.reg_n * plan.atom.accumulator_registers_per_lane + _WGMMA_LIVE_REGISTERS
-    available = _register_envelope(plan.block_threads)
+    required = channels * plan.reg_m * plan.reg_n * plan.atom.sum_registers + _WGMMA_LIVE_REGISTERS
+    available = register_envelope(plan.block_threads)
     if required <= available:
         return None
     return (
@@ -1210,7 +1221,7 @@ def _paired_registers(node: Fold, producer: Fold, placed: PlacedTile, stage: Res
     return max(consumer, consumer_c + producer_regs)
 
 
-def _register_envelope(block_threads: int) -> int:
+def register_envelope(block_threads: int) -> int:
     """The registers each of ``block_threads`` threads may hold: the card's register file shared out over the block,
     at most what one thread can address."""
     from emmy.compiler.ir.schedule.catalog import MAX_REGISTERS_PER_THREAD  # noqa: PLC0415
@@ -1227,7 +1238,7 @@ def chunk_partial_columns(node: Fold, producer: Fold | None, placed: PlacedTile,
     row = placed.reg_n
     if not node.chunked() or producer is None or stage is None or stage.bk_elems % placed.atom.atom_n:
         return row
-    return row if _paired_registers(node, producer, placed, stage, row) <= _register_envelope(placed.block_threads) else min(row, 2)
+    return row if _paired_registers(node, producer, placed, stage, row) <= register_envelope(placed.block_threads) else min(row, 2)
 
 
 def _paired_budget_refusal(node: Fold, producer: Fold | None, placed: PlacedTile, stage: ResolvedStage | None) -> str | None:
@@ -1236,7 +1247,7 @@ def _paired_budget_refusal(node: Fold, producer: Fold | None, placed: PlacedTile
     if stage.bk_elems % placed.atom.atom_n:
         return None
     required = _paired_registers(node, producer, placed, stage, chunk_partial_columns(node, producer, placed, stage))
-    available = _register_envelope(placed.block_threads)
+    available = register_envelope(placed.block_threads)
     if required <= available:
         return None
     return (

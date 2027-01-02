@@ -125,6 +125,8 @@ emmy = "emmy.dynamo:emmy_backend"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# A compile that goes on without a cut it cannot build is right for a user and a fault for us.
+filterwarnings = ["error::emmy.compiler.pipeline.fork.ArmLeftOut"]
 markers = [
     "known_gap: the parameters of a test that hold a known gap of pull request #1710; each is a strict xfail; it goes with the last of them",
     "perf: GPU performance comparison vs PyTorch (deselected by default; run with `pytest -m perf`)",

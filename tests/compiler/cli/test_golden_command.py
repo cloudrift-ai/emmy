@@ -44,6 +44,22 @@ def _check(path) -> int:
     return 0
 
 
+def test_check_names_the_kernels_no_program_leads_to(golden, caplog) -> None:
+    """A kernel that is no program's and no piece of one is never lowered again, so a check finds nothing to change in
+    it. It says how many there are, with the decisions and the measured rows on them."""
+    document = GoldenFile.load(golden)
+    assert _check(golden) == 0 and "no program of the file leads to" not in caplog.text
+    last = len(document.programs) - 1
+    (alone,) = [kernel for kernel in document.kernels if kernel.traced == last]
+    rows = sum(row.measured for row in document.rows if row.kernel == alone.ref)
+    kernels = [replace(kernel, traced=None, origins=()) if kernel is alone else kernel for kernel in document.kernels]
+    replace(document, programs=document.programs[:last], kernels=kernels).dump(golden, overwrite=True)
+    with caplog.at_level("INFO"):
+        assert _check(golden) == 0
+    assert f"no program of the file leads to 1 kernels, with 0 decisions and {rows} measured rows" in caplog.text
+    assert rows and "current" in caplog.text
+
+
 def _rename_output(document: GoldenFile, index: int) -> GoldenFile:
     """Program ``index``'s traced output under another name, at three times its sizes: its fresh kernel writes an
     output set no stored kernel names, and is no stored kernel under another name."""
@@ -215,6 +231,7 @@ def test_a_row_keeps_its_time_exactly_when_its_kernel_does_the_baselines_work(go
     row whose kernel does more, whether or not the restamp demoted it, and of one the baseline has no code for. The
     check says the same and writes nothing."""
     import emmy.compiler.pipeline.search.golden as package
+    from emmy.compiler.pipeline.search.golden.realize import baseline_sites
     from emmy.compiler.pipeline.search.golden.restamp import Report
 
     baseline, again = tmp_path / "ptx", tmp_path / "again"
@@ -228,6 +245,9 @@ def test_a_row_keeps_its_time_exactly_when_its_kernel_does_the_baselines_work(go
     assert re.fullmatch(r"// launch blocks \d+x\d+x\d+ threads \d+x\d+x\d+ shared \d+ runs 1", first.splitlines()[0])
 
     document = GoldenFile.load(golden)
+    sites = baseline_sites(baseline, golden)
+    assert sorted(sites) == list(range(9)), "the code of each row stands beside what its keys name"
+    assert all({key for key in document.rows[index].knobs if "@" in key} <= set().union(*terms) for index, terms in sites.items())
     # Row 4's kernel kept its identity; the others were re-keyed.
     demoted = replace(document, rows=[row if index == 4 else replace(row, measurements=None) for index, row in enumerate(document.rows)])
     report = Report(
@@ -476,9 +496,10 @@ def test_list_reads_each_measured_row_beside_torch_compile(golden, capsys):
 
     with GoldenFile.edit(golden) as document:
         first, second = document.rows[0], document.rows[1]
+        mark = {"mean_error": 1.04, "max_error": 1.05}
         document.rows[0] = replace(
             first,
-            latency={"NVIDIA GeForce RTX 4080": Latency(emmy_us=30.0, tcompile_us=10.0, kernels=(first.kernel,))},
+            latency={"NVIDIA GeForce RTX 4080": Latency(emmy_us=30.0, tcompile_us=10.0, kernels=(first.kernel,), beyond_strict=mark)},
             note="needs a wider tile",
         )
         document.rows[1] = replace(second, measurements=replace(second.measurements, tried=12))
@@ -495,6 +516,9 @@ def test_list_reads_each_measured_row_beside_torch_compile(golden, capsys):
     assert len(entries) == len(GoldenFile.load(golden).rows), "one entry per measured row, the timed card merged in"
     assert entries[0]["row"] == first.name and entries[0]["vs_tcompile"] == 3.0 and entries[0]["note"] == "needs a wider tile"
     assert next(entry for entry in entries if entry["row"] == second.name)["tried"] == 12
+    assert [entry["beyond_strict"] for entry in entries if entry["beyond_strict"]] == [mark]
+    handle_golden_list(Namespace(paths=[str(golden)], gpu=None, kernel=None, behind=True, missing=False, json_out=None))
+    assert "mean error 1.04x eager's, largest 1.05x" in capsys.readouterr().out
     assert [entry["row"] for entry in listed(behind=True)] == [first.name]
     assert listed(gpu="H100") == []
     kernel = GoldenFile.load(golden).kernels[second.kernel].name

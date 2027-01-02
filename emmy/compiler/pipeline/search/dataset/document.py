@@ -32,7 +32,7 @@ from emmy.compiler.pipeline.search.features import FEATURIZER_VERSION
 logger = logging.getLogger(__name__)
 
 FORMAT = "emmy-dataset"
-VERSION = 7  # Golden groups hold their labeled negatives and measured rows, and the dataset its stale goldens.
+VERSION = 8  # The fastest timed decision of a golden on a kernel is its label.
 MANIFEST = "manifest.json"
 
 

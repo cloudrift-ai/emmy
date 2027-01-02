@@ -64,7 +64,7 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
         materialized = _pointwise_strip(tile, factorize(tile, root, sm_count=getattr(ctx, "sm_count", 0)))
         if materialized.block_threads is not None:
             # The threads of a block share out the kernel's statements. One that reads a buffer of the kernel's own
-            # an earlier one wrote reads cells other threads wrote, so a barrier stands ahead of it: a kept value.
+            # an earlier one wrote reads cells other threads wrote, so a barrier stands ahead of it.
             own = own_buffers(materialized.body, (tensor.name for tensor in root.outputs))
             materialized = materialized.with_bodies((Body(with_barriers(materialized.body, lambda _: True, own)),))
         else:

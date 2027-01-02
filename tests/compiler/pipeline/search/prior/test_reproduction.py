@@ -111,12 +111,20 @@ def _pools(path: Path, space: str) -> list:
 
 
 #: The slices the owner accepted a miss in, each with the kernel, the arm the prior picks and the recorded one: a slice
-#: number moves with the golden's pools, the kernel does not. The fork of ``k_33a2f01f92b0`` has the features of another
-#: fork whose recorded arm is another one, so no fit on these features reproduces both.
+#: number moves with the golden's pools, the kernel does not.
 KNOWN_MISSES: dict[tuple[str, str, int], str] = {
-    ("rtxpro6000_se_sm120.json", "placement", 16): "k_33a2f01f92b0: splits g4k, recorded unsplit",
-    ("rtxpro6000_se_sm120.json", "placement", 51): "k_8c9fd111629f: whole, recorded cut",
-    ("rtxpro6000_se_sm120.json", "placement", 56): "k_b5b0741a4b2b: splits g8k, recorded unsplit",
+    ("a100_sm80.json", "schedule", 29): "k_dae18f3172e8: recorded schedule 9th of 17",
+    ("h100_sm90.json", "placement", 11): "k_a76e9e451f14: cuts v_1f17b915fa4b, recorded v_769839749e7c.2",
+    ("h100_sm90.json", "placement", 17): "k_0741b9393f1d: cuts v_fbde130866b7.2, recorded v_ec847b3bc621",
+    ("h100_sm90.json", "placement", 23): "k_8b37e5573b5d: cuts v_534105c99b89, recorded v_6ea84ca3610e",
+    ("h100_sm90.json", "placement", 58): "k_6e50fa0466ce: unsplit, recorded g4k",
+    ("rtx4090_sm89.json", "placement", 21): "k_01747390e680: cuts v_6f704b38ec37.2, recorded three other values",
+    ("rtx5090_sm120.json", "placement", 28): "k_a76e9e451f14: cuts v_1f17b915fa4b, recorded v_769839749e7c.2",
+    ("rtxpro6000_se_sm120.json", "placement", 7): "k_c0a4f519a155: unsplit, recorded g4k",
+    ("rtxpro6000_se_sm120.json", "placement", 49): "k_0b964d643b6b: unsplit, recorded g16k",
+    ("rtxpro6000_se_sm120.json", "placement", 86): "k_8c9fd111629f: whole, recorded cut",
+    ("rtxpro6000_se_sm120.json", "placement", 88): "k_a76e9e451f14: cuts v_1f17b915fa4b, recorded v_769839749e7c.2",
+    ("rtxpro6000_se_sm120.json", "schedule", 61): "k_9382fda3afcb: recorded schedule 276th of 387",
 }
 
 

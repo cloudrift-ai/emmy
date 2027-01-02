@@ -92,7 +92,9 @@ def test_a_kernel_pool_opens_the_candidates_its_golden_program_opens(tmp_path):
 def test_a_carried_kernels_pool_offers_both_storages_and_a_golden_lands_on_its_own():
     """A kernel whose carried state fits shared memory offers its schedule rows in both storages, so the fit can
     learn either, and a golden row recorded in shared storage lands on that row, not on the global one of its
-    schedule; one that spells no storage was measured in global storage and lands there."""
+    schedule; one that spells no storage was measured in global storage and lands there. The process that built the
+    group keeps nothing of its kernel."""
+    from emmy.compiler.pipeline.passes.tile._row import _WALKS
     from emmy.compiler.pipeline.search.dataset import GoldenRow, KernelDef, regime_of
     from tests.compiler.passes.test_shared_carry import _PINS, _scan
     from tests.compiler.passes.test_shared_carry import _graph as carried_state_graph
@@ -111,7 +113,9 @@ def test_a_carried_kernels_pool_offers_both_storages_and_a_golden_lands_on_its_o
     db_side = enumerate_pool(pool, pool_context(pool))
     assert [tile_signature(r) for r in db_side.rows] == [tile_signature(r) for r in file_side.rows]
     assert db_side.total == len(db_side.rows) == len(file_side.rows)
+    assert _WALKS
     [group], skipped = build_golden_groups([pool])
+    assert not _WALKS
     column = group.feat_names.index("D_state_shared")
     assert skipped == [] and len(set(group.golden_ids)) == 2
     assert sorted(group.feats[i, column] for i in group.golden_ids) == [0.0, 1.0]
@@ -359,6 +363,24 @@ def test_a_piece_nobody_timed_or_decided_teaches_nothing():
     assert taught() == ["place", "split", "split"], "the cut, and the piece's own split fork in the walk and on its own"
     db._conn.execute("DELETE FROM perf WHERE kernel = ?", (piece,))
     assert taught() == ["place"]
+
+
+@pytest.mark.parametrize("pieces, counted", [((0,), True), ((0, 1, 0), False)], ids=["faster", "slower"])
+def test_a_second_timed_decision_counts_where_it_beats_the_first(pieces, counted):
+    """Two decisions on one kernel share a piece, so the way down to its row names one of them. The other one counts as taken
+    too, and is the label, where the sum of its pieces is the faster one."""
+    document = replace(GoldenFile.load(corpus.CASES_DIR / _CUT, repository=False), gpu_name=CARDS[7, 0])
+    first, second = document.routing[0], {"REDUCE": "g2k"}
+    document.add_routing(replace(first, arm=second, children=tuple(first.children[i] for i in pieces)))
+    row = replace(document.rows[0], measurements=Measurements(emmy_us=5.0))
+    document.rows[:] = [replace(row, kernel=ref, name=f"piece{ref}") for ref in first.children]
+    db = SearchDB()
+    import_rows(db, regime_context(document, row.pins), document, document.rows, source="golden:case")
+
+    parent = document.identities()[first.parent]
+    [pool] = [pool for pool in placement_pools(db, golden_pools(db)[0]) if pool.kernel.exact_identity == parent]
+    assert (pool.rows[0].knobs == second) == counted
+    assert len([taken for taken in db.iter_taken() if taken[2] == parent]) == 1 + counted
 
 
 def test_a_layout_decision_on_another_kernel_steers_no_cut():

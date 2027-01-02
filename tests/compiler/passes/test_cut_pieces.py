@@ -749,7 +749,7 @@ def test_a_cut_pin_that_names_no_seam_is_refused(pin: str) -> None:
     """``cut`` names its seam: a bare ``PLACE=cut``, and ``PLACE@<name>=cut`` with no seam after the kernel's name,
     say which seam of no kernel."""
     _, root = _requant_kernel()
-    with pytest.raises(ValueError, match="'cut' or 'keep' at a seam"):
+    with pytest.raises(ValueError, match="'cut' at a seam"):
         _pinned_requant_cut({"PLACE" if pin == "PLACE" else f"PLACE@{root.op.name}": "cut"})
 
 
@@ -1321,6 +1321,54 @@ def test_a_recorded_route_selects_the_arm_spelling_its_whole_cut_set() -> None:
     pair = spelled_arm(fork, {one: "cut", other: "cut"})
     assert pair is not None and pair[1] == {one: "cut", other: "cut"} and not any(pair[0] is option for option in options)
     assert spelled_arm(fork, {one: "cut", "PLACE@s_ffffffffffff": "cut"}) is None, "a key of another kernel: not this one's"
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+@pytest.mark.usefixtures("room_for_workers")
+def test_an_offered_cut_that_cannot_be_built_is_left_out(monkeypatch, workers: int) -> None:
+    """A compile goes on without an offered cut the compiler refuses, and says so once with the kernel and the cut: whether
+    the cut is built to be rated, to be priced, or because a stored decision names it. A cut a pin names stops it."""
+    from emmy.compiler.pipeline.fork import ArmLeftOut
+    from emmy.compiler.pipeline.passes.tile import _subroutine
+    from emmy.compiler.pipeline.search.bench_record import kernel_row
+    from emmy.compiler.pipeline.search.db import SearchDB
+
+    graph, node = _requant_kernel()
+    bad, good = sorted(_composed_arm(graph, node)[1])[:2]
+    realize = _subroutine.realize
+
+    def refusing(root, seams, **rest):
+        if bad in {seam.spelling for seam in seams}:
+            raise ValueError("a load is not behind the store of its cell")
+        return realize(root, seams, **rest)
+
+    def compiled(pins: dict, db=None) -> list[TileOp]:
+        with pinned_knobs({"REDUCE": "", **pins}):  # no split beside the cuts
+            cut = Pipeline.build(["tile/cut"]).run(graph.copy(), ctx=_CTX, db=db)
+        return [piece.op.with_io(cut, piece) for piece in cut.nodes.values() if isinstance(piece.op, TileOp)]
+
+    def stored(*taken: str) -> SearchDB:
+        """A DB with a time for the kernels of each cut of ``taken``, the first the fastest, and with the cuts as decisions."""
+        db = SearchDB()
+        kernels = {seam: [kernel_row(op) for op in compiled({seam: "cut"})] for seam in taken}
+        for kernel in (kernel_row(node.op), *(row for rows in kernels.values() for row in rows)):
+            db.record_kernel(kernel)
+        for us, (seam, rows) in enumerate(kernels.items(), start=1):
+            for row in rows:
+                db.record_perf(_CTX, row.exact_identity, bindings={}, knobs={}, status="ok", us=float(us))
+            db.record_routing(RoutingRow(node.op.identity_key(with_io=True), {seam: "cut"}, tuple(row.exact_identity for row in rows)))
+        return db
+
+    both = stored(bad, good)
+    monkeypatch.setattr(_subroutine, "realize", refusing)
+    monkeypatch.setenv("EMMY_WORKERS", str(workers))
+    for db in (None, both):
+        with pytest.warns(ArmLeftOut) as said:
+            assert compiled({}, db)
+        of_the_kernel = [str(w.message) for w in said if str(w.message).startswith(f"{node.op.name}: {bad}=cut is left out")]
+        assert len(of_the_kernel) == 1 and "a load is not behind the store" in of_the_kernel[0]
+    with pytest.raises(ValueError, match="a load is not behind the store"):
+        compiled({bad: "cut"})
 
 
 @pytest.mark.parametrize("cuts", [1, 2])

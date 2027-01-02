@@ -157,8 +157,8 @@ Inductor compiles with
 `fullgraph=True, mode="max-autotune-no-cudagraphs"`; the harness captures each backend's calibrated batch into one
 graph before its event window, then submits one replay. Reference samples exclude the same dynamically extended
 warmup as Emmy. A backend whose capture fails has no time: the table and the JSON record give the reason in its place,
-and a record stores the other sides' times. Inductor output must match eager on the same inputs at `rtol=atol=1e-3`
-before its latency is accepted. `run --strict` makes every requested backend, captured timing, exact pin, and direct
+and a record stores the other sides' times. Inductor output must match eager on the same inputs before
+its latency is accepted. `run --strict` makes every requested backend, captured timing, exact pin, and direct
 Emmy-vs-eager proof authoritative. It changes what is checked and never what is timed: eager and `torch.compile` are
 timed with Torch's defaults, with `--strict` and without. `--strict-evidence` (`run`, `compile`, `serve`;
 `EMMY_STRICT_EVIDENCE`) is the deploy-side strictness: a fork no measured row decides raises `EvidenceError` naming the
@@ -168,20 +168,25 @@ the FP64 reference; different encodings of signed zero therefore compare equal. 
 that serves as the correctness reference runs inside `backend/correctness.reference_precision`, which turns torch's
 reduced-precision GEMM
 reductions off: with them on, the FP16 GEMM at K = 15360 leaves one element in ten of its own output outside
-`rtol=atol=1e-3` of an FP64 product, and a kernel nearer the truth than eager failed `--strict` for eager's error.
+a thousandth of an FP64 product, and a kernel nearer the truth than eager failed `--strict` for eager's error.
+Strictly a value may lie a thousandth of itself plus a thousandth of its output's size (the root mean square, at most 1)
+from eager's. The second part follows the output: a fixed 0.001 passed errors of a tenth of the values where they lie
+around 0.01. The proof's `atol` names what each output was held to.
 Eager still rounds every intermediate to FP16, so a different summation order can land one element an FP16 step away
 from it, past the elementwise rule once a later residual add cancels most of the value. When that rule fails and the
-frontend graph can run, the proof evaluates the same graph in FP64 on the same inputs. An output then passes if its
-mean error against FP64 is at most 1% above eager's and either its largest error is at most eager's plus one rounding
-step of the output's format at the candidate's worst element, or, for a quantized output, every value is eager's code
-or one beside it and the candidate misses the FP64 code on no more elements than eager. The step absorbs the two
+frontend graph can run, the proof evaluates the same graph in FP64 on the same inputs. An output that failed the rule
+then passes if its mean error against FP64 is at most 5% above eager's (on a small output the inputs alone move it by
+4%) and either its largest error is at most eager's plus one rounding step of the output's format at the candidate's
+worst element, or, for a quantized output, every value is eager's code or one beside it and the candidate misses the
+FP64 code on no more elements than eager. The step absorbs the two
 sides' worst elements sitting at different magnitudes; a value near the midpoint between two codes rounds either way.
 A float output's format is the coarsest float format an op of its producing chain rounds into, so an f32 copy of
 bf16 math gets a bf16 step. A layout op or a cast only moves values and rounds them only when it narrows them, so f32
 math on a bf16 input sliced and cast to f32 keeps the f32 step; graph inputs, constants and quantized values in the
 chain do not count. A wrong element beyond eager's own error and one step, a code two steps off, or a bias across the
-output still fails. Without an FP64 evaluation (a pinned row against the greedy program on the same inputs), a
-quantized output one code from the reference passes; a float output gets no such slack.
+output still fails. Without an FP64 evaluation (a pinned row against the greedy program on the same inputs, a module's
+own eager forward, a graph FP64 cannot run) nothing can weigh a failure, so the second part stays 0.001; and a
+quantized output one code from the reference passes, where a float output gets no such slack.
 A NaN in the reference judges nothing, also where the candidate holds one too: a strict verdict lists each output's cells
 compared and cells in all (`cells`), and one that found no error over a part of them is `partial`, which is no pass. An
 infinity is a value, as in a mask. A float output of one value in every cell is `partial` too: a kernel that ignores its
@@ -274,12 +279,12 @@ resulting working file is measured and verified by `run --golden PATH [--realiza
 the twins join an existing working golden and its rows stay: a kernel the file already holds is kept once, so a
 serving config that adds widths adds only the new kernels.
 
-`emmy golden list [PATH…]` prints every measured row — its kernel's time and reference, the schedules tried, the
-whole row's time beside `torch.compile` where a record run timed it, the note — sorted by that ratio, filterable, and as
-JSON. A directory argument is searched for golden files, so the realization corpus lists the same way. `--missing`
-lists what a record run on the file's card must measure instead — each proposal row, and each target with no
-`torch.compile` time — named by the realization to run; the nightly golden fill reads it. It reads and
-judges nothing; the nightly refresh posts its counts.
+`emmy golden list [PATH…]` prints every measured row — its kernel's time and reference, the schedules tried, the whole
+row's time beside `torch.compile` where a record run timed it, its mark where that run did not pass strict, the note —
+sorted by that ratio, filterable, and as JSON. A directory argument is searched for golden files, so the realization
+corpus lists the same way. `--missing` lists what a record run on the file's card must measure instead — each proposal
+row, and each target with no `torch.compile` time — named by the realization to run; the nightly golden fill reads it.
+It reads and judges nothing; the nightly refresh posts its counts.
 
 `emmy golden check [PATH…]` says what a restamp onto the fresh lowering of a golden's own programs would change (a
 re-keyed kernel counts even when the file would not change: the compile then meets an identity the rows are not keyed
@@ -289,15 +294,19 @@ a kernel that kept its identity keeps its rows' measurements, a re-keyed kernel 
 proposals, a kernel or decision the fresh lowering no longer takes is dropped with its rows, the fresh kernels that
 write a split kernel's outputs, or all of a program's that no stored kernel stands in, are added with no row).
 A whole-target timing
-names the kernel set it timed and is cleared when one of those kernels is re-keyed or dropped. Both default to every
+names the kernel set it timed and is cleared when one of those kernels is re-keyed or dropped.
+A kernel no program of the file leads to is never lowered again, so a restamp keeps it; the check says how many there
+are, with the decisions and the measured rows on them. Both default to every
 repository golden, neither needs a card, and the `refresh-golden` skill is the flow around them. The command never
 deletes a file: one no row survives in is left alone and reported. `restamp --ptx-baseline DIR [--jobs N]` decides
 every time by the code in place of the identity: each row of the restamped file is compiled under its own schedule
 and compared with the PTX `golden realize --ptx DIR` wrote for it before the change. Equal bytes keep the
 measurement, whether or not the kernel was re-keyed; changed bytes, or a row that no longer realizes, lose it, and
-the command names each such row. A row the baseline holds no PTX for stays as the plain restamp left it. A
-whole-target timing is kept when every kernel it timed still stands and every measured row of those kernels kept its
-code; a kernel of it with no measured row has to be as it was stored, unless a decision cuts it, so that it never runs.
+the command names each such row. A schedule key follows the site it named in the baseline: a site's name is its
+position, so two sums written in the other order swap their names. A row the baseline holds no PTX for stays as the
+plain restamp left it. A whole-target timing is kept when every kernel it timed still stands and every measured row of
+those kernels kept its code; a kernel of it with no measured row has to be as it was stored, unless a decision cuts it,
+so that it never runs.
 Every command that reads a golden by path loads it
 through `GoldenFile.load`, which validates a repository golden strictly and anything else as a working file.
 
@@ -323,8 +332,9 @@ kernels and decisions stay (`search/golden/realize.py`). A directory argument is
 `--jobs` at a time (`EMMY_WORKERS` by default), and the exit status is non-zero when a row does not realize and was not
 dropped. `--ptx DIR` also writes the code of every row that realizes, a folder per file (named by its path under the
 working directory) and a file per row (named by the row's position), the kernel named alike in every file so that a
-kernel whose identity moved and whose code did not compares equal. Taken before a change to normalization or the
-lowering, it is the baseline `golden restamp --ptx-baseline` reads.
+kernel whose identity moved and whose code did not compares equal. Under the code stands what each schedule key of the
+kernel names: the kind of the site, the length of its loop and the loads below it. Taken before a change to
+normalization or the lowering, it is the baseline `golden restamp --ptx-baseline` reads.
 
 **One golden flag pair on every command.** `--golden PATH` names a golden file (working or canonical) on `run`,
 `compile`, `serve`, `generate` and `eval golden`: its MEASURED rows are the golden evidence that command deploys from,
@@ -401,7 +411,9 @@ no realized graph reports the precision lane requested by those parsed input pin
 overrides, rather than defaulting every failure to the standard lane. `run --golden PATH` replays it through the
 full compiler pipeline. Its greedy execution returns same-input outputs when checking pinned rows, recording a pick,
 or strictly verifying an embedded Loop target, including a file walk whose measured rows name only cut pieces.
-Strict JSON labels the reference `same-input-greedy` when no Torch twin exists. That reference is accepted only
+Where no Torch twin exists, strict JSON labels the reference of each pinned row `same-input-greedy`, and the pick itself,
+which has nothing but its own output beside it, `unchecked`: "no PyTorch reference: values not checked". Its time is
+recorded as any other. That reference is accepted only
 for an embedded Loop target whose worker returned the exact same inputs and outputs; runnable frontend targets still
 require direct eager correctness. A Torch reference exception returns through `accuracy_error`, so the parent logs
 its type and message and preserves it in JSON even in a non-strict run. A completed reference survives a later greedy
@@ -435,7 +447,17 @@ price. A cut route no golden stores is therefore recorded with no pinned decisio
 `--record-greedy`. A `--record-greedy` run benches no proposal (a row with no schedule and no measurement, such as a
 trace inventory's seed) as a pinned comparison: beside the pick it would compile the arm its route spells (on a
 whole-target row, the fused kernel) with nothing measured to schedule it, and strict evidence refuses that.
-Both recording modes refuse any integrity flag on a pinned comparison or the greedy isolated re-bench, a rejected
+A `--strict` record keeps the whole-target time of a pick that fails the strict check in two cases, with a mark that
+says how far beyond it the run was (`Latency.beyond_strict`; `correctness.BEYOND_STRICT` holds the bounds, the one
+place). The first is fast math: the mean and the largest error against the FP64 values are each within 1.5 times
+eager's, and the same cuts compiled without fast math, each kernel's schedule open, pass the strict check on the same
+inputs in the same run (`_exact_version`, one more pinned row). The second is inner 4-bit codes: every output passes
+and at most 1% of the values of any quantize node lie more than one code from eager's; nothing is compiled again. A
+mark does not say the answer is as good as eager's, only how far off it is. Every other failure is refused with the
+measured distance and the exact version's verdict in the message, and a strict run that records nothing refuses all of
+them. In a marked run a pinned row that fails within the same bounds refuses nothing, but it is no evidence, and its
+own time is not stored as the target's.
+Both recording modes refuse any other integrity flag on a pinned comparison or the greedy isolated re-bench, a rejected
 strict answer, or an unrealized env pin (`record_refusal`). The run reports the reason and exits nonzero before writing
 golden rows, target latency, or bench evidence; its diagnostic JSON is preserved. Under `EMMY_KNOBS` the recorded pick
 is the pin, so an unrealized pin would file the planner's own schedule under the pin's name and lane.
@@ -482,17 +504,25 @@ rows, their scores and their kernels are the same at any count.
 
 A program of several kernels, or of one kernel that met a kernel-set fork of several arms, is tuned kernel by kernel
 (`_tune_kernel_sets`), because a kernel set is priced as the sum of its pieces' rows and a piece measured only at the
-prior's first schedule prices its set wrong. A round compiles the program as a deploy would, tunes each kernel of that
-kernel set alone (N rows; a kernel the tune DB already holds N rows of is skipped), then takes each arm a fork of that
-compile offered and did not take — the placement prior's best eight a fork — on the fork's kernel alone, tunes the
-kernels that leaves (ten rows each at most), and stores every decision whose pieces hold rows as a routing row. The
-compile that follows picks each of those forks from measured arms; a round on its kernel set follows while that set
-changes, four at most. Each kernel alone is a program of one kernel with a bench session of its own, so its rows are
-checked against its own greedy outputs and recorded as any tune's are, and the session of the whole program reports the
-kernel set and its price after each round (`[tune]` lines) and adds no row to its table. An arm is explored one decision
-off the compiled kernel set: a kernel set two unmeasured decisions away is reached only when the first is measured
-faster. A layout arm of a weight several kernels read is measured for the fork's kernel only, and stays unpriced until
-the other readers are. A pin that leaves a fork one arm leaves nothing to explore there.
+prior's first schedule prices its set wrong. Before the first round it times the kernel set the priors take with nothing
+measured, because a stored set wins every fork its rows reach, however few schedules were tried, and the arms beside it
+still read those rows below their own fork. That set gets a quarter of the rows of the first round, one to ten a kernel,
+and the compile then picks between the two sets. So to move a target off a slow stored set, tune the target
+(`--realization NAME`): a tune of one of its pieces (`--kernel`) opens the forks of that piece alone. The step is left
+out, with a line that says so, where the compile takes over 30 kernels, where the set holds a kernel that only ever
+failed, and where one of its kernels runs over 100 times the statements of the compiled set's largest: a launch that
+does not end holds the card. The last two rules hold for the arms below too. A round compiles the program as a deploy
+would, tunes each kernel of that kernel set alone (N rows; a kernel the tune DB already holds N rows of is skipped),
+then takes each arm a fork of that compile offered and did not take — the placement prior's best eight a fork — on the
+fork's kernel alone, tunes the kernels that leaves (ten rows each at most), and stores every decision whose pieces
+hold rows as a routing row. The compile that follows picks each of those forks from measured arms; a round on its
+kernel set follows while that set changes, four at most. Each kernel alone is a program of one kernel with a bench
+session of its own, so its rows are checked against its own greedy outputs and recorded as any tune's are, and the
+session of the whole program reports the kernel set and its price after each round (`[tune]` lines) and adds no row to
+its table. An arm is explored one decision off the compiled kernel set: a kernel set two unmeasured decisions away is
+reached only when the first is measured faster. A layout arm of a weight several kernels read is measured for the
+fork's kernel only, and stays unpriced until the other readers are. A pin that leaves a fork one arm leaves nothing to
+explore there.
 
 `--kernel NAME` (with `--golden PATH`) selects a file-local kernel reference (`Kernel.ref`, which can distinguish
 kernels sharing one C name) and runs that kernel alone. A formed kernel uses its stored body, its weights and computed
@@ -819,8 +849,10 @@ resolves that commit (see `serving/ARCHITECTURE.md`); without it a repo publishi
 takes its default. `MODEL` itself also accepts the `<repo>@<revision>` spelling `emmy pull` / `compile` / `run` use:
 the handler splits it into the bare id plus `--revision` before building either command, because vLLM takes the two
 apart and, left joined, the id resolves nowhere — every local config probe then returns `None` and the checkpoint
-special cases those feed (the coded-checkpoint unquantized override, the MoE capture-size cap) silently no-op. An
-explicit `--revision` wins. So a served rung can be reproduced off the CLI. Generative serving
+special cases those feed (the coded-checkpoint unquantized override, the MoE capture-size cap) no-op. An
+explicit `--revision` wins. So a served rung can be reproduced off the CLI. A probe also returns `None` for a config
+it cannot read, a family Transformers does not know among them: `serve` then warns once, with the model and the error,
+and goes on. Only a config that is not in the local cache, or a hub out of reach, stays quiet. Generative serving
 defaults to **whole-step CUDA graphs for decode AND chunk/mixed steps** (a `--compilation-config` with
 `cudagraph_mode: FULL` + capture sizes laddered up to `--max-num-seqs` plus the chunk rungs, and
 `--attention-backend TRITON_ATTN` — mixed-batch full capture needs a backend declaring always-supported capture;
@@ -1085,7 +1117,7 @@ and any written one can be pointed at with `EMMY_OFFLINE_FILE` and A/B'd against
 
 The fit is a `QuerySoftMax` CatBoost ranker, one group per candidate pool with every golden matched into that pool as
 a positive: `--iterations N` (trees; 400 by default, 3000 for the placement space — `fit/catboost.PLACEMENT_ITERATIONS`
-records the cross-validation behind it, and the placement model is the average of `PLACEMENT_FITS` such fits, seeded from `--seed` up), `--depth D`, `--learning-rate η`, `--negatives K` (sampled negatives per pool per
+records the cross-validation behind it; the model is the average of `fit/catboost.FITS` such fits, seeded from `--seed` up), `--depth D`, `--learning-rate η`, `--negatives K` (sampled negatives per pool per
 round, drawn from the rows with no measurement, beside every labeled negative the pool holds — the full corpus is ~38 M rows, so training samples while the rank metric still
 covers whole pools) and `--rounds R` (the first draws negatives uniformly, each further one mines hard negatives from
 what the current model ranks near the golden — **default 1, so mining is off**: held out over the 2098-group dataset with the labeled negatives it moved top-1

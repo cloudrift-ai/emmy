@@ -4,6 +4,7 @@ compile picks."""
 
 import asyncio
 import functools
+import json
 import logging
 import re
 from dataclasses import replace
@@ -258,6 +259,53 @@ def test_restamp_matches_reordered_children_before_rekeying(tmp_path, changed):
         assert not report.changed and fresh == document
 
 
+@pytest.mark.parametrize("parent_stands", [True, False])
+def test_restamp_keeps_a_decision_that_leaves_another_number_of_pieces(tmp_path, parent_stands):
+    """A change to what a cut builds can leave more or fewer pieces of a kernel that is the one it was. Under one exact
+    identity a cut's name is of one value, so the decision stands: a piece that is as it was keeps its rows and the
+    decisions on it, a new one comes in with no row, and one that goes takes its own rows and the whole times that
+    timed it along. Of a parent that is another kernel the name alone proves nothing, and the decision is dropped."""
+    from emmy.compiler.pipeline.search.golden.restamp import restamp
+
+    document = _working_placement_route(tmp_path / "counts.json")
+    (route, nested), [target] = document.routing, document.targets()
+    [built] = [ref for ref in route.children if ref != nested.parent]
+    # The file as an older cut left it: two pieces of one kernel where today's cut builds ``built``.
+    [other] = inventory_document(_relu_graph(), (8, 9)).kernels
+    old = document.add_kernel(replace(other, traced=None, origins=()))
+    document.kernels[:] = [kernel for kernel in document.kernels if kernel.ref != built]
+    document.routing[0] = replace(route, children=(old.ref, nested.parent, old.ref))
+    if not parent_stands:
+        [stale] = (kernel for kernel in document.kernels if kernel.ref == target.ref)
+        wire = json.loads(json.dumps(stale.loop_ir).replace("add(", "maximum("))
+        document.kernels[:] = [replace(kernel, loop_ir=wire) if kernel is stale else kernel for kernel in document.kernels]
+        assert document.kernel(target.ref).exact_identity != target.exact_identity
+    below = [row for row in document.rows if row.kernel in (nested.parent, *nested.children)]
+    timed = next(row for row in document.rows if row.kernel == built)
+    document.rows[:] = [
+        *(row for row in document.rows if row.kernel != built),
+        replace(timed, name="old piece", kernel=old.ref),
+        Row(name="timed the old piece", kernel=nested.parent, latency={"card": Latency(emmy_us=3.0, kernels=(nested.parent, old.ref))}),
+        Row(name="timed what stands", kernel=nested.parent, latency={"card": Latency(emmy_us=2.0, kernels=nested.children)}),
+    ]
+
+    fresh, report = restamp(document)
+
+    assert all(row.kernel != old.ref for row in fresh.rows)
+    if not parent_stands:
+        assert not fresh.routing and len(report.dropped_routes) == 2
+        return
+    assert not report.dropped_routes and fresh.routing[1] == nested
+    [new] = [ref for ref in fresh.routing[0].children if ref != nested.parent]
+    assert fresh.routing[0].arm == route.arm and len(fresh.routing[0].children) == 2
+    assert fresh.kernel(new).exact_identity != old.exact_identity and all(row.kernel != new for row in fresh.rows)
+    assert below and [row for row in fresh.rows if row in below] == below, "a piece that stands keeps its rows"
+    latencies = {row.name: row.latency for row in fresh.rows}
+    assert latencies["timed the old piece"] is None
+    assert latencies["timed what stands"] == {"card": Latency(emmy_us=2.0, kernels=nested.children)}
+    assert not restamp(fresh)[1].changed, "the restamp is at rest"
+
+
 @pytest.mark.parametrize("rekeyed", [False, True])
 def test_restamp_clears_a_latency_exactly_when_a_kernel_it_names_changes(tmp_path, rekeyed):
     """A whole-target latency names the kernel set it timed. It survives a restamp while every kernel it names keeps
@@ -496,6 +544,19 @@ def test_a_row_replays_its_kernel_whole_everywhere(tmp_path):
     assert held_whole(document, replace(row, knobs={**row.knobs, split: "coop"}), kernel.op()) == {"PLACE": "fuse"}
     [derived] = [node.op for node in kernel.program({}).nodes.values() if isinstance(node.op, LoopOp)]
     assert held_whole(document, row, derived) == {"PLACE": "fuse"}, "a kernel stored as its derived body"
+
+
+def test_a_target_with_neither_schedule_nor_time_runs_as_the_evidence_cuts_it():
+    """A target nobody timed has a row with an empty schedule, as one whose whole time a restamp cleared is left. It names
+    the target: held whole, it would be benched as one kernel where the file's evidence cuts it."""
+    from emmy.commands.compile import golden_row
+
+    document = _branching_route_document()
+    [target] = document.targets()
+    assert any(route.parent == target.ref for route in document.routing)
+    empty = Row(name="target", kernel=target.ref, knobs={})
+    assert golden_row(document, empty).route == {}
+    assert golden_row(document, replace(empty, measurements=Measurements(emmy_us=1.0))).route["PLACE"] == "fuse"
 
 
 def test_a_kernel_replayed_alone_reads_a_weight_as_it_is_stored():
@@ -1322,6 +1383,7 @@ def test_embedded_loop_pins_receive_greedy_output_reference(monkeypatch, tmp_pat
     seen.clear()
     assert _exit_code(lambda: run_module._handle_run_ir(args, FakeBackend, _FakeDump, selection)) == 1
     assert seen == {"want_ref": True, "ref": returned["reference"], "strict_reference": "same-input-greedy"}
+    assert "strict: no PyTorch reference: values not checked" in caplog.text
 
     args.strict_correctness = False
     returned["accuracy_error"] = None
@@ -1869,6 +1931,83 @@ def test_isolated_record_fills_only_the_named_proposal_without_target_latency(mo
     assert written.measurements.emmy_us == 1.0 and written.measurements.reference_us == 2.0
     assert written.measurements.reference_backend == "same-input-greedy"
     assert [r for r in after.rows if r.name != row.name] == [r for r in document.rows if r.name != row.name]
+
+
+@pytest.mark.parametrize(
+    ("distance", "exact_error", "record", "refused"),
+    [
+        ({"mean_error": 1.04, "max_error": 1.2}, 0.0, True, None),
+        ({"mean_error": 1.04, "max_error": 1.2}, 0.3, True, "the same cuts without fast math: strict eager correctness failed"),
+        ({"mean_error": 1.04, "max_error": 1.6}, None, True, "too far"),
+        ({"codes": 0.004}, None, True, None),
+        ({"codes": 0.02}, None, True, "too far"),
+        (None, None, True, "strict eager correctness failed: too wrong"),
+        ({"mean_error": 1.04, "max_error": 1.2}, None, False, "where the same cuts pass without fast math"),
+    ],
+)
+def test_a_time_beyond_strict_is_recorded_with_a_mark(monkeypatch, tmp_path, caplog, distance, exact_error, record, refused):
+    """A pick that fails the strict check keeps its time, marked with how far off it is, where the same cuts pass without
+    fast math, or where inner codes alone are off. ``exact_error`` is how far off the exact version is; ``None`` says
+    it must not run. Every other failure is refused as ever, with what was measured in the message."""
+    import numpy as np
+
+    from emmy.commands import run
+    from emmy.commands.compile import resolve_golden_arg, selected_regime
+    from emmy.compiler import target
+
+    path = tmp_path / "working.json"
+    document = inventory_document(_norm_matmul_graph(), (8, 9))
+    [row] = document.rows
+    replace(document, rows=[replace(row, name="working.fast", pins={"FAST_MATH": True})]).dump(path, overwrite=True)
+    before = path.read_bytes()
+    args = _run_args(path, realization="working.fast", record=record, record_greedy=False, strict_correctness=True)
+    selection = resolve_golden_arg(args)
+    values = np.arange(1.0, 33.0).reshape(1, 2, 16)
+    compiled = {}
+
+    class Backend(_TimedBackend):
+        def compile(self, graph):
+            return Pipeline.build(CUDA_PASSES).run(graph, ctx=Context.from_target((8, 9)), db=None)
+
+        async def benchmark_compare_async(self, graph, **kwargs):
+            compiled["picked"] = graph
+            return {
+                **await super().benchmark_compare_async(graph, **kwargs),
+                "results": {"Emmy": 5.0, "torch.compile": 3.0, "Eager PyTorch": 4.0},
+                "torch_available": True,
+                "accuracy_error": "strict eager correctness failed: too wrong",
+                "correctness": {"status": "fail", "error": "too wrong", **({"beyond_strict": distance} if distance else {})},
+                "run_io": ({}, {"y": values}, {"y": values}),
+            }
+
+        async def bench_pinned_async(self, graph, **_kwargs):
+            bench = replace(_timed(graph), e2e_min_ms=1.0)
+            if precision_pins() != precision_pins({}):
+                return bench, {"y": values}  # the file's own row
+            assert exact_error is not None, "nothing to prove"
+            compiled["exact"] = graph
+            return bench, {"y": values + exact_error}
+
+    monkeypatch.setattr(run, "_bench_greedy_isolated", _fake_isolated)
+    monkeypatch.setattr(run, "_print_kernel_stats", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(run, "_record_bench_evidence", lambda *_args, **_kwargs: None)
+    monkeypatch.setenv("EMMY_WORKERS", "1")
+    target.set_target((8, 9))
+    try:
+        with pinned_knobs({**selected_regime(selection), **_cut()}):
+            code = _exit_code(lambda: run._handle_run_ir(args, Backend, _FakeDump, selection))
+    finally:
+        target.set_target(None)
+
+    if exact_error is not None:
+        assert len(_cuda_nodes(compiled["exact"])) == len(_cuda_nodes(compiled["picked"])) > 1, "the same cut"
+    if refused is not None:
+        assert code == 1 and path.read_bytes() == before
+        assert refused in caplog.text
+        return
+    assert code == 0
+    [latency] = GoldenFile.load(path).rows_of("working.fast")[0].latency.values()
+    assert latency.emmy_us == 5.0 and latency.beyond_strict == distance
 
 
 @pytest.mark.parametrize("captured", [False, True])
@@ -2579,7 +2718,7 @@ def test_a_target_that_a_bigger_target_cuts_out_too_runs_as_itself(tmp_path):
         small.ref: {"small", "part"},
     }
 
-    record_latency(path, "small", hardware_id="card", emmy_us=1.0)
+    record_latency(path, "small", hardware_id="card", latency=Latency(emmy_us=1.0))
     timed = GoldenFile.load(path)
     [latency] = (timed.rows_of("small")[0].latency or {}).values()
     assert latency.kernels == timed.kernel_set(timed.rows_of("small")[0].kernel) and big.ref not in latency.kernels

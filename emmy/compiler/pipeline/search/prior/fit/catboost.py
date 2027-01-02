@@ -62,10 +62,12 @@ DEFAULT_NEGATIVES = 500
 # 2026-11-09 fit (8133 forks) left 71 training forks ranked second to fourth — split forks of the A100, H100 and V100
 # linear kernels whose 5090 twin records a smaller split — which the gate reports as red hardware-golden slices.
 PLACEMENT_ITERATIONS = 3000
-# How many fits, each with its own seed, the placement model is the average of. The forks of a kernel nobody recorded can
-# be near ties that one fit decides by chance: over the goldens of 2027-01-01, five of eight single fits left an untuned
-# Gated DeltaNet layer with a kernel whose count of statements says it never ends, and none of six averages did.
-PLACEMENT_FITS = 4
+# How many fits, each with its own seed, a shipped model is the average of. What nobody recorded can be a near tie that one
+# fit decides by chance. Placement: over the goldens of 2027-01-01, five of eight single fits left an untuned Gated
+# DeltaNet layer with a kernel whose count of statements says it never ends, and none of six averages did. Schedules: on
+# kernels left out of the fit, the average of three put a recorded schedule first in 1925 of 4172 pools, the single fits
+# in 1871 to 1884.
+FITS = 4
 # Mining rounds. Round 0 is the uniform draw; each further round adds the rows the current model ranks near the
 # golden. ONE by default — mining is implemented and reachable (``--rounds 2``), but it is not on, because every
 # measurement of it says it hurts. Over the 1278-group golden dataset, round 1 moved top-1 from 545 to 517 and the

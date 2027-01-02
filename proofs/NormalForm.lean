@@ -7,6 +7,8 @@ import NormalForm.Core.ChoicesJson
 import NormalForm.Core.Clamp
 import NormalForm.Core.DataFiles
 import NormalForm.Core.FewestLoops
+import NormalForm.Core.FoldDigits
+import NormalForm.Core.FoldDigitsRun
 import NormalForm.Core.FreeKernel
 import NormalForm.Core.FreeKey
 import NormalForm.Core.FreeTrips
@@ -71,6 +73,8 @@ import NormalForm.Core.Steps
 import NormalForm.Core.StretchesJson
 import NormalForm.Core.StretchesRead
 import NormalForm.Core.TestSets
+import NormalForm.Core.TestedTrips
+import NormalForm.Core.TestedTripsExamples
 import NormalForm.Core.Text
 import NormalForm.Core.Ties
 import NormalForm.Core.Twist
