@@ -17,10 +17,9 @@ body and its rows; a target no fresh kernel writes all the outputs of, and none 
 split), is dropped with its decisions and rows, since a row is a schedule of one kernel, and the fresh kernels that
 write its outputs are added with no row; a decision the fresh parent no longer
 takes the same way (another arm, another number of pieces) is dropped with its pieces' rows, unless only its seam
-keys moved and another cut of the fresh parent stores the values its stored pieces store or mints exactly those pieces,
-or another value it can keep leaves the stored kernel (:func:`_respelled`), or the parent kept its identity and the cut
-leaves another number of pieces now: then the pieces that stand as stored keep their rows, and a new one has none; a row
-whose kernel kept its
+keys moved and another cut of the fresh parent stores the values its stored pieces store or mints exactly those pieces
+(:func:`_respelled`), or the parent kept its identity and the cut leaves another number of pieces now: then the pieces
+that stand as stored keep their rows, and a new one has none; a row whose kernel kept its
 identity and whose keys name the same sites keeps its measurement, and one whose kernel was re-keyed, or whose
 scoped keys were re-spelled onto the nearest offered sites or dropped, keeps its schedule and loses its microseconds
 — a proposal, no evidence until a record run on the card measures it again. Re-keyed means the stored body and the
@@ -79,7 +78,6 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     cuttable_seams,
     joined_halves,
     joined_spelling,
-    kernel_seams,
     realize,
     region_seams,
     stored_as,
@@ -1004,12 +1002,7 @@ def _respelled(
     tried where :data:`RESPELL_TRIES` allows it. A cut of ten seams has more, so there the subroutines of each workspace
     are found one workspace at a time, the rest as the best cut so far has them: the pieces of a cut mostly stand apart.
     Of the cuts that stand for the decision, the route is the one with the most pieces that read and compute what a
-    stored one does (:func:`_content`), and none is where several are that and mint other kernels.
-
-    A route that keeps values mints no piece of them to find it by: the parent itself keeps them. So each value the
-    fresh parent can keep and the route does not name is tried in the place of a key the parent no longer offers, a cut
-    the route names beside them standing as it is named, and the route whose kernels are the stored ones is the
-    decision."""
+    stored one does (:func:`_content`), and none is where several are that and mint other kernels."""
     route, stopped = path[-1], f"the respell stopped at {RESPELL_TRIES} cuts"
     tile = tiles.get(parent.exact_identity)
     if tile is None or tile.loop is None:
@@ -1023,19 +1016,6 @@ def _respelled(
                 if taken is candidate and same:
                     tiles.update(found)
                     return candidate, kernels
-    if "keep" in route.arm.values():
-        offered = [seam.spelling for seam in kernel_seams(tile) if "keep" in seam.values]
-        named = {key: value for key, value in route.arm.items() if value != "keep" or key in offered}
-        free = [key for key in offered if key not in named]
-        for tried, chosen in enumerate(combinations(free, len(route.arm) - len(named))):
-            if tried == RESPELL_TRIES:
-                return stopped
-            candidate, found = replace(route, arm={**named, **dict.fromkeys(chosen, "keep")}), {}
-            for taken, same, kernels in mint(root, [*path[:-1], candidate], ctx, document=document, minted=found):
-                if taken is candidate and same and Counter(kernel.exact_identity for kernel in kernels) == want:
-                    tiles.update(found)
-                    return candidate, kernels
-        return None
     inputs, shared = frozenset(root.loop_ir["inputs"]), _shared(document)
     kept = set(document.kernel(route.parent).loop_ir["outputs"])
     node = Node(id=next(iter(tile.outputs)), op=tile, inputs=list(tile.inputs), outputs=tuple(tile.outputs.values()))
@@ -1194,8 +1174,6 @@ def _untaken(document: GoldenFile, route: RoutingRow, tile: TileOp | None) -> st
     and none of them gives these pieces, which is the one that can be a fault of the search."""
     if tile is None or tile.loop is None:
         return "the fresh parent is no kernel a cut takes"
-    if "keep" in route.arm.values():
-        return "the parent keeps no value that leaves this kernel"
     kept = set(document.kernel(route.parent).loop_ir["outputs"])
     written = [(name, size) for ref in route.children for name, (_dtype, size) in _written(document.kernel(ref)).items()]
     stored = Counter(size for name, size in written if name not in kept)

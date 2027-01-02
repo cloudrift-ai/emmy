@@ -436,8 +436,8 @@ fresh piece re-enters the same rule. `030_cut` presents its restricted structura
 ## Storage of a carried state
 
 `STAGE` names where a site keeps a value it reads more than once: an operand reused along an axis, or a buffer of
-the kernel's own (a state's slots, a kept value). A kernel with such buffers has one more `STAGE` site for each, at
-its content (`s_<hex>`: the recurrence a state stores, the nest that stores a kept value; `TileOp.state_routes`,
+the kernel's own (a state's slots). A kernel with such buffers has one more `STAGE` site for each, at
+its content (`s_<hex>`: the recurrence a state stores, or the nest that stores any other; `TileOp.state_routes`,
 `classic_state_keys`), never bare and never a position, so one state is spelled one way whatever storage it takes and
 whatever its buffers are named. The kernel is offered on its terms
 (`_row.schedule_terms`), and the storage says which. On the kernel itself its steps run inside one launch, and each
