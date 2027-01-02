@@ -190,7 +190,7 @@ def test_a_state_read_at_a_cell_or_at_nought_shares_the_loop_over_it() -> None:
         for t in 0..7:
           for r in 0..4:
             for c in 0..8:
-              y = load S[t, c == t ? r : 0, c == t ? c : 0]
+              y = load S[t, c == t ? r : 0, 0]
               z = load S[t, r, c]
               w = y + z
               S[t + 1, r, c] = w
