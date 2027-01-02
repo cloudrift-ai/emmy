@@ -238,17 +238,19 @@ a number. `reductions_outlined` (`normalize/outline.rs`) is the kernel a cut rea
 reads fewer coordinates than its reader or goes into two computations, a call of a subroutine over what its body reads.
 What the other parameters tell is no parameter: two query heads that share a key head read it as half their own number,
 so a score is over the query heads and not over the key heads beside them, and a column tells the block of columns a
-scale is read for. A subroutine is named by a hash of its text (`normalize/subroutines.rs`), so two spellings of one
-value are two subroutines. What it defines is named by the order it is first met in: a process holds one object for one
-content, and the names of the first body it met would make every later kernel follow what the process lowered before.
-One content at two expected sizes of a symbolic axis is two objects, for the same reason: a kernel reads its features,
-and the sizes its rows are stored at, off the axes. Two subroutines that are one value over the same cells, as a value
-of a recurrence's step and the same value behind the steps, are one (`normalize/one_value.rs`): the text of the value
-written out, its parameters named in the order it reads them, says so. A value over some of the cells of another one
-stays a cut of its own, and `parts_of` says which cells they are: the whole value's text with the part's cell in the
-place of its parameters, simplified under the ranges of the part, is the part's text, and the cell lies inside the whole.
-A cut that stores the whole value reads the part there. `loops_in_their_digits` returns the body as it is. None of them is a step of the body a kernel
-is written as, and no identity reads one.
+scale is read for. A value is over the cells its reader loads and not over a wider box: read at a head and at the key
+columns of that head's group, it is over the heads and one group's columns, also where the reader has head and column in
+one loop. A subroutine is named by a hash of its text (`normalize/subroutines.rs`), so two spellings of one value are
+two subroutines. What it defines is named by the order it is first met in: a process holds one object for one content,
+and the names of the first body it met would make every later kernel follow what the process lowered before. One content
+at two expected sizes of a symbolic axis is two objects, for the same reason: a kernel reads its features, and the sizes
+its rows are stored at, off the axes. Two subroutines that are one value over the same cells, as a value of a
+recurrence's step and the same value behind the steps, are one (`normalize/one_value.rs`): the text of the value written
+out, its parameters named in the order it reads them, says so. A value over some of the cells of another one stays a cut
+of its own, and `parts_of` says which cells they are: the whole value's text with the part's cell in the place of its
+parameters, simplified under the ranges of the part, is the part's text, and the cell lies inside the whole. A cut that
+stores the whole value reads the part there. `loops_in_their_digits` returns the body as it is. None of them is a step
+of the body a kernel is written as, and no identity reads one.
 
 **The exact identity** (`identity.rs`) is a hash of the body's text with every name replaced by the order it is first
 met in, without the size hints and with the type of each buffer. A name a subroutine defines is numbered within that
