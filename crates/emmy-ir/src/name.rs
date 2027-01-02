@@ -3,21 +3,21 @@
 //! name orders by its text, as the canonical order sorts names and as every digest spells them. A lowering mints
 //! names a body at a time; the A100 golden's fresh lowering and the corpus together intern some twenty thousand.
 
-use std::collections::HashSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::sync::{Mutex, OnceLock};
 
+use crate::hash::WordSet;
 use crate::locked;
 
 /// A name: an SSA value, an axis, a buffer.
 #[derive(Clone, Copy)]
 pub struct Name(&'static str);
 
-fn table() -> &'static Mutex<HashSet<&'static str>> {
-    static TABLE: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-    TABLE.get_or_init(|| Mutex::new(HashSet::new()))
+fn table() -> &'static Mutex<WordSet<&'static str>> {
+    static TABLE: OnceLock<Mutex<WordSet<&'static str>>> = OnceLock::new();
+    TABLE.get_or_init(Mutex::default)
 }
 
 impl Name {

@@ -82,7 +82,7 @@ def test_gated_residual_split_matches_eager_layer(layer_idx):
         )
         got = place_routed_streams(mixed, routed, mix)
         into = torch.full_like(mixed, float("nan"))
-        assert place_routed_streams(mixed, routed, mix, out=into) is into
+        assert place_routed_streams(mixed, routed, mix, out=into).data_ptr() == into.data_ptr()
     torch.testing.assert_close(got, ref, atol=1e-5, rtol=1e-5)
     assert torch.equal(into, got), "a placement into a given buffer is the same sum"
 

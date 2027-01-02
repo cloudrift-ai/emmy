@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 
 from emmy.compiler.graph import Graph, Tensor, _fmt_op
 from emmy.compiler.ir.base import ConstantOp, InputOp, Op
-from emmy.compiler.pipeline.dump import _inline_scalar_loads, _scalar_constant_inputs
 from emmy.compiler.pipeline.fork import Fork
 from emmy.compiler.pipeline.pipeline import _REWRITE_APPLIED, Cursor, RuleSkipped
 from emmy.compiler.pipeline.rule_diff import display_name, emit, format_skipped, render_rule_diff
@@ -82,7 +81,7 @@ class Candidate:
                 node.op = node.op.with_io(match.graph, node)
         rule = match.rule
         try:
-            result = rule.rewrite(**_build_rewrite_kwargs(rule, match, self.ctx))
+            result = rule.rewrite(**_build_rewrite_kwargs(rule, match, self.ctx, self.run.db))
         except RuleSkipped as exc:
             if _logger.isEnabledFor(logging.DEBUG):
                 emit(format_skipped(display_name(rule.pass_.name if rule.pass_ else None, rule.name), match.root_node_id, exc.reason))
@@ -150,7 +149,6 @@ class Candidate:
         option: Op | Graph,
         *,
         knobs: dict | None = None,
-        aliases: dict | None = None,
         output: dict[str, str] | None = None,
     ) -> tuple[str, ...] | None:
         """Apply mode (called by ``Run.resolve`` for a decided fork and
@@ -176,8 +174,7 @@ class Candidate:
         knob merge, which is idempotent for rules that already merged
         manually). Knobs are NOT merged forward on the ``Graph`` path —
         fragment kernels are kernels of their own. The selected
-        fork's delta instead rides ``SpliceEvent.knobs`` (with the fork's
-        ``aliases``) for strategies that need the consumed parent's route identity.
+        fork's delta instead rides ``SpliceEvent.knobs`` for strategies that need the consumed parent's route identity.
         ``output`` is the fork's redirect map when it carries one
         (:attr:`~emmy.compiler.pipeline.fork.DeferredFork.output`): it becomes the match's
         output here, whether the fork's fragment was built in this process or on a worker.
@@ -206,6 +203,8 @@ class Candidate:
         else:
             assert isinstance(option, Graph), f"expected Graph or Op; got {type(option).__name__}"
             pass_ = match.rule.pass_
+            if pass_ is not None and not pass_.splices:
+                raise RuntimeError(f"{pass_.name} takes no splice, and {match.rule.name} spliced at {match.root_node_id}")
             pass_name = pass_.name if pass_ is not None else ""
             strategies = self.run.pipeline.strategies
             event = SpliceEvent(
@@ -215,7 +214,6 @@ class Candidate:
                 pass_name=pass_name,
                 graph=self.graph,
                 knobs=dict(knobs or {}),
-                aliases=dict(aliases or {}),
             )
             for strat in strategies:
                 strat.on_splice(event)
@@ -316,9 +314,7 @@ def _node_to_dict(node) -> dict:
 def _format_nodes(nodes: list, graph: Graph) -> str:
     """Render a list of nodes as readable text. Body-carrying ops use
     their own ``pretty_body``; everything else falls back to a
-    ``name: ClsName(args)`` one-liner. Scalar ``ConstantOp`` inputs are
-    inlined as literals (same treatment as ``format_kernels`` — see
-    ``_inline_scalar_loads``). The surrounding
+    ``name: ClsName(args)`` one-liner. The surrounding
     ``<output> = TileOp(<inputs>)`` label is emitted here, one line
     above the body — ``BodyOp.pretty_body`` no longer prepends its own
     kernel-name / I/O header to keep the two from duplicating."""
@@ -333,17 +329,14 @@ def _format_nodes(nodes: list, graph: Graph) -> str:
             continue
         arg_names = [t.name for inp in node.inputs if (t := graph.buffer(inp)) is not None]
         lines.append(f"{node.output.name} = {type(op).__name__}({', '.join(arg_names)})")
-        scalar_inputs = _scalar_constant_inputs(graph, node, ConstantOp)
-        if scalar_inputs:
-            body = _inline_scalar_loads(body, scalar_inputs)
         lines.extend(f"  {line}" for line in body.splitlines())
     return "\n".join(lines)
 
 
-def _build_rewrite_kwargs(rule, match: Match, ctx: Context | None) -> dict:
+def _build_rewrite_kwargs(rule, match: Match, ctx: Context | None, db=None) -> dict:
     """Bind each ``rewrite`` param to its source.
 
-    Reserved-name params (``match`` / ``root`` / ``out`` / ``ctx``) and
+    Reserved-name params (``match`` / ``root`` / ``out`` / ``ctx`` / ``db``, the run's evidence) and
     ``PATTERN``-name params bind by name; every remaining param binds
     positionally to ``root.inputs[i]`` (in declaration order, ``None``
     when the position exceeds the available inputs)."""
@@ -361,6 +354,8 @@ def _build_rewrite_kwargs(rule, match: Match, ctx: Context | None) -> dict:
             kwargs[pname] = root_node.output
         elif pname == "ctx":
             kwargs[pname] = ctx
+        elif pname == "db":
+            kwargs[pname] = db
         elif pname in pattern_names:
             kwargs[pname] = match.node(pname)
         else:

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from functools import cached_property
+from typing import NamedTuple
 
 from frozendict import frozendict
 
@@ -39,9 +40,11 @@ from emmy.compiler.dim import Dim
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import Op, buffer_types
 from emmy.compiler.ir.expression import BinaryExpression, Interval, Literal, SimplifyCtx, Var
+from emmy.compiler.ir.loop.assembly import recurrence, storing
 from emmy.compiler.ir.pure.fold import Fold, binding_extents
 from emmy.compiler.ir.schedule import Placement, WarpSpec
 from emmy.compiler.ir.schedule.base import Schedule
+from emmy.compiler.ir.schedule.mask import keys_ranged
 from emmy.compiler.ir.schedule.packing import packed_readings
 from emmy.compiler.ir.schedule.views import (
     ContractionFacts,
@@ -49,11 +52,12 @@ from emmy.compiler.ir.schedule.views import (
     NodeId,
     contraction_facts,
 )
-from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, OutputSpec, Statement, Write
+from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, OutputSpec, Statement, Subroutine, Write, free_names, written_out
 from emmy.compiler.ir.tile.boundary import apply_output_specs
 from emmy.compiler.ir.tile.normalize import normalize_fold_tree
-from emmy.compiler.ir.tile.ops import Sched, chain_members, kernel_roots, refused_roots
+from emmy.compiler.ir.tile.ops import Sched, carries_partition, chain_members, kernel_roots, loaded_buffers, refused_roots, swept_projection
 from emmy.compiler.ir.tile.path import Site, sites
+from emmy.compiler.ir.tile.state import Cells, state_cells
 
 
 def observed_result_names(op) -> frozenset[str]:
@@ -69,8 +73,6 @@ def observed_result_names(op) -> frozenset[str]:
             continue
         if node.observe is not None:
             names.update(node.observe.results)
-        if node.carries:  # a carried state's per-step outputs stream the same way
-            names.update(node.exposes[len(node.base.results) :])
         stack.extend(node.operands)
         stack.extend(s for s in node.lift.body if isinstance(s, Fold))
     return frozenset(names)
@@ -141,11 +143,10 @@ def promoted_sweep(op, output_specs: tuple[OutputSpec, ...], *, free: tuple[Axis
     cell, so it replicates nothing whatever the term does, and it is the geometry a contraction's
     ``(m, n)`` pair is read off — sweeping it drops an elided matrix row.
 
-    Three readers, one rule. :meth:`TileOp.__post_init__` applies it. The cut pass asks it of a
-    candidate piece, to decide whether peeling an output off a multi-output kernel would give that
-    piece a grid pair the fused kernel cannot have. And the full-projection cut reads its refusal
-    from the other side: a reduce this will not bind past is one that cut hands its own kernel
-    (both in ``tile/_cut.py``).
+    One caller, :meth:`TileOp.__post_init__`, so every kernel takes it, a cut's piece too: an output
+    peeled off a multi-output kernel may promote a grid pair the fused kernel cannot have. The
+    full-projection cut reads its refusal from the other side: a reduce this will not bind past is
+    one that cut hands its own kernel (``tile/_subroutine.py``).
     """
     if not output_specs:
         return set()
@@ -164,13 +165,13 @@ def promoted_sweep(op, output_specs: tuple[OutputSpec, ...], *, free: tuple[Axis
     nodes = tuple(site.node for site in sites(op))
     contractions = tuple(node for node in nodes if node.as_contraction() is not None)
     reduces = tuple(node for node in nodes if isinstance(node, Fold) and node.axis is not None)
-    one_block = all(axis.extent.is_static and axis.extent.as_static() == 1 for axis in free)
+    gridless = all(axis.extent.is_static and axis.extent.as_static() == 1 for axis in free)
     return {
         name
         for name in shared
         if (rides[0][name].is_static and rides[0][name].as_static() == 1)
         or any(any(name in edge.free_axes for edge in con.operands) for con in contractions)
-        or (all(name in reduce.free_axes for reduce in reduces) and (reduces or one_block))
+        or (all(name in reduce.free_axes for reduce in reduces) and (reduces or gridless))
     }
 
 
@@ -210,69 +211,75 @@ def guarded_store(stmt: Statement) -> Write | None:
     return None
 
 
-def _sweep_specs(loop: Loop, outer: tuple) -> tuple[list, list[OutputSpec]] | None:
-    """One write-only output ``Loop`` (nests included) as ``(pure prefix, sweep specs)`` under the
-    ``outer`` axis path — ``None`` when a non-pure member other than a store or nested output loop
-    remains past the pure prefix. Specs come back in stream order — the store and nest positions
-    the source spelled, writes and nested loops interleaved as they stood — every path prefixed
-    with this loop's axis. The PATH is the one fact reconstitution cannot re-derive: a write's
-    index names its coordinates but not the loop nest's order, so the spec stores exactly what
-    extraction destroyed. A nested loop that rejoins a pure prefix ends the run, so a store or
-    nest ahead of it stays an impure member and the split declines — conservative, and the
-    round-trip gate would refuse the spelling anyway."""
-    path = (*outer, loop.axis)
-    inner = list(loop.body)
-    tail: list[OutputSpec] = []
-    while inner:
-        last = inner[-1]
-        if isinstance(last, Write):
-            tail.insert(0, OutputSpec(write=inner.pop(), sweep=path))
-            continue
-        if guarded_store(last) is not None:
-            tail.insert(0, OutputSpec(write=guarded_store(inner.pop()), sweep=path, when=last.cond))
-            continue
-        if isinstance(last, Loop) and not last.is_reduce:
-            nested = _sweep_specs(inner.pop(), path)
-            if nested is None:
-                return None
-            prefix, group = nested
-            tail[0:0] = group
-            if prefix:
-                inner.extend(prefix)  # a rejoined prefix is pure, so it also ends the store run
-                break
-            continue
-        break
-    return (inner, tail) if tail and all(s.pure for s in inner) else None
-
-
-def extract_output_specs(stmts) -> tuple[tuple[Statement, ...], tuple[OutputSpec, ...]] | None:
-    """Split an effectful projection stmt stream into ``(pure stmts, OutputSpec decorations)`` — the
-    conversion-side inverse of :func:`apply_output_specs`, valid ONLY when the reconstitution
-    round-trips byte-identically (checked here; ``None`` otherwise). The trailing run of root
-    ``Write`` stmts and output loops splits off: a write is a plain spec, an output loop (a
-    non-reduce ``Loop`` holding writes and nested output loops — sibling sweeps included) gives
-    one ``sweep`` spec per write over its axis PATH (:func:`_sweep_specs`), its pure prefix
-    rejoining the stream. An already-pure stream returns ``(stmts, ())``."""
-    original = Body(stmts)
-    rest = list(stmts)
+def _parted(stmts, path: tuple = ()) -> tuple[list[Statement], list[OutputSpec]] | None:
+    """The pure statements of one scope and its stores in order, each store with the ``path`` of the output loops it
+    stands in, or ``None`` where a statement is neither, nor an output loop of both. The path is the one fact putting
+    the stores back cannot derive: a write's index names its coordinates but not the order of the loops around it."""
+    pure: list[Statement] = []
     stores: list[OutputSpec] = []
-    while rest:
-        last = rest[-1]
-        if isinstance(last, Write):
-            stores.insert(0, OutputSpec(write=rest.pop()))
-            continue
-        if guarded_store(last) is not None:
-            stores.insert(0, OutputSpec(write=guarded_store(rest.pop()), when=last.cond))
-            continue
-        if isinstance(last, Loop) and not last.is_reduce and (swept := _sweep_specs(last, ())) is not None:
-            prefix, group = swept
-            stores[0:0] = group
-            rest = [*rest[:-1], *prefix]
-            continue
-        break
-    if all(s.pure for s in rest) and apply_output_specs(rest, stores) == original:
-        return tuple(rest), tuple(stores)
-    return None
+    for stmt in stmts:
+        if stmt.pure:
+            pure.append(stmt)
+        elif isinstance(stmt, Write):  # a recurrence's state is the kernel's store into its own buffer
+            stores.append(OutputSpec(write=stmt, sweep=path))
+        elif (write := guarded_store(stmt)) is not None:
+            stores.append(OutputSpec(write=write, sweep=path, when=stmt.cond))
+        elif isinstance(stmt, Loop) and not stmt.is_reduce and (held := _parted(stmt.body, (*path, stmt.axis))) is not None:
+            pure.extend(held[0])
+            stores.extend(held[1])
+        else:
+            return None
+    return pure, stores
+
+
+def _sides(stmts, outside) -> dict:
+    """For each statement of a kernel that reads a buffer the kernel stores, and each store of that buffer, whether the
+    reader stands ahead of the store. A statement is taken as the lift parts it (:func:`_parted`): one that stores
+    nothing whole, a store, and the statements of an output loop each. Equal statements are told by their number."""
+    units = []
+
+    def walk(scope) -> None:
+        for stmt in scope:
+            if stmt.pure or isinstance(stmt, Write) or guarded_store(stmt) is not None or not isinstance(stmt, Loop):
+                units.append(stmt)
+            else:
+                walk(stmt.body)
+
+    walk(stmts)
+    counts: dict = {}
+    keys, stores = [], []
+    for at, unit in enumerate(units):
+        write = unit if isinstance(unit, Write) else guarded_store(unit)
+        key = ("store", write.output, write.index) if write is not None else ("reads", str(unit))
+        counts[key] = counts.get(key, 0) + 1
+        keys.append((*key, counts[key]))
+        if write is not None:
+            stores.append((at, write.output))
+    stored = {buffer for _, buffer in stores}
+    sides = {}
+    for at, unit in enumerate(units):
+        read = set(Body((unit,)).buffers[0]) | {buffer for name in free_names(unit) for buffer in (outside or {}).get(name, ())}
+        for place, buffer in stores:
+            if place != at and buffer in read & stored:
+                sides[keys[at], keys[place]] = at < place
+    return sides
+
+
+def extract_output_specs(stmts, outside=None) -> tuple[tuple[Statement, ...], tuple[OutputSpec, ...]] | None:
+    """Split an effectful projection stmt stream into ``(pure stmts, OutputSpec decorations)`` — the conversion-side
+    inverse of :func:`apply_output_specs`. Putting the stores back places the statements anew, every statement that
+    reads no stored buffer first; a kernel computes the same in any order of its statements that keeps each load
+    on its side of the store of its buffer, so the split is valid where every statement that reads a buffer the
+    kernel stores stands on the same side of each store of it once the stores are put back (:func:`_sides`), and
+    ``None`` otherwise. A store is a plain spec, one under output loops a ``sweep`` spec over their axis path
+    (:func:`_parted`). An already pure stream returns ``(stmts, ())``. ``outside`` maps each value the stream reads
+    that it does not compute, a fold's edge, to the buffers it loads: a statement that reads one reads them."""
+    if (parted := _parted(stmts)) is None:
+        return None
+    pure, stores = parted
+    if stores and _sides(apply_output_specs(pure, stores, outside=outside), outside) != _sides(stmts, outside):
+        return None
+    return tuple(pure), tuple(stores)
 
 
 def _index_reads(edge: Fold):
@@ -296,11 +303,33 @@ def _reads_move_with(edge: Fold, coord: str, ctx: SimplifyCtx) -> bool:
     return any(coord in index.simplify(ctx).free_vars() for index in _index_reads(edge) if coord in index.free_vars())
 
 
-def loaded_buffers(term):
-    """Every ``Load`` the STORED tree reads — each lift body's loads, through the operand edges."""
-    yield from term.lift.body.loads
-    for edge in term.operands:
-        yield from loaded_buffers(edge)
+class ResidentState(NamedTuple):
+    """The one state a kernel keeps between steps, as register fragments hold it (:attr:`TileOp.resident_state`)."""
+
+    #: The step: the kernel's term.
+    fold: Fold
+    #: The state's store, at the step and the cell, its seed, and the axis of the steps.
+    carry: Write
+    seed: Subroutine
+    time: str
+    #: The cells a block holds one position of: every cell but the state's matrix.
+    batch: tuple[str, ...]
+    #: The state's matrix (``state.state_cells``): the cell the step mixes, and the cell a warp owns sixteen of.
+    col: str
+    row: str
+    #: The kernel's outputs: every store but the state's own.
+    outputs: tuple[OutputSpec, ...]
+
+    def matrix(self, index: tuple) -> tuple[int, int] | None:
+        """Where the column and the row of a matrix stored at ``index`` stand in it, the state's own store or another
+        output's: the row is the state's row, and the column the one other coordinate that is neither the step nor
+        a cell of the batch. ``None`` where the store is no such matrix."""
+        held = {self.time, *self.batch}
+        places = [place for place, entry in enumerate(index) if isinstance(entry, Var) and entry.name not in held]
+        rows = [place for place in places if index[place].name == self.row]
+        if len(places) != 2 or len(rows) != 1:
+            return None
+        return next(place for place in places if place != rows[0]), rows[0]
 
 
 @dataclass(frozen=True)
@@ -311,7 +340,7 @@ class TileOp(Op):
     placeholder node) plus the schedule fields — not a pre-lowered body. The per-cell loop-IR
     body is generated at materialize time by ``op.lower()``, and a bare reduction / contraction's
     output ``Write`` is glue generated there too (from ``place.grid`` + the graph node's output
-    buffer; see ``lowering/kernel/010_materialize``). ``inputs`` / ``outputs`` come from the base
+    buffer; see ``lowering/materialize/010_materialize``). ``inputs`` / ``outputs`` come from the base
     :meth:`Op.with_io` (graph edges) — no body walk.
 
     Schedule fields (all defaulted, so a fresh / placeholder node is well-formed):
@@ -330,7 +359,6 @@ class TileOp(Op):
     (``identity_key(with_io=True, with_knobs=True)``) is untouched."""
 
     op: object = None
-    name: str = ""
     place: Placement = field(default_factory=Placement)
     # The kernel's AXIS TABLE — the extent and window of every axis the term binds or reads: the
     # free axes, each reduce axis, a split's slice and partition, a sweep. The term itself carries
@@ -348,13 +376,8 @@ class TileOp(Op):
     # the effectful stmt stream via ``apply_output_specs`` — never read a ``Write`` out of the term.
     output_specs: tuple[OutputSpec, ...] = ()
     # Whether the graph-level Fold-edge placement decision is consumed. Unpinned cut pieces keep
-    # the default ``False`` and may expose their own smaller seam set; a pinned cut can close
-    # a piece once the pins addressing it have been consumed.
+    # the default ``False`` and may expose their own smaller seam set.
     placement_decided: bool = False
-    # Scoped placement pins already consumed on this kernel's same-name remainder.
-    placement_consumed: frozenset[str] = field(default=frozenset(), compare=False, repr=False)
-    # Number of placement cuts taken by this kernel's same-name remainder.
-    placement_step: int = field(default=0, compare=False, repr=False)
     # Folded constant inputs whose layout choice this kernel already declined. The source arm
     # replaces its input with a new constant, so only the folded arm needs this receipt.
     layout_decided: tuple[str, ...] = field(default=(), compare=False, repr=False)
@@ -366,6 +389,16 @@ class TileOp(Op):
     # flag past "declined" is safe because the partition receipt is an explicit pool-key term of
     # the schedule memo — a receipt-bearing twin can never serve a receipt-free one.
     split_consumed: bool = False
+    # The Loop kernel this tile was lifted from, with the calls of its subroutines: the body a placement cut
+    # rewrites. ``None`` on a tile no Loop kernel stands behind (a split's piece), which offers no seam.
+    loop: object | None = field(default=None, compare=False, repr=False)
+
+    @cached_property
+    def name(self) -> str:
+        """The kernel's name, computed from its exact identity (:func:`~emmy.compiler.wire.kernel_name`)."""
+        from emmy.compiler.wire import kernel_name  # noqa: PLC0415 — the wire module imports the IR
+
+        return kernel_name(self)
 
     def __post_init__(self) -> None:
         Op.__post_init__(self)
@@ -378,7 +411,7 @@ class TileOp(Op):
         unit_row = _implicit_unit_row(self.output_specs, self.place.free)
         if len(self.place.free) > 1:
             view = normalized.as_contraction()
-            if view is None or view.left_axes or view.shared_axes:
+            if view is None or view.left_axes or self.batch_axes(normalized):
                 unit_row = None
         if unit_row is not None and any(site.node.as_contraction() is not None for site in sites(normalized)):
             object.__setattr__(self, "place", replace(self.place, free=(unit_row, *self.place.free)))
@@ -427,7 +460,7 @@ class TileOp(Op):
         if self.place.is_mapped and (not self.place.grid or self.place.grid[-1].name != free[-1].name):
             return
         roots = kernel_roots(self.op)
-        if not roots or not all(self._vector_against_matrix(root.as_contraction()) for root in roots):
+        if not roots or not all(self._vector_against_matrix(root) for root in roots):
             return
         unit = Axis("_um", Dim(1))
         grid = self.place.grid
@@ -435,29 +468,146 @@ class TileOp(Op):
             grid = (*grid[:-1], unit, grid[-1])
         object.__setattr__(self, "place", replace(self.place, free=(*free[:-1], unit, free[-1]), grid=grid))
 
-    def _vector_against_matrix(self, view) -> bool:
-        """Whether contraction ``view`` has one empty operand role, the other role owning the trailing free axis, and
-        the free axes are that role's axes, one dense column every boundary store writes, or shared batch coordinates
-        beside a column. The physical matrix pair then puts the unit coordinate in the empty role."""
+    def batch_axes(self, node: Fold) -> frozenset[str]:
+        """The coordinates both operands of the contraction ``node`` ride besides the reduction: the ones both read,
+        and the block coordinate of a split, which moves the positions both are read at. A tier reads such a block
+        with the coordinate in both indices (``Fold.scheduled``), so the two spellings of one kernel answer alike."""
+        view = node.as_contraction()
+        shared = frozenset(view.shared_axes) if view is not None else frozenset()
+        start = node.block_start(self.axes) if node.range is not None else None
+        return shared if start is None else shared | (frozenset(start.free_vars()) & {axis.name for axis in self.place.free})
+
+    def _vector_against_matrix(self, node: Fold) -> bool:
+        """Whether the contraction ``node`` reads as has one empty operand role, the other role owning the trailing
+        free axis, and the free axes are that role's axes, one dense column every boundary store writes, or shared
+        batch coordinates beside a column. The physical matrix pair then puts the unit coordinate in the empty role."""
         free = self.place.free
+        view = node.as_contraction()
         if view is None or (view.left_axes and view.right_axes):
             return False
         role = view.left_axes | view.right_axes
         if free[-1].name not in role:
             return False
-        if view.shared_axes:
+        if self.batch_axes(node):
             return len(free) >= 2
         if len(free) == 1:
             return all(_dense_axis_suffix(spec.write.index, free[0].name) for spec in self.output_specs)
         return {axis.name for axis in free} == role
 
     @cached_property
+    def split_taken(self) -> bool:
+        """Whether the split question is answered for this kernel, the one reading of its two records: the flag
+        (:attr:`split_consumed`: the split was declined, or the kernel is a piece with no sliced axis), and the
+        receipt the kernel's own IR keeps and a stored kernel reads back, a partition window on a sliced axis
+        (``ops.carries_partition``)."""
+        return self.split_consumed or carries_partition(self)
+
+    @cached_property
+    def states(self) -> tuple[OutputSpec, ...]:
+        """The stores of this kernel into a carried state of its own, one per state: the term is one step, the state
+        a buffer the kernel keeps for itself, and a slab of the term reads it one step back."""
+        return tuple(spec for spec in self.output_specs if spec.seed is not None)
+
+    @cached_property
+    def own_buffers(self) -> tuple[str, ...]:
+        """The buffers this kernel stores and loads again, in the order it first stores them: each a buffer of its
+        own, which no other kernel reads. A state it carries from launch to launch (:attr:`states`) is one. So is a
+        state whose steps it runs itself, a loop of its term (``_fromloop.peeled_steps``): its store and its loads stand
+        in one launch."""
+        loaded = {load.input for load in loaded_buffers(self.op)} if self.op is not None else set()
+        return tuple(dict.fromkeys(spec.write.output for spec in self.output_specs if spec.write.output in loaded))
+
+    @cached_property
+    def loaded(self) -> frozendict:
+        """The tensors this kernel's loads read, by name: its inputs, and the buffers of its own (:attr:`own_buffers`)
+        it stores and loads again."""
+        return frozendict({**self.inputs, **{name: self.outputs[name] for name in self.own_buffers if name in self.outputs}})
+
+    @cached_property
     def carries(self) -> bool:
-        """Whether this kernel carries a state: a fold of its tree folds the action ``next``
-        (:attr:`Fold.carries`), so its steps run in order inside one loop and the kernel stays one
-        kernel — the classic schedule realizes the loop as one launch per step over a state buffer,
+        """Whether this kernel carries a state (:attr:`states`), so its steps run in order along its serial axis and
+        the kernel stays one kernel — the classic schedule realizes the steps as one launch each over a state buffer,
         the register schedule as a loop inside each CTA."""
-        return any(site.node.carries for site in self.sites)
+        return bool(self.states)
+
+    @cached_property
+    def state_routes(self) -> tuple[str, ...]:
+        """The address of the storage of each buffer this kernel keeps between steps: its content, ``s_<hex>``,
+        whatever port a later form of the kernel keeps it in. A carried state (:attr:`states`) is one, its own or, for
+        its serial form (:attr:`Placement.serial`), the carrying kernel's; so is a buffer of the kernel's own
+        (:attr:`own_buffers`) where it runs its states itself. A state is named by the recurrence it stores
+        (``storing_nests``), any other buffer by the nest that stores it. Each is a ``STAGE`` site, one key per
+        buffer: no node of the term is the state, so the address is the content's, never a position or a buffer
+        name."""
+        carrying = self._carrying
+        if carrying is not None:
+            return tuple(spec.write.output for spec in carrying.states)
+        if self.place.serial or not self.own_buffers:
+            return ()
+        lifted = [op for op in self.source_chain() if isinstance(op, TileOp)][-1]
+        assert len(lifted.own_buffers) == len(self.own_buffers), "a later form of a kernel keeps the buffers it was lifted with"
+        if lifted is not self:
+            return lifted.state_routes
+        body = Body(()) if self.loop is None else self.loop.body
+        stored = {write.output for write in body.iter_of_type(Write)}
+        routes: list[str] = []
+        for name in self.own_buffers:
+            if name in stored:  # no state: the lift names the states alone
+                name = f"s_{written_out(storing(body, (name,))).identity().key[:12]}"
+            alike = sum(route.split("_")[1] == name.split("_")[1] for route in routes) if name.startswith("s_") else 0
+            routes.append(f"{name}_{alike + 1}" if alike else name)
+        return tuple(routes)
+
+    @cached_property
+    def resident_state(self) -> ResidentState | None:
+        """The one state this kernel keeps between steps, where register fragments can hold it, else ``None``. One
+        warp owns sixteen positions of the state's last cell and every position of the one before it, so: one state
+        of static shape under no free axis of more than one position but its own cells, a row count the fragment's
+        sixteen rows divide and column counts its eight divide, and every output a matrix over the state's rows.
+        Which cell is the row and which the column is what the step does with each (``state.state_cells``: the one
+        cell the step mixes is the column, the one a product takes from the state alone the row), not where the
+        cell stands in the store. What the step computes is the lowering's to accept or decline."""
+        carrying = self._carrying
+        states = carrying.states if carrying is not None else ()
+        if len(states) != 1 or any(not axis.extent.is_static for axis in (*carrying.axes, *carrying.place.free)):
+            return None
+        carry, (time,) = states[0].write, carrying.place.serial
+        cells = tuple(cell.name for cell in carry.index[1:] if isinstance(cell, Var))
+        if len(cells) < 2 or any(axis.extent.as_static() != 1 for axis in carrying.place.free if axis.name not in cells):
+            return None
+        roles = carrying.state_roles
+        # A dimension of size one is stored at zero and is no cell.
+        if any(not isinstance(cell, Var) and cell != Literal(0, "int") for cell in carry.index[1:]):
+            return None
+        if len(roles.mixed) != 1 or len(roles.rows) != 1:
+            return None
+        (col,), (row,), batch = roles.mixed, roles.rows, roles.batch
+        extent = {axis.name: axis.extent.as_static() for axis in (*carrying.axes, *carrying.place.free)}
+        outputs = tuple(spec for spec in carrying.output_specs if spec is not states[0])
+        state = ResidentState(carrying.op, carry, states[0].seed, time.name, batch, col, row, outputs)
+        matrices = [state.matrix(spec.write.index) for spec in outputs]
+        if any(len(spec.write.values) != 1 for spec in outputs) or None in matrices:
+            return None
+        columns = [spec.write.index[place].name for spec, (place, _) in zip(outputs, matrices, strict=True)]
+        if extent[row] % 16 or any(extent[name] % 8 for name in (col, *columns)):
+            return None
+        return state
+
+    @cached_property
+    def state_roles(self) -> Cells | None:
+        """The cells of the one state this kernel carries, each by what the step does with it
+        (``state.state_cells``), or ``None`` where it carries no state or several."""
+        if len(self.states) != 1:
+            return None
+        write = self.states[0].write
+        return state_cells(self.op, self.stored_body, write, {write.output})
+
+    @cached_property
+    def _carrying(self) -> TileOp | None:
+        if self.carries:
+            return self
+        ancestors = (op for op in self.source_chain() if isinstance(op, TileOp) and op.carries)
+        return next(ancestors, None) if self.place.serial else None
 
     def _own_axes(self) -> None:
         """The kernel owns its axis table, COMPLETE by construction: the free axes' extents are the
@@ -489,13 +639,6 @@ class TileOp(Op):
         if not callable(validate):
             raise TypeError("schedule materialization must provide validate(schedule, source, place=..., workers=...)")
         validate(self.schedule, self, place=self.place, workers=self.workers)
-
-    @cached_property
-    def register_program(self):
-        """The rectangular loop whose state can be owned by independent register rows."""
-        from emmy.compiler.ir.schedule.register import RegisterProgram  # noqa: PLC0415
-
-        return RegisterProgram.from_tile(self)
 
     @cached_property
     def grid_sched(self):
@@ -581,7 +724,11 @@ class TileOp(Op):
         view = node.as_contraction()
         if view is None or not node.tiles_whole():
             return False
-        mn = self.grid_sched._mn_for(node)
+        # A tile folds a rectangle of every position. The chunk tier alone reads a range, as the chunks it walks
+        # and the mask of the block a bound cuts; any other contraction that walks one is no tile site.
+        if node.range is not None and not node.chunked():
+            return False
+        mn = self.grid_sched.mn_of(node)
         if (
             mn is not None
             and all(not (axis.extent.is_static and axis.extent.as_static() == 1) for axis in mn)
@@ -681,6 +828,22 @@ class TileOp(Op):
         return frozenset(self.node_id(root) for root in refused_roots(self.op, tuple(self.output_specs)))
 
     @cached_property
+    def swept_sites(self) -> frozendict[NodeId, frozenset]:
+        """The contraction sites whose output rides a store's sweep, a loop of the block the grid does not bind
+        (:meth:`Sched.swept`): a tile there is walked by that loop. A map's register strip is no product, so it is none.
+        Each with the stores its tile writes (:func:`~emmy.compiler.ir.tile.ops.swept_projection`), none where no region
+        is its own."""
+        out = {}
+        for site in self.node_sites:
+            node = self.sites[site].node
+            if node.as_contraction() is None or not self.grid_sched.swept(node):
+                continue
+            with binding_extents(self.extents):
+                found = swept_projection(self.op, tuple(self.output_specs), node, self.axes)
+            out[site] = frozenset((spec.write.output, tuple(spec.write.index)) for spec in found[1]) if found else frozenset()
+        return frozendict(out)
+
+    @cached_property
     def chain_pairs(self) -> tuple[tuple[NodeId, NodeId], ...]:
         """The ``(root, member)`` site pairs whose two partitions the binder cannot both realize: a chain
         binds in ONE of the binder's arms, and a root that leaves it — output-tiled, or a transposed band —
@@ -701,27 +864,35 @@ class TileOp(Op):
 
     @cached_property
     def nested_tiles(self) -> frozendict[tuple[NodeId, NodeId], bool]:
-        """The ``(root, site)`` pairs of a kernel root (``ops.kernel_roots``) and a site below it that can
-        take a ``TILE``, each with whether the root folds that site: a chunked root folds its score
-        (``ContractionFacts.need``). The binder lowers such a tile only there, and only when the root
-        takes the tensor-core tier. A root it does not output-tile lowers its subtree serially, and an
-        output-tiled one evaluates any other nested site per cell in its fill, so either would drop the
-        tile; the binder refuses the row instead. The classic compatibility rules
-        (``refusals._relation_refusal``) apply this binder rule at the offer."""
+        """The ``(reduce, site)`` pairs of a reduce and a site below it that can take a ``TILE``, each with
+        whether the reduce folds that site: a chunked root folds its score (``ContractionFacts.need``). The
+        binder lowers such a tile only there, and only when the root takes the tensor-core tier. Anything
+        else below a reduce is evaluated once per step of that reduce's loop: a root it does not output-tile
+        lowers its subtree serially, an output-tiled one evaluates its cone per cell in its fill, and a reduce
+        the binder does not build around (a norm statistic beside the root, a fold the projection reads) is
+        lowered serially whole — so a tile there is dropped. A kernel root (``ops.kernel_roots``) is never
+        such a site. The classic compatibility rules (``refusals._relation_refusal``) apply this binder rule
+        at the offer."""
         if not isinstance(self.op, Fold):
             return frozendict()
-        roots = [self._node_ids[id(root)] for root in kernel_roots(self.op) if id(root) in self._node_ids]
+        roots = {self._node_ids[id(root)] for root in kernel_roots(self.op) if id(root) in self._node_ids}
         return frozendict(
-            ((root, site), self.views[root].chunked() and root in self.contractions and self.contractions[root].need == site)
-            for root in roots
+            ((reduce, site), self.views[reduce].chunked() and reduce in self.contractions and self.contractions[reduce].need == site)
+            for reduce in self.node_sites
+            if self.views[reduce].axis is not None
             for site in self.family_sites["TILE"]
-            if self.sites[site].under(self.sites[root])
+            if site not in roots and self.sites[site].under(self.sites[reduce])
         )
 
     @cached_property
+    def score_roots(self) -> frozenset[NodeId]:
+        """The sites that fold a score below them (:attr:`nested_tiles`), which the score's tile asks after."""
+        return frozenset(root for (root, _), folded in self.nested_tiles.items() if folded)
+
+    @cached_property
     def nested_sites(self) -> frozenset[NodeId]:
-        """The sites below a kernel root (:attr:`nested_tiles`). None takes a transport of its own: the binder
-        reads one only at the root it builds around, and the chunk tier stages its score's operands through the
+        """The sites below a reduce (:attr:`nested_tiles`). None takes a transport of its own: the binder reads
+        one only at the root it builds around, and the chunk tier stages its score's operands through the
         carrier's."""
         return frozenset(site for _, site in self.nested_tiles)
 
@@ -737,27 +908,27 @@ class TileOp(Op):
         return tile_body(self)
 
     @cached_property
-    def loop_body(self) -> Body | None:
-        """The complete schedule-free Loop-IR body this kernel executes, derived from the term
-        — what the identity lattice digests. The closed program: ``Fold.lower`` with nothing bound
-        and the boundary stores handed in, so the term binds every free coordinate with its own
-        loops (their extents the placement's, handed in — a term carries none for the coordinates
-        it reads) and places each store after the term defining its value — the extents, the store
-        program (index spelling, ``atomicAdd``, width, output sweeps) and a cut child's typed seam
-        ``Load`` are all in the body. Schedule-free by construction: ``lower`` never reads the
-        classic schedule, and ``place`` stays out entirely — which coordinates the grid binds,
-        and in what order the source nest spelled them, is execution choice, not identity. A bare
-        reduction carries no ``Write`` — its grid-cell store is materializer glue derived from
-        ``place.grid``, so the empty store stream is itself derivable. Cached: the term and the
-        kernel-boundary fields are immutable across the schedule search. ``None`` for a
-        placeholder."""
+    def stored_body(self) -> Body | None:
+        """The complete schedule-free Loop-IR body this kernel executes, derived from the term, each state
+        (:attr:`states`) a buffer it stores at the step and the cell. The closed program: ``Fold.lower`` with nothing
+        bound and the boundary stores handed in, so the term binds every free coordinate with its own loops (their
+        extents the placement's, handed in — a term carries none for the coordinates it reads) and places each store
+        after the term defining its value — the extents, the store program (index spelling, ``atomicAdd``, width, output
+        sweeps) and a cut child's typed seam ``Load`` are all in the body. Schedule-free by construction: ``lower``
+        never reads the classic schedule, and ``place`` stays out entirely — which coordinates the grid binds, and in
+        what order the source nest spelled them, is execution choice, not identity. A bare reduction carries no
+        ``Write`` — its grid-cell store is materializer glue derived from ``place.grid``, so the empty store stream is
+        itself derivable. Cached: the term and the kernel-boundary fields are immutable across the schedule search.
+        ``None`` for a placeholder."""
         if self.op is None:
             return None
         # A grid axis only the stores read — a pointwise cell indexed by its coordinate, nothing
         # evaluated over it — is the kernel's to bind: the term opens every coordinate it declares
-        # and those loops wrap outside, in grid order.
-        glue = tuple(axis for axis in self.place.free if axis.name not in self.op.free_axes)
+        # and those loops wrap outside, in grid order. Under a serial axis every grid axis is bound here: the
+        # steps enclose the state's cells, each a loop of its own, so a kernel a split of the sequence lifts from
+        # this body has every cell for a grid axis as this one does.
         serial = tuple(self.place.serial)
+        glue = tuple(axis for axis in self.place.free if serial or axis.name not in self.op.free_axes)
         with binding_extents(self.extents):
             body = self.op.lower(frozenset(axis.name for axis in (*glue, *serial)), self.output_specs, self.axes)
         # A serial axis is time: it encloses every cell, so a lagged read of this kernel's own
@@ -766,15 +937,46 @@ class TileOp(Op):
             body = Body((Loop(axis=axis, body=body),))
         return body
 
+    @cached_property
+    def loop_body(self) -> Body | None:
+        """:attr:`stored_body` with each state a recurrence: what the kernel stores into it, a subroutine that reads
+        itself one step back. What the identity lattice digests."""
+        body = self.stored_body
+        if body is None or not self.states:
+            return body
+        # The term's lowering defines a value where each reader stands, a scope and one inside it alike; the normal
+        # form keeps one definition, which is what the outlining of a state's value reads by name.
+        body = written_out(body)
+        for spec in self.states:
+            body = recurrence(body, spec.write.output, spec.seed)
+        return body
+
     @property
     def extents(self) -> frozenset[str]:
-        """The symbolic sizes of this kernel's buffers and axes: the launch binds them, so the term reads one free,
-        like a coordinate the grid binds (a gather's wrap of a negative index adds its source's extent)."""
+        """The symbolic sizes this kernel reads: those of its buffers and axes, and those its Loop kernel names itself (a
+        bound worked out from a size alone reads no buffer that has it). The launch binds them, so the term reads one
+        free, like a coordinate the grid binds (a gather's wrap of a negative index adds its source's extent)."""
         dims = (
             *(dim for tensor in (*self.inputs.values(), *self.outputs.values()) for dim in tensor.shape),
             *(a.extent for a in self.axes),
         )
-        return frozenset(name for dim in dims for name in dim.expression.free_vars())
+        named = self.loop.body.free if self.loop is not None else frozenset()
+        return named | frozenset(name for dim in dims for name in dim.expression.free_vars())
+
+    def scheduled(self) -> TileOp:
+        """This kernel as the classic schedule addresses it and the kernel lowering takes it (``Fold.scheduled``):
+        a block of a partition walks from zero, and every term keeps its range, stated of its axis as a tier walks
+        it. A tier reads the range itself: a scalar walk and a cooperative reduce as their loop's bounds, the chunk
+        tier as the chunks it walks and the mask of the block a bound cuts. A tile, which folds a rectangle of every
+        position, is offered on no other term that walks one (:meth:`contracts`). A softmax carrier whose score a
+        program masked by the coordinates walks the range that mask states, the mask gone from its lift
+        (``schedule.mask.keys_ranged``), so a tier reads one thing whichever way the program said which keys a row
+        attends. The form does not change which kernel this is (``wire.kernel_tile``)."""
+        if self.op is None:
+            return self
+        op, axes = self.op.scheduled(self.axes)
+        op = keys_ranged(op, axes)
+        return self if op is self.op else replace(self, op=op, axes=axes)
 
     def axis_of(self, name: str) -> Axis:
         """The axis table's entry for ``name`` — a reduce axis's extent and window, a free axis's extent."""
@@ -783,12 +985,12 @@ class TileOp(Op):
         except StopIteration:
             raise KeyError(f"axis {name!r} is not in this kernel's axis table {[axis.name for axis in self.axes]}") from None
 
-    def _body_identity(self, *, structural: bool = True, typed: bool = False):
+    def _body_identity(self, *, typed: bool = False):
         """Override :meth:`Op._body_identity` with the DERIVED body: :attr:`loop_body`'s
         identity, so a golden record derives the SAME key from its persisted program (both
         sides lower through the one spelling) and term re-spellings that lower alike share it."""
         body = self.loop_body
-        return None if body is None else body.identity(structural=structural, types=buffer_types(self) if typed else None)
+        return None if body is None else body.identity(types=buffer_types(self, body) if typed else None)
 
 
 __all__ = [

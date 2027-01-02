@@ -1,0 +1,43 @@
+# A sum over rows `i` of `X`, `i + j` of `Y` and `j` of `Z`, and the same sum at rows 10, 10 and 0. The second is the
+# first at a place of its own: one subroutine, called at both. Each row a buffer is read at is a parameter of its own,
+# so the box of both calls holds no row of `Y` past 10, the last the kernel reads. A subroutine over the coordinates
+# `i` and `j` would read rows up to 13, and a cell of its box no call is at could lie outside the buffer. This case
+# holds the decision that a value at one place is a call of the value at any place wherever the box holds no row past
+# the ones read.
+# body
+for i in 0..4:
+  for j in 0..4:
+    for k in 0..8:
+      a = load X[i, k]
+      b = load Y[i + j, k]
+      c = load Z[j, k]
+      p = a * b
+      q = p * c
+      s <- add(s, q) over k
+      d = load X[10, k]
+      e = load Y[10, k]
+      f = load Z[0, k]
+      r = d * e
+      u = r * f
+      t <- add(t, u) over k
+    v = s - t
+    out[i, j] = v
+# form
+sub s_3df4f5f5e1d1(p0 in 0..4, p1 in 0..4) -> v4:
+  for a0 in 0..8:
+    in0 = load Y[p0 + p1, a0]
+    in1 = load Y[10, a0]
+    in2 = load X[10, a0]
+    v0 = in1 * in2
+    in3 = load X[p1, a0]
+    v1 = in0 * in3
+    in4 = load Z[0, a0]
+    v2 = in4 * v0
+    in5 = load Z[p0, a0]
+    v3 = in5 * v1
+    acc0 <- add(acc0, v3) over a0
+    acc1 <- add(acc1, v2) over a0
+  v4 = acc0 - acc1
+for a0 in 0..16:
+  v0 = call s_3df4f5f5e1d1[Y, X, Z](a0 % 4, a0 / 4)
+  out[a0 / 4, a0 % 4] = v0

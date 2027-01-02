@@ -1,0 +1,31 @@
+# The two columns of a pair are read at `2 * j` and `2 * j + 1`, beside the group of eight the pair is in: one
+# subroutine over the groups and the sixteen columns of a group, called at each column of the pair. The pairs of a
+# group and the two columns of a pair fill the same sixteen cells as the columns do, so they are one parameter and not
+# two: of two boxes alike the one of fewer parameters.
+# body
+for i in 0..4:
+  for j in 0..16:
+    for k in 0..8:
+      a = load A[2 * j, k]
+      b = load B[j / 8, k]
+      p = a * b
+      s <- add(s, p) over k
+      c = load A[2 * j + 1, k]
+      q = c * b
+      t <- add(t, q) over k
+    v = s * t
+    out[i, j] = v
+# form
+sub s_1b22295c005c(p0 in 0..2, p1 in 0..16) -> acc0:
+  for a0 in 0..8:
+    in0 = load A[16 * p0 + p1, a0]
+    in1 = load B[p0, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+sub s_4b1797ed38bf(p0 in 0..2, p1 in 0..8) -> v2:
+  v0 = call s_1b22295c005c[A, B](p0, 2 * p1 + 1)
+  v1 = call s_1b22295c005c[A, B](p0, 2 * p1)
+  v2 = v0 * v1
+for a0 in 0..64:
+  v0 = call s_4b1797ed38bf[A, B](a0 / 8 % 2, a0 % 8)
+  out[a0 / 16, a0 % 16] = v0

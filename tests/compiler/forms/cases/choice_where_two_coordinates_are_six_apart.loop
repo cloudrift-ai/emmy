@@ -1,0 +1,21 @@
+# Two coordinates of 8 are six apart or more at three places, so the test stays a bound.
+# body
+for c in 0..2:
+  for i in 0..8:
+    for j in 0..8:
+      x = load X[i, j]
+      y = load Y[i, j]
+      v = select:
+        x when i < j + 6
+        y when true
+      o[c, i, j] = v
+# form
+sub s_c0efec081c3b(p0 in 0..8, p1 in 0..8) -> v0:
+  in0 = load Y[p0, p1]
+  in1 = load X[p0, p1]
+  v0 = select:
+    in0 when p1 < p0 - 5
+    in1 when true
+for a0 in 0..128:
+  v0 = call s_c0efec081c3b[Y, X](a0 / 8 % 8, a0 % 8)
+  o[a0 / 64, a0 / 8 % 8, a0 % 8] = v0

@@ -12,7 +12,7 @@ the affine-form helpers. On the wire an expression is its C-like text, ``((a5 / 
 ``a5 / 128 * 128 + a6`` with parentheses only where precedence needs them (:func:`parse` reads it back), and that text
 is also its structural identity. The members
 that take a Python function or evaluate against host values — ``rename`` by a function, ``rebuild``, ``eval`` — are
-written here over the Rust reads; rendering to C / CUDA lives in :mod:`emmy.compiler.ir.render`.
+written here over the Rust reads; rendering to host C++ lives in :mod:`emmy.compiler.ir.loop.render`.
 """
 
 from __future__ import annotations
@@ -22,7 +22,6 @@ from collections.abc import Callable
 import numpy as np
 
 import emmy.emmy_ir as _ir
-from emmy.compiler.dtype import INTEGER_NAMES
 from emmy.compiler.wire import register as _register
 
 Expression = _ir.Expression
@@ -35,6 +34,8 @@ TernaryExpression = _ir.TernaryExpression
 CastExpression = _ir.CastExpression
 FlatIndex = _ir.FlatIndex
 Interval = _ir.Interval
+IntegerPolyhedron = _ir.IntegerPolyhedron
+QuasiAffine = _ir.QuasiAffine
 SimplifyCtx = _ir.SimplifyCtx
 
 parse = _ir.parse
@@ -44,49 +45,13 @@ affine_terms = _ir.affine_terms
 affine_sum = _ir.affine_sum
 affine_node = _ir.affine_node
 placeholder = _ir.placeholder
+promoted_dtype = _ir.promoted_dtype
+assigned_dtype = _ir.assigned_dtype
+folded_dtype = _ir.folded_dtype
 PLACEHOLDER_PREFIX = _ir.PLACEHOLDER_PREFIX
 
 for _cls in (Expression, Var, Literal, Builtin, BinaryExpression, FunctionCallExpression, TernaryExpression, CastExpression, FlatIndex):
     _register(_cls)
-
-
-def promoted_dtype(expression: Expression, dtype_of: Callable[[str], str | None]) -> str:
-    """The dtype a value expression computes at: a name's dtype by ``dtype_of`` (f32 when it has none), and for an
-    operation node the table's promotion of its operands' dtypes, the rule one-operation definitions always rendered
-    by. A literal contributes no dtype — ``2 * x`` computes at ``x``'s, as ``x + x`` does — so a value of literals
-    alone is f32, or i32 when every literal is an integer; except that a float literal over integer operands alone
-    makes the operation a float one (``0.5 * code``). A select promotes its branches; a cast to ``int`` is i32."""
-    promoted = _promoted(expression, dtype_of)
-    if promoted is not None:
-        return promoted
-    return "i32" if all(e.dtype != "float" for e in expression.subterms() if isinstance(e, Literal)) else "f32"
-
-
-def _promoted(expression: Expression, dtype_of: Callable[[str], str | None]) -> str | None:
-    """:func:`promoted_dtype` over the named operands alone; ``None`` where a value holds none."""
-    if isinstance(expression, Var):
-        return dtype_of(expression.name) or "f32"
-    if isinstance(expression, Literal):
-        return None
-    if isinstance(expression, CastExpression):
-        return "i32" if expression.dtype == "int" else "f32"
-    op = expression.operation
-    if op is not None:
-        operands, name = list(expression.operands), op.name
-    elif isinstance(expression, TernaryExpression):
-        operands, name = [expression.if_true, expression.if_false], "add"
-    else:
-        return "i32"
-    dtypes = [dtype for dtype in (_promoted(operand, dtype_of) for operand in operands) if dtype is not None]
-    if dtypes and all(_integer(dtype) for dtype in dtypes) and any(isinstance(o, Literal) and o.dtype == "float" for o in operands):
-        # A float literal over integer operands is a float operation — ``maximum(0.0, bits)``, ``0.5 * code`` — the
-        # value the literal's own binding computed at before the normal form spelled it inline.
-        dtypes.append("f32")
-    return _ir.dtype_promote(name, dtypes) if dtypes else None
-
-
-def _integer(dtype: str) -> bool:
-    return dtype in INTEGER_NAMES or dtype == "bool"
 
 
 def apply_binop(op: str, lv: object, rv: object) -> object:
@@ -123,6 +88,8 @@ def apply_binop(op: str, lv: object, rv: object) -> object:
         return lv >= rv
     if op == "==":
         return lv == rv
+    if op == "!=":
+        return lv != rv
     if op == "&&":
         try:
             return bool(lv) and bool(rv)

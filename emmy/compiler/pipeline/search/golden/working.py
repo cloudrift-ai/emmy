@@ -13,10 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from emmy import gpu
-from emmy.compiler import pipeline, provenance
 from emmy.compiler.context import Context
-from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.search.db import RoutingRow, is_placement_knob
 from emmy.compiler.pipeline.search.pins import measured_regime_pins
 from emmy.compiler.specialize import specialize_program
@@ -74,21 +71,36 @@ def append_trace_inventory(graph, path, *, model=None, ctx=None, model_quant_dig
     return TraceInventoryResult(path=Path(path), target_count=added)
 
 
-def write_trace_inventories(graphs: dict[str, object], path, *, model=None, ctx=None, realizations=None, model_quant_digest=None):
+def write_trace_inventories(
+    graphs: dict[str, object], path, *, model=None, ctx=None, realizations=None, model_quant_digest=None, append=False
+):
     """Combine named traces into one inventory: serving capture emits many independent pre/post/expert graphs, and a
     directory of one-file-per-graph inventories is easy to promote only partially. Identical kernels are recorded
     once. ``realizations`` is the row template every kernel takes, or a mapping from graph name to the rows that
-    graph's kernels take — a static twin its own width's, a symbolic twin the dynamic ones."""
-    destination = preflight_trace_inventory(path)
+    graph's kernels take — a static twin its own width's, a symbolic twin the dynamic ones. With ``append``, an
+    existing working golden at ``path`` takes the traces beside its own programs and rows."""
     if not graphs:
         raise ValueError("cannot write an empty trace inventory")
+    if append and Path(path).exists():
+        ctx = ctx or Context.probe()
+        with GoldenFile.edit(path) as document:
+            validate_working_gpu(document, ctx)
+            added = _append_all(graphs, document, ctx, realizations)
+            document.dump(path, overwrite=True)
+        return TraceInventoryResult(path=Path(path), target_count=added)
+    destination = preflight_trace_inventory(path)
     document, ctx = _empty_inventory(ctx, model=model, model_quant_digest=model_quant_digest)
+    added = _append_all(graphs, document, ctx, realizations)
+    document.dump(destination)
+    return TraceInventoryResult(path=destination, target_count=added)
+
+
+def _append_all(graphs, document, ctx, realizations):
     added = 0
     for name in sorted(graphs):
         rows = realizations.get(name) if isinstance(realizations, Mapping) else realizations
         added += _append(graphs[name], ctx=ctx, document=document, name_prefix=name, realizations=rows)
-    document.dump(destination)
-    return TraceInventoryResult(path=destination, target_count=added)
+    return added
 
 
 def _empty_inventory(ctx, *, model, model_quant_digest) -> tuple[GoldenFile, object]:
@@ -102,13 +114,6 @@ def _empty_inventory(ctx, *, model, model_quant_digest) -> tuple[GoldenFile, obj
         model_quant_digest=model_quant_digest or None,
     )
     return document, ctx
-
-
-def whole_origins(coverage: Mapping, program) -> tuple[str, ...]:
-    """The traced ops a kernel computes, when it computes every one of them whole — the frontend slice that is the
-    kernel's exact Torch twin. Empty for a kernel holding part of an op."""
-    origins = tuple(sorted(origin for origin in coverage if origin in program.nodes))
-    return origins if origins and all(coverage[origin][2] for origin in origins) else ()
 
 
 def _append(graph, *, ctx, document: GoldenFile, name_prefix: str | None = None, realizations: list[dict] | None = None) -> int:
@@ -126,19 +131,13 @@ def _append(graph, *, ctx, document: GoldenFile, name_prefix: str | None = None,
     added = 0
     for bindings, group in by_bindings.items():
         program = specialize_program(graph, dict(bindings))
-        fused = Pipeline.build(pipeline.LOOP_PASSES).run(program.copy(), ctx=ctx, db=None)
-        totals = provenance.totals(fused)
-        origins = {
-            frozenset(node.buffer_names()): whole_origins(provenance.coverage(provenance.get(node), totals), graph)
-            for node in fused.nodes.values()
-            if isinstance(node.op, LoopOp)
-        }
-        for outputs, tile in lift_targets(program, ctx).items():
-            kernel = definition(tile, tile.name, traced=traced, origins=origins.get(outputs, ()), bindings=dict(bindings))
+        origins: dict[frozenset[str], tuple[str, ...]] = {}
+        for outputs, tile in lift_targets(program, ctx, origins=origins).items():
+            kernel = definition(tile, traced=traced, origins=origins.get(outputs, ()), bindings=dict(bindings))
             stored_before = len(document.kernels)
             stored = document.add_kernel(kernel)
             added += len(document.kernels) - stored_before
-            sizes = kernel_bindings(tile)
+            sizes = stored.sizes_beside(kernel, kernel_bindings(tile))
             for template in group:
                 pins = dict(template.get("pins", {}))
                 # Two programs may lower to one kernel at two sets of sizes (native's attention priced per range of
@@ -148,8 +147,6 @@ def _append(graph, *, ctx, document: GoldenFile, name_prefix: str | None = None,
                 name = f"{name_prefix}.{tile.name}" if name_prefix else tile.name
                 if template.get("name"):
                     name = f"{name}.{template['name']}"
-                if any(row.name == name and row.kernel != stored.ref for row in document.rows):
-                    name = f"{name}.{stored.exact_identity[:12]}"
                 if any(row.name == name and row.pins == pins and row.bindings != sizes for row in document.rows):
                     name = ".".join((name, *(f"{var}{size}" for var, size in sorted(sizes.items()))))
                 document.rows.append(Row(name=name, kernel=stored.ref, bindings=sizes, pins=pins))
@@ -172,7 +169,7 @@ def _refuse_repository(path: Path) -> None:
         raise ValueError(f"refusing to write measurements into a canonical repository golden: {path}")
 
 
-def record_latency(path, name: str, *, hardware_id: str, emmy_us: float, tcompile_us=None, eager_us=None, knobs=None, pins=None) -> None:
+def record_latency(path, name: str, *, hardware_id: str, latency: Latency, knobs=None, pins=None) -> None:
     """Write one card's measured latencies into the row ``name`` (narrowed by ``knobs`` / ``pins`` when given, which
     must select exactly one). The block is keyed by ``Context.hardware_id``, which separates same-die SKUs a card
     name does not; each torch number is omitted rather than faked when the run did not time it. The kernel set the
@@ -196,16 +193,13 @@ def record_latency(path, name: str, *, hardware_id: str, emmy_us: float, tcompil
             raise ValueError(f"{destination} resolves {name!r} to {len(matches)} latency rows; exact knobs and pins must select one")
         row = document.rows[matches[0]]
         path_to = document.path_to(row.kernel)
-        timed = Latency(emmy_us=emmy_us, tcompile_us=tcompile_us, eager_us=eager_us)
-        document.rows[matches[0]] = _timed(row, hardware_id, timed, document.kernel_set(path_to[0].parent if path_to else row.kernel))
+        document.rows[matches[0]] = _timed(row, hardware_id, latency, document.kernel_set(path_to[0].parent if path_to else row.kernel))
 
 
 def _timed(row: Row, hardware_id: str, latency: Latency, kernels: tuple[str, ...]) -> Row:
     """``row`` with ``latency`` as its timings on the card ``hardware_id``, naming ``kernels`` as the set it timed; a
     torch number the run did not take stays out of the block rather than being faked."""
-    torch_us = {name: float(us) for name, us in (("tcompile_us", latency.tcompile_us), ("eager_us", latency.eager_us)) if us}
-    block = Latency(emmy_us=float(latency.emmy_us), kernels=kernels, **torch_us)
-    return replace(row, latency={**(row.latency or {}), hardware_id: block})
+    return replace(row, latency={**(row.latency or {}), hardware_id: replace(latency, kernels=kernels)})
 
 
 def _refuse_unreplayable(document: GoldenFile, routes: list[RoutingRow]) -> None:
@@ -271,8 +265,8 @@ def record_greedy_pick(
         timed = [path_to[0].parent if path_to else seed.kernel]
         routes = []
         for parent, arm, pieces in decisions:
-            stored = document.add_kernel(definition(parent, parent.name))
-            children = [document.add_kernel(definition(piece, piece.name)) for piece in pieces]
+            stored = document.add_kernel(definition(parent))
+            children = [document.add_kernel(definition(piece)) for piece in pieces]
             routes.append(RoutingRow(stored.ref, {str(k): str(v) for k, v in arm.items()}, tuple(c.ref for c in children)))
             document.add_routing(routes[-1])
             timed.extend(ref for ref in (stored.ref, *routes[-1].children) if ref not in timed)
@@ -282,11 +276,12 @@ def record_greedy_pick(
             tile = kernel_tile(op)
             if tile is None:
                 raise ValueError(f"kernel {op.kernel_name} lowered from no tile kernel, so no row can name it")
-            stored = document.add_kernel(definition(tile, op.kernel_name))
+            kernel = definition(tile)
+            stored = document.add_kernel(kernel)
             row = Row(
-                name=f"{name}.{stored.exact_identity[:12]}",
+                name=f"{name}.{stored.name}",
                 kernel=stored.ref,
-                bindings=kernel_bindings(tile),
+                bindings=stored.sizes_beside(kernel, kernel_bindings(tile)),
                 pins=regime,
                 knobs=dict(canonical_row_key({k: v for k, v in (op.knobs or {}).items() if not is_placement_knob(k, v)})),
                 measurements=Measurements(

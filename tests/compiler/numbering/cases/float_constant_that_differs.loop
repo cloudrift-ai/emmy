@@ -1,0 +1,10 @@
+# One row scaled by two constants: two values. A constant of a value stays in its number.
+# body
+for i in 0..8:
+  a = load X[i]
+  p = a * 2.0
+  q = a * 3.0
+  v = p - q
+  out[i] = v
+# apart
+p q

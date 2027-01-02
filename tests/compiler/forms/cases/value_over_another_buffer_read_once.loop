@@ -1,0 +1,35 @@
+# One decode of two weights. The rows of an activation repeat the first, which is repeated work; a store reads the
+# second once. A value that computes over a buffer of its own what is repeated work is a call of that subroutine, bound
+# to its buffer.
+# body
+for i in 0..4:
+  for j in 0..8:
+    for k in 0..16:
+      x = load X[i, k]
+      a = load A[j, k]
+      d = exp(a)
+      p = x * d
+      s <- add(s, p) over k
+    one[i, j] = s
+for j in 0..8:
+  for k in 0..16:
+    b = load B[j, k]
+    e = exp(b)
+    two[j, k] = e
+# form
+sub s_b02546db048c(p0 in 0..8, p1 in 0..16) -> v0:
+  in0 = load B[p0, p1]
+  v0 = exp(in0)
+sub s_7b53e068c205(p0 in 0..8, p1 in 0..4) -> acc0:
+  for a0 in 0..16:
+    v0 = call s_b02546db048c[A](p0, a0)
+    in0 = load X[p1, a0]
+    v1 = in0 * v0
+    acc0 <- add(acc0, v1) over a0
+for a0 in 0..8:
+  for a1 in 0..16:
+    v0 = call s_b02546db048c[B](a0, a1)
+    two[a0, a1] = v0
+  for a2 in 0..4:
+    v1 = call s_7b53e068c205[A, X](a0, a2)
+    one[a2, a0] = v1

@@ -29,7 +29,6 @@ with the prior dropped — and, if nothing lowers the node, the same loud
 from __future__ import annotations
 
 import inspect
-from contextlib import contextmanager
 
 import pytest
 
@@ -40,8 +39,7 @@ from emmy.compiler.ir.kernel.ir import KernelOp, Smem
 from emmy.compiler.ir.tile.ir import TileOp
 from emmy.compiler.pipeline import FINAL_LOWERING_PASS, LoweringError
 from emmy.compiler.pipeline.pipeline import Pass, Pattern, Pipeline, Rule, RuleSkipped
-from emmy.compiler.pipeline.search.strategy import greedy as greedy_strategy
-from emmy.compiler.pipeline.search.strategy.greedy import GreedyStrategy, _raise_on_unlowered
+from emmy.compiler.pipeline.search.strategy.greedy import _raise_on_unlowered
 
 
 def _small_smem_ctx() -> Context:
@@ -59,7 +57,7 @@ def _graph_with_tile() -> Graph:
     for the body the featurizer would read."""
     g = Graph()
     g.add_node(op=InputOp(), inputs=[], output=Tensor("x", (4,), "f32"), node_id="x")
-    g.add_node(op=TileOp(name="k_test", knobs=_STAMP), inputs=["x"], output=Tensor("y", (4,), "f32"), node_id="y")
+    g.add_node(op=TileOp(knobs=_STAMP), inputs=["x"], output=Tensor("y", (4,), "f32"), node_id="y")
     g.inputs = ["x"]
     g.outputs = ["y"]
     return g
@@ -67,7 +65,7 @@ def _graph_with_tile() -> Graph:
 
 def _over_budget_kernel() -> KernelOp:
     """A ``KernelOp`` whose 16 KiB smem slab exceeds the 2 KiB test cap."""
-    return KernelOp(body=[Smem(name="buf", extents=(4096,), dtype="float")], name="k_test")
+    return KernelOp(body=[Smem(name="buf", extents=(4096,))])
 
 
 def _build_pipeline() -> Pipeline:
@@ -150,28 +148,6 @@ def test_greedy_run_raises_lowering_error():
     assert "smem 16384 > max_dynamic_smem 2048" in msg
 
 
-def test_truncated_kernel_pipeline_registers_measured_composed_routes(monkeypatch):
-    """``compile --ir kernel`` still runs the placement pass, so its measured multi-cut route
-    must be registered even though the truncated pipeline does not lower through CUDA."""
-    routes = [(frozenset({("S_shape", "128")}), ("PLACE@map", "PLACE@map.1/map"))]
-    registered = []
-
-    monkeypatch.setattr(greedy_strategy, "_measured_composed_routes", lambda _db: routes)
-
-    @contextmanager
-    def capture_composed_routes(value):
-        registered.append(value)
-        yield
-
-    monkeypatch.setattr(greedy_strategy, "composed_routes", capture_composed_routes)
-    monkeypatch.setattr(greedy_strategy.Run, "resolve", lambda _run, graph, _decide: (graph, []))
-    pipeline = Pipeline(passes=[Pass(name="tile/cut", rules=[], index=0), Pass(name="lowering/kernel", rules=[], index=1)])
-
-    GreedyStrategy(pipeline, db=object()).run(Graph(), ctx=_small_smem_ctx())
-
-    assert registered == [routes]
-
-
 # ---------------------------------------------------------------------------
 # Emission-order fallback: a prior that over-extrapolates large (over-budget)
 # tiles onto a small shape must not abort the greedy compile. The retry
@@ -221,7 +197,7 @@ def _two_pass_tile_pipeline(
     from emmy.compiler.pipeline.fork import DeferredFork
 
     def _tile_leaf(bn: int) -> TileOp:
-        return TileOp(name="k_test", knobs={"BN": bn})
+        return TileOp(knobs={"BN": bn})
 
     def emit_tiles(root):
         if "BN" in root.op.knobs:  # already tiled (our own output) → don't re-fork
@@ -238,7 +214,7 @@ def _two_pass_tile_pipeline(
             raise RuleSkipped(f"nothing lowers BN={bn}")
         fits = bn <= 8 or overflowing not in (None, root.id)
         extents = (64,) if fits else (4096,)  # 256 B fits the 2 KiB cap; 16 KiB overflows
-        return KernelOp(body=[Smem(name="buf", extents=extents, dtype="float")], name="k_test", knobs={"BN": bn})
+        return KernelOp(body=[Smem(name="buf", extents=extents)], knobs={"BN": bn})
 
     emit_rule = Rule(
         name="__emit_tiles__",
@@ -281,11 +257,74 @@ def test_emission_order_fallback_keeps_the_prior_at_every_other_node(monkeypatch
 
     monkeypatch.setattr(greedy_mod, "_load_prior_safe", lambda: _BiggestBNFirstPrior())
     graph = _graph_with_tile()
-    graph.add_node(op=TileOp(name="k_test", knobs=_STAMP), inputs=["x"], output=Tensor("z", (4,), "f32"), node_id="z")
+    graph.add_node(op=TileOp(knobs=_STAMP), inputs=["x"], output=Tensor("z", (4,), "f32"), node_id="z")
     graph.outputs = ["y", "z"]
     terminal = _two_pass_tile_pipeline(n_over_budget=12, overflowing="y").run(graph, ctx=_small_smem_ctx())
     assert terminal.nodes["y"].op.knobs.get("BN") == 8, "the stuck node takes the emission-order leaf"
     assert terminal.nodes["z"].op.knobs.get("BN") == 16 + 8 * 11, "its neighbour keeps the prior's widest tile"
+
+
+def test_a_retry_decides_again_only_at_the_blocked_node(monkeypatch):
+    # Two matmuls of two shapes, two kernels. The first attempt's first scored row is refused once, so the compile
+    # retries. The attempts of one compile share the schedule decision memo: the retry scores the blocked node alone
+    # and takes every other decision from the memo, still recorded in its trace as a compile that never retried
+    # records it. A second compile shares nothing and scores every node again.
+    import emmy.compiler.pipeline.search.policy.greedy as policy
+    import emmy.compiler.pipeline.search.strategy.greedy as strategy
+    from emmy.compiler.ir.frontend.ir import MatmulOp
+    from emmy.compiler.pipeline import CUDA_PASSES
+    from emmy.compiler.pipeline.pipeline import Run
+
+    scored: list[list[str]] = []
+    traces: list = []
+    stream, resolve, stuck = policy._stream_tiers, Run.resolve, strategy._stuck
+
+    def resolving(self, *args, **kwargs):
+        scored.append([])
+        terminal, trace = resolve(self, *args, **kwargs)
+        traces.append(trace)
+        return terminal, trace
+
+    refuse = [True]
+
+    def refused_once(terminal, rejections, **kwargs):
+        if refuse[0] and len(traces) == 1:
+            return {scored[0][0]: ("test", "the first attempt's row is refused")}
+        return stuck(terminal, rejections, **kwargs)
+
+    monkeypatch.setattr(policy, "_stream_tiers", lambda fp, *a: (scored[-1].append(fp.node_id), stream(fp, *a))[1])
+    monkeypatch.setattr(Run, "resolve", resolving)
+    monkeypatch.setattr(strategy, "_stuck", refused_once)
+
+    def graph() -> Graph:
+        g = Graph()
+        for i, (m, k, n) in enumerate([(64, 64, 64), (128, 256, 128)]):
+            g.add_node(InputOp(), [], Tensor(f"x{i}", (m, k), "f16"), node_id=f"x{i}")
+            g.add_node(InputOp(), [], Tensor(f"w{i}", (k, n), "f16"), node_id=f"w{i}")
+            g.add_node(MatmulOp(), [f"x{i}", f"w{i}"], Tensor(f"o{i}", (m, n), "f16"), node_id=f"o{i}")
+        g.inputs, g.outputs = ["x0", "w0", "x1", "w1"], ["o0", "o1"]
+        return g
+
+    def schedules(trace) -> dict:
+        return {d.node_id: dict(d.knob_delta) for d in trace}
+
+    ctx = Context.from_target((12, 0))
+    Pipeline.build(CUDA_PASSES).run(graph(), ctx=ctx)
+    blocked = scored[0][0]
+    assert len(traces) == 2 and len(set(scored[0])) == 2, "two kernels scored, then one retry"
+    assert scored[1] == [blocked], "the retry scores the blocked node alone"
+    retried = schedules(traces[1])
+    assert retried[blocked] != schedules(traces[0])[blocked], "the blocked node took another row"
+
+    refuse[0] = False
+    scored.clear()
+    traces.clear()
+    Pipeline.build(CUDA_PASSES).run(graph(), ctx=ctx)
+    assert len(traces) == 1 and len(set(scored[0])) == 2, "a fresh compile scores every node again"
+    single = schedules(traces[0])
+    assert {n: r for n, r in retried.items() if n != blocked} == {n: r for n, r in single.items() if n != blocked}, (
+        "every decision the retry took from the memo is a single attempt's"
+    )
 
 
 def test_emission_order_fallback_skips_the_blocked_leaves(monkeypatch):
@@ -486,7 +525,7 @@ def test_greedy_run_raises_when_the_projection_tail_is_mis_sliced():
 # placement route, a consumer piece's top-ranked row was refused by the kernel
 # binder, and the retry could never re-rank it — the blocklist was keyed on the
 # terminal node's knob row, which a kernel-stage pass had stamped with a policy
-# knob (``LOOPIFY``) no schedule leaf spells — so the second attempt re-picked
+# knob no schedule leaf spells — so the second attempt re-picked
 # the same row and the strategy retired the structural picks wholesale, onto the
 # fused root the disqualification index already priced ``inf``.
 # ---------------------------------------------------------------------------
@@ -495,14 +534,22 @@ def test_greedy_run_raises_when_the_projection_tail_is_mis_sliced():
 def _composed_fragment(input_id: str, suffix: str) -> Graph:
     """The composed route ``input -> y_ws (k_ws) -> y__cut (k_residual)`` replacing the kernel it is
     offered on; the splice hands that kernel's id to the residual root, so the terminal tells the
-    routes apart by op name."""
+    routes apart by what each kernel reads (:func:`_label`)."""
     g = Graph()
     g.add_node(op=InputOp(), inputs=[], output=Tensor(input_id, (4,), "f32"), node_id=input_id)
     ws, cut = f"y_ws{suffix}", f"y__cut{suffix}"
-    g.add_node(op=TileOp(name=f"k_ws{suffix}", knobs=_STAMP), inputs=[input_id], output=Tensor(ws, (4,), "f32"), node_id=ws)
-    g.add_node(op=TileOp(name=f"k_residual{suffix}", knobs=_STAMP), inputs=[ws], output=Tensor(cut, (4,), "f32"), node_id=cut)
+    g.add_node(op=TileOp(knobs=_STAMP), inputs=[input_id], output=Tensor(ws, (4,), "f32"), node_id=ws)
+    g.add_node(op=TileOp(knobs=_STAMP), inputs=[ws], output=Tensor(cut, (4,), "f32"), node_id=cut)
     g.outputs = [cut]
     return g
+
+
+def _label(node) -> str:
+    """A placeholder kernel of the composed route, by where it sits: a workspace producer by its node, the kernel
+    the route is offered on and each residual by the buffer it reads."""
+    if node.id.startswith("y_ws"):
+        return f"k_ws{node.id.removeprefix('y_ws')}"
+    return {"x": "k_test", "y_ws": "k_residual", "y_ws2": "k_residual2"}[node.inputs[0]]
 
 
 def _composed_route_pipeline(refused: dict[str, set[int]], *, rows: tuple[int, ...] = (8, 16), cut_residual: bool = False) -> Pipeline:
@@ -511,7 +558,7 @@ def _composed_route_pipeline(refused: dict[str, set[int]], *, rows: tuple[int, .
     schedules each kernel over ``rows``. Pass 2 materializes every row except the ``refused`` ones
     per kernel name, which it declines with a rejecting skip — the kernel binder's
     projection-ownership refusal. Pass 3 is the kernel-stage policy stamp: a decided knob lands on
-    every node still un-lowered, exactly as ``LOOPIFY`` does on the production terminal."""
+    every node still un-lowered, as the kernel-lowering policy knobs once did on the production terminal."""
     from dataclasses import replace
 
     from emmy.compiler.pipeline.fork import DeferredFork
@@ -520,30 +567,30 @@ def _composed_route_pipeline(refused: dict[str, set[int]], *, rows: tuple[int, .
     def cut(root):
         if "BN" in root.op.knobs or "PLACE" in root.op.knobs:
             raise RuleSkipped("already decided")
-        if root.op.name == "k_test":
+        if _label(root) == "k_test":
             fragment, seam = _composed_fragment("x", ""), "PLACE@seam"
-        elif root.op.name == "k_residual" and cut_residual:
+        elif _label(root) == "k_residual" and cut_residual:
             fragment, seam = _composed_fragment("y_ws", "2"), "PLACE@seam.1"
         else:
             raise RuleSkipped("not a kernel-set fork")
-        fused = DeferredFork(lambda: TileOp(name=root.op.name, knobs={"PLACE": "fuse"}), {"PLACE": "fuse"})
+        fused = DeferredFork(lambda: TileOp(knobs={"PLACE": "fuse"}), {"PLACE": "fuse"})
         return [fused, DeferredFork(lambda: fragment, {seam: "cut"}, structural=True)]
 
     def schedule(root):
         if "BN" in root.op.knobs:
             raise RuleSkipped("already scheduled")
-        return [DeferredFork(lambda bn=bn: TileOp(name=root.op.name, knobs={"BN": bn}), {"BN": bn}) for bn in rows]
+        return [DeferredFork(lambda bn=bn: TileOp(knobs={"BN": bn}), {"BN": bn}) for bn in rows]
 
     def materialize(root):
         bn = root.op.knobs["BN"]
-        if bn in refused.get(root.op.name, ()):
+        if bn in refused.get(_label(root), ()):
             raise RuleSkipped("kernel binder refuses this row's projection ownership", reject=True)
-        return KernelOp(body=[Smem(name="buf", extents=(64,), dtype="float")], name=root.op.name, knobs={"BN": bn})
+        return KernelOp(body=[Smem(name="buf", extents=(64,))], knobs={"BN": bn})
 
     def stamp(root):
-        if "LOOPIFY" in root.op.knobs:
+        if "POLICY" in root.op.knobs:
             raise RuleSkipped("already stamped")
-        return replace(root.op, knobs={**root.op.knobs, "LOOPIFY": 0})
+        return replace(root.op, knobs={**root.op.knobs, "POLICY": True})
 
     passes = []
     for i, (name, fn) in enumerate((("__cut__", cut), ("__schedule__", schedule), ("__materialize__", materialize), ("__stamp__", stamp))):
@@ -559,11 +606,11 @@ def _elect_composed_route(monkeypatch) -> None:
     import emmy.compiler.pipeline.search.policy.greedy as greedy_mod
 
     monkeypatch.setattr(greedy_mod, "_load_prior_safe", lambda: _BiggestBNFirstPrior())
-    monkeypatch.setattr(greedy_mod, "_kernel_set_pick", lambda fp, *_: next((o for o in fp.flat() if o.structural), fp.flat()[0]))
+    monkeypatch.setattr(greedy_mod, "kernel_set_ranking", lambda fp, *_: sorted(fp.flat(), key=lambda o: not o.structural))
 
 
 def _kernels(terminal: Graph) -> dict[str, tuple[str, int]]:
-    return {nid: (n.op.name, n.op.knobs["BN"]) for nid, n in terminal.nodes.items() if isinstance(n.op, KernelOp)}
+    return {nid: (_label(n), n.op.knobs["BN"]) for nid, n in terminal.nodes.items() if isinstance(n.op, KernelOp)}
 
 
 def test_refused_piece_rows_rerank_within_the_composed_route(monkeypatch):
@@ -573,6 +620,35 @@ def test_refused_piece_rows_rerank_within_the_composed_route(monkeypatch):
     pipeline = _composed_route_pipeline({"k_residual": {24, 16}}, rows=(8, 16, 24))
     terminal = pipeline.run(_graph_with_tile(), ctx=_small_smem_ctx())
     assert _kernels(terminal) == {"y_ws": ("k_ws", 24), "y": ("k_residual", 8)}, "the refused piece re-ranks onto its third row"
+
+
+def test_a_retry_takes_the_cut_from_the_memo(monkeypatch):
+    # The consumer piece's first two rows are refused, so the compile takes three attempts. The root's cut fork has
+    # the same ballot and blocklist in each, so the placement prior ranks it once in the compile and the later
+    # attempts take the cut from the memo, recorded in their receipts as a single attempt records it. A second
+    # compile shares nothing.
+    import emmy.compiler.pipeline.search.policy.greedy as greedy_mod
+    from emmy.compiler.ir.tile.ir import TileOp
+    from emmy.compiler.pipeline.pipeline import Run
+    from emmy.compiler.pipeline.search.pins import PLACEMENT_DECISIONS_HINT
+
+    _elect_composed_route(monkeypatch)
+    # These tiles have no body, so each is known by its knobs.
+    monkeypatch.setattr(TileOp, "identity_key", lambda self, **_: tuple(sorted(self.knobs.items())))
+    ranked: list[str] = []
+    rank = greedy_mod.kernel_set_ranking
+    monkeypatch.setattr(greedy_mod, "kernel_set_ranking", lambda fp, *a: (ranked.append(fp.node_id), rank(fp, *a))[1])
+    attempts: list = []
+    resolve = Run.resolve
+    monkeypatch.setattr(Run, "resolve", lambda self, *a, **k: (attempts.append(1), resolve(self, *a, **k))[1])
+
+    retried = _composed_route_pipeline({"k_residual": {24, 16}}, rows=(8, 16, 24)).run(_graph_with_tile(), ctx=_small_smem_ctx())
+    assert len(attempts) == 3 and ranked == ["y"], "three attempts, one ranking of the root's cut"
+    ranked.clear()
+    attempts.clear()
+    single = _composed_route_pipeline({}, rows=(8, 16, 24)).run(_graph_with_tile(), ctx=_small_smem_ctx())
+    assert len(attempts) == 1 and ranked == ["y"], "a fresh compile ranks the cut again"
+    assert retried.hints.get(PLACEMENT_DECISIONS_HINT) == single.hints.get(PLACEMENT_DECISIONS_HINT)
 
 
 def test_greedy_compile_retains_final_placement_receipt(monkeypatch):

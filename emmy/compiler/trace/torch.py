@@ -14,6 +14,9 @@ import math
 import operator
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
+from emmy.compiler.dtype import INTEGER_NAMES
 from emmy.compiler.dtype import get as resolve_dtype
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import ConstantOp, InputOp
@@ -421,10 +424,20 @@ def _get_dtype(fx_node: Any) -> str:
     return "f32"
 
 
+def _is_element(fx_node: Any, position: int) -> bool:
+    """Whether the scalar at ``position`` of ``fx_node``'s arguments is an element of the data, as torch's schema types
+    it (a ``Tensor`` or a ``number``), rather than an argument of the operation (an axis, a bound, a size or a count),
+    which has no tensor dtype to wrap to."""
+    schema = getattr(fx_node.target, "_schema", None)
+    if schema is None or position >= len(schema.arguments):
+        return True
+    return str(schema.arguments[position].type).removeprefix("Optional[").startswith(("Tensor", "number"))
+
+
 def _resolve_inputs(fx_node: Any, node_map: dict[str, NodeRef], g: Graph | None = None) -> list[str]:
     """Resolve FX node args to our node IDs. Scalars become ConstantOp nodes."""
     result = []
-    for a in fx_node.args:
+    for position, a in enumerate(fx_node.args):
         if hasattr(a, "name") and a.name in node_map:
             ref = node_map[a.name]
             if isinstance(ref, str):
@@ -440,17 +453,32 @@ def _resolve_inputs(fx_node: Any, node_map: dict[str, NodeRef], g: Graph | None 
             # Inherit dtype from the consuming op's output — scalar literals
             # in mixed-dtype graphs (fp16 * 0.5, etc.) must stay in the
             # consumer's dtype to avoid widening every elementwise step. A
-            # bool-output consumer (a mask-construction comparison like
-            # ``x > 0.5``) compares in the operand's domain, not bool — the
-            # literal falls back to f32 there.
+            # bool-output consumer (a comparison like ``x > 0.5``) compares in
+            # the operand's domain, not bool: an integer scalar against an
+            # integer tensor at the tensor's dtype (a bool tensor's is i64), as
+            # torch promotes them, and any other literal at f32.
             dtype = _get_dtype(fx_node)
+            if dtype == "bool":
+                tensor = next((_get_dtype(t) for t in fx_node.args if hasattr(t, "meta")), "f32")
+                integer = isinstance(a, int) and tensor.startswith(("int", "uint", "bool"))
+                dtype = ("int64" if tensor == "bool" else tensor) if integer else "f32"
             # An open slice end (``sys.maxsize``) rounds past int64 as a float; any end past the dim means the same.
             if isinstance(a, int) and abs(a) > 2**62:
                 a = 2**62 if a > 0 else -(2**62)
+            # An integer stays a whole number (a float rounds it past 2**53): an element wraps to an integer dtype as torch
+            # wraps it (``u == 300`` of a u8 tensor compares with 44), and an argument is an i64 (``cat(..., dim=-1)``).
+            if isinstance(a, int) and not _is_element(fx_node, position):
+                dtype = "int64"
+            whole = isinstance(a, int) and resolve_dtype(dtype).name in INTEGER_NAMES
+            if whole:
+                carrier = np.dtype(resolve_dtype(dtype).np)
+                bits = 8 * carrier.itemsize
+                a &= (1 << bits) - 1
+                a -= (1 << bits) if carrier.kind == "i" and a >> (bits - 1) else 0
             const_id = g.add_node(
-                op=ConstantOp(name=const_name, value=float(a)),
+                op=ConstantOp(name=const_name, value=a if whole else float(a)),
                 inputs=[],
-                output=Tensor(const_name, (1,), "f32" if dtype == "bool" else dtype),
+                output=Tensor(const_name, (1,), dtype),
                 node_id=const_name,
             )
             node_map[const_name] = const_id
@@ -749,7 +777,7 @@ def _handle_max_dim_values(
     input_shape = tuple(g.nodes[source_ref].output.shape)
     axis = raw_dim if raw_dim >= 0 else len(input_shape) + raw_dim
     keepdim_shape = _keepdim_shape(input_shape, axis)
-    reduce_op = ReduceOp(op=ElementwiseImpl("amax"), axis=axis)
+    reduce_op = ReduceOp(op="maximum", axis=axis)
     value_name = f"{fx_node.name}_values"
     if raw_keepdim:
         value_id = g.add_node(
@@ -1111,21 +1139,14 @@ def _handle_call_function(g: Graph, fx_node: Any, node_map: dict[str, NodeRef], 
                 f"{tuple(source.shape)}/{source.dtype} -> {tuple(output.shape)}/{output.dtype}"
             )
         node_map[name] = g.add_node(
-            op=ScanOp(op="sum", axis=axis),
+            op=ScanOp(op="add", axis=axis),
             inputs=[source_id],
             output=output,
             node_id=name,
         )
         return
 
-    input_ids = _resolve_inputs(fx_node, node_map, g)
-
-    if op_name is None:
-        if input_ids:
-            node_map[name] = input_ids[0]
-        return
-
-    # --- Tensor constructors ---
+    # A range is its start, stop and step, read off the call: none of them is an input.
     if op_name == "arange":
         args = fx_node.args
         if len(args) == 1:
@@ -1160,6 +1181,14 @@ def _handle_call_function(g: Graph, fx_node: Any, node_map: dict[str, NodeRef], 
         )
         return
 
+    input_ids = _resolve_inputs(fx_node, node_map, g)
+
+    if op_name is None:
+        if input_ids:
+            node_map[name] = input_ids[0]
+        return
+
+    # --- Tensor constructors ---
     # ``Tensor.new_zeros(shape)`` / ``new_full(shape, fill)`` use their receiver only as a
     # dtype/device template; receiver values do not participate in the result. Represent the
     # constructed tensor as a scalar plus an explicit broadcast so its FX metadata shape is
@@ -1418,6 +1447,7 @@ def _handle_call_function(g: Graph, fx_node: Any, node_map: dict[str, NodeRef], 
         "ne": "not_equal",
         "__or__": "bitwise_or",
         "__and__": "bitwise_and",
+        "__rshift__": "right_shift",
     }
     _ELEMENTWISE_SOURCES = frozenset(_ATEN_TO_NUMPY) | {
         "add",
@@ -1528,6 +1558,10 @@ def _handle_call_function(g: Graph, fx_node: Any, node_map: dict[str, NodeRef], 
                 raise NotImplementedError("aten.softplus currently supports only beta=1 and threshold=20")
             input_ids = input_ids[:1]
         canonical = _ATEN_TO_NUMPY.get(op_name, op_name)
+        if op_name == "div":
+            # ``rounding_mode`` says which quotient: none is the true one, "floor" its floor, "trunc" it rounded to zero.
+            mode = fx_node.args[2] if len(fx_node.args) > 2 else (fx_node.kwargs or {}).get("rounding_mode")
+            canonical = {"floor": "floor_divide", "trunc": "trunc_divide"}.get(mode, canonical)
         # Disambiguate gelu's tanh approximation from the default erf form
         # — the FX node carries ``kwargs={'approximate': 'tanh'}`` only in
         # that case, and the decomposition rule keys on op name.
@@ -1615,11 +1649,9 @@ def _handle_call_function(g: Graph, fx_node: Any, node_map: dict[str, NodeRef], 
     # traced op was non-keepdim, a squeeze IndexMapOp is inserted afterwards
     # so the downstream graph sees the correct (dropped-axis) shape while the
     # ReduceOp itself stays rank-preserving.
-    # Torch reduction names pass through to ``ReduceOp`` as-is; ``mean`` is
-    # the exception that lands as ``MeanOp`` (decomposition splits it into
-    # sum + div). Keeping torch's spelling — ``amax`` stays ``amax``, not
-    # mapped to ``max`` — avoids a needless name table. (``maximum`` is NOT a
-    # reduction — the binary elementwise max is handled above.)
+    # ``sum`` and ``amax`` are second names of the combine, which ``ElementwiseImpl``
+    # reads; ``mean`` lands as ``MeanOp`` (decomposition splits it into sum + div).
+    # (``maximum`` is NOT a reduction — the binary elementwise max is handled above.)
     if op_name in ("sum", "amax", "mean"):
         axis = _get_reduce_axis(fx_node)
         x_shape = tuple(g.nodes[input_ids[0]].output.shape) if input_ids else ()
@@ -1844,6 +1876,8 @@ def _handle_call_function(g: Graph, fx_node: Any, node_map: dict[str, NodeRef], 
             args = fx_node.args
             dim_raw = args[1] if len(args) > 1 else 0
             start_raw = args[2] if len(args) > 2 else None
+            if len(args) > 4 and args[4] != 1:
+                raise NotImplementedError(f"aten.slice requires step 1, got {args[4]!r}")
             dim = dim_raw if isinstance(dim_raw, int) and not isinstance(dim_raw, bool) else None
             start = 0 if start_raw is None else (start_raw if isinstance(start_raw, int) and not isinstance(start_raw, bool) else None)
             nid = g.add_node(

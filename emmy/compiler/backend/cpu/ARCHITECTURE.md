@@ -22,11 +22,19 @@ its first leaf.
 
 Fusion is maximal by design: a whole layer is often one fused nest, which on a GPU the schedule later splits back
 into kernels. Generated as written, that nest recomputes every producer inside its consumer's loops. So `compile`
-places every seam `cuttable_seams` offers itself, re-running until a round finds no new seam, without evidence:
+runs the cut pass once and decides every placement fork itself, without evidence (`placement`): at each kernel's fork,
+a piece's included, it reads that kernel's seams (`kernel_seams`) and asks `arm` for one decision:
 
 - a seam whose cone reads constants alone — a quantized weight's decode — is fused, so the weight streams at its
   stored width and is decoded inside the projection that reads it;
-- every other seam is cut, so each value is computed once.
+- a value the kernel can keep stays computed where it is read, and a joined seam is not taken;
+- every other seam is cut, so each value is computed once;
+- but a kernel that runs no state of its own and stores several output regions is cut at them alone, and each piece
+  decides its own subroutines at its own fork. A cut holds the subroutines of one content in one piece, so cut beside
+  the regions that store them, they would give back the kernel as it was, and the pass would not end.
+
+A cut at the output regions alone of a kernel that runs states leaves a piece the state's port under the parent's name,
+which the CPU does not build; such a kernel is cut at every seam.
 
 ## The CPU schedule (`ir/schedule/cpu.py`)
 
@@ -65,20 +73,29 @@ body with the reduce index spelled `16 * block + lane` and simplified, so a bloc
 the lane and is decoded once a block, and the lanes read consecutive bytes. The block loop is marked for LLVM's
 straight-line vectorizer, not its loop vectorizer, which packs the lanes into vectors.
 
+On AArch64 an NVFP4 reduce body (`acc += x * (pair[bits] * scale)`) skips the lane copies: each block of 16 weights
+loads its 8 bytes once and decodes them with one `tbl` table lookup, since every e2m1 value is an f16 whose low byte
+is zero. The block's scale decodes once per column and the weights once per tile column, and every cell takes one
+16-lane FMA into the same lanes. A row reduction or serial kernel over such a body (one static row) runs the same
+block step, its lanes added into the running value after the loop. Elsewhere the lane copies stay.
+
 ## Numerics
 
 - Buffers keep their storage dtype (f32, f16, bf16 as a `uint16` carrier, and one byte for `f8e4m3`, `f4e2m1x2` and
   `u8`); every value is widened to f32 on load and narrowed on store. A byte loads as its unsigned value, which the
   graph's own decode turns into numbers. An `Assign` with a 16-bit `dtype` rounds its result to that dtype; a value
-  is one tree, evaluated node by node, and rounds once at its definition.
+  is one tree, evaluated node by node, and rounds once at its definition. A literal bound at a 16-bit `dtype` (a
+  static scalar the body states) is already a value of that type, which f32 holds exactly, so it is an f32
+  immediate; like a load, it may stand ahead of a loop of any strategy.
 - Only the accumulating instruction carries `reassoc nsz`, so the vectorizer can split a sum into lanes while every
   other operation keeps IEEE rounding. It and a product feeding it carry `contract`, so they fuse into one FMA, as
-  nvcc fuses them.
+  the PTX compiler fuses an f32 product with its sum.
 - `exp` is a Cephes polynomial and `from_f8e4m3` integer arithmetic, so they vectorize; `erf`, `tanh`, `sin`,
-  `cos`, `log1p` call libm.
-- A lookup into the e2m1 pair table an NVFP4 weight decodes through — a constant the loader builds from
-  `from_f4e2m1` of each byte's two nibbles, which the backend recognizes by that definition — is emitted as the
-  arithmetic decode of the indexed nibble, never a load.
+  `cos`, `log1p` call libm. An NVFP4 block's scale, one scalar a block, decodes `from_f8e4m3` from a 256-entry table
+  of the same values instead.
+- A lookup into the e2m1 pair table an NVFP4 weight decodes through — a constant the loader builds, which the backend
+  recognizes by its values (`loader.binder.is_f4_pair_table`) — is emitted as the arithmetic decode of the indexed
+  nibble, never a load.
 
 ## Running (`runtime.py`)
 

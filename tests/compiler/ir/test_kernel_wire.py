@@ -2,16 +2,20 @@
 from.
 
 The tune DB keys a kernel on its EXACT identity and stores :func:`kernel_wire`'s wire beside it: the body the
-kernel was formed from, bound to its own buffers. A freeze is re-lowered from those wires, so each has to come
+kernel was formed from, bound to its own buffers. An export lowers those wires again, so each has to come
 back as the same kernel under the current compiler — the lift, the twist and the identity strategy giving it the
 same exact identity, clustered identity and ``S_*`` stamps — for every kind of kernel the compiler mints, which is
 what the realization corpus lets this assert without a GPU: a fused kernel, the pieces of a placement cut, a
-cross-CTA split's pieces, a nested cut, a twisted attention kernel. The one kind formed from no loop op — a piece
-carved from a twisted tree, whose derived body the lift does not take back — keeps its derived body, whose buffers
+cross-CTA split's pieces, the kernels of two recurrences a cut takes apart, a twisted attention kernel. The one kind
+formed from no loop op — a piece carved from a twisted tree, whose derived body the lift does not take back — keeps
+its derived body, whose buffers
 still say which symbolic dims a measurement of it binds (what ``priced_arms`` projects a parent's sizes onto), and is
 reached through its parent's program instead (``formed`` is false on its row)."""
 
 from __future__ import annotations
+
+import re
+from dataclasses import replace
 
 import pytest
 
@@ -24,15 +28,14 @@ CASES = (
     "fused/norm-linear-f16-scalar-reduce.json",
     "fused/linear-add-place-cut-sm70.json",
     "reduce/cross-cta-matmul-kernel.json",
-    "reduce/sinkhorn-nested-cut-derived-read-sm70.json",
+    "reduce/sinkhorn-two-chains-sm70.json",
     "matmul/f16-cut-splitk-unit-row.json",
     "attention/sdpa-hd128-softmax-v-mma.json",
-)
-#: Pieces carved from a twisted attention tree: the decode split-KV pair and an attention cut piece.
-UNFORMED_CASES = (
-    "attention/sdpa-gqa-decode-split-kv.json",
     "attention/rmsnorm-qk-sdpa-stat-cut.json",
 )
+#: Pieces carved from a twisted attention tree: the decode split-KV pair. A cut piece is formed from the Loop
+#: kernel the cut rewrote, so no cut mints one.
+UNFORMED_CASES = ("attention/sdpa-gqa-decode-split-kv.json",)
 
 
 def _relowered(wire: dict, ctx):
@@ -54,7 +57,7 @@ def _stamps(tile) -> dict[str, float]:
 
 
 def _identities(op) -> tuple[str, str]:
-    return op.identity_key(structural=False, with_io=True), op.identity_key(with_io=True)
+    return op.identity_key(with_io=True), op.identity_key(with_io=True)
 
 
 @pytest.mark.parametrize("case_path", CASES)
@@ -107,18 +110,19 @@ def test_bindings_are_the_hints_a_bench_sizes_a_symbolic_kernel_by():
 
 
 @pytest.mark.parametrize("program", ["root", "under-an-outer-loop"])
-def test_a_kernel_that_carries_a_state_re_lowers_from_its_wire_to_itself(program):
-    """A carried state reaches the lifted kernel as an extra port, the buffer its classic (serial) realization owns,
-    which the lift adds on its own. The wire spells only what the body writes, so lowering the wire alone adds that
-    port once, as the kernel's own program did, and comes back as the same kernel."""
+def test_a_kernel_that_runs_a_recurrence_re_lowers_from_its_wire_to_itself(program):
+    """A state reaches the lifted kernel as an extra port, the buffer of the kernel's own that the lift adds on its
+    own. The wire spells only what the body writes, so lowering the wire alone adds that port once, as the kernel's
+    own program did, and comes back as the same kernel."""
     from emmy.compiler.context import Context
     from emmy.compiler.ir.loop import LoopOp
     from emmy.compiler.ir.stmt import Body, Write
+    from emmy.compiler.pipeline.passes.tile._row import one_step
     from tests.compiler.ir.test_carried_state import _batched_graph, _graph
 
     ctx = Context.from_target((12, 0))
     [tile] = _relowered((_graph() if program == "root" else _batched_graph()).to_wire(), ctx)
-    assert tile.carries
+    assert tile.own_buffers and one_step(tile) is not None, "the kernel runs its steps itself and can be launched once a step"
     wire = kernel_wire(tile)
     [node] = (node for node in Graph.from_wire(wire).nodes.values() if isinstance(node.op, LoopOp))
     assert [tensor.name for tensor in node.outputs] == [write.output for write in Body(node.op.body).iter_of_type(Write)]
@@ -131,3 +135,22 @@ def test_a_kernel_that_carries_a_state_re_lowers_from_its_wire_to_itself(program
 
     program = _graph() if program == "root" else _batched_graph()
     assert wire_writes(wire) in lift_targets(program, ctx)
+
+
+@pytest.mark.parametrize("case", ["attention/rmsnorm-qk-sdpa-composed-cut.json", "fused/norm-linear-f16-scalar-reduce.json"])
+def test_a_kernels_identity_follows_no_name_of_a_value(case) -> None:
+    """What a process lowered before decides how it spells the values of a kernel, so a name that decided the order of
+    two operands or two statements of the lifted kernel would give one kernel two identities."""
+    for kernel in corpus.load_case(corpus.CASES_DIR / case).document.kernels:
+        for prefix in ("a", "z"):
+
+            def renamed(text: str, prefix: str = prefix) -> str:
+                values = sorted(set(re.findall(r"\b\w+__c\d+\b", text)), key=lambda name: name[::-1])
+                spelled = {name: f"{prefix}{at:03}__c0" for at, name in enumerate(values)}
+                return re.sub(r"\b\w+__c\d+\b", lambda name: spelled[name[0]], text)
+
+            nodes = [
+                {**node, "attrs": {**node["attrs"], "body": renamed(node["attrs"]["body"])}} if node["op"] == "loop" else node
+                for node in kernel.loop_ir["nodes"]
+            ]
+            assert replace(kernel, loop_ir={**kernel.loop_ir, "nodes": nodes}).exact_identity == kernel.exact_identity

@@ -42,7 +42,7 @@ lies ahead of the kernel (:func:`~emmy.compiler.pipeline.search.pins.fork_ahead`
 kernel has taken left another kernel, and prices that one. :func:`_route_candidates` turns them
 into candidates priced at those µs, nothing installed on the kernel, and the fastest wins. With no
 measured arm the placement prior ranks the arms by the kernels each leaves
-(:func:`_kernel_set_pick`). No arm is scheduled to decide the fork: the pieces an arm mints are
+(:func:`kernel_set_ranking`). No arm is scheduled to decide the fork: the pieces an arm mints are
 brand-new kernels, decided at their own forks from their own rows.
 
 **A measurement can also DISQUALIFY.** The measured sources above all RANK, and a
@@ -54,11 +54,8 @@ is off the kernel-set ballot while another arm remains. Still evidence, still no
 preference — the alternative is that an all-failed kernel has no ``ok`` row,
 therefore no evidence at all, and falls through to the prior as though nothing
 were known about it. That is how DeepSeek-V4's post block kept a fused arm whose
-every benched variant hung. The kernel a cut leaves standing keeps its parent's
-fusion minus one producer, so a failure of the kernel or of such a remainder also
-takes the keep-whole arm off every fork down that remainder chain
-(:func:`_kernel_set_pick`): a GDN layer whose fused form hung was otherwise traded
-for its one-producer-lighter sibling, which hung too, compile after compile.
+every benched variant hung. A failure of a kernel, or of a piece one of its cuts
+leaves, also takes the keep-whole arm off that kernel's fork (:func:`kernel_set_ranking`).
 """
 
 from __future__ import annotations
@@ -68,13 +65,13 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import lru_cache
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
 from emmy import config
 from emmy.compiler.graph import Graph
-from emmy.compiler.pipeline.fork import iter_leaves, leaf_for, leaf_knobs, parallel_descent_rows, parallel_expand
+from emmy.compiler.pipeline.fork import DeferredFork, iter_leaves, leaf_for, leaf_knobs, parallel_descent_rows, parallel_expand
 from emmy.compiler.pipeline.knob import schedule_pin_fingerprint
-from emmy.compiler.pipeline.search.features import Featurizer
+from emmy.compiler.pipeline.search.features import Featurizer, kernel_pieces
 from emmy.compiler.wire import kernel_bindings, kernel_identity, kernel_tile
 
 logger = logging.getLogger(__name__)
@@ -92,7 +89,7 @@ def tile_identity(knobs: dict) -> frozenset:
     for the trace entry of the pick a retry blocklists — the same dict, read at the fork and
     recorded by the resolve — so :func:`greedy_decide` can skip a leaf that already failed
     ``validate(ctx)`` downstream (the smem / thread-budget gate). The terminal node's own knob
-    row is NOT that key: a kernel-stage pass can stamp it with a policy knob no leaf spells."""
+    row is NOT that key: a later pass may stamp it with a knob no leaf spells."""
     from emmy.compiler.pipeline.knob import tuning_knob_items  # noqa: PLC0415
 
     return frozenset(tuning_knob_items(knobs))
@@ -187,44 +184,43 @@ def _load_placement_prior():
     return prior if prior.space == "placement" else None
 
 
-def _kernel_set_pick(fp: ForkPoint, prior, failed: dict, refused: set[str] | None = None) -> object:
-    """The placement prior's argmin over a kernel-set fork's arms — keep the kernel whole and every cut, split or
+def kernel_set_ranking(fp: ForkPoint, prior, failed: set[str]) -> list:
+    """A kernel-set fork's arms by the placement prior, best first — keep the kernel whole and every cut, split or
     layout the pass offers — each featurized from the kernels it leaves (``Featurizer.features``), exactly as the
     arms of the placement dataset the prior was fit on (``ranking.walk_placement``). An arm that leaves a kernel
-    whose every measured variant failed (``failed``, :class:`_Measured`) is off the ballot while another arm
-    remains. With no ``prior`` the first arm left wins, and the first of equally scored arms wins.
+    whose every measured variant failed (``failed``, ``SearchDB.failed``) is off the ballot while another arm
+    remains. With no ``prior`` the arms left stay in the order offered, and equally scored arms keep that order. The
+    first is the greedy compile's pick where no arm is measured; a tune measures the rest in this order.
 
-    A failure also rules out keeping whole every kernel that contains the kernel that failed: each piece a cut
-    leaves computes part of its parent, and a kernel that never finished does not finish inside a bigger one. So the
-    arm that keeps a kernel whole is off where the kernel failed, where a piece one of its cuts leaves failed, or
-    where it is the remainder (the piece that keeps the parent's name) of a kernel an earlier fork of this compile
-    refused to keep whole (``refused``, exact identities); the remainders its cuts leave are refused in turn. One
-    failure then cuts the whole remainder chain in one compile, instead of trading the fused variant that hung for its
-    one-producer-lighter sibling compile after compile. Refusal outranks the arms rule: a cut that leaves a failed
-    piece stays on the ballot when no other cut does, because that piece meets its own fork and is cut there."""
+    A failure also rules out keeping the kernel whole wherever it or a piece one of its cuts leaves failed: each
+    piece computes part of its parent, and a kernel that never finished does not finish inside a bigger one. That
+    outranks the arms rule: a cut that leaves a failed piece stays on the ballot when no other cut does, because that
+    piece meets its own fork and is cut there."""
     from emmy.compiler.pipeline.pipeline import _is_structural_option  # noqa: PLC0415
-    from emmy.compiler.pipeline.search.features import kernel_pieces  # noqa: PLC0415
 
     leaves = fp.flat()
     if len(leaves) == 1:
-        return leaves[0]  # a pin, or legality, left one arm: nothing to rank
+        return leaves  # a pin, or legality, left one arm: nothing to rank
     root = fp.root_op.with_io(fp.match.graph, fp.match.root)
-    parallel_expand([o for o in leaves if _is_structural_option(o)], workers=config.workers())
+    # The exact identity of every piece of every arm is computed only to be looked up among the failed.
+    cuts = [o for o in leaves if _is_structural_option(o)]
+    built = parallel_expand(cuts, workers=config.workers(), identities=bool(failed), kernel=root.name)
+    # An arm that cannot be built is no candidate. Where none is left the first is taken, and stops the compile.
+    leaves = [o for o in leaves if not _is_structural_option(o) or any(o is arm for arm in built)] or leaves[:1]
+    if len(leaves) == 1:
+        return leaves
     pieces = [_leaf_graph(o) if _is_structural_option(o) else root for o in leaves]
     live = list(range(len(leaves)))
-    if failed or refused:  # the exact identity of every piece of every arm is computed only to be looked up here
-        left = [[(op.name, _read(kernel_identity(op))) for op, _ in kernel_pieces(piece)] for piece in pieces]
-        refuse = refused is not None and (kernel_identity(root) in refused or any(key in failed for kept in left for _, key in kept))
-        if refuse:
+    if failed:
+        left = [[_read(kernel_identity(op)) for op, _ in kernel_pieces(piece)] for piece in pieces]
+        if any(key in failed for kept in left for key in kept):
             live = [i for i in live if _is_structural_option(leaves[i])] or live
-        live = [i for i in live if not any(key in failed for _, key in left[i])] or live
-        if refuse:
-            refused.update(key for i in live for name, key in left[i] if name == root.name)
+        live = [i for i in live if not any(key in failed for key in left[i])] or live
     if prior is None:
-        return leaves[live[0]]
+        return [leaves[i] for i in live]
     featurizer = Featurizer.of(fp.ctx)
     scores = prior.mean_scores_features([featurizer.features(root, leaf_knobs(leaves[i]), pieces=pieces[i]) for i in live])
-    return leaves[live[min(range(len(live)), key=scores.__getitem__)]]
+    return [leaves[live[j]] for j in sorted(range(len(live)), key=scores.__getitem__)]
 
 
 def _find_decided_leaf(fp, want: dict) -> object | None:
@@ -247,10 +243,11 @@ def _leaf_graph(leaf: object) -> Graph:
 def _decision_key(fp: ForkPoint, blocked: dict | None) -> tuple | None:
     """The decision memo's key for one schedule fork, or ``None`` where the memo does not apply.
 
-    GREEDY-ONLY and scoped to one factory call (one compile attempt), because a decision is a
-    CONCLUSION over evidence — MCTS must explore, and evidence may move between attempts. Within
-    one attempt the pick is deterministic, so N same-shape kernels — 28 identical per-layer
-    matmuls — decide once and the rest replay by tree descent instead of a flatten-and-score.
+    GREEDY-ONLY and scoped to one greedy compile (``GreedyStrategy.run``, every attempt of it), because a
+    decision is a CONCLUSION over evidence — MCTS must explore, and evidence moves between compiles. Within one
+    compile the DB is the same object and the pick is deterministic, so N same-shape kernels — 28 identical
+    per-layer matmuls — decide once and the rest replay by tree descent instead of a flatten-and-score, and a
+    retry decides again only where its blocklist changed.
 
     ``TileOp``-rooted forks only, keyed on the enumeration's MINTED pool identity
     (:attr:`~emmy.compiler.pipeline.fork.Fork.pool_id` — the enumeration's minted stamp: the
@@ -276,128 +273,87 @@ def _decision_key(fp: ForkPoint, blocked: dict | None) -> tuple | None:
     )
 
 
-# Process-wide memo for the built DB index, keyed on (db path, mtime, context key, card).
-# The index depends only on the DB file, the card and cc+nvcc-flags (NOT the
-# op shape — ``structural_key`` folds neither), so for a serve boot it is identical
-# across all ~96 program compiles; without this the 527 MB perf scan reran each time.
-# Bounded to the current key (cleared on miss), like ``_load_prior_cached``.
-_DB_INDEX_CACHE: dict = {}
+def _kernel_set_key(fp: ForkPoint, blocked: dict | None) -> tuple | None:
+    """The decision memo's key for a kernel-set fork, or ``None`` for any other fork and a root with no identity. Scoped as
+    :func:`_decision_key` is, to one greedy compile: the root's exact variant (identity with io and knobs) at its
+    sizes under the live pins offers one ballot of each domain, which the same DB decides the same way, so a retry
+    decides again only where it retired one of the fork's cuts."""
+    from emmy.compiler.pipeline.knob import family_pins  # noqa: PLC0415
+    from emmy.compiler.pipeline.pipeline import _choice_knobs, _structural_domain  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import KERNEL_SET_DOMAINS  # noqa: PLC0415
+
+    domain = _structural_domain(fp.options)
+    if _schedule_fork(fp) or domain not in KERNEL_SET_DOMAINS:
+        return None
+    identity = fp.root_op.identity_key(with_io=True, with_knobs=True)
+    if identity is None:
+        return None
+    rule = fp.match.rule
+    node_blocked = blocked.get(fp.node_id) if blocked else None
+    if node_blocked:
+        # Only the blocked entries that are this fork's own cuts count, read off the whole offer (the caller keys it
+        # before a retired cut leaves it): a piece that writes the root's output keeps the root's node, so the node's
+        # blocklist also holds that piece's refused schedule rows, which this fork never offers.
+        cuts = {tile_identity(_choice_knobs(option, option, fp.root_op)) for option in fp.splices}
+        node_blocked = node_blocked & cuts
+    return (
+        "kernel-set",
+        getattr(getattr(rule, "pass_", None), "name", None),
+        getattr(rule, "name", None),
+        domain,  # one kernel meets its placement, layout and split forks in turn, each a decision of its own
+        identity,
+        tuple(sorted(kernel_bindings(fp.root_op).items())),
+        family_pins("PLACE", kernels=True),
+        family_pins("LAYOUT", kernels=True),
+        schedule_pin_fingerprint(),
+        frozenset(node_blocked) if node_blocked else frozenset(),
+    )
 
 
-def _db_measured_index(db, ctx) -> _Measured:
-    """Caching wrapper over :func:`_db_measured_index_build` — memoizes the built index per
-    process on ``(db path, mtime, context key, card)``, invalidated when the DB file's mtime
-    changes (a golden import into it changes it). An in-memory DB (no ``_path``) or an unstatable
-    file bypasses the cache and rebuilds. Best-effort throughout: a failed key computation just
-    rebuilds."""
-    path = getattr(db, "_path", None)
-    if db is not None and path is None:
-        return _db_measured_index_build(db, ctx)
-    try:
-        # Stat the main file AND its ``-wal`` sidecar: in WAL mode a ``record_perf``
-        # commit can land in the WAL without bumping the main file's mtime, so a
-        # main-mtime-only key could serve a stale index to a same-process
-        # write-then-read (the tune lane). ``os.stat`` on a missing WAL → skip it.
-        if path is not None:
-            wal = path.with_name(path.name + "-wal")
-            mtime = (path.stat().st_mtime_ns, wal.stat().st_mtime_ns if wal.exists() else 0)
-        else:
-            mtime = None
-        key = (str(path), mtime, ctx.structural_key(), ctx.hardware_id())
-    except Exception:  # noqa: BLE001 — any key-build failure → just rebuild uncached
-        return _db_measured_index_build(db, ctx)
-    hit = _DB_INDEX_CACHE.get(key)
-    if hit is not None:
-        return hit
-    index = _db_measured_index_build(db, ctx)
-    _DB_INDEX_CACHE.clear()  # keep only the current (path, mtime, keys)
-    _DB_INDEX_CACHE[key] = index
-    return index
+def _replayed_arm(fp: ForkPoint, receipt: dict) -> object | None:
+    """The one offered leaf whose decided knobs are ``receipt``, else the arm that takes that decision (a recurrence's
+    cut of its steps is offered as no leaf), or ``None`` and the fork decides again."""
+    from emmy.compiler.pipeline.pipeline import _option_receipt  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import spelled_arm  # noqa: PLC0415
+
+    matches = [option for option in fp.flat() if _option_receipt(option, fp.root_op.knobs) == receipt]
+    if matches:
+        return matches[0] if len(matches) == 1 else None
+    spelled = spelled_arm(fp, receipt)
+    return spelled[0] if spelled is not None and _option_receipt(spelled[0], fp.root_op.knobs) == receipt else None
 
 
-class _Measured(NamedTuple):
-    """One evidence scan's answers, because the scan is expensive and both come from the same rows.
-
-    ``ok`` RANKS — the measured schedule rows a pick argmins over, by the kernel's exact identity and the sizes
-    they were measured at (:func:`_measured_at` reads them).
-    ``failed`` DISQUALIFIES — the kernels whose every measured variant failed, a different kind of answer
-    that cannot be expressed as a latency. A kernel-set decision is no row here: it is a routing
-    row on the exact kernel, priced per kernel from the pieces' own measurements
-    (:meth:`SearchDB.priced_arms`) when the fork is decided."""
-
-    ok: dict[str, dict[tuple, list[tuple[dict, float]]]]
-    failed: dict[str, list[float]]
+def _evidence_key(db, op) -> tuple[str | None, dict, bool]:
+    """The kernel the DB's rows of ``op`` are under, recorded as read, ``op``'s sizes as that kernel names them, and
+    whether its buffers stand in the same order: ``op``'s own exact identity and bindings, or those of the stored
+    kernel it is (:meth:`SearchDB.same_as`). In another order only the cuts named by key apply to ``op``."""
+    kernel, bindings, in_order = op.identity_key(with_io=True), kernel_bindings(op), True
+    found = db.same_as(op) if db is not None and kernel is not None else None
+    if found is not None:
+        kernel, sizes, in_order = found
+        bindings = {sizes.get(name, name): value for name, value in bindings.items()}
+    return _read(kernel), bindings, in_order
 
 
-_EMPTY_MEASURED = _Measured({}, {})
+def _measured(db, ctx, kernel: str | None, bindings: dict, in_order: bool = True) -> list[tuple[dict, float]]:
+    """The clean measurements of ``kernel`` at ``bindings`` a compile under ``ctx`` may deploy
+    (``SearchDB.measured``): the tune DB's own rows and the golden rows in scope, imported among them before the
+    compile picks (``evidence.evidence_db``). None with no DB, for an op no kernel stands behind, or for a stored
+    kernel in another order (:func:`_evidence_key`)."""
+    return db.measured(ctx, kernel, bindings=bindings, in_order=in_order) if db is not None and kernel is not None else []
 
 
-def _measured_at(ok: dict, kernel: str | None, bindings: dict) -> list[tuple[dict, float]]:
-    """The measured rows of ``kernel`` at ``bindings``, the sizes the compile binds its symbolic dims to
-    (:func:`~emmy.compiler.wire.kernel_bindings`): a row measured at other sizes timed another run of the kernel.
-    Native's attention, priced per range of windows, is one kernel measured at two windows, and its unsplit fold at
-    131,072 must not rank at its 4,096 time. A row that names no size (a dynamic kernel's, recorded before rows
-    named one) stays evidence at every size."""
-    by_size = ok.get(kernel) or {}
-    key = tuple(sorted(bindings.items()))
-    return [*by_size.get(key, ()), *(by_size.get((), ()) if key else ())]
-
-
-def _kernel_rows(ok: dict, op) -> list[tuple[dict, float]]:
+def _kernel_rows(db, ctx, op) -> list[tuple[dict, float]]:
     """The measured rows of the kernel ``op`` realizes (:func:`~emmy.compiler.wire.kernel_tile`), at its sizes."""
     tile = kernel_tile(op)
-    return _measured_at(ok, _read(kernel_identity(op)), kernel_bindings(tile) if tile is not None else {})
+    return _measured(db, ctx, *(_evidence_key(db, tile) if tile is not None else (_read(kernel_identity(op)), {})))
 
 
-def _db_measured_index_build(db, ctx) -> _Measured:
-    """Every measured row this compile may deploy, split into what ranks and what disqualifies: the
-    DB's CUDA ``perf`` rows for this compile's regime — the tune's own and the golden rows in scope,
-    imported among them before the compile picks (``evidence.evidence_db``); ``db`` may be
-    ``None`` on a probe that reads no evidence.
-
-    Rows are indexed by the exact identity of the kernel they measured — the one evidence join: the same
-    identity is the same kernel, and nothing else about a kernel takes part (knob values are stringified
-    because perf knobs round-trip JSON). One context key is sufficient: tune measures in the deployable regime, and
-    ``Context.structural_key`` gives that regime one key however its flags are spelled. Rows from a
-    deliberately non-deployable compile key elsewhere and are not consulted, and neither are rows
-    another card measured (``SearchDB.iter_perf`` reads this card's rows in this regime).
-
-    A non-``ok`` row is evidence too — the bench watchdog measured that variant not finishing — but
-    it is evidence a ranker cannot use, since its sentinel latency is a timeout constant rather
-    than a speed. It lands in ``failed`` instead, and only where NO variant of that kernel was
-    measured ``ok``: one surviving row means the kernel is realizable and merely has bad rows.
-
-    Best-effort: any failure returns an empty index so deploy falls back to the prior.
-    """
-    index: dict[str, dict[tuple, list[tuple[dict, float]]]] = {}
-    survived: set[str] = set()
-    failures: dict[str, list[float]] = {}
-    try:
-        for row in db.iter_perf(ctx) if db is not None else ():
-            if row.status != "ok":
-                failures.setdefault(row.kernel, []).append(float(getattr(row.stats, "median", 0.0) or 0.0))
-                continue
-            survived.add(row.kernel)
-            if row.stats.median <= 0:
-                continue
-            sized = index.setdefault(row.kernel, {}).setdefault(tuple(sorted(row.bindings.items())), [])
-            sized.append(({k: str(v) for k, v in row.knobs.items()}, float(row.stats.median)))
-    except Exception:  # noqa: BLE001 — an evidence consult failure must never break compile
-        logger.debug("measured-evidence index build failed", exc_info=True)
-        return _EMPTY_MEASURED
-    return _Measured(index, {kernel: us for kernel, us in failures.items() if kernel not in survived})
-
-
-def _db_measured_pick(
-    measured: list[tuple[dict, float]],
-    rows: list[dict],
-    *,
-    exact_families: frozenset[str] = frozenset(),
-) -> tuple[int, float] | None:
-    """Measured-evidence argmin over candidate knob rows against ``measured``, the rows the index holds
-    for the kernel the candidates schedule — the prefix-consistency contract of
-    :func:`~emmy.compiler.pipeline.knob.evidence_row_vouches` (every knob the candidate specifies must
-    match the measured row; undecided knobs are free). Every indexed row was measured in this compile's
+def _db_measured_pick(measured: list[tuple[dict, float]], rows: list[dict]) -> tuple[int, float] | None:
+    """Measured-evidence argmin over candidate knob rows against ``measured``, the rows the DB holds
+    for the kernel the candidates schedule, each row counted for the candidates it vouches for
+    (:func:`~emmy.compiler.pipeline.knob.evidence_row_vouches`: the candidate realizes every schedule knob the row
+    names, a site the candidate lacks among them). Every indexed row was measured in this compile's
     regime, so the argmin over matching rows is the answer. This keeps a config tune measured fastest
     from losing deploy to an unmeasured model extrapolation.
     """
@@ -419,9 +375,9 @@ def _db_measured_pick(
     for i, cand in enumerate(rows):
         cand_tun = {k: str(v) for k, v in cand.items()}
         for row_tun, us in measured:
-            # A row counts as evidence when it matches every knob the candidate
-            # has decided; undecided knobs are free (``evidence_row_vouches``).
-            if not evidence_row_vouches(cand_tun, row_tun, exact_families=exact_families):
+            # A row counts as evidence when the candidate realizes every schedule knob it names; knobs the
+            # candidate decides and the row leaves out are free (``evidence_row_vouches``).
+            if not evidence_row_vouches(cand_tun, row_tun):
                 continue
             if better(us, i, best):
                 best = (i, us)
@@ -459,6 +415,26 @@ class EvidenceError(RuntimeError):
     no measured row — tune DB or golden — vouches for any of its candidates."""
 
 
+def recurrence_unmeasured(fp: ForkPoint) -> object | None:
+    """THE POLICY for a kernel that runs a recurrence itself: where none of its placement arms is measured, the pick
+    is the cut of its steps (``steps_apart``), each recurrence the kernel of its own steps. An arm that keeps a
+    recurrence inside a kernel is taken on evidence or a pin, never by the placement prior alone: the prior was fit
+    on no such arm, and its pick kept a Gated DeltaNet chunk whole while recomputing the solve's value for every
+    cell of the chunk's state, past the watchdog. No size or speed bounds it. ``None`` for any other fork, a fork the
+    pins decided (it offers one arm, not the ballot whose first arm is the fuse), and for a kernel the schedule can
+    launch once a step (``_row.launched``), whose steps no cut takes apart unmeasured."""
+    from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import one_step  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import arm, steps_apart  # noqa: PLC0415
+
+    tile = fp.root_op
+    ballot = len(fp.options) > 1 and dict(getattr(fp.options[0], "knobs", {})) == {"PLACE": "fuse"}
+    if not ballot or not isinstance(tile, TileOp) or not tile.own_buffers or one_step(tile) is not None:
+        return None
+    want = {seam.spelling: "cut" for seam in steps_apart(tile)}
+    return arm(fp.match.root, want) if want else None
+
+
 def _require_evidence(fp: ForkPoint, why: str) -> None:
     """Under strict evidence, refuse to decide ``fp`` by anything but a measurement."""
     from emmy import config  # noqa: PLC0415
@@ -472,18 +448,20 @@ def _require_evidence(fp: ForkPoint, why: str) -> None:
     )
 
 
-def _route_candidates(fp: ForkPoint, index: _Measured, db) -> list[tuple[object, float]]:
+def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
     """The measured arms at this kernel-set fork: one ``(option, µs)`` per measured row of
     the kernel that spells an arm on the ballot
     (:func:`~emmy.compiler.pipeline.search.pins.spelled_arm`) — a schedule row the fused /
     unsplit arm, since the kernel it decorates ran that way — and one per kernel-set decision the
-    DB stores on this exact kernel that its pieces' rows price at the fork's bindings
+    DB stores on this kernel that its pieces' rows price at the fork's bindings
     (:meth:`SearchDB.priced_arms`), while the fork it was taken at still lies ahead of the kernel
     (:func:`~emmy.compiler.pipeline.search.pins.fork_ahead`). The option is the cut pass's own
-    offer; the pieces it mints are brand-new kernels whose own forks consult their own rows. A
-    schedule fork has none."""
+    offer; the pieces it mints are brand-new kernels whose own forks consult their own rows. Where
+    the DB's kernel is this one in another order, the time it ran whole in joins any arm priced so, as the price of
+    keeping it whole. A schedule fork has none."""
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
     from emmy.compiler.pipeline.pipeline import _structural_domain  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.db import can_price, left_text  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import fork_ahead, spelled_arm  # noqa: PLC0415
 
     root = fp.root_op
@@ -491,24 +469,44 @@ def _route_candidates(fp: ForkPoint, index: _Measured, db) -> list[tuple[object,
         return []
     if _structural_domain(fp.options) not in (("PLACE",), ("REDUCE",)):
         return []
-    kernel = _read(root.identity_key(structural=False, with_io=True))
-    measured = list(_measured_at(index.ok, kernel, kernel_bindings(root)))
+    kernel, bindings, in_order = _evidence_key(db, root)
+    measured = _measured(db, fp.ctx, kernel, bindings, in_order)
     if db is not None and kernel is not None:
-        measured.extend((arm, us) for arm, us in db.priced_arms(fp.ctx, kernel, bindings=kernel_bindings(root)) if fork_ahead(root, arm))
+        arms = db.priced_arms(fp.ctx, kernel, bindings=bindings, in_order=in_order)
+        measured.extend((arm, us) for arm, us in arms if fork_ahead(root, arm))
     out: list[tuple[object, float]] = []
     for row, us in measured:
-        arm = spelled_arm(fp.options, row)
+        arm = spelled_arm(fp, row)
         if arm is not None:
             out.append((arm[0], us))
     if db is not None and db.has_perf(fp.ctx):
         # Pricing a splice builds its pieces; a regime with no measurement prices none, and a cut offering
         # dozens of seams would otherwise realize every one of them to learn that.
-        parallel_expand(list(fp.splices), workers=config.workers())
-        out.extend((splice, us) for splice in fp.splices if (us := _pieces_price(splice, fp.ctx, db)) is not None)
+        # A cut that leaves a kernel over buffers of shapes no measured kernel has is priced by none, so it is not built to
+        # learn it.
+        stored, splices = db.shapes(fp.ctx), []
+        for splice in fp.splices:
+            leaves = getattr(splice, "leaves_kernels", None)
+            if leaves is None or can_price(left := left_text(leaves()), stored):
+                splices.append(splice)
+            else:
+                note_reads((left,))
+        built = parallel_expand(splices, workers=config.workers(), kernel=root.name)
+        priced = [(splice, *found) for splice in built if (found := _pieces_price(splice, fp.ctx, db)) is not None]
+        out.extend((splice, us) for splice, us, in_order in priced if in_order)
+        # A cut of one of two alike values leaves the kernel a cut of the other leaves, in another order: one price for
+        # both, and no row of it is read there. So the cut whose pieces were measured stands alone.
+        least = min((us for _, us in out), default=float("inf"))
+        out.extend((splice, us) for splice, us, in_order in priced if not in_order and us < least)
+    whole = spelled_arm(fp, {}) if out and not in_order else None  # none where a pin cuts the kernel
+    if whole is not None and (us := db.whole_time(fp.ctx, kernel, bindings=bindings)) is not None:
+        # No row of a kernel in another order is read, but a cut must not win for that: a row that names nothing spells
+        # the arm that keeps the kernel whole.
+        out.append((whole[0], us))
     return out
 
 
-def _layout_candidates(fp: ForkPoint, index: _Measured, db) -> list[tuple[object, float]]:
+def _layout_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
     """Price each storage-layout arm from every kernel the decision leaves: the kernel it leaves this root as (its
     measured rows, and the kernel-set decisions stored on it whose fork still lies ahead of it,
     :func:`~emmy.compiler.pipeline.search.pins.fork_ahead`) plus every other reader of the arm's constants the decision
@@ -528,35 +526,38 @@ def _layout_candidates(fp: ForkPoint, index: _Measured, db) -> list[tuple[object
     out = []
     for option in fp.options:
         structural = _is_structural_option(option)
+        if structural and not parallel_expand([option], kernel=fp.root_op.name):
+            continue
         graph = _leaf_graph(option) if structural else single_node_graph(fp.match.graph, fp.node_id)
         nodes = [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]
         if len(nodes) != 1:
             continue
         tile = nodes[0].op.with_io(graph, nodes[0])
-        kernel = _read(tile.identity_key(structural=False, with_io=True))
+        kernel, bindings, in_order = _evidence_key(db, tile)
         if kernel is None:
             continue
         # The kernel the arm leaves: a structural arm's fresh kernel, or the root carrying this fork's folded receipt.
         left = tile if structural else option.expand()[0]
-        times = [us for _, us in _measured_at(index.ok, kernel, kernel_bindings(tile))]
+        times = [us for _, us in _measured(db, fp.ctx, kernel, bindings, in_order)]
         if db is not None:
-            times.extend(us for arm, us in db.priced_arms(fp.ctx, kernel, bindings=kernel_bindings(tile)) if fork_ahead(left, arm))
+            arms = db.priced_arms(fp.ctx, kernel, bindings=bindings, in_order=in_order)
+            times.extend(us for arm, us in arms if fork_ahead(left, arm))
         if not times:
             continue
         total = min(times)
         source = tuple(key.partition("@")[2] for key, value in option.knobs.items() if value == "source")
         for node in readers:
             reader = reader_kernel(fp.match.graph, node, source)
-            own = _read(reader.identity_key(structural=False, with_io=True))
-            prices = [us for _, us in _measured_at(index.ok, own, kernel_bindings(reader))]
-            if db is not None and (us := db.best_per_op_time(fp.ctx, own, bindings=kernel_bindings(reader))) is not None:
+            own, sizes, in_order = _evidence_key(db, reader)
+            prices = [us for _, us in _measured(db, fp.ctx, own, sizes, in_order)]
+            if db is not None and (us := db.best_per_op_time(fp.ctx, own, bindings=sizes, in_order=in_order)) is not None:
                 prices.append(us)
             if db is not None and source and not node.op.placement_decided:
                 # A reader whose placement is still open meets its cut fork before its layout fork, as it stands: a
                 # cut recorded on it there prices its cut path, whose pieces take the settled layout at their own forks.
                 current = node.op.with_io(fp.match.graph, node)
-                key = _read(current.identity_key(structural=False, with_io=True))
-                arms = db.priced_arms(fp.ctx, key, bindings=kernel_bindings(current))
+                key, sizes, in_order = _evidence_key(db, current)
+                arms = db.priced_arms(fp.ctx, key, bindings=sizes, in_order=in_order)
                 prices.extend(us for arm, us in arms if any(family_of(str(name)) == "PLACE" for name in arm))
             if not prices:
                 break
@@ -566,26 +567,27 @@ def _layout_candidates(fp: ForkPoint, index: _Measured, db) -> list[tuple[object
     return out
 
 
-def _pieces_price(splice: object, ctx: Context, db) -> float | None:
+def _pieces_price(splice: object, ctx: Context, db) -> tuple[float, bool] | None:
     """A splice's price as the sum of its pieces' best rows (:meth:`SearchDB.best_per_op_time`), each piece
     named by the exact identity it carries once spliced, all-or-nothing — the price a routing row gets, for
-    an arm whose pieces were benched with no routing row recorded (a sweep's split)."""
+    an arm whose pieces were benched with no routing row recorded (a sweep's split) — and whether every piece is its
+    measured kernel in the same order (:func:`_evidence_key`)."""
 
     fragment = _leaf_graph(splice)
-    total = 0.0
+    total, same = 0.0, True
     for node in fragment.nodes.values():
-        if node.op.identity_key(with_io=True, with_knobs=True) is None:
+        if node.op.identity_key(with_io=True) is None:  # no body: no kernel (an arm's worker computed this one)
             continue
         piece = node.op.with_io(fragment, node)
-        kernel = _read(piece.identity_key(structural=False, with_io=True))
-        us = db.best_per_op_time(ctx, kernel, bindings=kernel_bindings(piece)) if kernel is not None else None
+        kernel, bindings, in_order = _evidence_key(db, piece)
+        us = db.best_per_op_time(ctx, kernel, bindings=bindings, in_order=in_order) if kernel is not None else None
         if us is None:
             return None
-        total += us
-    return total
+        total, same = total + us, same and in_order
+    return total, same
 
 
-def _direct_measured_pick(fp: ForkPoint, blocked, db_index: dict) -> tuple[object, dict, float] | None:
+def _direct_measured_pick(fp: ForkPoint, blocked, db) -> tuple[object, dict, float] | None:
     """Descend directly to the fastest offered tune-DB row.
 
     Evidence rows already spell complete schedules, so scoring branch representatives would be
@@ -607,7 +609,7 @@ def _direct_measured_pick(fp: ForkPoint, blocked, db_index: dict) -> tuple[objec
                 return hit[0], hit[1], float(price)
         return None
 
-    records = _kernel_rows(db_index, fp.root_op) if db_index else None
+    records = _kernel_rows(db, fp.ctx, fp.root_op) if db is not None else None
     return offered(records) if records else None
 
 
@@ -647,7 +649,7 @@ def _argmin(scores: list[float], rows: list[dict]) -> tuple[int, float]:
     return (ties[0] if len(ties) == 1 else min(ties, key=lambda j: canonical_row_key(rows[j]))), lo
 
 
-def _stream_tiers(fp: ForkPoint, the_prior, node_blocked, db_idx: dict) -> tuple[object, dict | None, float | None, str | None]:
+def _stream_tiers(fp: ForkPoint, the_prior, node_blocked, db) -> tuple[object, dict | None, float | None, str | None]:
     """The deploy evidence hierarchy over a schedule pool, in ONE streamed walk.
 
     The lazy walk is not free — each branch expansion re-spells its schedule step, and on the
@@ -673,11 +675,9 @@ def _stream_tiers(fp: ForkPoint, the_prior, node_blocked, db_idx: dict) -> tuple
     ``tier`` being ``"evidence"`` (a measured row decided) or ``"model"``."""
     from emmy.compiler.pipeline.knob import canonical_row_key  # noqa: PLC0415
     from emmy.compiler.pipeline.pipeline import NO_OPTION  # noqa: PLC0415
-    from emmy.compiler.pipeline.search.ranking import later_arms  # noqa: PLC0415
 
     featurizer = Featurizer.of(fp.ctx)
-    measured = _kernel_rows(db_idx, fp.root_op) if db_idx else []
-    arms = later_arms()
+    measured = _kernel_rows(db, fp.ctx, fp.root_op) if db is not None else []
     # Per-source running bests: (price, canonical_row_key, leaf, knobs).
     best_db: tuple | None = None
     best_model: tuple | None = None
@@ -696,10 +696,7 @@ def _stream_tiers(fp: ForkPoint, the_prior, node_blocked, db_idx: dict) -> tuple
         rows = [knobs for _, knobs in chunk]
         if measured:
             best_db = fold(best_db, chunk, _db_measured_pick(measured, rows))
-        # A row is scored at the best of the knobs the kernel lowering decides after it (``later_arms``); a row that
-        # already spells one — the later fork's own leaves — keeps its value.
-        scores = the_prior.mean_scores_features([featurizer.features(fp.root_op, {**arm, **knobs}) for knobs in rows for arm in arms])
-        scores = [min(scores[i : i + len(arms)]) for i in range(0, len(scores), len(arms))]
+        scores = the_prior.mean_scores_features([featurizer.features(fp.root_op, knobs) for knobs in rows])
         best_model = fold(best_model, chunk, _argmin(scores, rows))
 
     opts = fp.options
@@ -760,6 +757,7 @@ def greedy_decide(
     placement_prior: object = _LOAD_PRIOR,
     db: object | None = None,
     unranked: frozenset[str] = frozenset(),
+    memo: dict | None = None,
 ) -> Callable[[ForkPoint], object]:
     """The greedy compile pick as a :meth:`Run.resolve` ``decide`` callback, in two kinds of decision that never
     price one through the other.
@@ -767,7 +765,7 @@ def greedy_decide(
     A **kernel-set fork** — a placement cut, a split, a storage layout (``pins.KERNEL_SET_DOMAINS``) — is decided
     from what its arms are: the fastest measured arm (:func:`_route_candidates`, :func:`_layout_candidates`),
     else the ``placement_prior`` — the shipped placement weights, loaded lazily — over every arm
-    (:func:`_kernel_set_pick`), else the first arm. No arm is scheduled to decide it: the pieces an arm mints are
+    (:func:`kernel_set_ranking`), else the first arm. No arm is scheduled to decide it: the pieces an arm mints are
     brand-new kernels, decided at their own forks.
 
     A **schedule fork** descends directly to exact evidence when available, otherwise streams the complete rows
@@ -784,30 +782,51 @@ def greedy_decide(
     decision knobs — and ``Pipeline.run`` retries the deterministic resolution with them
     blocklisted so the next best non-blocked leaf is picked, or the fork decides again without
     the withdrawn splice (the analogue of how ``tune`` benches-and-skips an unviable tile;
-    greedy benches nothing, so the validity signal must come from the retry)."""
+    greedy benches nothing, so the validity signal must come from the retry). ``memo`` holds the decisions, so the
+    attempts of one compile share them (``GreedyStrategy``); a fresh one when omitted."""
     from emmy.compiler.pipeline.pipeline import _is_structural_option  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import KERNEL_SET_DOMAINS  # noqa: PLC0415
 
-    #: The DECISION memo (:func:`_decision_key` → the winning row + its price), one compile attempt. A repeat
-    #: offer replays by :func:`~emmy.compiler.pipeline.fork.find_leaf` descent; only genuinely new (key,
-    #: blocklist) states pay the stream-and-score.
-    decisions: dict = {}
-    #: The kernels this compile may not keep whole (:func:`_kernel_set_pick`): remainders of a kernel a failure
-    #: ruled out keeping whole, by exact identity — one compile attempt, like ``decisions``.
-    refused: set[str] = set()
+    #: The DECISION memo, one compile: a schedule fork's (:func:`_decision_key` → the winning row + its price),
+    #: replayed by :func:`~emmy.compiler.pipeline.fork.find_leaf` descent, and a kernel-set fork's
+    #: (:func:`_kernel_set_key` → the chosen arm's receipt + its price), replayed onto the offer's one leaf with that
+    #: receipt. Only genuinely new (key, blocklist) states pay the stream-and-score or the arms' build.
+    decisions: dict = memo if memo is not None else {}
     loaded = prior is not _LOAD_PRIOR
     the_prior = prior if loaded else None
     placement = placement_prior if placement_prior is not _LOAD_PRIOR else _load_placement_prior()
-    # Lazily-built per-compile measured-evidence index (needs a fork point's ctx for the
-    # context keys): the tune DB's rows and the golden rows in scope, one index.
-    # ``None`` sentinel = not built yet.
-    db_state: list = [None]
+    # What one compile attempt asks the DB once (it needs a fork point's ctx for the context): whether the context
+    # holds a clean measurement at all, and the kernels whose every measured variant failed.
+    asked: dict = {}
     from emmy.compiler.pipeline.pipeline import NO_OPTION  # noqa: PLC0415
 
-    def db_index() -> dict:
-        return (db_state[0].ok if db_state[0] is not None else None) or {}
+    def evidence(fp: ForkPoint) -> object | None:
+        """The DB a schedule fork reads its kernel's rows from: none where the context holds no clean measurement,
+        so a compile with no evidence computes no kernel identity to look one up."""
+        if "evidence" not in asked:
+            asked["evidence"] = db if db is not None and db.has_perf(fp.ctx) else None
+        return asked["evidence"]
+
+    def failed(fp: ForkPoint) -> set[str]:
+        if "failed" not in asked:
+            asked["failed"] = db.failed(fp.ctx) if db is not None else set()
+        return asked["failed"]
 
     def decide(fp: ForkPoint) -> object:
+        from emmy.compiler.pipeline.pipeline import _option_receipt  # noqa: PLC0415
+
+        # A kernel-set fork offered again with the same ballot and the same retired cuts takes the memo's arm. The key
+        # is read off the whole offer, before a retired cut leaves it.
+        fkey = _kernel_set_key(fp, blocked)
+        if fkey is not None and fkey in decisions and (arm := _replayed_arm(fp, decisions[fkey][0])) is not None:
+            fp.score = decisions[fkey][1]
+            return arm
+        chosen = _decide(fp)
+        if fkey is not None and chosen is not NO_OPTION:
+            decisions[fkey] = (_option_receipt(chosen, fp.root_op.knobs), fp.score)
+        return chosen
+
+    def _decide(fp: ForkPoint) -> object:
         # A retired cut: a splice whose decision identity the strategy blocklisted at this node
         # (the same identity its trace entry carries) is withdrawn, and the fork decides again over
         # what remains — the one structural pick retired, every other arm still on the ballot.
@@ -816,52 +835,57 @@ def greedy_decide(
             return pick(fp)
         from emmy.compiler.pipeline.pipeline import _choice_knobs  # noqa: PLC0415
 
-        live = [o for o in fp.options if not (_is_structural_option(o) and tile_identity(_choice_knobs(o, o, fp.root_op)) in node_blocked)]
-        narrowed = replace(fp, options=live)
+        def retired(option) -> bool:
+            return _is_structural_option(option) and tile_identity(_choice_knobs(option, option, fp.root_op)) in node_blocked
+
+        narrowed = replace(fp, options=[o for o in fp.options if not retired(o)])
         chosen = pick(narrowed)
+        if retired(chosen):  # a decision off the ballot (a measured row's, the policy's) built again: the retired one
+            chosen = kernel_set_ranking(narrowed, placement if fp.ctx.backend_name == "cuda" else None, failed(fp))[0]
         fp.score = narrowed.score
         return chosen
 
-    def kernel_set(fp: ForkPoint, index: _Measured, domain: tuple) -> object:
+    def kernel_set(fp: ForkPoint, domain: tuple) -> object:
         """A kernel-set fork: every measured row of this kernel spells one offered arm, and the fastest measured
-        arm wins (a tie breaks by the arm's content, never by emission order); otherwise the arms are ranked by
+        arm that can be built wins (a tie breaks by the arm's content, never by emission order); otherwise the arms are ranked by
         what they are, which strict evidence refuses."""
         from emmy.compiler.pipeline.knob import canonical_row_key  # noqa: PLC0415
 
-        measured = _layout_candidates(fp, index, db) if domain == ("LAYOUT",) else _route_candidates(fp, index, db)
-        if measured:
-            chosen, us = min(measured, key=lambda candidate: (candidate[1], canonical_row_key(leaf_knobs(candidate[0]))))
-            fp.score = us
-            return chosen
+        def buildable(arm) -> bool:
+            return not isinstance(arm, DeferredFork) or bool(parallel_expand([arm], kernel=fp.root_op.name))
+
+        measured = _layout_candidates(fp, db) if domain == ("LAYOUT",) else _route_candidates(fp, db)
+        for chosen, us in sorted(measured, key=lambda candidate: (candidate[1], canonical_row_key(leaf_knobs(candidate[0])))):
+            if buildable(chosen):
+                fp.score = us
+                return chosen
         if len(fp.options) > 1:
             _require_evidence(fp, "no measured row spells a kernel-set arm")
-        # A layout keeps every kernel whole either way, so only a cut or a split takes a refusal.
-        chain = refused if domain != ("LAYOUT",) else None
-        return _kernel_set_pick(fp, placement if fp.ctx.backend_name == "cuda" else None, index.failed, chain)
+        if (steps := recurrence_unmeasured(fp)) is not None and buildable(steps):
+            return steps
+        return kernel_set_ranking(fp, placement if fp.ctx.backend_name == "cuda" else None, failed(fp))[0]
 
     def pick(fp: ForkPoint) -> object:
         nonlocal loaded, the_prior
         from emmy.compiler.pipeline.pipeline import _structural_domain  # noqa: PLC0415
 
-        if db_state[0] is None:
-            db_state[0] = _db_measured_index(db, fp.ctx)
-        index: _Measured = db_state[0]
         if not loaded:
             loaded = True
             # The priors are fit on CUDA rows and featurize a CUDA card: on another backend nothing measured falls to
             # emission order instead.
             the_prior = _load_prior_safe() if fp.ctx.backend_name == "cuda" else None
         if not _schedule_fork(fp) and (domain := _structural_domain(fp.options)) in KERNEL_SET_DOMAINS:
-            return kernel_set(fp, index, domain)
+            return kernel_set(fp, domain)
         dkey = _decision_key(fp, blocked)
-        if dkey is not None and dkey in decisions:
+        # An ``unranked`` node takes no remembered pick: what an earlier attempt kept there is the prior's.
+        if dkey is not None and dkey in decisions and fp.node_id not in unranked:
             want, price = decisions[dkey]
             found = _find_decided_leaf(fp, want)
             if found is not None:
                 fp.score = price
                 return found
         if dkey is not None and _schedule_fork(fp):
-            picked = _direct_measured_pick(fp, blocked, db_index())
+            picked = _direct_measured_pick(fp, blocked, evidence(fp))
             if picked is not None:
                 leaf, row, price = picked
                 fp.score = price
@@ -895,7 +919,7 @@ def greedy_decide(
         # min chunk-invariant), without ever retaining the O(pool) leaf and
         # row lists that made a 486k-row cold pool an OOM.
         node_blocked = blocked.get(fp.node_id) if blocked else None
-        leaf, row, price, tier = _stream_tiers(fp, the_prior, node_blocked, db_index())
+        leaf, row, price, tier = _stream_tiers(fp, the_prior, node_blocked, evidence(fp))
         if row is None:
             return leaf  # degenerate pool (≤1 leaf / all blocklisted): plain, unscored return
         if tier == "model":

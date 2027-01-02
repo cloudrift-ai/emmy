@@ -326,7 +326,6 @@ def _stmt_eval_scope() -> dict:
         Loop,
         Select,
         SelectBranch,
-        StridedLoop,
         Write,
     )
     from emmy.compiler.ir.tensor.ir import IndexSource
@@ -351,7 +350,6 @@ def _stmt_eval_scope() -> dict:
         "Select": Select,
         "SelectBranch": SelectBranch,
         "Loop": Loop,
-        "StridedLoop": StridedLoop,
         "Cond": Cond,
         # ``repr(Axis)`` spells its ``window`` field in full, so every kernel-stage dump whose
         # axes were shrunk (register tiling, cross-CTA reduce slices) carries ``Window(...)``.
@@ -373,7 +371,9 @@ def _stmt_eval_scope() -> dict:
         "nan": _math.nan,
         # Rehydrate through normal Lambda formation so a dump cannot bypass purity or normalization.
         "Lambda": _pure_lambda,
-        "__builtins__": {},
+        # No builtin but the import hook: a Rust-backed IR class imports through the calling frame's builtins, and
+        # under eval that frame is this scope.
+        "__builtins__": {"__import__": __import__},
     }
     # The stored Fold term and ordinary IR descriptors round-trip through repr-string fields. The
     # classic schedule is deliberately excluded: ``_serialize_op_fields`` and
@@ -421,12 +421,6 @@ def _serialize_op_fields(op: Op) -> dict:
     from emmy.compiler.ir.tile.ir import TileOp  # noqa: PLC0415
 
     if not isinstance(op, TileOp) or op.schedule is None:
-        return fields
-    from emmy.compiler.ir.schedule.register import RegisterCodec, RegisterMaterialization  # noqa: PLC0415
-
-    if isinstance(op.materialization, RegisterMaterialization):
-        fields["schedule"] = RegisterCodec(None)._encode(op.schedule)
-        fields["materialization"] = {"register": True}
         return fields
     from emmy.compiler.ir.schedule.classic import (
         # noqa: PLC0415,
@@ -479,18 +473,6 @@ def _deserialize_op(op_cls: type[Op], raw_fields: dict, *, inputs=None, outputs=
     )
 
     source = op_cls(**fields)
-    if materialization_row == {"register": True}:
-        from emmy.compiler.ir.schedule.register import (  # noqa: PLC0415
-            RegisterCodec,
-            RegisterContext,
-            RegisterMaterialization,
-            RegisterProblem,
-        )
-
-        codec = RegisterCodec(RegisterContext(RegisterProblem(source, None, allow_f16=True)))
-        fields["schedule"] = codec.decode(_wire_mapping(schedule_row, "register schedule"))
-        fields["materialization"] = RegisterMaterialization()
-        return op_cls(**fields)
     codec = ClassicScheduleCodec(ClassicScheduleContext(source))
     schedule_wire = _wire_mapping(schedule_row, "classic schedule")
     schedule = codec._parse(schedule_wire)
@@ -1418,7 +1400,11 @@ class Graph(Wire):
 
     @staticmethod
     def from_dict(data: dict) -> Graph:
-        """Deserialize a graph from a JSON-compatible dict (inverse of to_dict)."""
+        """Deserialize a graph from a JSON-compatible dict (inverse of to_dict). A program in the wire a golden
+        stores (its nodes a list: ``to_wire``, what ``compile --ir torch -o PATH.json`` writes) is read as that wire,
+        so one card's stored program can be traced into another card's golden."""
+        if isinstance(data.get("nodes"), list):
+            return Graph.from_wire(data)
         g = Graph()
         g.hints = Hints.from_dict(data.get("hints", {}))
         # Restore every buffer before constructing ops: schedule validation reads their layouts,
@@ -1576,39 +1562,48 @@ def _rename_buf_in_op(op, old: str, new: str):
         return replace(op, body=op.body.rename_buffers({old: new}), inputs=renamed_io(op.inputs), outputs=renamed_io(op.outputs))
     if isinstance(op, LoopOp):
         # ``LoopOp.rename_buffers`` is the spelling-preserving clone: fields carried whole
-        # (name / knobs / source identity preserved), io renamed, and NO ``__post_init__`` — a
+        # (knobs / source identity preserved), io renamed, and NO ``__post_init__`` — a
         # rename must never rerun canonical sibling ordering under the new buffer spelling.
         return op.rename_buffers({old: new})
-    else:
 
-        def rename_body(body):
-            return Body(rename_member(member) for member in body)
+    # The Tile IR walk keeps every part the rename leaves alone, so an untouched term stays the same object and
+    # keeps its memoized normal form: rebuilding it would re-normalize the whole tree at the TileOp construction.
+    def same(new_parts, old_parts) -> bool:
+        return all(a is b for a, b in zip(new_parts, old_parts, strict=True))
 
-        def rename_member(member):
-            if isinstance(member, Fold):
-                return rename_term(member)
-            nested = member.nested()
-            if nested:
-                member = member.with_bodies(tuple(rename_body(body) for body in nested))
-            return fn(member)
+    def rename_body(body):
+        members = tuple(rename_member(member) for member in body)
+        return body if same(members, body) else Body(members)
 
-        def rename_term(term):
-            if isinstance(term, Load):
-                return fn(term)
-            if not isinstance(term, Fold):
-                return term
-            return replace(
-                term,
-                operands=tuple(rename_term(edge) for edge in term.operands),
-                lift=replace(term.lift, body=rename_body(term.lift.body)),
-            )
+    def rename_member(member):
+        if isinstance(member, Fold):
+            return rename_term(member)
+        nested = member.nested()
+        if nested:
+            bodies = tuple(rename_body(body) for body in nested)
+            if not same(bodies, nested):
+                member = member.with_bodies(bodies)
+        return fn(member)
 
-        renamed = replace(
-            op,
-            op=rename_term(op.op),
-            output_specs=tuple(replace(store, write=fn(store.write)) for store in op.output_specs),
-        )
-    return replace(renamed, inputs=renamed_io(op.inputs), outputs=renamed_io(op.outputs))
+    def rename_term(term):
+        if isinstance(term, Load):
+            return fn(term)
+        if not isinstance(term, Fold):
+            return term
+        operands = tuple(rename_term(edge) for edge in term.operands)
+        body = rename_body(term.lift.body)
+        if same(operands, term.operands) and body is term.lift.body:
+            return term
+        return term.replace(operands=operands, lift=term.lift.replace(body=body))
+
+    return replace(
+        op,
+        op=rename_term(op.op),
+        output_specs=tuple(replace(store, write=fn(store.write)) for store in op.output_specs),
+        loop=None if op.loop is None else op.loop.rename_buffers({old: new}),
+        inputs=renamed_io(op.inputs),
+        outputs=renamed_io(op.outputs),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1629,7 +1624,8 @@ def _fmt_op(node: Node, graph: Graph) -> str:
     if cls == "ElementwiseOp":
         return f"{op.name}({', '.join(arg_names)})"
     if cls == "ReduceOp":
-        return f"{op.name}({', '.join(arg_names)}, axis={op.axis})"
+        walked = "" if op.range is None else f", range={op.range[0]}..{op.range[1]}"
+        return f"{op.name}({', '.join(arg_names)}, axis={op.axis}{walked})"
     if cls == "ScanOp":
         return f"scan_{op.name}({', '.join(arg_names)}, axis={op.axis})"
     if cls == "GatherOp":

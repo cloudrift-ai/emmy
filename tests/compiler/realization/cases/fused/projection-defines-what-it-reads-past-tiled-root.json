@@ -1,0 +1,80 @@
+{"compute_cap": [12, 0],
+ "note": "Two products share a value (`g`) that the projection around the scalar-tiled one also loads itself. That projection reads its own copy, so a tile around it binds: only a value no statement around the tiled product defines has nothing to read.",
+ "programs": [
+  {"inputs":["x","g","w","d"],"outputs":["matmul_1"],"nodes":[
+   {"id":"d","op":"input","outputs":[["d","f32",[8,64]]]},
+   {"id":"g","op":"input","outputs":[["g","f32",[4]]]},
+   {"id":"unsqueeze","op":"torch.unsqueeze","attrs":{"dim":-1},"inputs":["g"],"outputs":[["unsqueeze","f32",[4,1]]]},
+   {"id":"unsqueeze_1","op":"torch.unsqueeze","attrs":{"dim":-1},"inputs":["g"],"outputs":[["unsqueeze_1","f32",[4,1]]]},
+   {"id":"unsqueeze_1_bc","op":"tensor.index_map","attrs":{"out_shape":[4,8],"sources":[{"input_idx":0,"coord_map":["out_coord_0","0"]}]},"inputs":["unsqueeze_1"],"outputs":[["unsqueeze_1_bc","f32",[4,8]]]},
+   {"id":"unsqueeze_1_c1","op":"constant","attrs":{"name":"unsqueeze_1_c1","value":-1.0},"outputs":[["unsqueeze_1_c1","f32",[1]]]},
+   {"id":"unsqueeze_bc","op":"tensor.index_map","attrs":{"out_shape":[4,64],"sources":[{"input_idx":0,"coord_map":["out_coord_0","0"]}]},"inputs":["unsqueeze"],"outputs":[["unsqueeze_bc","f32",[4,64]]]},
+   {"id":"unsqueeze_c1","op":"constant","attrs":{"name":"unsqueeze_c1","value":-1.0},"outputs":[["unsqueeze_c1","f32",[1]]]},
+   {"id":"w","op":"input","outputs":[["w","f32",[64,8]]]},
+   {"id":"x","op":"input","outputs":[["x","f32",[4,64]]]},
+   {"id":"mul","op":"tensor.elementwise","attrs":{"op":"multiply"},"inputs":["x","unsqueeze_bc"],"outputs":[["mul","f32",[4,64]]]},
+   {"id":"matmul","op":"torch.matmul","inputs":["mul","w"],"outputs":[["matmul","f32",[4,8]]]},
+   {"id":"mul_1","op":"tensor.elementwise","attrs":{"op":"multiply"},"inputs":["matmul","unsqueeze_1_bc"],"outputs":[["mul_1","f32",[4,8]]]},
+   {"id":"matmul_1","op":"torch.matmul","inputs":["mul_1","d"],"outputs":[["matmul_1","f32",[4,64]]]}
+  ]}
+ ],
+ "kernels": [
+  {"loop_ir":{"inputs":["x","g","w","d"],"outputs":["matmul_1"],"nodes":[
+   {"id":"d","op":"input","outputs":[["d","f32",[8,64]]]},
+   {"id":"g","op":"input","outputs":[["g","f32",[4]]]},
+   {"id":"w","op":"input","outputs":[["w","f32",[64,8]]]},
+   {"id":"x","op":"input","outputs":[["x","f32",[4,64]]]},
+   {"id":"matmul_1","op":"loop","attrs":{"body":[
+    "for a0 in 0..4:",
+    "  for a2 in 0..64:",
+    "    for a1 in 0..8:",
+    "      for a1__c6 in 0..64:",
+    "        f32 in0__4__c9 = load x[a0, a1__c6]",
+    "        f32 in1__4__c10 = load g[a0]",
+    "        in0__6__c7 = in0__4__c9 * in1__4__c10",
+    "        f32 in1__6__c8 = load w[a1__c6, a1]",
+    "        in0__7__c5 = in0__6__c7 * in1__6__c8",
+    "        in0__9__c3 <- add(in0__9__c3, in0__7__c5) over a1__c6",
+    "      f32 in1__9__c4 = load g[a0]",
+    "      in0__11__c1 = in0__9__c3 * in1__9__c4",
+    "      f32 in1__11__c2 = load d[a1, a2]",
+    "      in0__12 = in0__11__c1 * in1__11__c2",
+    "      acc__12 <- add(acc__12, in0__12) over a1",
+    "    matmul_1[a0, a2] = acc__12"
+   ]},"inputs":["x","g","w","d"],"outputs":[["matmul_1","f32",[4,64]]]}
+  ]},"formed":true,"traced":0,"origins":["matmul","matmul_1","mul","mul_1","unsqueeze","unsqueeze_1","unsqueeze_1_bc","unsqueeze_bc"]},
+  {"loop_ir":{"inputs":["x","g","w","d"],"outputs":["matmul_1"],"nodes":[
+   {"id":"d","op":"input","outputs":[["d","f32",[8,64]]]},
+   {"id":"g","op":"input","outputs":[["g","f32",[4]]]},
+   {"id":"w","op":"input","outputs":[["w","f32",[64,8]]]},
+   {"id":"x","op":"input","outputs":[["x","f32",[4,64]]]},
+   {"id":"matmul_1","op":"loop","attrs":{"body":[
+    "for a0 in 0..4:",
+    "  for _a1_ks in 0..8:",
+    "    for a2 in 0..64:",
+    "      f32 in1__4__c10 = load g[a0]",
+    "      f32 in1__9__c4 = load g[a0]",
+    "      for a1 in _a1_ks.._a1_ks + 1 of 8 window(parent=a1 in 0..8, partition=true):",
+    "        for a1__c6 in 0..64:",
+    "          f32 in0__4__c9 = load x[a0, a1__c6]",
+    "          in0__6__c7 = in0__4__c9 * in1__4__c10",
+    "          f32 in1__6__c8 = load w[a1__c6, a1]",
+    "          in0__7__c5 = in0__6__c7 * in1__6__c8",
+    "          in0__9__c3 <- add(in0__9__c3, in0__7__c5) over a1__c6",
+    "        in0__11__c1 = in0__9__c3 * in1__9__c4",
+    "        f32 in1__11__c2 = load d[a1, a2]",
+    "        in0__12 = in0__11__c1 * in1__11__c2",
+    "        acc__12 <- add(acc__12, in0__12) over a1",
+    "      matmul_1[a0, a2] += acc__12"
+   ]},"inputs":["x","g","w","d"],"outputs":[["matmul_1","f32",[4,64]]]}
+  ]},"formed":true}
+ ],
+ "routing": [
+  {"parent":0,"arm":{"REDUCE@inner":"g8a"},"children":[1]}
+ ],
+ "rows": [
+  {"name":"k_88a0ee58d562.k_c799e59613eb",
+   "kernel":1,
+   "pins":{"FAST_MATH":true},
+   "knobs":{"WORK":"t16x8","TILE":"f1","REDUCE":"","STAGE":"","RASTER":""}}
+ ]}

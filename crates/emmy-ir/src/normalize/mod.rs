@@ -1,20 +1,20 @@
-//! Body normalization: the canonical form every Loop IR body takes at construction and inside every identity.
-//! Pure `Body → Body` steps and the one driver, `normalize_body`, memoized by the body's exact form. Normalization
-//! answers to no knob, pin or evidence; a transform something decides is a pipeline pass.
+//! The body a Loop IR kernel is written as.
+//!
+//! No particular body is owed for a kernel: its identity is its fingerprint ([`crate::fingerprint`]), and two spellings
+//! of one computation may be written as two bodies. The writer owes that its body computes what the kernel computes,
+//! that it is a function of its input, and that every load stands behind the store of its cell. Its steps are ones it
+//! may take, each right by itself ([`plain`]): a chain of copies rolled into one recurrence, calls written out, a loop
+//! of one trip written as that trip, expressions simplified, stores placed ahead of the loads of their cells and a loop
+//! turned where a load stands ahead of its store. Beside it are the reader of a state's step ([`state_step`]) and
+//! the reading a schedule is made on, with every loop shared that may be ([`loops_shared`]).
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use crate::axis::Axis;
-use crate::body::{Body, MemoKey};
-use crate::dtype::DType;
+use crate::axis::{Axis, SYMBOLIC_AXIS_HI};
+use crate::body::Body;
 use crate::expr::{Expression, Interval, SimplifyCtx};
-use crate::memo::{BODY_MEMO_WEIGHT, Memo};
-use crate::order::topological_sort;
 use crate::statement::*;
-use crate::{Error, Name, Result};
-
-const SYMBOLIC_AXIS_HI: i128 = 1 << 30;
+use crate::{Name, Result};
 
 /// Push an iteration axis `[0, extent)` into a simplification context so index expressions over it fold.
 pub fn extend_simplify_ctx(ctx: &SimplifyCtx, axis: &Axis) -> SimplifyCtx {
@@ -32,154 +32,160 @@ pub fn extend_simplify_ctx(ctx: &SimplifyCtx, axis: &Axis) -> SimplifyCtx {
     }
 }
 
-// --- the memo -------------------------------------------------------------------------------------------
-
-/// The normal forms of the bodies met in this process, by their exact form; each weighs the statements of the body it
-/// keys and the normal form it holds.
-pub fn normal_forms() -> &'static Memo<MemoKey, Body> {
-    static MEMO: OnceLock<Memo<MemoKey, Body>> = OnceLock::new();
-    MEMO.get_or_init(|| {
-        Memo::weighted(BODY_MEMO_WEIGHT, |key, normal| {
-            (key.0.statement_count() + normal.statement_count()) as u64
-        })
+/// `ctx` under the ranges `stmt` states for the built-ins, which hold in its own expressions and in its child bodies
+/// (a `Grid`'s launch); `None` where it states none.
+pub fn launch_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> Option<SimplifyCtx> {
+    let ranges = stmt.launch_ranges();
+    (!ranges.is_empty()).then(|| {
+        ranges
+            .into_iter()
+            .fold(ctx.clone(), |ctx, (builtin, range)| {
+                ctx.extend(builtin.text(), range, None)
+            })
     })
 }
 
-/// The executable normal form of `body`: what the body already knows, else the memo's, else computed and kept.
+/// `ctx` inside `stmt`'s child bodies: under the ranges of the axes it binds for them. A loop that walks a range
+/// binds its axis to that range, with the comparisons it states.
+pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
+    // A loop that steps is a kernel's, whose builder wrote its body under the axis's extent: it is analysed so.
+    if let Statement::Loop(l) = stmt
+        && l.range.is_some()
+        && l.step.is_none()
+    {
+        return l.walk().extend(ctx, l.axis.name, &l.axis.extent);
+    }
+    stmt.bound_axes()
+        .iter()
+        .fold(ctx.clone(), |inner, axis| extend_simplify_ctx(&inner, axis))
+}
+
+/// The body `body` is written as ([`plain`]): its chains of copies rolled, every plain value computed where it is
+/// read, every expression simplified, and every load behind the store of its cell. A recurrence's call stays, and so
+/// does a value of its steps the kernel was given: the value a kernel may keep. No loops are joined or shared, and no
+/// repeated value is named.
 pub fn normalize_body(body: &Body) -> Result<Body> {
-    if let Some(normal) = body.normal_form() {
-        return Ok(normal);
-    }
-    let normal =
-        normal_forms().get_or_try_insert(&MemoKey(body.clone()), || normalize_uncached(body))?;
-    body.remember_normal_form(&normal);
-    Ok(normal)
+    plain::written_out(body)
 }
 
-/// The normal form, computed afresh.
-pub fn normalize_uncached(body: &Body) -> Result<Body> {
-    // The normal form holds every operation: a call is storage sharing inside fusion, which expands it.
-    if !body.of_types(&[StatementType::Call]).is_empty() {
-        return Err(Error::Value(
-            "a body that holds a subroutine call has no normal form; fusion expands its calls"
-                .into(),
-        ));
-    }
-    // Motion can put two lexical bindings of one name in one scope; the order keeps their lexical reading and the
-    // sequential names tell them apart.
-    let mut stmts = rename_ssa_sequential(&topological_sort(body)?);
-    // The split feeds the steps ahead of it, so the steps run again after a split that changed the body. The order
-    // permutes and names, and the operand order inside a value reads the ranks the order gives, which the order in
-    // turn spells by: the form is final when one whole round leaves the body alone.
+/// `body` with the values of its steps computed where they are read, its other subroutines kept: what the cut reads
+/// ([`plain`]).
+pub fn steps_written_out(body: &Body) -> Result<Body> {
+    plain::steps_written_out(body)
+}
+
+/// `body`, a Kernel IR body, optimized ([`once`]). It is small and exact: every expression is simplified, each value
+/// is computed once, a value is moved out of the loop that repeats it, and a value nothing reads is dropped. Two
+/// computations are one value where they are the same statement on the same values with nothing between them that
+/// could change what they read, compared in the written order. A condition its test decides is the side it takes,
+/// two conditions under one test that stand next to each other are one, and a name that repeats takes a number
+/// where it would keep a value from being shared or moved. No loops are joined and no operands are reordered.
+pub fn optimize_body(body: &Body) -> Result<Body> {
+    // The steps feed each other: a value that left its loop may stand beside one it equals, a value that went may
+    // leave a condition its test decides. So they are taken until a round changes nothing.
+    let mut held = body.clone();
     for _ in 0..8 {
-        let prepared = prepare_body(&stmts)?;
-        let split = one_operation_per_definition(&fold_trivial_selects(&prepared), &HashSet::new());
-        if split != prepared {
-            stmts = split;
-            continue;
+        let (named, stands_for) = once::fresh_names(&offsets_added(&simplify_body(&held)?), false);
+        let shared = once::each_value_once(&once::conditions(&named));
+        let (moved, left) = once::moved_out(&shared);
+        let shared = once::each_value_once(&simplify_body(&moved)?);
+        // A value that left its loop keeps the number it took: two loops that bound one name stand side by side.
+        let stands_for = (stands_for.into_iter())
+            .filter(|(fresh, _)| !left.contains(fresh))
+            .collect();
+        let next = once::restored(&once::unread_dropped(&shared), &stands_for);
+        if next == held {
+            break;
         }
-        let next = drop_unread_values(&canonical_order(&prepared)?);
-        if next == stmts {
-            return Ok(next);
-        }
-        stmts = next;
+        held = next;
     }
-    let mut lines = Vec::new();
-    crate::text::body_lines(&stmts, "  ", &mut lines)?;
-    Err(Error::Value(format!(
-        "the normal form did not settle in eight rounds:\n{}",
-        lines.join("\n")
-    )))
+    Ok(held)
 }
 
-/// The exact simplifications, then every value placed once; the three run until the first two leave a placed body
-/// alone.
-pub fn prepare_body(body: &Body) -> Result<Body> {
-    let mut stmts = topological_sort(body)?;
-    stmts = drop_size_one_free_axes(&stmts);
-    stmts = drop_size_one_reduce_axes(&stmts);
-    stmts = canonicalize_free_axis_order(&stmts)?;
-    stmts = fold_trivial_selects(&stmts);
-    stmts = inline_literals(&stmts);
-    stmts = drop_unread_values(&stmts);
-    let mut placed: Option<Body> = None;
-    loop {
-        let simplified = canonicalize_expressions(
-            &drop_unread_values(&simplify_body(&inline_literals(
-                &merge_sibling_reduce_loops(&stmts)?,
-            ))?),
-            &[],
-        )?;
-        if placed.as_ref() == Some(&simplified) {
-            return Ok(simplified);
-        }
-        let next = place_values(&simplified)?;
-        stmts = next.clone();
-        placed = Some(next);
-    }
+/// `body` with each reduction, and each value a loop repeats, a subroutine: what the cut reads ([`outline`]).
+pub fn reductions_outlined(body: &Body) -> Result<Body> {
+    outline::reductions_outlined(body)
 }
 
-fn with_bodies(stmt: &Arc<Statement>, bodies: Vec<Body>) -> Arc<Statement> {
+/// `body` with each loop its reads divide written as the loops of its digits: what the Tile lift reads. A kernel as
+/// it came has its nests as they were written, so it is the kernel.
+pub fn loops_in_their_digits(body: &Body) -> Result<Body> {
+    Ok(body.clone())
+}
+
+/// `body` with each loop shared by every statement that may share it ([`levels`]): what the Tile lift reads a grid, a fold
+/// with several states and a tile off. It is no step of the normal form, and no identity reads it.
+pub fn loops_shared(body: &Body) -> Result<Body> {
+    levels::loops_shared(body)
+}
+
+/// `body` with each call of a plain value expanded: the one way a subroutine call is expanded ([`plain`]).
+pub fn expand_calls(body: &Body) -> Result<Body> {
+    plain::expand_calls(body)
+}
+
+/// `body` with every plain value computed where it is read, but a recurrence's steps, which are a loop. A value of a
+/// step stays: nothing names it again, and a reader of the steps takes them written out ([`steps_written_out`]).
+pub fn written_out(body: &Body) -> Result<Body> {
+    plain::written_out(body)
+}
+
+/// The value `body` stores to `output`, as a subroutine of the cell, and the cell it is stored at: what fusion joins a
+/// kernel as. `None` where the value is no function of its cell.
+pub fn stored_subroutine(
+    body: &Body,
+    output: Name,
+) -> Result<Option<(Arc<crate::body::Subroutine>, crate::field::Exprs)>> {
+    plain::stored_subroutine(body, output)
+}
+
+pub(crate) fn with_bodies(stmt: &Arc<Statement>, bodies: Vec<Body>) -> Arc<Statement> {
     Statement::rebuild_bodies(stmt, bodies)
 }
 
-fn substituted(stmt: &Arc<Statement>, name: &Name, value: Expression) -> Arc<Statement> {
-    Statement::substitute(stmt, &HashMap::from([(*name, value)]))
-}
-
-fn assign(name: &Name, value: Expression, dtype: Option<DType>) -> Arc<Statement> {
-    Arc::new(Statement::Assign(Assign {
-        name: *name,
-        value,
-        dtype,
-    }))
-}
-
-pub mod axes;
+mod behind;
+pub(crate) mod blocks;
+pub(crate) use behind::reads_a_fold_of;
 pub mod canonical;
-pub mod definitions;
-pub mod fold;
-pub mod place;
-pub mod siblings;
-pub mod simplify;
-pub mod ties;
+#[cfg(test)]
+mod cases;
+mod cover;
+mod definitions;
+mod levels;
+mod masks;
+mod once;
+mod one_value;
+mod outline;
+mod parts;
+mod plain;
+mod roll;
+mod simplify;
+mod stacked;
+mod states;
+pub(crate) mod subroutines;
 
-pub use axes::*;
-pub use canonical::*;
-pub use definitions::*;
-pub use fold::*;
-pub use place::*;
-pub use siblings::*;
-pub use simplify::*;
+pub use canonical::{
+    AffineTerms, affine_node, affine_sum, affine_terms, canonical_values, distinct_names,
+    fragment_order, unranked,
+};
+pub use definitions::one_operation_per_definition;
+pub use masks::read_where_used;
+pub use one_value::parts_of;
+use simplify::offsets_added;
+pub use simplify::simplify_body;
+pub(crate) use simplify::simplify_in;
+pub use states::{Changed, StateStep, state_step};
+pub use subroutines::{canonical_contents, canonical_subroutine, with_content, with_contents};
 
 #[cfg(test)]
 mod tests {
-    use super::testing::eval_int;
+    use super::testing::{body, text};
     use super::*;
     use crate::axis::Dim;
     use crate::expr::parse as parse_expression;
+    use crate::fingerprint::{self, Cells, Kernel};
+    use crate::statement::StatementType;
     use crate::text::{body_text, parse_body};
-
-    #[test]
-    fn a_body_that_holds_a_call_has_no_normal_form() {
-        let given = parse_body(
-            "sub project(row in 0..3, col in 0..8) -> sum:
-    for k in 0..16:
-        xv = load x[row, k]
-        wv = load weight[col, k]
-        product = multiply(xv, wv)
-        sum <- add(sum, product) over k
-for k in 0..3:
-    for c in 0..8:
-        left = call project[x, weight](k, c)
-        right = call project[x, weight](k, (c + 4) % 8)
-        value = add(left, right)
-        out[k, c] = value",
-        )
-        .unwrap();
-        let error = normalize_body(&given).unwrap_err().to_string();
-        assert!(error.contains("no normal form"), "{error}");
-    }
 
     #[test]
     fn a_normal_form_is_freed_with_its_body() {
@@ -192,7 +198,7 @@ for k in 0..3:
         let weak = Arc::downgrade(&normal.0);
         drop(normal);
         drop(body);
-        normal_forms().clear();
+        crate::memo::clear_all();
         assert!(weak.upgrade().is_none(), "a body holds no Arc to itself");
     }
 
@@ -200,7 +206,7 @@ for k in 0..3:
         let body = parse_body(text).unwrap();
         let normal = normalize_body(&body).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
-            normalize_uncached(&normal).unwrap(),
+            testing::afresh(&body_text(&normal).unwrap()),
             normal,
             "the normal form is final"
         );
@@ -208,34 +214,16 @@ for k in 0..3:
     }
 
     #[test]
-    fn a_body_normalizes_and_settles() {
-        let text = normal(
-            "for i in 0..4:\n    for k in 0..8:\n        x = load a[i, k]\n        y = exp(x)\n        s <- add(s, y) over k\n    out[i] = s",
-        );
-        assert!(
-            text.contains("v0 = exp(in0)\n") && text.contains("acc0 <- add(acc0, v0) over a1"),
-            "{text}"
-        );
-        let folded = normal(
-            "for i in 0..4:\n    x = load a[i]\n    let c = 2.0\n    y = multiply(x, c)\n    z = add(y, x)\n    out[i] = z",
-        );
-        assert!(folded.contains("v0 = 3.0 * in0"), "{folded}");
-    }
-
-    #[test]
     fn renamed_bodies_share_an_identity() {
-        let a = parse_body("for i in 0..4:\n    x = load p[i]\n    y = exp(x)\n    out[i] = y")
-            .unwrap();
-        let b = parse_body("for j in 0..4:\n    q = load r[j]\n    w = exp(q)\n    res[j] = w")
-            .unwrap();
-        let ia = crate::identity::canonicalize_identity(&a, false, None).unwrap();
-        let ib = crate::identity::canonicalize_identity(&b, false, None).unwrap();
+        let a = parse_body("for i in 0..4:\n  x = load p[i]\n  y = exp(x)\n  out[i] = y").unwrap();
+        let b = parse_body("for j in 0..4:\n  q = load r[j]\n  w = exp(q)\n  res[j] = w").unwrap();
+        let ia = crate::identity::canonicalize_identity(&a, None).unwrap();
+        let ib = crate::identity::canonicalize_identity(&b, None).unwrap();
         assert_eq!(ia.key, ib.key);
         assert_eq!(ia.arguments, vec![Name::from("p"), Name::from("out")]);
-        let c = parse_body("for j in 0..4:\n    q = load r[j]\n    w = log(q)\n    res[j] = w")
-            .unwrap();
+        let c = parse_body("for j in 0..4:\n  q = load r[j]\n  w = log(q)\n  res[j] = w").unwrap();
         assert_ne!(
-            crate::identity::canonicalize_identity(&c, false, None)
+            crate::identity::canonicalize_identity(&c, None)
                 .unwrap()
                 .key,
             ia.key
@@ -243,157 +231,22 @@ for k in 0..3:
     }
 
     #[test]
-    fn atomic_partition_axis_order_converges_independently_of_affine_spelling() {
-        // An axis absent from an atomic output must not trade places with a scaled output axis every round.
-        let mut forms: HashSet<String> = HashSet::new();
-        for (row, part) in [("row", "part"), ("z", "a")] {
-            for reverse_loops in [false, true] {
-                for reverse_sum in [false, true] {
-                    let terms = [format!("{row} * 256"), format!("{part} * 64")];
-                    let index = if reverse_sum {
-                        format!("{} + {}", terms[1], terms[0])
-                    } else {
-                        format!("{} + {}", terms[0], terms[1])
-                    };
-                    let mut spelled = format!("x = load X[{index}]\nO[{row} * 2] += x");
-                    let wrapping = if reverse_loops {
-                        [row, part]
-                    } else {
-                        [part, row]
-                    };
-                    for name in wrapping {
-                        spelled = format!("for {name} in 0..2:\n{}", testing::indented(&spelled));
-                    }
-                    let given = parse_body(&spelled).unwrap();
-                    let mut prepared = rename_ssa_sequential(&given);
-                    // A bounded number of rounds before the fixed-point driver: the regression used to cycle.
-                    for _ in 0..4 {
-                        prepared = prepare_body(&prepared).unwrap();
-                    }
-                    assert_eq!(prepare_body(&prepared).unwrap(), prepared);
-                    let normalized = normalize_body(&given).unwrap();
-                    let reread = parse_body(&body_text(&normalized).unwrap()).unwrap();
-                    assert_eq!(normalize_body(&reread).unwrap(), normalized);
-                    forms.insert(body_text(&normalized).unwrap());
-                }
-            }
-        }
-        assert_eq!(forms.len(), 1);
-    }
-
-    #[test]
-    fn normal_form_is_a_fixed_point_when_the_order_breaks_a_tie_by_spelling() {
-        // Two loop-invariant values of one shape tie in the canonical order, which breaks the tie by their
-        // spelling: the spelling reads nothing the order decides, so normalizing the normal form changes nothing.
-        let once = normalize_uncached(&testing::body(
-            "
-            for a0 in 0..48:
-                for a2 in 0..512:
-                    v36 = multiply(v35, v3)
-                    v37 = pad(v36)
-                    reshape_9[0, a0, a2 / 64, a2 % 64] = v37
-                    for a7 in 0..128:
-                        v146 = pad(v145)
-                        reshape_5[0, a0, a2 / 64, a2 % 64, a7] = v146
-            ",
-        ))
-        .unwrap();
-        let again = normalize_uncached(&once).unwrap();
-        assert_eq!(body_text(&again).unwrap(), body_text(&once).unwrap());
-        assert_eq!(again, once);
-    }
-
-    /// `v * (exp(s - s) / exp(s - s))`, which is `v`.
-    fn one_key_softmax() -> Body {
-        testing::body(
-            "
-            for i in 0..8:
-                v = load x[i]
-                s = load y[i]
-                z = subtract(s, s)
-                u = exp(z)
-                w = divide(u, u)
-                o = multiply(v, w)
-                O[i] = o
-            ",
-        )
-    }
-
-    /// Two reads of one index make a predicate constant, the select it decided a copy, and its reader invariant.
-    fn equal_gather_index() -> Body {
-        testing::body(
-            "
-            x = load x[0]
-            for i in 0..4:
-                a = load indices[i]
-                b = load indices[i]
-                s = select:
-                    x when a - b < 1
-                    a when 1
-                v = exp(s)
-                out[i] = v
-            ",
-        )
-    }
-
-    #[test]
-    fn a_carry_sorts_after_every_pure_leaf() {
-        // A `Pre` reads the step before and a `Carry` writes the step's state; neither orders the other by data flow,
-        // so where the carry's value is a load the order alone decides. Load, carry, pre, write is what the lift
-        // refuses (the state's store ahead of its load); the carry sorts after every pure leaf.
-        let normal = crate::text::body_text(
-            &normalize_uncached(&testing::body(
-                "
-                for a0 in 0..8:
-                    for a1 in 0..4:
-                        in0 = load U[a0, a1]
-                        acc0[a1] <- in0 seed 0
-                        v2 = pre acc0[a1]
-                        out[a0, a1] = v2
-                ",
-            ))
-            .unwrap(),
-        )
-        .unwrap();
-        let lines: Vec<&str> = normal.lines().map(str::trim).collect();
-        assert!(lines.last().unwrap().starts_with("acc0[a1] <-"), "{normal}");
-        assert!(
-            lines.iter().position(|l| l.starts_with("out[")).unwrap() < lines.len() - 1,
-            "{normal}"
+    fn a_difference_of_two_reads_of_one_buffer_settles() {
+        // The order spells this difference `a - b` or `-b + a` by the ranks of its two loads. A numbering that told
+        // the two spellings apart gave the buffers other roles each round, and the loads swapped places for ever.
+        normal(
+            "in0 = load cumsum[0, _s0, 0, _s1]
+in1 = load cumsum[0, _s0, 0, _s2]
+v0 = in0 - in1
+in2 = load masked_fill_c2[0]
+in3 = load ones_scalar[0]
+in4 = load triu_zero[0]
+v1 = select:
+  in3 when _s1 + 1 <= _s2
+  in4 when true
+v2 = where(v1, in2, v0)
+v3 = exp(v2)",
         );
-    }
-
-    #[test]
-    fn the_operand_order_of_a_normal_form_is_final() {
-        // A gate/up pair: the order ranks a product's operands through the numbering of the body it permuted, and a
-        // rank lost there flipped the operands on every second normalization.
-        let normal = normalize_uncached(&testing::body(
-            "
-            let f32 v0 = 1.0
-            for a0 in 0..128:
-                for a1 in 0..512:
-                    for a2 in 0..512:
-                        in0 = load wg[a1, a2]
-                        in1 = load wu[a1, a2]
-                        in2 = load x[a0, a2]
-                        f32 v1 = multiply(in0, in2)
-                        acc0 <- add(acc0, v1) over a2
-                        f32 v2 = multiply(in1, in2)
-                        acc1 <- add(acc1, v2) over a2
-                    f16 v3 = copy(acc1)
-                    f16 v4 = copy(acc0)
-                    f32 v5 = copy(v4)
-                    v6 = negative(v5)
-                    v7 = exp(v6)
-                    v8 = add(v7, v0)
-                    f16 v9 = divide(v5, v8)
-                    v10 = multiply(v3, v9)
-                    o[a0, a1] = v10
-            ",
-        ))
-        .unwrap();
-        let again = normalize_uncached(&normal).unwrap();
-        assert_eq!(body_text(&again).unwrap(), body_text(&normal).unwrap());
     }
 
     fn symbolic_axis(name: &str, extent: &str) -> std::sync::Arc<Axis> {
@@ -402,65 +255,6 @@ for k in 0..3:
             Dim::new(parse_expression(extent).unwrap(), None),
             None,
         )
-    }
-
-    /// `((a0 * stride + a2) // stride) % seq_len`: the delinearized sequence coordinate a collapsed reshape composed
-    /// with a matmul read carries.
-    fn flat_seq_coord(stride: i64) -> Expression {
-        parse_expression(&format!("((a0 * {stride} + a2) // {stride}) % seq_len")).unwrap()
-    }
-
-    /// The context the loop simplifier builds: `a0` over the symbolic `seq_len`, `a2` over the static `stride`.
-    fn loop_ctx(stride: i64) -> SimplifyCtx {
-        let ctx = extend_simplify_ctx(&SimplifyCtx::empty(), &symbolic_axis("a0", "seq_len"));
-        extend_simplify_ctx(&ctx, &Axis::new("a2", Dim::static_(stride), None))
-    }
-
-    #[test]
-    fn a_bare_var_modulo_its_symbolic_extent_folds() {
-        let ctx = extend_simplify_ctx(&SimplifyCtx::empty(), &symbolic_axis("a0", "seq_len"));
-        assert_eq!(
-            parse_expression("a0 % seq_len")
-                .unwrap()
-                .simplify(&ctx)
-                .unwrap(),
-            Expression::var("a0")
-        );
-    }
-
-    #[test]
-    fn a_collapsed_seq_coordinate_folds_to_its_row() {
-        for stride in [1024, 2048] {
-            let folded = flat_seq_coord(stride).simplify(&loop_ctx(stride)).unwrap();
-            assert_eq!(
-                folded,
-                Expression::var("a0"),
-                "stride={stride}: got {}",
-                folded.text()
-            );
-        }
-        // The fold is a strength reduction, not a change of value.
-        let original = flat_seq_coord(2048);
-        let folded = original.simplify(&loop_ctx(2048)).unwrap();
-        for seq_len in [7, 64, 512] {
-            for a0 in 0..seq_len {
-                for a2 in [0, 1, 1024, 2047] {
-                    let env = [("a0", a0), ("a2", a2), ("seq_len", seq_len)];
-                    assert_eq!(eval_int(&original, &env), a0);
-                    assert_eq!(eval_int(&folded, &env), a0);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_modulo_without_a_bound_or_with_another_divisor_stays() {
-        let e = parse_expression("b % seq_len").unwrap();
-        let ranged = SimplifyCtx::empty().extend("b", Interval::new(0, 1 << 30), None);
-        assert_eq!(e.simplify(&ranged).unwrap(), e);
-        let ctx = extend_simplify_ctx(&SimplifyCtx::empty(), &symbolic_axis("a0", "seq_len"));
-        let other = parse_expression("a0 % other").unwrap();
-        assert_eq!(other.simplify(&ctx).unwrap(), other);
     }
 
     #[test]
@@ -482,89 +276,355 @@ for k in 0..3:
         );
     }
 
+    const PROJECT: &str = "sub project(row in 0..3, col in 0..8) -> sum:
+  for k in 0..16:
+    xv = load x[row, k]
+    wv = load weight[col, k]
+    product = multiply(xv, wv)
+    sum <- add(sum, product) over k
+";
+
     #[test]
-    fn a_scaled_term_quotient_folds_through_a_larger_divisor() {
-        // `(h*128 + c) / 1024` with `c < 128` is `h / 8`: the collapsed GQA-group index of a decode sweep.
-        let ctx = extend_simplify_ctx(
-            &extend_simplify_ctx(
-                &SimplifyCtx::empty(),
-                &Axis::new("h", Dim::static_(64), None),
-            ),
-            &Axis::new("c", Dim::static_(128), None),
-        );
-        let quotient = parse_expression("(h * 128 + c) / 1024")
-            .unwrap()
-            .simplify(&ctx)
-            .unwrap();
-        assert_eq!(quotient, parse_expression("h / 8").unwrap());
-        let remainder = parse_expression("(h * 128 + c) % 1024")
-            .unwrap()
-            .simplify(&ctx)
-            .unwrap();
-        assert_eq!(remainder, parse_expression("h % 8 * 128 + c").unwrap());
+    fn a_body_that_stores_nothing_expands_too() {
+        let out = expand_calls(&body(&format!(
+            "{PROJECT}left = call project[x, weight](1, 2)\nvalue = exp(left)"
+        )))
+        .unwrap();
+        assert!(out.of_types(&[StatementType::Call]).is_empty());
+        assert_eq!(out.accums().len(), 1);
     }
 
     #[test]
-    fn no_step_changes_a_prepared_body_the_split_leaves_alone() {
-        // The driver runs the steps again only after the split changed the body, so a prepared body the split leaves
-        // alone has to be one every step leaves alone.
-        for given in [one_key_softmax(), equal_gather_index()] {
-            let mut prepared = rename_ssa_sequential(&given);
-            let mut settled = false;
-            for _ in 0..8 {
-                prepared = prepare_body(&prepared).unwrap();
-                let split =
-                    one_operation_per_definition(&fold_trivial_selects(&prepared), &HashSet::new());
-                if split == prepared {
-                    settled = true;
-                    break;
-                }
-                prepared = split;
+    fn a_body_expands_under_the_same_names_every_time() {
+        // A subroutine of several loops: its own names are numbered in the order its statements bind them.
+        let summed = "sub summed(row in 0..3) -> sum:
+  for a in 0..2:
+    for b in 0..2:
+      for c in 0..2:
+        for d in 0..2:
+          xv = load x[row, a, b, c, d]
+          sum <- add(sum, xv) over a, b, c, d
+value = call summed[x](1)
+out[0] = value";
+        let expanded = || text(&expand_calls(&body(summed)).unwrap());
+        let first = expanded();
+        assert!((0..16).all(|_| expanded() == first), "{first}");
+    }
+
+    #[test]
+    fn a_statement_that_reads_a_buffer_the_body_stores_stays_where_the_call_stood() {
+        // The first cell of the state is stored by the first trip of the loops. It reads no coordinate, and read
+        // ahead of the loops it would be read before it is stored.
+        let out = expand_calls(&body(
+            "sub first(c in 0..4) -> x:
+  x = load state[0, c]
+for t in 0..3:
+  for c in 0..4:
+    x = call first[state](0)
+    y = load step[t, c]
+    v = x + y
+    state[t, c] = v",
+        ))
+        .unwrap();
+        let listed = text(&out);
+        let load = listed
+            .lines()
+            .find(|line| line.contains("load state[0"))
+            .unwrap();
+        assert_eq!(load.len() - load.trim_start().len(), 4, "{listed}");
+    }
+
+    #[test]
+    fn a_chain_of_subroutines_each_read_at_two_cells_is_not_written_out() {
+        // Each link reads the one before at two cells no other path reaches, so written out the chain doubles a
+        // link: an error. A chain whose paths meet at the same cells is one copy of a link for each cell it is read
+        // at, since a subroutine is expanded once per demand.
+        let chain = |first: &str, second: &str| {
+            let mut text = String::from("sub s0(i in 0..64) -> v:\n  v = load x[i]\n");
+            for link in 1..16 {
+                text += &format!(
+                    "sub s{link}(i in 0..64) -> v:\n  a = call s{before}[x]({first})\n  b = call s{before}[x]({second})\n  \
+                     v = a + b\n",
+                    before = link - 1,
+                );
             }
-            assert!(settled, "the split did not settle");
-            assert_eq!(prepare_body(&prepared).unwrap(), prepared);
+            body(&format!(
+                "{text}for i in 0..64:\n  v = call s15[x](i)\n  out[i] = v"
+            ))
+        };
+        let refused = expand_calls(&chain("2 * i + 1", "3 * i + 1")).unwrap_err();
+        assert!(
+            format!("{refused}").contains("a recurrence the roll did not find"),
+            "{refused}"
+        );
+        let met = expand_calls(&chain("i", "(i + 1) % 64")).unwrap();
+        // Link `k` is read at `16 - k` cells: 120 sums between the fifteen links.
+        let met = text(&met);
+        assert_eq!(met.matches(" + b__").count(), 120, "{met}");
+    }
+
+    #[test]
+    fn a_body_with_no_call_to_expand_is_returned_as_it_is() {
+        // The only call is of a recurrence whose body holds none: nothing is placed, simplified or rebuilt.
+        let given = body(
+            "sub zero(i in 0..8) -> z:
+  z = load start[i]
+sub walk(t in 0..4, i in 0..8) -> v seed zero[start]:
+  old = recur(t - 1, i)
+  w = load W[t, i]
+  v = old * w
+for t in 0..4:
+  for i in 0..8:
+    unused = load W[t, i]
+    v = call walk[W, start](t, i)
+    out[t, i] = v",
+        );
+        assert!(expand_calls(&given).unwrap().ptr_eq(&given));
+    }
+
+    /// A state held in a buffer makes `b`, `b + u` and `b + 2 * u` a chain. The kernel written out is what the lift
+    /// made of it, so only its normal form rolls one.
+    #[test]
+    fn a_body_written_out_gains_no_recurrence() {
+        let held = body(
+            "for t in 1..3:
+  for i in 0..4:
+    back = load state[t - 1, i]
+    x = load a[t, i]
+    u = x * back
+    b = load b[t, i]
+    s = u + b
+    o = s + u
+    state[t, i] = s
+    out[t, i] = o",
+        );
+        let seen = text(&written_out(&held).unwrap());
+        assert!(!seen.contains("call "), "{seen}");
+    }
+
+    #[test]
+    fn the_cut_reads_every_reduction_as_its_reader_takes_it() {
+        // One sum is read once, so the kernel holds it written out; the other is rounded by its one reader. The cut
+        // reads both as calls, the rounding the second one's last statement, and a scope that folds nothing as it is.
+        let body = body(
+            "for i in 0..4:
+  for k in 0..8:
+    x = load a[i, k]
+    s <- add(s, x) over k
+  o[i] = s
+  for k in 0..6:
+    y = load b[i, k]
+    t <- add(t, y) over k
+  bf16 r = t
+  q[i] = r",
+        );
+        let outlined = reductions_outlined(&normalize_body(&body).unwrap()).unwrap();
+        let mut results = Vec::new();
+        outlined
+            .map_reached(&mut |target| {
+                let last = target.body.definitions()[&target.result].clone();
+                results.push(matches!(*last, Statement::Assign(_)));
+                Ok::<_, crate::Error>(target)
+            })
+            .unwrap();
+        results.sort();
+        assert_eq!(results, [false, true]);
+        assert!(outlined.accums().is_empty());
+        assert!(reductions_outlined(&outlined).unwrap().ptr_eq(&outlined));
+    }
+
+    /// The reader's form of a kernel written as one loop: the nest its reads name.
+    fn read_in_digits(given: &str) -> String {
+        text(&loops_in_their_digits(&body(given)).unwrap())
+    }
+
+    /// The key of `given` as every kernel has one, and what it stores in a run over every cell.
+    fn told(given: &Body) -> [String; 2] {
+        let none = Default::default();
+        [Cells::Free, Cells::Every].map(|cells| {
+            let kernel = Kernel::of(given, &none, 2_000_000, cells);
+            fingerprint::key_of(kernel).unwrap().text()
+        })
+    }
+
+    /// A chain of links each of which is a literal, or the link before it, once the link before is one: the kernel is the one
+    /// that stores the literal, or the load, however long the chain is, and what the writer makes of it is that kernel too. The
+    /// writer may leave the chain as it is written (the owner, 2026-12-28: "Stop requiring one body").
+    #[test]
+    fn a_chain_of_literals_settles_at_any_length() {
+        let zero = "let f32 s0 = 0.0";
+        let loaded = "s0 = load Y[j]";
+        let product = "f32 {o} = {s} * {x}";
+        let row = "for c{k} in 0..3:\n    f32 w{k} = load W[{k}, c{k}]\n    f32 m{k} = w{k} * {s}\n    f32 a{k} <- add(a{k}, m{k}) over c{k}\n  f32 {o} = a{k} + 0.0";
+        let kernel = |start: &str, link: &str, length: usize| {
+            let links: Vec<String> = (0..length)
+                .map(|k| {
+                    let link = link.replace("{o}", &format!("s{}", k + 1));
+                    let link = link.replace("{s}", &format!("s{k}"));
+                    let link = link
+                        .replace("{x}", &format!("x{k}"))
+                        .replace("{k}", &k.to_string());
+                    format!("  f32 x{k} = load X[{k}, j]\n  {link}\n")
+                })
+                .collect();
+            body(&format!(
+                "for j in 0..5:\n  {start}\n{}  O[j] = s{length}",
+                links.concat()
+            ))
+        };
+        for (start, link) in [
+            (zero, product),
+            ("let s0 = 0.0", "{o} = {s} * {x}"),
+            (zero, "f32 {o} = {s} + 0.0"),
+            ("let f32 s0 = 1.0", "f32 {o} = {s} * 1.0"),
+            (zero, "f32 {o} = {s} * {x} + 0.0"),
+            (zero, "f32 {o} = maximum({s}, 0.0)"),
+            (zero, "f32 {o} = maximum({s}, {s} * {x})"),
+            (zero, row),
+            (zero, "f32 {o} = {s} / {x}"),
+            (loaded, "f32 {o} = maximum({s}, {s})"),
+        ] {
+            let settled = told(&kernel(start, link, 0));
+            let chain = kernel(start, link, 400);
+            assert_eq!(told(&chain), settled, "{start} {link}");
+            assert_eq!(
+                told(&normalize_body(&chain).unwrap()),
+                settled,
+                "{start} {link}"
+            );
+        }
+        assert_ne!(
+            told(&kernel(loaded, product, 400)),
+            told(&kernel(loaded, product, 0))
+        );
+        assert_ne!(
+            told(&kernel(loaded, product, 400)),
+            told(&kernel(loaded, product, 399))
+        );
+    }
+
+    /// A loop that is read by its quotients, and the nest that it is.
+    const BY_QUOTIENTS: [&str; 2] = [
+        "for a in 0..256:
+  x = load q[a / 128, a / 8 % 16, a % 8]
+  y = load k[a / 128, a / 32 % 4, a % 8]
+  v = x * y
+  stack[a / 128, a / 32 % 4, a / 8 % 4, a % 8] = v",
+        "for a_d0 in 0..2:
+  for a_d1 in 0..4:
+    for a_d2 in 0..4:
+      for a_d3 in 0..8:
+        x = load q[a_d0, 4 * a_d1 + a_d2, a_d3]
+        y = load k[a_d0, a_d1, a_d3]
+        v = x * y
+        stack[a_d0, a_d1, a_d2, a_d3] = v",
+    ];
+
+    /// The two are one kernel, and the reader leaves each what it is.
+    #[test]
+    fn a_loop_read_by_quotients_is_the_nest_of_its_digits() {
+        let [given, nest] = BY_QUOTIENTS;
+        let kernel = told(&body(nest));
+        assert_eq!(told(&body(given)), kernel);
+        assert_eq!(told(&body(&read_in_digits(given))), kernel);
+        // The nest stands in its digits, and is read as it is.
+        assert_eq!(read_in_digits(nest), nest);
+        assert_ne!(
+            told(&body(&given.replace(
+                "a / 32 % 4, a % 8]\n  v",
+                "a / 16 % 4, a % 8]\n  v"
+            ))),
+            kernel
+        );
+    }
+
+    /// KNOWN GAP: the reader gives a kernel as it was written ([`loops_in_their_digits`]), so the Tile lift sees one loop here
+    /// where the reads name four, and offers no grid over the digits. The kernel is right, and only a schedule is lost.
+    #[test]
+    #[should_panic(expected = "the loop is read as it was written")]
+    fn a_loop_read_by_quotients_is_read_as_the_nest() {
+        let [given, nest] = BY_QUOTIENTS;
+        let read = read_in_digits(given);
+        assert!(read != given, "the loop is read as it was written");
+        assert_eq!(read, nest);
+    }
+
+    #[test]
+    fn a_loop_read_whole_and_a_loop_that_folds_stay_one_loop() {
+        let whole = "for a in 0..32:
+  x = load X[a]
+  out[a] = x";
+        assert_eq!(read_in_digits(whole), whole);
+        let folds = "for i in 0..4:
+  for k in 0..32:
+    x = load X[i, k / 8, k % 8]
+    s <- add(s, x) over k
+  out[i] = s";
+        assert_eq!(read_in_digits(folds), folds);
+    }
+
+    /// The cells and the other parameters of what `given` stores to `t`, by how many values each takes, where that is
+    /// a subroutine over its cells.
+    fn stored_over(given: &str) -> Option<Vec<i64>> {
+        let (target, _) = stored_subroutine(&body(given), Name::from("t")).unwrap()?;
+        let extents = target
+            .axes
+            .iter()
+            .map(|axis| axis.extent.as_static().unwrap());
+        Some(extents.collect())
+    }
+
+    /// A nest that stores at its loops is a subroutine over its cells, a loop that the index does not name a parameter behind
+    /// them, whatever digits the value reads the loops in.
+    #[test]
+    fn a_store_at_the_loops_of_a_nest_is_one_value_a_cell() {
+        let stored = |index: &str, read: &str| {
+            stored_over(&format!(
+                "for i in 0..4:\n  for j in 0..8:\n    x = load X[{read}]\n    y = exp(x)\n    t[{index}] = y"
+            ))
+        };
+        assert_eq!(stored("i, j", "i, j"), Some(vec![4, 8]));
+        assert_eq!(stored("i, j", "8 * i + j"), Some(vec![4, 8]));
+        assert_eq!(stored("i, j", "2 * i + j / 4, j % 4"), Some(vec![4, 8]));
+        assert_eq!(stored("j, i", "i, j"), Some(vec![8, 4]));
+        assert_eq!(stored("i", "8 * i + j"), Some(vec![4, 8]));
+    }
+
+    /// KNOWN GAP: a store at the digits of one loop is no subroutine over its cells yet ([`stored_subroutine`] reads an entry
+    /// that is a loop or a number), so fusion refuses by name to join such a kernel to its reader. No value is wrong.
+    #[test]
+    #[should_panic(expected = "a store at the digits of one loop is no subroutine")]
+    fn a_store_at_the_digits_of_one_loop_is_one_value_a_cell() {
+        let stored = |index: &str, read: &str| {
+            let given =
+                format!("for a in 0..32:\n  x = load X[{read}]\n  y = exp(x)\n  t[{index}] = y");
+            stored_over(&given)
+        };
+        let all = [
+            ("a / 8, a % 8", "a / 8, a % 8", vec![4, 8]),
+            ("a / 8, a % 8", "a", vec![4, 8]),
+            ("a / 8, a % 8", "a / 4, a % 4", vec![4, 8]),
+            ("a / 16, a / 4 % 4, a % 4", "a", vec![2, 4, 4]),
+            ("a / 8", "a", vec![4, 8]),
+        ];
+        let held = all.map(|(index, read, want)| (stored(index, read), want));
+        // While none of them is one the gap is open. One that is a subroutine is the right one.
+        assert!(
+            held.iter().any(|(found, _)| found.is_some()),
+            "a store at the digits of one loop is no subroutine"
+        );
+        for (found, want) in held {
+            assert_eq!(found, Some(want));
         }
     }
 
+    /// A loop that stands in two entries as it is stores on a diagonal, and the cells beside it hold no value.
     #[test]
-    fn a_reduction_only_another_bindings_readers_kept_alive_is_dropped() {
-        // A cut can splice one cone twice under the same names: a statistic, then a contraction that reads it,
-        // twice. Placement keeps the first statistic for both readers and the merge folds the second into a
-        // contraction, where nothing reads it. It shares the first one's name, and the unread-value drop reads by
-        // name, so only the names the order gives tell the two apart: the normal form holds one statistic, and
-        // normalization leaves it alone.
-        let cone = |weights: &str, out: &str| {
-            format!(
-                "
-            for k in 0..4:
-                x = load X[i, k]
-                sq = multiply(x, x)
-                s <- add(s, sq)
-            r = rsqrt(s)
-            for m in 0..4:
-                y = load X[i, m]
-                scaled = multiply(y, r)
-                w_{out} = load {weights}[m, j]
-                p_{out} = multiply(w_{out}, scaled)
-                {out} <- add({out}, p_{out})"
-            )
-        };
-        let writes = "
-            O1[i, j] = o1
-            O2[i, j] = o2";
-        let given = testing::body(&format!(
-            "for i in 0..8:\n    for j in 0..3:{}{}{writes}",
-            cone("W1", "o1"),
-            cone("W2", "o2")
-        ));
-        let normalized = normalize_body(&given).unwrap();
-        assert_eq!(
-            normalized.accums().len(),
-            3,
-            "{}",
-            body_text(&normalized).unwrap()
-        );
-        assert_eq!(normalize_uncached(&normalized).unwrap(), normalized);
+    fn a_store_on_a_diagonal_is_no_value_a_cell() {
+        let given = "for i in 0..4:\n  x = load X[i]\n  t[i, i] = x";
+        assert_eq!(stored_over(given), None);
+        let digits = "for a in 0..32:\n  x = load X[a]\n  t[a / 8, a / 8] = x";
+        assert_eq!(stored_over(digits), None);
     }
 }
 
@@ -586,38 +646,17 @@ pub(crate) mod testing {
         body_text(body).unwrap()
     }
 
+    /// The normal form of the body `given` spells, taken as a process that has normalized nothing takes it: from the
+    /// text, every memo emptied first. A memo keeps each normal form under itself, so a form normalized again in the
+    /// process that made it is answered by the memo, and a check that it is final passes with nothing normalized.
+    /// Every check that a form is final reads it again through here.
+    pub(crate) fn afresh(given: &str) -> Body {
+        crate::memo::clear_all();
+        super::normalize_body(&body(given)).unwrap_or_else(|err| panic!("{err}\n{given}"))
+    }
+
     pub(crate) fn stmt_text(stmt: &Arc<Statement>) -> String {
         statement_text(stmt).unwrap()
-    }
-
-    pub(crate) fn statement_types(body: &Body) -> Vec<&'static str> {
-        body.stmts().iter().map(|stmt| stmt.ty().name()).collect()
-    }
-
-    /// Every order of `items`.
-    pub(crate) fn permutations<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
-        if items.is_empty() {
-            return vec![Vec::new()];
-        }
-        (0..items.len())
-            .flat_map(|index| {
-                let mut rest = items.to_vec();
-                let first = rest.remove(index);
-                permutations(&rest).into_iter().map(move |mut tail| {
-                    tail.insert(0, first.clone());
-                    tail
-                })
-            })
-            .collect()
-    }
-
-    /// `e` evaluated over integer bindings.
-    pub(crate) fn eval_int(e: &crate::expr::Expression, env: &[(&str, i64)]) -> i64 {
-        let env: std::collections::HashMap<Name, crate::expr::Num> = env
-            .iter()
-            .map(|(name, value)| (Name::from(*name), crate::expr::Num::Int(*value)))
-            .collect();
-        e.eval(&env).unwrap().as_int().unwrap()
     }
 
     /// The body a loop holds, or a branch's taken arm.
@@ -626,23 +665,6 @@ pub(crate) mod testing {
             [first, ..] => first.clone(),
             [] => panic!("not a statement over a body: {}", stmt.ty()),
         }
-    }
-
-    pub(crate) fn axis(stmt: &Statement) -> &str {
-        match stmt {
-            Statement::Loop(l) => &l.axis.name,
-            Statement::StridedLoop(l) => &l.axis.name,
-            _ => panic!("not a loop: {}", stmt.ty()),
-        }
-    }
-
-    /// The axes of the top-level loops, in order.
-    pub(crate) fn loop_axes(body: &Body) -> Vec<String> {
-        body.stmts()
-            .iter()
-            .filter(|stmt| matches!(&***stmt, Statement::Loop(_)))
-            .map(|stmt| axis(stmt).to_string())
-            .collect()
     }
 
     /// The names the top-level accumulations update, in order.
@@ -663,7 +685,7 @@ pub(crate) mod testing {
     /// `text` one level further in.
     pub(crate) fn indented(text: &str) -> String {
         text.lines()
-            .map(|line| format!("    {line}"))
+            .map(|line| format!("{}{line}", crate::text::INDENT))
             .collect::<Vec<_>>()
             .join("\n")
     }

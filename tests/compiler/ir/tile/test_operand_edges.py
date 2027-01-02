@@ -22,6 +22,7 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.stmt import Accum, Assign, Load, Loop, parse_body
 from emmy.compiler.ir.tile.ops import cone_stat_dtypes, edge_dtypes
+from tests.compiler.helpers import same_computation
 from tests.compiler.terms import contraction, projection, reduction, slab
 
 M_AXIS, N_AXIS, K_AXIS = Axis("m", Dim(256)), Axis("n", Dim(256)), Axis("k", Dim(256))
@@ -34,7 +35,8 @@ def test_typed_literal_bindings_keep_their_edge_and_cone_statistic_dtypes(dtype)
     body = parse_body(
         f"""
         let {typed}constant = 2.0
-        product = multiply(constant, constant)
+        let {typed}other = 3.0
+        product = multiply(constant, other)
         """
     )
     edge = projection((), body, ("product",))
@@ -138,8 +140,8 @@ def test_the_combine_folds_one_accum_per_carried_component() -> None:
     (loop,) = node.lower(axes=SCOPE)
     body = list(loop.body)
     assert sum(1 for stmt in body if isinstance(stmt, Assign) and stmt.name == "xhat") == 1
-    assert [stmt.name for stmt in body if isinstance(stmt, Accum)] == ["acc_g", "acc_u"]
-    assert all(stmt.op.reduce_canon == "add" for stmt in body if isinstance(stmt, Accum))
+    assert sorted(stmt.name for stmt in body if isinstance(stmt, Accum)) == ["acc_g", "acc_u"]
+    assert all(stmt.op.name == "add" for stmt in body if isinstance(stmt, Accum))
 
 
 def test_a_zero_axis_term_lowers_to_its_operands_then_its_body() -> None:
@@ -163,26 +165,6 @@ def test_every_buffer_the_term_touches_reaches_the_lowered_body() -> None:
     assert set(buffers(node.lower(axes=SCOPE))) == {"x", "w", "Wg"}
 
 
-# --- closure: the predicate a placement cut asks -------------------------------------------------- #
-
-
-def test_iteration_variables_are_not_captures() -> None:
-    """The dominant names in any cone are induction variables, bound by the enclosing nest."""
-    from emmy.compiler.pipeline.passes.tile._cut import _closed_at
-
-    cone = projection((slab("e", "x", "m", "k"), slab("s", "w", "k")), parse_body("xhat = multiply(e, s)"), ("xhat",))
-    assert _closed_at(cone, ("m", "k")), "an ordinary cone over its own axes is closed"
-    assert not _closed_at(cone, ()), "unfiltered, the axes themselves read as captures"
-
-
-def test_the_closure_predicate_reads_the_declaration() -> None:
-    """``_external_reads`` is :attr:`Fold.free_axes` — asked of the term, not derived by lowering
-    it and scanning the result."""
-    from emmy.compiler.pipeline.passes.tile._cut import _external_reads
-
-    assert _external_reads(_matmul()) == {"m", "n"}  # ``k`` is bound by the fold — not free above it
-
-
 def test_a_sweep_drops_pure_members_not_read_by_its_stores() -> None:
     from emmy.compiler.ir.loop import LoopOp
     from emmy.compiler.ir.tile.ir import loaded_buffers
@@ -193,7 +175,7 @@ def test_a_sweep_drops_pure_members_not_read_by_its_stores() -> None:
         for n in 0..256:
             first = load x[n]
             a[n] = first
-        for m in 0..256:
+        for m in 0..128:
             unused = load dead[m]
             for k in 0..256:
                 value = load y[m, k]
@@ -238,7 +220,7 @@ def test_a_sweep_with_a_projection_beside_a_nested_sweep_lifts() -> None:
         """
     )
 
-    tile = lift_loop_op(LoopOp(body=body), name="k_nested_sweep")
+    tile = lift_loop_op(LoopOp(body=body))
 
     paths = {spec.write.output: tuple(axis.extent.as_static() for axis in spec.sweep) for spec in tile.output_specs}
     assert paths == {"o": (), "view": (4,), "mul": (4, 256)}
@@ -274,7 +256,7 @@ def test_a_reduce_under_an_output_sweep_lifts_to_an_operand_and_lowers_back_unde
                 out[m, n] = acc
         """
     )
-    tile = lift_loop_op(LoopOp(body=body), name="k_sweep")
+    tile = lift_loop_op(LoopOp(body=body))
 
     # Canonical renumbering renames the axes; the sweep coordinate is one the fold's slab declares.
     # The sibling total is what the swept fold reads, so it arrives as that fold's operand — the
@@ -288,3 +270,35 @@ def test_a_reduce_under_an_output_sweep_lifts_to_an_operand_and_lowers_back_unde
     outer, loop = tile.op.lower(frozenset(axis.name for axis in tile.place.free), tile.output_specs, tile.axes)
     assert isinstance(outer, Loop) and isinstance(loop, Loop) and loop.axis.name == sweep_axis.name
     assert [type(stmt).__name__ for stmt in loop.body] == ["Loop", "Write"]
+
+
+def test_a_store_over_a_coordinate_opened_ahead_of_its_term_is_placed() -> None:
+    """The second output's value reads the column alone and is stored at every row, and the first output's term has
+    opened the row by then. The store's own loop over the rows stands inside the loop of the term it stores, whichever
+    of the two opens first, so the kernel's stored body holds both stores and computes what the kernel does."""
+    import numpy as np
+
+    from emmy.compiler.ir.loop import LoopOp
+    from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+
+    body = """
+        for i in 0..4:
+            for k in 0..8:
+                x = load a[i, k]
+                s <- add(s, x) over k
+            o[i] = s
+            for j in 0..8:
+                y = load b[j]
+                w = multiply(y, y)
+                q[i, j] = w
+        """
+    kernel = LoopOp(body=parse_body(body))
+    a, b = np.arange(32, dtype=np.float32).reshape(4, 8), np.arange(8, dtype=np.float32)
+
+    stored = LoopOp(body=lift_loop_op(kernel).stored_body)
+
+    assert same_computation(stored.body, parse_body(body))
+    given, want = {"a": a, "b": b}, {"o": a.sum(1), "q": np.tile(b * b, (4, 1))}
+    computed = stored.forward(*(given[name] for name in stored.inputs))
+    for write, got in zip(stored.writes, computed, strict=True):
+        np.testing.assert_array_equal(np.asarray(got).reshape(want[write.output].shape), want[write.output])

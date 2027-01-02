@@ -5,21 +5,25 @@ here too, so the context composes without owning legality."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
+from itertools import chain
 from typing import TYPE_CHECKING
 
 from frozendict import frozendict
 
-from emmy.compiler.dtype import BF16, F16
+from emmy.compiler.dtype import BF16, F8E4M3, F8E5M2, F16, F32
 from emmy.compiler.ir.address import gmem_axis_step, split_addressable
 from emmy.compiler.ir.atom import ATOM_REGISTRY, AtomKind, atoms_for, wide_accumulate
-from emmy.compiler.ir.expression import Expression, Literal, Var, affine_terms
 from emmy.compiler.ir.pure.fold import Fold, binding_extents
 from emmy.compiler.ir.schedule.catalog import (
-    WARP_LANES,
+    CELLS_PER_ROW_STORE,
+    COLUMNS_PER_LOAD,
+    STAGE_DEPTHS,
     coop_reduce_moves,
+    fitted_columns,
     scalar_tile_moves,
     stage_moves,
     warp_tile_in_catalog,
@@ -29,12 +33,15 @@ from emmy.compiler.ir.schedule.choices import PlacedTile, Reduce, ResolvedStage,
 from emmy.compiler.ir.schedule.mask import cell_uniform, coordinate_aliases, select_masks
 from emmy.compiler.ir.schedule.packing import block_scaled_atom
 from emmy.compiler.ir.schedule.views import ContractionFacts, NodeId
-from emmy.compiler.ir.stmt import Assign, Body, Let, Load, Loop, Select, Statement, Write, mask_select_predicate
+from emmy.compiler.ir.stmt import Assign, Body, Let, Load, Loop, Select, Write
+from emmy.gpu import REGS_PER_BLOCK, WARP_SIZE
 
 from .schedule import NodeSchedule, binds_root, node_id_spelling, packed_works
 
 if TYPE_CHECKING:
     from emmy.compiler.ir.tile import TileOp
+
+    from .sites import ClassicProblem
 
 
 _WIDE = (BF16, F16)  # the 16-bit multiplicand families a computed weight repacks into
@@ -72,15 +79,18 @@ def _reduction_domain(tile: TileOp, node, target) -> tuple[Reduce, ...]:
         chain_members,
         kernel_roots,
     )
+    from emmy.compiler.ir.tile.path import sites  # noqa: PLC0415
 
     roots = kernel_roots(tile.op)
     is_root = any(node is root for root in roots)
     owner = node if is_root else next((root for root in roots if any(node is member for member in chain_members(root))), None)
-    if node.carries or owner is None:
+    if owner is None:
         return (Reduce(),)  # the binder partitions the roots it peels and their chain members; any other reduce lowers serially
     # A sweep the member's own ROOT is evaluated over wraps the whole chain, members included, and
-    # only the serial fold spells that: the chain arm closes one grid cell.
-    if {axis.name for spec in tile.output_specs for axis in spec.sweep} & (node.free_axes | owner.free_axes):
+    # only the serial fold spells that: the chain arm closes one grid cell. So does one that the operand the
+    # binder reaches the root through reads: it lowers ahead of every sweep (``_factor._swept_axis``).
+    above = next((edge for edge in tile.op.operands if any(site.node is owner for site in sites(edge))), owner)
+    if {axis.name for spec in tile.output_specs for axis in spec.sweep} & (node.free_axes | owner.free_axes | above.free_axes):
         return (Reduce(),)
     if node.observe is not None:
         # A prefix scan keeps every lane's inclusive state. Ordinary register partials, ``coop/v<n>`` runs,
@@ -92,36 +102,60 @@ def _reduction_domain(tile: TileOp, node, target) -> tuple[Reduce, ...]:
             *(
                 choice
                 for choice in coop_reduce_moves()
-                if 1 < choice.coop <= WARP_LANES and choice.reg == choice.coop_columns == 1 and not choice.coop_transposed
+                if 1 < choice.coop <= WARP_SIZE and choice.reg == choice.coop_columns == 1 and not choice.coop_transposed
             ),
         )
     transposed_ok = _transposed_reduction_ok(tile) and is_root
     lanes = (32, 8) if target.compute_capability == (7, 0) else (32,)
+    # A transposed band folds the columns a lane owns in one loop, so a fold whose range reads an output axis takes
+    # one column: its range may differ from one column to the next. A range over the serial axes alone (a rolled
+    # recurrence's step) is one range for every cell.
+    walked = {name for bound in node.range or () for name in bound.free_vars()}
+    columns_ok = walked.isdisjoint(axis.name for axis in tile.place.free)
     return (
         Reduce(),
         *(
             choice
             for choice in coop_reduce_moves(transposed_lanes=lanes)
-            if not choice.coop_transposed or (choice.coop % WARP_LANES == 0 and transposed_ok)
+            if not choice.coop_transposed or (choice.coop % WARP_SIZE == 0 and transposed_ok and (columns_ok or choice.coop_columns == 1))
         ),
     )
 
 
 def _swept_root_refusal(tile: TileOp, node) -> str | None:
-    """Why no output tile realizes this contraction, whatever its plan: it is a kernel root whose own output
-    coordinate an output sweep rides, or ``None``.
+    """Why no output tile realizes this contraction, whatever its plan: an output sweep rides one of its output
+    coordinates, and its operands do not each own one sweep coordinate for the tile's two sides (one sweep axis, or
+    several read as the digits of one coordinate: :meth:`~emmy.compiler.ir.tile.ops.Sched.swept_sides`), or its region stores no
+    cell a tile computes once (:func:`~emmy.compiler.ir.tile.ops.swept_projection`) — or ``None``.
 
-    The grid binds a sweep only where every store rides it at one extent (``promoted_sweep``). Two sibling roots
-    whose stores ride different widths (a chunk's ``q·S`` over 128 value columns beside its ``q·kᵀ`` over 64 chunk
-    positions) keep their sweeps as serial loops, so a root's N axis is no grid axis and its register cells have
-    no coordinate to own. The binder declines such a row (``_factor._refuse_partitioned_sweep``); the offer leaves
-    it out, so the prior never ranks it and a pin naming it says why."""
-    from emmy.compiler.ir.tile.ops import kernel_roots  # noqa: PLC0415 — tile.ops reads this package; module level would cycle
-
-    swept = {axis.name for spec in tile.output_specs for axis in spec.sweep} & node.free_axes
-    if not swept or not any(node is root for root in kernel_roots(tile.op)):
+    A sweep is a loop of the block (the grid binds a sweep only where every store rides it at one extent,
+    ``promoted_sweep``), and a tile over it is walked by that loop, its cells the block's threads. A side whose
+    coordinate the grid binds holds one cell a block, so no tile spans it."""
+    if not tile.grid_sched.swept(node):
         return None
-    return f"its output sweep {sorted(swept)[0]!r} stays a serial loop the grid does not bind, so no tile cell owns that coordinate"
+    if tile.grid_sched.swept_pair(node) is None:
+        swept = sorted({axis.name for spec in tile.output_specs for axis in spec.sweep} & node.free_axes)
+        return (
+            f"its output sweep {swept[0]!r} is a loop of the block, and its operands do not each own one sweep coordinate to tile: "
+            "one sweep axis, or several that every index entry reading them reads as the digits of one coordinate in their full ranges"
+        )
+    if _fragment_projection(tile, node)[0] is None:
+        return "its output sweep is a loop of the block, and no region of its own stores the cells a tile computes once"
+    return None
+
+
+def _nested_refusal(tile: TileOp, site: NodeId) -> str | None:
+    """Why no tile at this contraction site is realized, whatever its plan: it lies below a reduce that does not fold
+    it (:attr:`TileOp.nested_tiles`), which evaluates it once per step of its own loop — or ``None``."""
+    if any(not folded for (_, nested), folded in tile.nested_tiles.items() if nested == site):
+        return "a contraction tile below a reduce that does not fold it, whose lowering would drop it"
+    return None
+
+
+def _observed_refusal(node) -> str | None:
+    """Why no tile realizes a scan over a product, whatever its plan: a tile folds a round's partials across its
+    cells, and the store of the running sum reads every round — or ``None``."""
+    return "a tile folds its cells' partials apart, and the store of a scan reads every round" if node.observe is not None else None
 
 
 def _contraction_reductions(tile: TileOp, node, facts: ContractionFacts, target) -> tuple[Reduce, ...]:
@@ -131,9 +165,16 @@ def _contraction_reductions(tile: TileOp, node, facts: ContractionFacts, target)
     return _reduction_domain(tile, node, target) if facts.k_axis.extent.is_static else (Reduce(),)
 
 
-def _fragment_projection(tile: TileOp) -> tuple[list, frozenset[str]]:
-    """The lowered work outside the computed roots, including nested sibling projections."""
-    from emmy.compiler.ir.tile.ops import kernel_roots, refused_roots  # noqa: PLC0415 — tile.ops reads this package
+def _fragment_projection(tile: TileOp, node) -> tuple[list | None, frozenset[str]]:
+    """The lowered work outside the computed roots, including nested sibling projections. A contraction over the
+    block's sweep is no root: its epilogue is its own region's cell (:func:`~emmy.compiler.ir.tile.ops.swept_projection`)."""
+    from emmy.compiler.ir.tile.ops import kernel_roots, refused_roots, swept_projection  # noqa: PLC0415 — tile.ops reads this package
+
+    if tile.grid_sched.swept(node):
+        with binding_extents(tile.extents):
+            found = swept_projection(tile.op, tuple(tile.output_specs), node, tile.axes)
+        # No region of its own leaves it no epilogue a fragment can close (:func:`_warp_atoms`).
+        return (found[0], frozenset(node.exposes)) if found is not None else (None, frozenset())
 
     roots = () if refused_roots(tile.op, tuple(tile.output_specs)) else kernel_roots(tile.op)
     bound = frozenset(axis.name for axis in tile.place.free)
@@ -163,11 +204,61 @@ def _channel_dtype(tile: TileOp, node, target):
     """
     from emmy.compiler.ir.tile.ops import edge_dtypes  # noqa: PLC0415 — tile.ops reads this package; module level would cycle
 
-    dtypes = {edge_dtypes(edge, tile.inputs)[0] for edge in node.operands[1:]}
+    dtypes = {edge_dtypes(edge, tile.loaded)[0] for edge in node.operands[1:]}
     if len(dtypes) == 1:
         return next(iter(dtypes))
+    # Streamed operands of several dtypes meet in a cell of 16 bits or fewer, which converts the others: the TF32
+    # cell is the one of operands that are all f32, answered above.
+    dtypes.discard(F32)
     eligible = {dtype for dtype in dtypes if dtype is not None and atoms_for(dtype, ctx=target)}
+    if not eligible:
+        # A dtype only another card multiplies still names the channel (an FP8 value beside an integer position on
+        # sm_80): the chunk tier converts a 1-byte value into a 16-bit cell, and every other caller refuses it by
+        # its own check against this target.
+        eligible = {dtype for dtype in dtypes if any(atom.operand_dtype("a") == dtype for atom in ATOM_REGISTRY.values())}
     return next(iter(eligible)) if len(eligible) == 1 else None
+
+
+def _family_dtype(tile: TileOp, node, target, dtype):
+    """The multiplicand dtype whose atoms ``node`` takes, ``dtype`` being its first operand's: that operand's own
+    where it has a cell of 16 bits or more, else the one its streamed operands share. An f32 first operand takes
+    the cell of what it multiplies, since a 16-bit cell converts it in its fill, so only a product of f32 operands
+    is the TF32 cell's. A product of one-byte operands takes the f16 cell, which holds every FP8 value, on a target
+    that multiplies no bytes."""
+    if dtype is not None and dtype.nbytes >= 2 and dtype != F32 and atoms_for(dtype, ctx=target):
+        return dtype
+    shared = _channel_dtype(tile, node, target)
+    return F16 if shared == dtype and dtype in (F8E4M3, F8E5M2) and not atoms_for(dtype, ctx=target) else shared
+
+
+def _f32_product(tile: TileOp, target, node) -> bool:
+    """Whether ``node`` is a product whose operands are all f32, off the chunk tier and the packed pair: the one
+    product the TF32 atoms are the cells of."""
+    from emmy.compiler.ir.tile.ops import edge_dtypes  # noqa: PLC0415 — tile.ops reads this package; module level would cycle
+
+    if node.chunked() or tile.packed_reading(node)[1] is not None:
+        return False
+    return _family_dtype(tile, node, target, edge_dtypes(node.operands[0], tile.loaded)[0]) == F32
+
+
+def _f32_as_bf16_atoms(tile: TileOp, target, node) -> tuple[str, ...]:
+    """The bf16 atoms a product of f32 operands takes with every operand rounded to bf16 in its fill: the cell an
+    f32 operand beside a bf16 one already takes, on a product that has no bf16 operand. bf16 keeps f32's exponent
+    range, so the rounding cannot overflow; it keeps eight bits of mantissa, so offering it is a precision decision
+    (``ClassicProblem.allow_f32_as_bf16``). Empty for any other product."""
+    return atoms_for(BF16, ctx=target) if _f32_product(tile, target, node) else ()
+
+
+def _rounding_state_atoms(tile: TileOp, target) -> tuple[str, ...]:
+    """The atoms of 16-bit operands that would round a product in the step of ``tile``, whose state registers hold as
+    f32: the type is not the one that product takes its cells of (:func:`_family_dtype`), which for f32 operands alone
+    is f32. Registers run every product of the step with one atom."""
+    from emmy.compiler.ir.tile.ops import edge_dtypes  # noqa: PLC0415 — tile.ops reads this package; module level would cycle
+
+    nodes = [tile.sites[site].node for site in tile.contractions]
+    families = {_family_dtype(tile, node, target, edge_dtypes(node.operands[0], tile.loaded)[0]) for node in nodes}
+    rounding = [dtype for dtype in (F16, BF16) if families - {dtype, None}]
+    return tuple(name for dtype in rounding for acc in (F32, dtype) for name in atoms_for(dtype, acc=acc, ctx=target))
 
 
 def _fragment_rows_refusal(tile: TileOp) -> str | None:
@@ -190,6 +281,16 @@ def _fragment_rows_refusal(tile: TileOp) -> str | None:
     return f"no output dimension carries the fragment's M rows ({axis.name})"
 
 
+def _pair_atoms(tile: TileOp, target, pair) -> tuple[str, ...]:
+    """The atoms of ``target`` that multiply ``pair``, a product of two packed operands with their block scales, as it
+    is stored: such a cell loads the B fragments of every channel from a buffer, at one dtype. Where there is none, the
+    product is one of the values its operands decode to and takes the atoms of those."""
+    if pair is None or any(operand.bits is None for operand in pair.b):
+        return ()
+    codes = {tile.inputs[operand.bits.input].dtype for operand in pair.b}
+    return atoms_for(*codes, ctx=target) if len(codes) == 1 else ()
+
+
 def _node_refusal(tile: TileOp, target, node, fragment_epilogue: bool, packed: tuple = (None, None)) -> str | None:
     """Return why static node facts rule out every tensor-core atom."""
     from emmy.compiler.ir.tile.ops import edge_dtypes  # noqa: PLC0415 — tile.ops reads this package; module level would cycle
@@ -197,12 +298,16 @@ def _node_refusal(tile: TileOp, target, node, fragment_epilogue: bool, packed: t
     view = node.as_contraction()
     if view is None or (view.product.name, view.plus.name) != ("multiply", "add"):
         return "the mma atom realizes only the (multiply, add) semiring instance"
-    if not tile.inputs:
+    if not tile.loaded:
         return "no typed inputs expose operand dtypes"
-    if len(tile.place.free) < 2:
-        return "the grid supplies no output-axis pair for a fragment"
-    if (why := _fragment_rows_refusal(tile)) is not None:
+    if (why := _swept_root_refusal(tile, node)) is not None:
         return why
+    # Over the sweep the pair is the sweep's, and each store of the region spells both; the grid's rules are the grid's.
+    if not tile.grid_sched.swept(node):
+        if len(tile.place.free) < 2:
+            return "the grid supplies no output-axis pair for a fragment"
+        if (why := _fragment_rows_refusal(tile)) is not None:
+            return why
     if not fragment_epilogue:
         return "the projection epilogue is not a per-fragment straight-line program"
     # The operand tuple in stored order — there is no named A/B role any more, and a nested
@@ -218,29 +323,16 @@ def _node_refusal(tile: TileOp, target, node, fragment_epilogue: bool, packed: t
         return why
 
     a_edge = node.operands[0]
-    dtype = edge_dtypes(a_edge, tile.inputs)[0]
-    if (pair := packed[1]) is not None:
-        # The block-scaled cell's own three demands. Each states its reason here rather than
-        # dropping the tier where the atom list is built, so a node that misses one says which.
-        if any(operand.bits is None for operand in pair.b):
-            return "a packed-pair channel computes its codes; the block-scaled cell loads its B fragments from a buffer"
-        weights = {tile.inputs[operand.bits.input].dtype for operand in pair.b}
-        if len(weights) != 1:
-            return "the packed-pair channels store their codes at several dtypes; one cell takes one multiplicand dtype"
-        weight = next(iter(weights))
-        return None if atoms_for(weight, ctx=target) else f"no tensor-core atom takes a {weight} multiplicand on this target"
+    dtype = edge_dtypes(a_edge, tile.loaded)[0]
+    if _pair_atoms(tile, target, packed[1]):
+        return None
     if dtype is not None and dtype.logical_elems != 1:
         return f"a packed {dtype} A pairs with no packed peer; no atom multiplies packed codes against decoded ones"
-    if dtype is not None and dtype.nbytes == 1 and _channel_dtype(tile, node, target) == dtype:
-        if a_edge.as_slab() is None:
-            return "fp8 fragment loads require a materialized A edge"
-        if not atoms_for(dtype, ctx=target):
-            return f"no tensor-core atom takes a {dtype} multiplicand on this target"
-        return None
-
-    atom_dtype = dtype if dtype is not None and dtype.nbytes >= 2 and atoms_for(dtype, ctx=target) else _channel_dtype(tile, node, target)
+    atom_dtype = _family_dtype(tile, node, target, dtype)
     if atom_dtype is None:
         return "no operand dtype selects a tensor-core atom family"
+    if atom_dtype.nbytes == 1 and atom_dtype == dtype and a_edge.as_slab() is None:
+        return "fp8 fragment loads require a materialized A edge"
     if atom_dtype.nbytes == 1 and atom_dtype != dtype:
         if node.chunked():
             # The chunk tier's weight is computed in f32 registers and repacks into a 16-bit A fragment; a 1-byte
@@ -271,6 +363,8 @@ def _chunk_refusal(tile: TileOp, node) -> str | None:
     # so a symbolic extent there has no step count to hold them at.
     if score is not None and not tile.axis_of(score.axis).extent.is_static:
         return "the chunk tier covers the score's contraction in one pass, so its extent must be static"
+    if score is not None and score.range is not None:
+        return "the chunk tier covers the score's contraction in one pass, and it walks a range"
     if any(edge.as_slab() is None for edge in reads):
         return "the chunk tier reads its score operands and its streamed value as slabs"
     # The score's own PREFIX is the CARRIER's lift cut to its score role — A is the score
@@ -279,32 +373,30 @@ def _chunk_refusal(tile: TileOp, node) -> str | None:
     prefix = node.applied.cone(node.roles[0])
     coord_axes = {node.axis, *node.as_contraction().left_axes}
     uniform = cell_uniform(tile.axes, node, coord_axes)
+    # The keys a row folds are the carrier's range: a mask the program wrote over the coordinates was read as one
+    # (``TileOp.scheduled``). A mask the range could not take is still in the prefix, as is any other value computed
+    # from a coordinate, and no per-fragment evaluation places either.
     aliases = coordinate_aliases((*prefix.body, *(stmt for edge in node.operands[1:] for stmt in edge.lift.body)), coord_axes, uniform)
     body = select_masks(prefix.body, aliases, uniform, coord_axes)
-    if body is None:
-        return "the score's prefix reads a coordinate outside an additive mask"
-    if any(not isinstance(stmt, (Assign, Let, Load, Select)) for stmt in body):
+    if body is None or any(isinstance(stmt, Select) for stmt in body):
+        return "the score's prefix reads a coordinate its range does not state"
+    if any(not isinstance(stmt, (Assign, Let, Load)) for stmt in prefix.body):
         return "the score's own prefix holds more than a straight-line program"
-    # A predicate reads the coordinates and the uniform values, never the chunk's own values; a branch is a uniform
-    # value or a literal the prefix binds.
-    scalars = {stmt.name for stmt in body if isinstance(stmt, Let) and isinstance(stmt.value, Literal)}
-    for stmt in (stmt for stmt in body if isinstance(stmt, Select)):
-        consumers = [consumer for consumer in body if _adds(consumer, stmt.name)]
-        if (
-            mask_select_predicate(stmt) is None
-            or len(consumers) != 1
-            or not {branch.value for branch in stmt.branches} <= uniform | scalars
-            or any(not branch.select.free_vars() <= coord_axes | uniform for branch in stmt.branches)
-        ):
-            return "the score's coordinate Select does not form a cell-uniform additive mask"
-    leaves = [edge for edge in node.operands[1:] if set(edge.exposes) & set(prefix.params)]
+    # The range lands as one coordinate mask for each bound: over the row, the key and the values one CTA holds.
+    walked = node.applied_range or ()
+    if any(not bound.free_vars() <= coord_axes | uniform for bound in walked):
+        return "the carrier's range reads a coordinate the chunk tier holds neither per element nor per CTA"
+    ranged = {name for bound in walked for name in bound.free_vars()}
+    leaves = [edge for edge in node.operands[1:] if set(edge.exposes) & (set(prefix.params) | ranged)]
     if any(node.axis in edge.free_axes for edge in leaves):
         return "the score's prefix reads an operand that varies over the chunk"
     # The tier holds ONE accumulator — the expectation — and every other carried state as a per-row
     # register. A projection may read those registers, and a cross-CTA split's partial stores each
     # of them WHOLE to its workspace (broadcast per row into a fragment); what the tier cannot write
     # is a per-row state computed into an output of its own beside the expectation.
-    tail, _ = _fragment_projection(tile)
+    tail, _ = _fragment_projection(tile, node)
+    if tail is None:
+        return "the chunk tier folds a carrier of no region of its own"
     body = Body(tail)
     states = set(node.base.results)
     cell = {axis.name for axis in tile.place.free}
@@ -339,16 +431,21 @@ def _atom_refusal(
     a_dtype,
     a_step,
     a_is_load: bool,
+    stored: tuple,
+    b_along_k: bool,
     tail: list,
     free: tuple,
     shapes: dict,
 ) -> str | None:
-    """Return why one otherwise available atom cannot bind this node."""
+    """Return why one otherwise available atom cannot bind this node. ``stored`` holds the role and the dtype of every
+    operand the node reads from a buffer."""
     converting = a_is_load and a_dtype is not None and a_dtype.logical_elems == 1 and a_dtype != atom.operand_dtype("a")
-    if converting and a_dtype.nbytes == 1 and (atom.is_wgmma or atom.fragment_layout == "m8n8k4"):
-        # The fill stages a 1-byte A verbatim and only the mma.sync fragment loads convert it: a wgmma
-        # descriptor would read the bytes as 16-bit values, and Volta's paired layouts hold 16-bit slabs.
-        return f"warp TILE: a 1-byte A stays a byte slab until its fragment loads convert it, which {atom.name} does not load"
+    if atom.is_wgmma and any(atom.slab_dtype(role, dtype) != atom.operand_dtype(role) for role, dtype in stored):
+        # A 1-byte operand is staged verbatim and only the mma.sync fragment loads convert it: a wgmma
+        # descriptor would read the bytes as 16-bit values.
+        return f"warp TILE: a 1-byte operand stays a byte slab until its fragment loads convert it, which {atom.name} does not load"
+    if atom.is_wgmma and atom.operand_dtype("b").nbytes == 1 and not b_along_k:
+        return f"warp TILE: {atom.name} has no transpose bit, so it reads no B stored along N"
     if a_is_load and not converting and (a_step is None or a_step[0] != 1 or (a_step[1] and a_step[1] % atom.atom_k)):
         motion = "unknown" if a_step is None else f"{a_step[0]} elements per column"
         return (
@@ -358,20 +455,28 @@ def _atom_refusal(
     return _split_store_refusal(tail, free, atom.shape, shapes)
 
 
-def _atom_families(tile: TileOp, target, node, tail: list, packed: tuple = (None, None)) -> tuple[str, ...]:
-    """Project every tensor-core atom allowed by static node and target facts."""
+def _atom_facts(tile: TileOp, node, tail: list) -> tuple:
+    """What :func:`_atom_refusal` asks of ``node``, whichever the atom."""
     from emmy.compiler.ir.tile.ops import edge_dtypes  # noqa: PLC0415 — tile.ops reads this package; module level would cycle
 
     a_edge = node.operands[0]
-    dtype = edge_dtypes(a_edge, tile.inputs)[0]
+    dtype = edge_dtypes(a_edge, tile.loaded)[0]
     a_is_load = a_edge.as_slab() is not None
-    a_step = gmem_axis_step(a_edge.as_slab().load, node.axis, tile.inputs) if a_is_load else None
-    shapes = {**tile.inputs, **tile.outputs}
+    a_step = gmem_axis_step(a_edge.as_slab().load, node.axis, tile.loaded) if a_is_load else None
+    edges = (("a", a_edge), *(("b", edge) for _, edge in node.bilinear_channels()))
+    stored = tuple((role, edge_dtypes(edge, tile.loaded)[0]) for role, edge in edges if edge.as_slab() is not None)
+    # The axes the fragment's (m, n) land on, trailing last: the grid's, or the sweep's (:meth:`Sched.swept_pair`).
+    landing = tile.grid_sched.swept_pair(node) if tile.grid_sched.swept(node) else tile.place.free
+    return dtype, a_step, a_is_load, stored, node.as_contraction().b_trans, tail, landing, {**tile.inputs, **tile.outputs}
+
+
+def _atom_families(tile: TileOp, target, node, tail: list, packed: tuple = (None, None)) -> tuple[str, ...]:
+    """Project every tensor-core atom allowed by static node and target facts."""
+    facts = _atom_facts(tile, node, tail)
+    dtype = facts[0]
 
     def bindable(names: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(
-            name for name in names if _atom_refusal(ATOM_REGISTRY[name], dtype, a_step, a_is_load, tail, tile.place.free, shapes) is None
-        )
+        return tuple(name for name in names if _atom_refusal(ATOM_REGISTRY[name], *facts) is None)
 
     # The CHUNK tier hands its weight to the expectation's mma as a register repack of the score's
     # own C fragments, so only an atom whose two lane maps line up can carry it. Both accumulators
@@ -387,23 +492,19 @@ def _atom_families(tile: TileOp, target, node, tail: list, packed: tuple = (None
             tuple(name for wide in families for name in (*atoms_for(wide, ctx=target), *atoms_for(wide, acc=wide, ctx=target)))
         )
         return tuple(dict.fromkeys(name for name in offered if ATOM_REGISTRY[name].c_to_a_repack))
-    if (pair := packed[1]) is not None:
-        # ``_node_refusal`` already proved the channels share one stored code dtype that this
-        # target has a cell for; the cell addresses its own operands, so no atom refusal applies.
-        return atoms_for(tile.inputs[pair.b[0].bits.input].dtype, ctx=target)
-    if dtype is not None and dtype.nbytes == 1 and _channel_dtype(tile, node, target) == dtype:
-        return bindable(atoms_for(dtype, ctx=target))
-    atom_dtype = dtype if dtype is not None and dtype.nbytes >= 2 and atoms_for(dtype, ctx=target) else _channel_dtype(tile, node, target)
+    if pair := _pair_atoms(tile, target, packed[1]):
+        return pair  # the cell addresses its own operands, so no atom refusal applies
+    atom_dtype = _family_dtype(tile, node, target, dtype)
     base = bindable(atoms_for(atom_dtype, ctx=target))
     reduced_acc = bindable(atoms_for(atom_dtype, acc=atom_dtype, ctx=target))
-    return tuple(dict.fromkeys((*base, *reduced_acc)))
+    return tuple(dict.fromkeys((*base, *reduced_acc, *bindable(_f32_as_bf16_atoms(tile, target, node)))))
 
 
 def _warp_atoms(tile: TileOp, target, node) -> tuple[str, ...]:
     """Project tensor-core atoms from contraction, dtype, address, and target facts."""
-    tail, states = _fragment_projection(tile)
+    tail, states = _fragment_projection(tile, node)
     packed = tile.packed_reading(node)
-    if _node_refusal(tile, target, node, _fragment_epilogue_ok(tail, states), packed) is not None:
+    if _node_refusal(tile, target, node, tail is not None and _fragment_epilogue_ok(tail, states), packed) is not None:
         return ()
     return _atom_families(tile, target, node, tail, packed)
 
@@ -415,18 +516,21 @@ def _scalar_catalog() -> frozenset[Tile]:
     return frozenset(scalar_tile_moves())
 
 
-def _atom_policy_ok(atom: AtomKind, *, allow_f16_accumulate: bool, allow_fp8: bool) -> bool:
-    """The precision policy of UNPINNED enumeration: an f16-accumulate or FP8 atom is offered
-    only where the caller allowed it. A row that names such a tile bypasses this — an authored
-    value is a legal independent choice — so the policy filters the catalog, never a parse."""
+def _atom_policy_ok(atom: AtomKind, problem: ClassicProblem) -> bool:
+    """The precision policy of UNPINNED enumeration: an f16-accumulate, FP8 or TF32 atom is offered
+    only where ``problem`` allows it. A row that names such a tile bypasses this — an authored
+    value is a legal independent choice — so the policy filters the catalog, never a parse. The split TF32 atom
+    trades no precision, so the policy passes it; the catalog leaves it out all the same (``AtomKind.row_only``)."""
     a = atom.operand_dtype("a")
-    if a.logical_elems == 1 and a.nbytes == 1 and not allow_fp8:
+    if a.logical_elems == 1 and a.nbytes == 1 and not problem.allow_fp8:
         return False
-    return atom.operand_dtype("c").nbytes != 2 or allow_f16_accumulate
+    if a == F32 and not (atom.row_only or problem.allow_tf32):
+        return False
+    return atom.operand_dtype("c").nbytes != 2 or problem.allow_f16_accumulate
 
 
 def _warp_plan_ok(node, facts: ContractionFacts, plan: Tile) -> bool:
-    if _kstep_refusal(facts.k_axis, plan) is not None or _wgmma_refusal(plan) is not None:
+    if (_kstep_refusal(facts.k_axis, plan) or _wgmma_refusal(plan) or _wgmma_width_refusal(node, plan)) is not None:
         return False
     chunk = plan.atom.atom_k * plan.bk
     return not node.chunked() or (chunk >= plan.atom.atom_n and chunk % plan.atom.atom_n == 0)
@@ -441,9 +545,31 @@ def _uniform_extras(node) -> bool:
     return len(node.operands) >= 2 and not any(edge.free_axes for edge in node.operands[1:] if id(edge) not in streamed)
 
 
-def _warp_plans(node, facts: ContractionFacts, atoms: tuple[str, ...]) -> Iterator[Tile]:
-    """The warp tier's catalog over ``atoms``: the bounded grid, then the wide plan per atom."""
-    for plan in warp_tile_moves(atoms):
+def _fitted_plans(tile: TileOp, target, node, plan: Tile) -> Iterator[Tile]:
+    """``plan``, one register column wide, at each width :func:`fitted_columns` finds for the output on ``target``: a
+    tile of the kernel's grid, whose blocks are the grid's. A nested tile and one over a sweep launch no blocks."""
+    grid, pair = tile.grid_sched.place.grid, tile.grid_sched.mn_of(node)
+    if pair is None or pair != tuple(grid[-2:]):
+        return
+    m, n = (axis.hint_extent for axis in pair)
+    blocks = math.prod(axis.hint_extent for axis in grid[:-2]) * -(-m // plan.tile_m)
+    cells = plan.atom.cells_per_instruction
+    between = plan.atom.is_wgmma and bool(cells & (cells - 1))  # a width no power of two gives: one instruction, where it fits
+    step = CELLS_PER_ROW_STORE if between else cells if plan.atom.is_wgmma else COLUMNS_PER_LOAD
+    for fn in fitted_columns(blocks, -(-n // plan.tile_n), target.sm_count, step):
+        if between and fn != cells:
+            continue
+        fitted = replace(plan, regs=(plan.reg_m, fn))
+        if warp_tile_in_catalog(fitted):
+            yield fitted
+
+
+def _warp_plans(tile: TileOp, target, node, facts: ContractionFacts, atoms: tuple[str, ...]) -> Iterator[Tile]:
+    """The warp tier's catalog over ``atoms``: the bounded grid, the widths that fit the output's blocks to the card,
+    then the wide plan per atom."""
+    moves = warp_tile_moves(atoms)
+    fitted = (wide for plan in moves if plan.reg_n == 1 for wide in _fitted_plans(tile, target, node, plan))
+    for plan in chain(moves, fitted):
         if _warp_plan_ok(node, facts, plan):
             yield plan
     for name in atoms:
@@ -452,22 +578,23 @@ def _warp_plans(node, facts: ContractionFacts, atoms: tuple[str, ...]) -> Iterat
             yield plan
 
 
-def _contraction_plans(node, facts: ContractionFacts, atoms: tuple[str, ...]) -> Iterator[Tile]:
+def _contraction_plans(tile: TileOp, target, node, facts: ContractionFacts, atoms: tuple[str, ...]) -> Iterator[Tile]:
     """Every contraction tile plan the static facts allow, in catalog order: the scalar tier,
     then the warp tier over ``atoms``."""
     yield from scalar_tile_moves() if _uniform_extras(node) else (Tile(),)
-    yield from _warp_plans(node, facts, atoms)
+    yield from _warp_plans(tile, target, node, facts, atoms)
 
 
-def _contraction_plan_refusal(node, facts: ContractionFacts, atoms: tuple[str, ...], plan: Tile) -> str | None:
+def _contraction_plan_refusal(tile: TileOp, node, facts: ContractionFacts, atoms: tuple[str, ...], plan: Tile) -> str | None:
     """Why one parsed contraction plan is not a value the catalog would have offered, or ``None``."""
     if not plan.is_warp:
         if _uniform_extras(node):
             return None if plan in _scalar_catalog() else "not a scalar tile of the catalog"
         return None if plan == Tile() else "this contraction takes no scalar register tile"
     if plan.atom.name not in atoms:
-        return f"atom {plan.atom.name} is not offered here (offered: {', '.join(atoms) or 'none'})"
-    if (why := _kstep_refusal(facts.k_axis, plan) or _wgmma_refusal(plan)) is not None:
+        why = _atom_refusal(plan.atom, *_atom_facts(tile, node, _fragment_projection(tile, node)[0] or []))
+        return f"atom {plan.atom.name} is not offered here (offered: {', '.join(atoms) or 'none'}){f': {why}' if why else ''}"
+    if (why := _kstep_refusal(facts.k_axis, plan) or _wgmma_refusal(plan) or _wgmma_width_refusal(node, plan)) is not None:
         return why
     if not _warp_plan_ok(node, facts, plan):
         return f"the chunk width {plan.atom.atom_k * plan.bk} is not a multiple of the atom's N ({plan.atom.atom_n})"
@@ -504,14 +631,8 @@ def fill_tma_moves(ctx) -> tuple[Stage, ...]:
     return tuple(stage for stage in stage_moves(warp=True, ctx=ctx) if stage.transport == "smem-tma" and stage.depth in depths)
 
 
-def _stage_candidates(tile: TileOp, target, node, choice: NodeSchedule, paged: Mapping = frozendict()) -> tuple[Stage, ...]:
-    """The transports one node choice can be fed by — the independent edge catalog.
-
-    ``paged`` is the kernel's paged buffers (``ClassicProblem.paged``): a transport that takes an
-    operand's base address cannot feed a paged one. A TMA descriptor encodes the address on the host,
-    so TMA never reads a page; a buffer of several pages resolves a page per element, which a cp.async
-    copy's per-thread addresses cannot either. The lowering refuses what the catalog would otherwise
-    let the search pick."""
+def _stage_candidates(tile: TileOp, target, node, choice: NodeSchedule) -> tuple[Stage, ...]:
+    """The transports one node choice can be fed by — the independent edge catalog."""
     direct = Stage.direct()
     if not choice.tile.is_tiled or (node.chunked() and not choice.tile.is_warp):
         # A chunked carrier's transport belongs to its own tier, which is the tensor-core one.
@@ -546,16 +667,33 @@ def _stage_candidates(tile: TileOp, target, node, choice: NodeSchedule, paged: M
         # An 8-deep ring has paid only on wgmma (the H100 down projection; depth 6 lost to 4 and 8).
         # Elsewhere it only multiplies the stage space every compile prices.
         candidates = tuple(stage for stage in candidates if stage.depth < 8)
-    if paged:
-        from emmy.compiler.dim import spans_one_page  # noqa: PLC0415
-        from emmy.compiler.ir.tile.ir import loaded_buffers  # noqa: PLC0415 — the tile IR imports this package
+    from emmy.compiler.ir.tile.ir import loaded_buffers  # noqa: PLC0415 — the tile IR imports this package
 
-        read = {load.input for load in loaded_buffers(node)} & paged.keys()
-        if read:
-            split = any(not spans_one_page(tile.inputs[n].shape, axis, page) for n, (axis, page) in paged.items() if n in read)
-            banned = {"smem-tma", "smem-async"} if split else {"smem-tma"}
-            candidates = tuple(stage for stage in candidates if stage.transport not in banned)
+    # A TMA box copy reads in the async proxy, and a buffer the kernel stores itself was written in the generic proxy,
+    # which nothing fences ahead of the copy.
+    if {load.input for load in loaded_buffers(node)} & set(tile.own_buffers):
+        candidates = tuple(stage for stage in candidates if stage.transport != "smem-tma")
+    if tile.grid_sched.swept(node):
+        # A tile over the sweep runs its K loop once a block of it and once a round. A ring's last chunk prefetches a
+        # copy nothing reads; the lowering waits for a cp.async one before the next round fills the slots again, but a
+        # TMA one arrives on a barrier the next round initializes again under it.
+        candidates = tuple(stage for stage in candidates if stage.transport != "smem-tma" or stage.depth == 1)
     return candidates
+
+
+def _paged_transports(tile: TileOp, node, paged: Mapping) -> frozenset[str]:
+    """The transports that cannot feed ``node`` where the kernel's buffers ``paged`` are paged (``ClassicProblem.paged``):
+    one that takes an operand's base address cannot feed a paged one. A TMA descriptor encodes the address on the host,
+    so TMA never reads a page; a buffer of several pages resolves a page per element, which a cp.async copy's per-thread
+    addresses cannot either. The lowering refuses what the catalog would otherwise let the search pick."""
+    from emmy.compiler.dim import spans_one_page  # noqa: PLC0415
+    from emmy.compiler.ir.tile.ir import loaded_buffers  # noqa: PLC0415 — the tile IR imports this package
+
+    read = paged.keys() & {load.input for load in loaded_buffers(node)} if paged else frozenset()
+    if not read:
+        return frozenset()
+    split = any(not spans_one_page(tile.inputs[name].shape, *paged[name]) for name in read)
+    return frozenset({"smem-tma", "smem-async"} if split else {"smem-tma"})
 
 
 def _multi_fold_direct_refusal(node: Fold, plan: Tile, stage: Stage) -> str | None:
@@ -576,9 +714,18 @@ def _compute_filled(tile_op, node: Fold, plan: Tile) -> bool:
     The fill is the only tier that evaluates a producer cone into its slab, and the only one that
     deposits through the drain's own threads — so a computed operand has no other spelling. A
     multi-channel fold reaches it too, beside the copy transports: both build the same operand list
-    (one A slab, one B per channel), and only the fill can also compute one of them.
+    (one A slab, one B per channel), and only the fill can also compute one of them. So does a stored B
+    of another dtype where the staged copy is the blocking one: that copy cannot convert, the fill's store does.
     :func:`_staged` materializes every ``smem`` stage through that fill, so the two agree."""
-    return _needs_fill(tile_op, node, plan) or (plan.is_warp and len(node.bilinear_channels()) > 1)
+    from emmy.compiler.ir.schedule import staging  # noqa: PLC0415
+
+    return _needs_fill(tile_op, node, plan) or (
+        plan.is_warp
+        and (
+            len(node.bilinear_channels()) > 1
+            or (plan.atom.sync_copy_staging and any(staging.converting_b(node, plan.atom, tile_op.loaded)))
+        )
+    )
 
 
 def _computed_edge(node: Fold) -> bool:
@@ -631,8 +778,8 @@ def _derive_needs_fill(tile_op, node: Fold, plan: Tile) -> bool:
     # and the same order the drain reads (the gate/up pair on sm_80 and sm_90).
     return plan.is_warp and (
         _computed_edge(node)
-        or staging.converting_a(node, plan.atom, tile_op.inputs)
-        or any(not staging.copied_b(node, edge, tile_op.inputs) for edge in node.operands[1:])
+        or staging.converting_a(node, plan.atom, tile_op.loaded)
+        or any(not staging.copied_b(node, edge, tile_op.loaded) for edge in node.operands[1:])
     )
 
 
@@ -658,10 +805,22 @@ def _wgmma_refusal(plan: Tile, stage: Stage | None = None) -> str | None:
     if plan.reg_m != 1 or plan.reg_n % atom.cells_per_instruction:
         return "wgmma issues whole m64nN instructions: the fragment grid must be f1x<C> with C a multiple of N/8"
     if atom.atom_k * plan.bk * atom.operand_dtype("a").nbytes != 128:
-        return "wgmma reads one 128-byte swizzle row per descriptor: the K chunk must be 64 elements (k4)"
+        elems = 128 // atom.operand_dtype("a").nbytes
+        return f"wgmma reads one 128-byte swizzle row per descriptor: the K chunk must be {elems} elements (k4)"
     if stage is not None and stage.is_direct:
         return "wgmma reads its operands through shared-memory descriptors: a direct stage cannot feed it"
     return None
+
+
+def _wgmma_width_refusal(node: Fold, plan: Tile) -> str | None:
+    """Why a warp-group tile of this width cannot read ``node``'s B, or ``None``: a B with N along its rows is a stack of
+    128-byte swizzle atoms, and a tile takes whole ones."""
+    if not (plan.is_warp and plan.atom.is_wgmma) or node.as_contraction().b_trans:
+        return None
+    atom = 128 // plan.atom.operand_dtype("b").nbytes
+    if plan.tile_n % atom == 0:
+        return None
+    return f"wgmma reads a B with N along its rows in whole swizzle atoms, and the tile is no multiple of {atom} columns wide"
 
 
 def _wgmma_slab_refusal(node: Fold, plan: Tile, inputs) -> str | None:
@@ -699,11 +858,9 @@ def _wgmma_register_refusal(node: Fold, plan: Tile) -> str | None:
     envelope does not spill: ptxas refuses the kernel."""
     if not (plan.is_warp and plan.atom.is_wgmma):
         return None
-    from emmy.compiler.ir.schedule.catalog import MAX_REGISTERS_PER_CTA, MAX_REGISTERS_PER_THREAD  # noqa: PLC0415
-
     channels = max(1, len(node.bilinear_channels()))
-    required = channels * plan.reg_m * plan.reg_n * plan.atom.accumulator_registers_per_lane + _WGMMA_LIVE_REGISTERS
-    available = min(MAX_REGISTERS_PER_THREAD, MAX_REGISTERS_PER_CTA // plan.block_threads)
+    required = channels * plan.reg_m * plan.reg_n * plan.atom.sum_registers + _WGMMA_LIVE_REGISTERS
+    available = register_envelope(plan.block_threads)
     if required <= available:
         return None
     return (
@@ -712,31 +869,31 @@ def _wgmma_register_refusal(node: Fold, plan: Tile) -> str | None:
     )
 
 
-def _adds(consumer: Statement, name: str) -> bool:
-    """Whether ``consumer`` adds the value ``name`` to something: a sum with it as a unit term."""
-    return isinstance(consumer, Assign) and Var(name) in _unit_terms(consumer.value)
-
-
-def _unit_terms(expression: Expression) -> list[Expression]:
-    """The terms a sum adds with coefficient one, read off its affine form."""
-    return [term for coefficient, term in affine_terms(expression)[0] if coefficient == 1]
-
-
 def _plan_node_refusal(tile_op, node: Fold, plan: Tile, placed: PlacedTile, facts: ContractionFacts) -> str | None:
     from emmy.compiler.ir.schedule import staging  # noqa: PLC0415
 
-    refusal = _kstep_refusal(facts.k_axis, plan) or _wgmma_refusal(plan) or _wgmma_register_refusal(node, plan)
+    if node.range is not None and not plan.is_warp:
+        # A scalar tile's thread folds its register cells in one loop, which walks one range: its own cell's.
+        reads = {name for bound in node.range for name in bound.free_vars()}
+        if any(side is not None and side.reg > 1 and side.axis.name in reads for side in placed.mn):
+            return "a scalar tile's loop walks one range, so it holds one register cell along an axis the range reads"
+    refusal = (
+        _kstep_refusal(facts.k_axis, plan)
+        or _wgmma_refusal(plan)
+        or _wgmma_width_refusal(node, plan)
+        or _wgmma_register_refusal(node, plan)
+    )
     if refusal is not None or not _needs_fill(tile_op, node, plan):
         return refusal
     if tile_op.packed_reading(node)[0] is None and (refusal := staging.fill_chunk_refusal(plan, facts.k_axis)) is not None:
         return refusal  # every transport of a fill choice reaches the fill resolver, which refuses it there
-    converting = staging.converting_a(node, plan.atom, tile_op.inputs)
+    converting = staging.converting_a(node, plan.atom, tile_op.loaded)
     return staging.computed_operand_cover(
-        node, placed, converting=converting, k_axis=facts.k_axis, inputs=tile_op.inputs
+        node, placed, converting=converting, k_axis=facts.k_axis, inputs=tile_op.loaded
     ) or staging.computed_operand_copy_dtype(
         node,
         placed,
-        tile_op.inputs,
+        tile_op.loaded,
         converting=converting,
     )
 
@@ -751,7 +908,7 @@ def _fill_budget_refusal(tile_op, target, node: Fold, plan: Tile, placed: Placed
         node,
         placed,
         target.max_dynamic_smem,
-        inputs=tile_op.inputs,
+        inputs=tile_op.loaded,
         seam=facts.seam,
         k_axis=facts.k_axis,
         producer=facts.producer,
@@ -784,7 +941,7 @@ def _resolve_stage(
             placed,
             target.max_dynamic_smem,
             choice,
-            inputs=tile_op.inputs,
+            inputs=tile_op.loaded,
             seam=facts.seam,
             k_axis=facts.k_axis,
             producer=facts.producer,
@@ -797,14 +954,14 @@ def _resolve_stage(
             placed,
             choice,
             target.max_dynamic_smem,
-            tile_op.inputs,
+            tile_op.loaded,
             readings=packed,
             k_axis=facts.k_axis,
             producer=facts.producer,
             producer_k=tile_op.axis_of(facts.producer.axis) if facts.producer is not None else None,
         )
     return staging.resolve_scalar_stage(
-        node, placed, choice, tile_op.inputs, target.max_dynamic_smem, facts.k_axis, tile_op.axes, seam=facts.seam
+        node, placed, choice, tile_op.loaded, target.max_dynamic_smem, facts.k_axis, tile_op.axes, seam=facts.seam
     )
 
 
@@ -833,10 +990,11 @@ class _FragmentAgreement:
 @dataclass(frozen=True, slots=True)
 class _Relation:
     """What a prefix has decided that the compatibility of a later pick reads — the worker inventory it
-    claimed, its physical-axis and fragment-seam agreements, and the decided nodes where a rule reads them:
-    every one while no inventory is claimed (the canonical-form check runs over them), and all of them at a
-    site that is a shared root, a chain member, or either end of a nested tile. Two prefixes equal here admit the same picks at a site,
-    whatever else they decided, which is what lets a site keep one filtered answer per relation."""
+    claimed, its physical-axis and fragment-seam agreements, and the decided nodes a rule can read (those that took
+    a choice, and a score's root) where one reads them: while no inventory is claimed (the canonical-form check runs
+    over them), and at a site that is a shared root, a chain member, or either end of a nested tile. Two prefixes
+    equal here admit the same picks at a site, whatever else they decided, which is what lets a site keep one
+    filtered answer per relation."""
 
     work: Work | None = None
     axes: Mapping[str, tuple[int, int]] = field(default_factory=frozendict)
@@ -848,17 +1006,32 @@ class _Relation:
             object.__setattr__(self, name, frozendict(getattr(self, name)))
 
 
-def _relation_refusal(site: NodeId, pick, relation: _Relation, *, roots, pairs, nests, allowed_works) -> str | None:
+def _relation_refusal(site: NodeId, pick, relation: _Relation, *, roots, swept, pairs, nests, allowed_works) -> str | None:
     """Why ``pick`` cannot extend a prefix whose compatibility facts are ``relation``, or ``None``.
 
     ``pick`` is a site's tile choice or one of its supports; both carry ``node``, ``work``, ``axes`` and
-    ``fragments``, and the rules read nothing else. The shared-root, chain and nested-tile rules (``roots``,
+    ``fragments``, and the rules read nothing else. The shared-root, chain and nested-tile rules (``roots``, with
+    ``swept`` the sites whose output rides the block's sweep and the stores a tile at each writes,
     ``pairs``, ``nests``: the kernel's) are the binder's dispatch applied at the offer; the inventory, canonical-form and physical-axis
     rules read the tile; the seam rule reads the claims, which only a support completes with its transport's K
     slab — so a choice passing here may still have no support that does."""
     node = pick.node
-    if site in roots and binds_root(node) and any(binds_root(relation.nodes[other]) for other in roots if other in relation.nodes):
+
+    def binds(at: NodeId, choice) -> bool:
+        # A tile over the block's sweep binds its own region, never the kernel's root (``_factor._swept_tiles``).
+        return binds_root(choice) and not (at in swept and choice.tile.is_tiled)
+
+    if site in roots and binds(site, node) and any(binds(other, relation.nodes[other]) for other in roots if other in relation.nodes):
         return "a second scheduled root on a projection its outputs do not partition by root"
+    picks = {**relation.nodes, site: node}
+    if any(at in swept and choice.tile.is_tiled for at, choice in picks.items()) and any(binds(at, c) for at, c in picks.items()):
+        # The binder builds such a kernel around its scheduled root, and only the scalar lowering walks the sweep.
+        return "a tile over the sweep beside a scheduled root, which leaves the sweep no scalar lowering to walk it in"
+    if site in swept and node.tile.is_tiled:
+        others = (at for at, choice in relation.nodes.items() if at != site and at in swept and choice.tile.is_tiled)
+        if any(swept[at] & swept[site] for at in others):
+            # A tile writes its region's stores, and folds every other product of the region inside its cells.
+            return "a second tile over the sweep in one region, whose stores the first one writes"
     for root, member in pairs:
         if site not in (root, member):
             continue
@@ -870,13 +1043,11 @@ def _relation_refusal(site: NodeId, pick, relation: _Relation, *, roots, pairs, 
         if picks[root].reduce.coop_transposed:
             return "a partitioned chain member under a transposed band, which binds its fold alone"
     for (root, nested), folded in nests.items():
-        if site not in (root, nested):
-            continue
+        if not folded or site not in (root, nested):
+            continue  # an unfolded site takes no tile at all (:func:`_nested_refusal`)
         picks = {**relation.nodes, site: node}
         if nested not in picks or not picks[nested].tile.is_tiled:
             continue
-        if not folded:
-            return "a contraction tile below a kernel root that does not fold it, whose lowering would drop it"
         if root in picks and not picks[root].tile.is_warp:
             return "a score tile under a root that is not tensor-core tiled, whose lowering would drop it"
     work = relation.work
@@ -922,12 +1093,14 @@ def _relation_refusal(site: NodeId, pick, relation: _Relation, *, roots, pairs, 
                 return f"the score's N tile ({keys[1]} warp columns, {keys[2]} wide) is not the carrier's chunk ({need[3]} wide)"
             if rows[3] != need[4]:  # the same register rows the carrier holds
                 return f"the score holds {rows[3]} register rows where the carrier holds {need[4]}"
+            if (spelled := chunk_score_tile(offer[6])) != offer[6]:
+                return f"the chunk tier builds this score as {spelled.spell()}"
             compatible = True
         elif offer[0] == "free":
-            compatible = need[0] != "step"
+            compatible = True
         else:
             compatible = (
-                need[0] in ("warp", "step")
+                need[0] == "warp"
                 and offer[0] == "warp"
                 and need[1] == offer[1]
                 and need[2] == offer[2]
@@ -958,7 +1131,7 @@ def _fragment_agreements(
             # whichever side carries ITS key, and the term's canonical orientation decides which
             # that is (a score whose A edge is the key tiles the key as M).
             sides = tuple((side.axis.name, side.units, side.tile, side.reg) for side in (placed.m, placed.n))
-            offer = ("warp", plan.atom.shape, _seam_layout(plan.atom), placed.n.units, placed.n.tile, sides)
+            offer = ("warp", plan.atom.shape, _seam_layout(plan.atom), placed.n.units, placed.n.tile, sides, plan)
         else:
             offer = ("scalar",)
         out.append(_FragmentAgreement("offer", node_id_spelling(site), offer))
@@ -973,11 +1146,45 @@ def _fragment_agreements(
             # producer, and that row would be stamped on a kernel whose emission ignored it.
             need = ("chunk", plan.atom.shape, _seam_layout(plan.atom), plan.atom.atom_k * plan.bk, placed.m.reg, node.axis)
         elif plan.is_warp and stage is not None and stage.transport == "smem":
-            need = ("step" if facts.need_step else "warp", plan.atom.shape, plan.atom.fragment_layout, stage.bk_elems)
+            need = ("warp", plan.atom.shape, plan.atom.fragment_layout, stage.bk_elems)
         else:
             need = ("free",)
         out.append(_FragmentAgreement("need", node_id_spelling(facts.need), need))
     return tuple(out)
+
+
+def chunk_score_tile(score: Tile) -> Tile:
+    """The one spelling of a chunked carrier's warp-tiled score whose tile spells ``score``. The chunk tier runs the score
+    at an f32 accumulator (:func:`wide_accumulate`), on the carrier's cell unless either side is a warp-group one, whose
+    instruction it reads off the score; and its chunk covers the score's whole contraction in one pass, so an
+    ``mma.sync`` score's own K chunk is read nowhere (a warp-group score's is fixed by its descriptor). The spelling is
+    therefore the score's own cell at f32 with no K chunk: an accumulator or a K chunk spelled otherwise builds the
+    same kernel."""
+    return replace(score, atom=wide_accumulate(score.atom), bk=score.bk if score.atom.is_wgmma else 1)
+
+
+def shallowest_stage(stage: Stage, resolved: ResolvedStage, k_axis, chunked: bool, resolve) -> Stage:
+    """The shallowest ring of ``stage``'s transport the kernel builder builds as it builds ``stage``, resolved as
+    ``resolved`` (``resolve`` resolves another depth at the same site). The staged K loop keeps ``min(depth, chunks)``
+    slots of a static stream, one where the stream has fewer than two chunks, so a deeper ring is read nowhere —
+    unless it changes the slab the resolver sizes (the scalar tier honors a depth by narrowing its chunk), or, on the
+    chunk tier, whether the ring is a single slot, which decides how its operands group."""
+    if stage.is_direct or not k_axis.extent.is_static or k_axis.extent.as_static() // resolved.bk_elems >= stage.depth:
+        return stage  # a shallower ring over the same slab keeps fewer slots
+
+    def built(depth: int, bk_elems: int) -> tuple:
+        chunks = k_axis.extent.as_static() // bk_elems
+        return min(depth, chunks) if chunks >= 2 else 1, bk_elems, chunked and depth == 1
+
+    key = built(stage.depth, resolved.bk_elems)
+    for depth in STAGE_DEPTHS:
+        if depth >= stage.depth:
+            break
+        candidate = replace(stage, depth=depth)
+        found = resolve(candidate)
+        if found is not None and found.choice == candidate and built(depth, found.bk_elems) == key:
+            return candidate
+    return stage
 
 
 def _seam_layout(atom) -> str:
@@ -988,30 +1195,17 @@ def _seam_layout(atom) -> str:
     return "m16n8k16" if atom.is_wgmma else atom.fragment_layout
 
 
-def _fragment_registers(atom, role: str) -> int:
-    explicit = atom.fragment_nregs(role)
-    if explicit is not None:
-        return explicit
-    m, n, k = atom.ptx_shape
-    dtype = atom.operand_dtype(role)
-    if role == "a":
-        return m * k * dtype.nbytes // 128
-    if role == "b":
-        return n * k * dtype.nbytes // 128
-    return m * n // (64 if dtype.nbytes == 2 else 32)
-
-
 def _paired_registers(node: Fold, producer: Fold, placed: PlacedTile, stage: ResolvedStage, partial_columns: int) -> int:
     """The live fragment registers one thread of a paired contraction needs, with ``partial_columns``
     register columns of reduced partials live at once."""
     atom = placed.atom
-    a_regs = _fragment_registers(atom, "a")
-    b_regs = _fragment_registers(atom, "b")
+    a_regs = atom.fragment_registers("a")
+    b_regs = atom.fragment_registers("b")
     cells = placed.reg_m * placed.reg_n
-    cell_regs = cells * _fragment_registers(atom, "c")
+    cell_regs = cells * atom.fragment_registers("c")
     if atom.operand_dtype("c").nbytes == 2:
         # A reduced accumulator promotes into an f32 shadow per cell, beside its live partials.
-        cell_regs = cells * (atom.atom_m * atom.atom_n // 32) + placed.reg_m * partial_columns * _fragment_registers(atom, "c")
+        cell_regs = cells * (atom.atom_m * atom.atom_n // 32) + placed.reg_m * partial_columns * atom.fragment_registers("c")
     depth = max(1, stage.reg_depth)
     # C fragment SETS the consumer holds. A fused multi-channel edge keeps one per streamed
     # operand; a TWISTED carrier keeps one — its bilinear channel — beside per-row registers for
@@ -1022,15 +1216,17 @@ def _paired_registers(node: Fold, producer: Fold, placed: PlacedTile, stage: Res
     producer_n = stage.bk_elems // atom.atom_n
     # The producer accumulates at ITS own cell: a chunked consumer on the reduced-accumulate cell
     # still scores in f32 (``wide_accumulate``), so its score tile is no wider for it.
-    producer_c = _fragment_registers(wide_accumulate(atom), "c")
+    producer_c = wide_accumulate(atom).fragment_registers("c")
     producer_regs = placed.reg_m * a_regs + (len(producer.operands) - 1) * (producer_n * b_regs + placed.reg_m * producer_n * producer_c)
     return max(consumer, consumer_c + producer_regs)
 
 
-def _register_envelope(placed: PlacedTile) -> int:
-    from emmy.compiler.ir.schedule.catalog import MAX_REGISTERS_PER_CTA, MAX_REGISTERS_PER_THREAD  # noqa: PLC0415
+def register_envelope(block_threads: int) -> int:
+    """The registers each of ``block_threads`` threads may hold: the card's register file shared out over the block,
+    at most what one thread can address."""
+    from emmy.compiler.ir.schedule.catalog import MAX_REGISTERS_PER_THREAD  # noqa: PLC0415
 
-    return min(MAX_REGISTERS_PER_THREAD, MAX_REGISTERS_PER_CTA // placed.block_threads)
+    return min(MAX_REGISTERS_PER_THREAD, REGS_PER_BLOCK // block_threads)
 
 
 def chunk_partial_columns(node: Fold, producer: Fold | None, placed: PlacedTile, stage: ResolvedStage | None) -> int:
@@ -1042,7 +1238,7 @@ def chunk_partial_columns(node: Fold, producer: Fold | None, placed: PlacedTile,
     row = placed.reg_n
     if not node.chunked() or producer is None or stage is None or stage.bk_elems % placed.atom.atom_n:
         return row
-    return row if _paired_registers(node, producer, placed, stage, row) <= _register_envelope(placed) else min(row, 2)
+    return row if _paired_registers(node, producer, placed, stage, row) <= register_envelope(placed.block_threads) else min(row, 2)
 
 
 def _paired_budget_refusal(node: Fold, producer: Fold | None, placed: PlacedTile, stage: ResolvedStage | None) -> str | None:
@@ -1051,7 +1247,7 @@ def _paired_budget_refusal(node: Fold, producer: Fold | None, placed: PlacedTile
     if stage.bk_elems % placed.atom.atom_n:
         return None
     required = _paired_registers(node, producer, placed, stage, chunk_partial_columns(node, producer, placed, stage))
-    available = _register_envelope(placed)
+    available = register_envelope(placed.block_threads)
     if required <= available:
         return None
     return (

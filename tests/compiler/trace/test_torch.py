@@ -155,6 +155,108 @@ def test_trace_binary_ops():
     assert "divide" in fns
 
 
+@pytest.mark.parametrize(("mode", "operation"), [(None, "divide"), ("floor", "floor_divide"), ("trunc", "trunc_divide")])
+def test_a_division_traces_to_the_quotient_its_rounding_mode_names(mode, operation):
+    """``torch.div`` with no rounding mode is the true quotient, with ``"floor"`` its floor and with ``"trunc"`` the
+    quotient rounded toward zero."""
+    import torch
+
+    from emmy.compiler.ir.tensor.ir import ElementwiseOp
+    from emmy.compiler.trace.torch import trace_module
+
+    class Div(torch.nn.Module):
+        def __init__(self, mode):
+            super().__init__()
+            self.mode = mode
+
+        def forward(self, x, y):
+            return torch.div(x, y, rounding_mode=self.mode)
+
+    x, y = torch.tensor([7, -7]), torch.tensor([2, 2])
+    g = trace_module(Div(mode), (x, y))
+    assert {n.op.name for n in g.nodes.values() if isinstance(n.op, ElementwiseOp)} == {operation}
+
+
+@pytest.mark.parametrize(
+    ("form", "dtype", "scalar", "value"),
+    [
+        (lambda t: t == 2**53 + 1, "int64", "i64", 2**53 + 1),
+        (lambda t: t == 300, "uint8", "u8", 44),
+        (lambda t: t + 2**40, "int32", "i32", 0),
+        (lambda t: t > 0.5, "int64", "f32", 0.5),
+        (lambda t: t > 0.5, "float16", "f32", 0.5),
+    ],
+)
+def test_a_scalar_is_held_as_torch_promotes_it(form, dtype, scalar, value):
+    """An integer scalar against an integer tensor is an integer of the tensor's dtype, as torch promotes them, held
+    whole and wrapped to that dtype as torch wraps it: 2**53 + 1 stays itself, where a float would round it, and 300
+    against a u8 tensor is 44. A float scalar a comparison reads stays an f32 constant."""
+    import torch
+
+    from emmy.compiler.ir.base import ConstantOp
+    from emmy.compiler.trace.torch import trace_module
+
+    class Scalar(torch.nn.Module):
+        def forward(self, t):
+            return form(t)
+
+    g = trace_module(Scalar(), (torch.ones(2, dtype=getattr(torch, dtype)),))
+    (constant,) = [n for n in g.nodes.values() if isinstance(n.op, ConstantOp)]
+    assert (constant.outputs[0].dtype.name, constant.op.value) == (scalar, value)
+
+
+_ARGUMENTS = {
+    "cat": lambda torch, x: torch.cat([x, x], dim=-1),
+    "slice": lambda torch, x: x[..., 1:-1],
+    "narrow": lambda torch, x: x.narrow(-1, 1, 2),
+    "select": lambda torch, x: x.select(-1, -2),
+    "transpose": lambda torch, x: x.transpose(-1, -2),
+    "flatten": lambda torch, x: x.unsqueeze(-1).flatten(-2),
+    "roll": lambda torch, x: x.roll(-1, -1),
+    "sum": lambda torch, x: x.sum(-1, keepdim=True),
+    "expand": lambda torch, x: x[:, :1].expand(-1, 4),
+    "reshape": lambda torch, x: x.reshape(-1, 2),
+    "pad": lambda torch, x: torch.nn.functional.pad(x, (1, -1)),
+    "cumsum": lambda torch, x: x.cumsum(-1),
+    "softmax": lambda torch, x: x.softmax(-1),
+    "add": lambda torch, x: x + (-1),
+    "masked_fill": lambda torch, x: x.masked_fill(x > 2, -1),
+}
+_FLOATS = ("bfloat16", "float16", "float32")
+
+
+@pytest.mark.parametrize("dtype", [*_FLOATS, "uint8", "int16"])
+@pytest.mark.parametrize("form", _ARGUMENTS)
+def test_an_argument_of_an_operation_keeps_its_value_at_every_dtype(form, dtype):
+    """An integer that is an argument of the operation (an axis, a bound, a size, a pad width) is no element of the
+    data and has no tensor dtype to wrap to: ``cat(..., dim=-1)`` of a bf16 or u8 tensor concatenates along the last
+    axis, not along axis 65535 or 255. An integer element still takes the tensor's dtype (``add`` and ``masked_fill``
+    of -1), and a float dtype holds it as the number it is. Each form runs as eager does."""
+    import numpy as np
+    import torch
+
+    from emmy.compiler.backend.numpy import NumpyBackend
+    from emmy.compiler.dtype import decode_bf16
+    from emmy.compiler.trace.torch import trace_module
+
+    if form in ("cumsum", "softmax") and dtype not in _FLOATS:
+        pytest.skip("an integer cumsum widens to i64, which the trace refuses; softmax takes a float")
+
+    class Form(torch.nn.Module):
+        def forward(self, x):
+            return _ARGUMENTS[form](torch, x)
+
+    x = (torch.arange(12).reshape(3, 4) % 5).to(getattr(torch, dtype))
+    graph = trace_module(Form(), (x,))
+    bf16 = dtype == "bfloat16"
+    backend = NumpyBackend()
+    result, _ = backend.run(backend.compile(graph), input_data={graph.inputs[0]: (x.view(torch.uint16) if bf16 else x).numpy()})
+    got = next(iter(result.outputs.values()))
+    got = decode_bf16(got) if bf16 else got
+    want = Form()(x)
+    np.testing.assert_allclose(got, (want.float() if bf16 else want).numpy(), rtol=1e-2)
+
+
 def test_trace_bool_mask_ops():
     """Bool-output mask ops trace: the whole-model explicit-mask construction
     (comparisons feeding torch.where) carries dtype 'bool' on its outputs, and
@@ -204,7 +306,7 @@ def test_trace_sum_reduction():
 
     reduces = [n for n in g.nodes.values() if isinstance(n.op, ReduceOp)]
     assert len(reduces) >= 1
-    assert reduces[0].op.name == "sum"
+    assert reduces[0].op.name == "add"
 
 
 def test_trace_cumsum_as_static_scan_preserves_axis_and_values():
@@ -225,7 +327,7 @@ def test_trace_cumsum_as_static_scan_preserves_axis_and_values():
     scans = [node for node in graph.nodes.values() if isinstance(node.op, ScanOp)]
 
     assert len(scans) == 1
-    assert scans[0].op.name == "sum"
+    assert scans[0].op.name == "add"
     assert scans[0].op.axis == -2
     result, _ = NumpyBackend().run(graph, input_data={graph.inputs[0]: x.numpy()})
     np.testing.assert_array_equal(result.outputs[graph.outputs[0]], CumulativeSum()(x).numpy())
@@ -269,8 +371,39 @@ def test_trace_cumsum_rejects_dtype_override():
         trace_module(WideningCumulativeSum(), (torch.randn(2, 3, dtype=torch.float16),))
 
 
+def test_a_product_over_an_axis_is_not_traced_as_a_product_of_two_operands():
+    """``aten.prod`` has no mapping. Its name is a second name of the multiply a fold by it combines with, and read so
+    it would trace to a multiply of the operand by its axis."""
+    import torch
+    import torch.nn as nn
+
+    from emmy.compiler.trace.torch import trace_module
+
+    class Product(nn.Module):
+        def forward(self, x):
+            return x.prod(dim=-1)
+
+    with pytest.raises(NotImplementedError, match="aten.prod"):
+        trace_module(Product(), (torch.randn(4, 8),))
+
+
+def test_a_shift_by_the_operator_traces_to_the_right_shift():
+    import torch
+    import torch.nn as nn
+
+    from emmy.compiler.ir.tensor.ir import ElementwiseOp
+    from emmy.compiler.trace.torch import trace_module
+
+    class Shift(nn.Module):
+        def forward(self, x):
+            return x >> 3
+
+    graph = trace_module(Shift(), (torch.arange(64),))
+    assert [n.op.name for n in graph.nodes.values() if isinstance(n.op, ElementwiseOp)] == ["right_shift"]
+
+
 def test_trace_max_reduction():
-    """aten.amax traces to ReduceOp(amax) — torch's name is preserved."""
+    """aten.amax traces to a reduction by the maximum: ``amax`` is a second name of it."""
     import torch
     import torch.nn as nn
 
@@ -287,7 +420,7 @@ def test_trace_max_reduction():
 
     reduces = [n for n in g.nodes.values() if isinstance(n.op, ReduceOp)]
     assert len(reduces) >= 1
-    assert reduces[0].op.name == "amax"
+    assert reduces[0].op.name == "maximum"
 
 
 # ---------------------------------------------------------------------------
@@ -552,7 +685,7 @@ def test_trace_rejects_copy_mutation_through_nonunit_slice():
             base[:, ::2].copy_(source)
             return base
 
-    with pytest.raises(NotImplementedError, match="slice_scatter requires .* step 1"):
+    with pytest.raises(NotImplementedError, match="slice(_scatter)? requires .*step 1"):
         trace_module(StridedCopy(), (torch.randn(1), torch.randn(1, 2, 8)))
 
 
@@ -645,6 +778,8 @@ def test_trace_static_arange_uses_range_op_and_replays_as_a_constant_source():
     x = torch.arange(8, dtype=torch.int64).reshape(2, 4)
     graph = trace_module(Positions(), (x,))
     assert any(isinstance(node.op, RangeOp) for node in graph.nodes.values())
+    # The stop is read off the call: no scalar constant is traced for it.
+    assert not any(isinstance(node.op, ConstantOp) for node in graph.nodes.values())
 
     backend = NumpyBackend()
     result, _ = backend.run(backend.compile(graph), input_data={graph.inputs[0]: x.numpy()})
@@ -1174,6 +1309,20 @@ def test_trace_passthrough_ops_no_extra_nodes():
 
     # Should just have input(s) — contiguous is a no-op.
     assert len(g.outputs) >= 1
+
+
+def test_trace_refuses_a_stepped_slice():
+    """A slice's step has no index-map form yet; dropping it would read every row."""
+    import torch
+
+    from emmy.compiler.trace.torch import trace_module
+
+    class Stepped(torch.nn.Module):
+        def forward(self, x):
+            return x[:, 1::2] * 2.0
+
+    with pytest.raises(NotImplementedError, match="step 1"):
+        trace_module(Stepped(), (torch.randn(2, 8),))
 
 
 def test_trace_zero_width_pad_is_an_alias():
@@ -2134,7 +2283,9 @@ def test_trace_a_scatter_whose_index_is_computed_fuses_the_computation_and_keeps
     compiled = backend.compile(graph)
     (kernel,) = [node for node in compiled.nodes.values() if isinstance(node.op, LoopOp)]
     guards = [stmt for stmt in kernel.op.body.iter() if isinstance(stmt, Cond) and any(isinstance(s, Write) for s in stmt.body)]
-    assert len(guards) == 1 and "idx" in {load.input for load in kernel.op.loads}, kernel.op.pretty_body()
+    # The shifted index is read by the guard and by the store, so the kernel keeps it as a subroutine: its load of
+    # ``idx`` is the kernel's, read with the kernel written out.
+    assert len(guards) == 1 and "idx" in {load.input for load in kernel.op.written_out().loads}, kernel.op.pretty_body()
     result, _ = backend.run(compiled, input_data={"x": x.numpy(), "idx": idx.numpy(), "v": v.numpy()})
     np.testing.assert_array_equal(next(iter(result.outputs.values())), Shifted()(x, idx, v).numpy())
 

@@ -18,7 +18,7 @@ wait / barrier placement DERIVED from which tagged body segments read each group
 whole-body single-group entry is :func:`staged_kloop`) — driven by a :class:`Transport` strategy
 (:class:`SyncTransport` / :class:`CpAsyncTransport` / :class:`TmaTransport`) — the three
 producers put behind one ``fill``/``commit``/``wait`` seam. The
-slab feeds the same staged ``LdmatrixLoad`` / scalar ``Load`` drain regardless of which producer
+slab feeds the same staged fragment load / scalar ``Load`` drain regardless of which producer
 (synchronous copy / cp.async / TMA) filled it. A modern slab feeding an mma drain is **swizzled** (per operand): TMA
 permutes the 16 B chunks in hardware during the box copy (:func:`pick_swizzle_atom`), every other producer applies the
 identical XOR in software on its destination index (:func:`software_swizzle`), and each staged ``LdmatrixLoad`` reads
@@ -32,7 +32,7 @@ the chunk positions.
 The sync compute-fill applies the same XOR on its slab ``Write`` stores (one
 vector store per 16 B run) and on a fragment producer's ``RegStore``\\ s, and its per-cell
 producer-cone replication is planned by
-:meth:`SyncTransport._run_plans` — run-invariant stmts hoist once, a stride-1 k-indexed gmem
+:meth:`SyncTransport._run_plans` — a stride-1 k-indexed gmem
 ``Load`` merges into one vector ``Load`` per run. Scalar-``Load``-drained slabs stay plain
 row-major (NONE-swizzle, linear writes and reads).
 ``_atom._staged`` — the one atom-agnostic driver — builds the transport, asks the atom strategy
@@ -48,8 +48,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from emmy.compiler.dim import Dim
-from emmy.compiler.dtype import I32
-from emmy.compiler.ir.address import copies_aligned, copy_width
+from emmy.compiler.dtype import F32, I32, U64, DataType
+from emmy.compiler.ir.address import copies_aligned, copy_width, divisible, pick_swizzle_atom
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import (
     BinaryExpression,
@@ -80,7 +80,10 @@ from emmy.compiler.ir.kernel.ir import (
     TmaLoad,
     swizzle_base,
 )
-from emmy.compiler.ir.stmt import Body, Cond, Let, Load, Loop, Statement, StridedLoop, Write, exposed_defines
+from emmy.compiler.ir.sigma import Sigma
+from emmy.compiler.ir.stmt import Body, Cond, Let, Load, Loop, Statement, Write, exposed_defines
+from emmy.compiler.pipeline.passes.lowering.kernel._unroll import side_by_side
+from emmy.gpu import REGS_PER_BLOCK
 
 
 def _mul(a: Expression, b: Expression) -> Expression:
@@ -137,9 +140,18 @@ def cp_async_fill(
     each swizzle row exactly as the TMA hardware would — the staged ``LdmatrixLoad`` drain
     reads back through the same XOR, so fill and drain agree by construction and the un-XORed
     NONE-swizzle kernel is bit-identical. This is the sm_89 bank-conflict fix: the plain
-    row-major slab leaves the drain 4-way (64 B rows) / 8-way (128 B rows) conflicted."""
+    row-major slab leaves the drain 4-way (64 B rows) / 8-way (128 B rows) conflicted.
+
+    ``valid`` holds for the cells inside the source: a copy of 16 bytes writes zeros where it does not. A narrower copy
+    has no such form, so a slab too narrow for 16 bytes declines the row."""
     slab_rows, slab_cols = shape
     v = copy_width(slab_cols, elem_bytes)
+    if valid is not None and v * elem_bytes != 16:
+        from emmy.compiler.pipeline import RuleSkipped  # noqa: PLC0415 — avoid an import cycle
+
+        raise RuleSkipped(
+            f"a slab row of {slab_cols} cells copies {v * elem_bytes} bytes at once, and only a copy of 16 zeros", reject=True
+        )
     n_chunks = (slab_rows * slab_cols) // v
     stripe = cta.n_threads * v  # the elements one trip of the whole CTA copies
     if n_chunks % cta.n_threads == 0 and stripe % slab_cols == 0:
@@ -181,7 +193,7 @@ def cp_async_fill(
         swizzle=swizzle,
         valid=None if valid is None else valid(row, col),
     )
-    loop = StridedLoop(axis=fe, start=cta.linear_tid, step=_lit(cta.n_threads), body=Body((copy,)), unroll=False)
+    loop = Loop.strided(axis=fe, start=cta.linear_tid, step=_lit(cta.n_threads), body=Body((copy,)), unroll=False)
     return [loop]
 
 
@@ -217,7 +229,7 @@ def sync_copy_fill(
             Write(output=slab, index=(smem_row, col), values=names, swizzle=swizzle),
         )
     )
-    return [StridedLoop(axis=fe, start=cta.linear_tid, step=_lit(cta.n_threads), body=body, unroll=False)]
+    return [Loop.strided(axis=fe, start=cta.linear_tid, step=_lit(cta.n_threads), body=body, unroll=False)]
 
 
 def _sync_copy_runs(shape: tuple[int, int], cta: CtaTile, elem_bytes: int) -> tuple[int, int] | None:
@@ -402,7 +414,7 @@ def cp_async_wait(group: int) -> list[Statement]:
     return [CpAsyncWait(group=group), Sync()]
 
 
-def slab_smem(name: str, rows: int, cols: int, dtype: str, *, align: int = 0) -> Smem:
+def slab_smem(name: str, rows: int, cols: int, dtype: DataType, *, align: int = 0) -> Smem:
     """A row-major ``rows × cols`` operand slab; ``ldm`` (the staged-load row stride)
     is ``cols``. ``align`` stamps an explicit byte alignment — TMA destination slabs
     need 128 B (``cp.async.bulk.tensor`` requires an aligned smem base)."""
@@ -410,7 +422,7 @@ def slab_smem(name: str, rows: int, cols: int, dtype: str, *, align: int = 0) ->
 
 
 def sync_row_fill(
-    *, slab: str, src: str, extent: int, grid_vars: tuple, linear_tid: Expression, n_threads: int, dtype: str
+    *, slab: str, src: str, extent: int, grid_vars: tuple, linear_tid: Expression, n_threads: int, dtype: DataType
 ) -> list[Statement]:
     """The synchronous ``smem`` 1-D operand fill: cooperatively copy the CTA-shared row
     ``src[grid…, 0:extent]`` into a length-``extent`` smem ``slab``, then a CTA barrier so
@@ -424,14 +436,14 @@ def sync_row_fill(
     val = f"_{slab}_v"
     load = Load(names=(val,), input=src, index=(*grid_vars, Var(fe.name)))
     write = Write(output=slab, index=(Var(fe.name),), values=(val,))
-    loop = StridedLoop(axis=fe, start=linear_tid, step=_lit(n_threads), body=Body((load, write)), unroll=False)
+    loop = Loop.strided(axis=fe, start=linear_tid, step=_lit(n_threads), body=Body((load, write)), unroll=False)
     return [Smem(name=slab, extents=(extent,), dtype=dtype), loop, Sync()]
 
 
 def stat_rows(
-    stats: tuple[str, ...], slab_of, row_axis: Axis, dtype: str = "float", dtypes: dict[str, str] | None = None
+    stats: tuple[str, ...], slab_of, row_axis: Axis, dtype: DataType = F32, dtypes: dict[str, DataType] | None = None
 ) -> list[Statement]:
-    """One length-``rows`` smem row per bridged statistic, each at its own C type."""
+    """One length-``rows`` smem row per bridged statistic, each at its own dtype."""
     per = dtypes or {}
     return [Smem(name=slab_of(nm), extents=(row_axis.extent.as_static(),), dtype=per.get(nm, dtype)) for nm in stats]
 
@@ -444,8 +456,8 @@ def sync_stat_fill(
     row_body: list[Statement],
     cta: CtaTile,
     stat=None,
-    dtype: str = "float",
-    dtypes: dict[str, str] | None = None,
+    dtype: DataType = F32,
+    dtypes: dict[str, DataType] | None = None,
     declare: bool = True,
 ) -> list[Statement]:
     """The ``smem`` compute fill's per-row STATISTIC prologue — the fused norm→linear warp edge's
@@ -458,10 +470,10 @@ def sync_stat_fill(
     CTA barrier publishes them to the A compute-fill. A ``row_body`` with no foldable reduce
     ``Loop`` (or a sub-warp CTA) falls back to the serial one-row-per-THREAD stripe.
 
-    A row is declared at its OWN bridged value's C type (``dtypes``, name → C type; ``dtype`` for
-    anything absent). The declaration is where a bridged value's dtype is stated — ``Smem``'s render
-    registers it and the cell's read picks it up — so a row declared float would put the cell's
-    arithmetic in f32 whatever crossed it, and the bit operations have no f32 spelling.
+    A row is declared at its OWN bridged value's dtype (``dtypes``, name → dtype; ``dtype`` for
+    anything absent). The declaration is where a bridged value's dtype is stated — the cell's read
+    picks it up — so a row declared f32 would put the cell's arithmetic in f32 whatever crossed it,
+    and the bit operations have no f32 spelling.
 
     ``declare=False`` leaves the rows' declarations out — a per-chunk statistic refills rows the
     kernel declared once, ahead of its K loop (:func:`stat_rows`)."""
@@ -470,25 +482,25 @@ def sync_stat_fill(
     rl_i = next((i for i, s in enumerate(row_body) if isinstance(s, Loop) and s.is_reduce), None)
     if rl_i is None or stat is None or cta.n_threads % 32 or cta.n_threads < 32:
         body = (*row_body, *writes)
-        loop = StridedLoop(axis=row_axis, start=cta.linear_tid, step=_lit(cta.n_threads), body=Body(body), unroll=False)
+        loop = Loop.strided(axis=row_axis, start=cta.linear_tid, step=_lit(cta.n_threads), body=Body(body), unroll=False)
         return [*decls, loop, Sync()]
     from emmy.compiler.pipeline.passes.lowering.kernel._factor import emit_combine  # noqa: PLC0415 — avoid an import cycle
 
     rl = row_body[rl_i]
     lane = BinaryExpression("%", cta.linear_tid, _lit(32))
     warp = BinaryExpression("/", cta.linear_tid, _lit(32))
-    fold = StridedLoop(axis=rl.axis, start=lane, step=_lit(32), body=rl.body, unroll=False)
+    fold = Loop.strided(axis=rl.axis, start=lane, step=_lit(32), body=rl.body, unroll=False)
     combine = emit_combine(stat, t="_lane", n_threads=32)
     guarded = Cond(cond=BinaryExpression("==", lane, _lit(0)), body=writes)
     body = (*row_body[:rl_i], fold, *combine, *row_body[rl_i + 1 :], guarded)
-    loop = StridedLoop(axis=row_axis, start=warp, step=_lit(cta.n_threads // 32), body=Body(body), unroll=False)
+    loop = Loop.strided(axis=row_axis, start=warp, step=_lit(cta.n_threads // 32), body=Body(body), unroll=False)
     return [*decls, loop, Sync()]
 
 
 # --------------------------------------------------------------------------- #
 # TMA (``cp.async.bulk.tensor``) descriptor — the host-built ``CUtensorMap`` the
 # box copies index off (the copy + mbarrier handshake live in :class:`TmaTransport`
-# below). Shares the slab + staged-``LdmatrixLoad`` drain with the cp.async path.
+# below). Shares the slab + the staged fragment load drain with the cp.async path.
 # --------------------------------------------------------------------------- #
 
 # TMA destination smem must be aligned (``cp.async.bulk.tensor`` faults otherwise);
@@ -533,31 +545,6 @@ def _fill_align(cols: int, elem_bytes: int, swizzle: str) -> int:
     return max(_swizzle_align(swizzle), copy_width(cols, elem_bytes) * elem_bytes)
 
 
-# TMA hardware-swizzle atom widths in bytes, widest-first. The widest atom that divides a
-# slab's inner-row byte span wins (best bank-conflict spread on the ldmatrix drain).
-_SWIZZLE_BY_BYTES: tuple[tuple[int, str], ...] = ((128, "B128"), (64, "B64"), (32, "B32"))
-
-
-def pick_swizzle_atom(inner_elems: int, elem_bytes: int) -> tuple[int, str]:
-    """The swizzle atom for a slab whose inner (contiguous) row is ``inner_elems``
-    elements of ``elem_bytes`` — the ONE mode derivation the TMA descriptor (hardware
-    in-copy swizzle) and the cp.async fill (software destination XOR) both consume.
-    Returns ``(atom_elems, mode)``: the widest atom in
-    ``{128, 64, 32}`` B that fits and divides the span wins — a 256 B inner (128 fp16
-    elems) picks ``B128`` (64 elems, descriptor box split ``[2, 64]``); a 64 B inner (32
-    fp16 elems) picks ``B64`` (32 elems, no split). ``(inner_elems, "NONE")`` when no
-    atom fits (the descriptor keeps the unswizzled box). Shared by the descriptor build,
-    the box-coordinate split, and the drain's per-slab mode derivation so all three agree
-    (a disagreement makes the descriptor's swizzle claim a width its box doesn't have —
-    a TMA copy deadlock)."""
-    inner_bytes = inner_elems * elem_bytes
-    for wb, mode in _SWIZZLE_BY_BYTES:
-        we = wb // elem_bytes
-        if 1 <= we <= inner_elems and inner_elems % we == 0 and inner_bytes % wb == 0:
-            return we, mode
-    return inner_elems, "NONE"
-
-
 def software_swizzle(inner_elems: int, elem_bytes: int) -> str:
     """The swizzle mode for a slab a SOFTWARE fill writes (``cp.async`` / the sync compute fill's
     ``Write`` / ``RegStore``) and an ``ldmatrix`` drain reads back.
@@ -578,7 +565,7 @@ def software_swizzle(inner_elems: int, elem_bytes: int) -> str:
     return f"{mode}@{inner_elems.bit_length() - 1}"
 
 
-def tma_descriptor(name: str, src: str, box: tuple[int, int], dtype: str, *, swizzle: str = "NONE", elem_bytes: int = 4) -> TmaDescriptor:
+def tma_descriptor(name: str, src: str, box: tuple[int, int], *, swizzle: str = "NONE", elem_bytes: int = 4) -> TmaDescriptor:
     """A host-encoded ``CUtensorMap`` for the operand ``src`` with a ``box`` tile
     (C-order). The source globalDim is resolved from the bound array at launch, so a
     symbolic (masked-M) extent rides the runtime shape and TMA zero-fills the box
@@ -592,7 +579,7 @@ def tma_descriptor(name: str, src: str, box: tuple[int, int], dtype: str, *, swi
         atom, _ = pick_swizzle_atom(box[-1], elem_bytes)
         if atom < box[-1]:
             box = (*box[:-1], box[-1] // atom, atom)
-    return TmaDescriptor(name=name, src_buf=src, src_shape=(), box_extents=box, swizzle=swizzle, dtype=dtype)
+    return TmaDescriptor(name=name, src_buf=src, src_shape=(), box_extents=box, swizzle=swizzle)
 
 
 # --------------------------------------------------------------------------- #
@@ -622,7 +609,7 @@ class Operand:
     ride as an ``(a, b)`` pair so :meth:`CpAsyncTransport.fill` / ``slab_decls`` loop over them instead
     of spelling A then B. ``shape`` is ``(rows, cols)`` of one ring slot (A ``(tile_m, bk)`` / B
     ``(bk, tile_n)``); each slab is ``ring·rows`` rows (slot ``s`` at row ``s·rows``), plain row-major /
-    NONE-swizzle, feeding the same staged ``LdmatrixLoad`` (mma) / scalar ``Load`` drain. ``index`` maps
+    NONE-swizzle, feeding the same staged fragment load (mma) / scalar ``Load`` drain. ``index`` maps
     a K-chunk offset ``k0`` to the cp.async ``(row, col) → gmem-index`` closure; ``coords`` maps ``k0`` to
     the TMA box origin. Each transport reads only the one it needs."""
 
@@ -640,7 +627,7 @@ class Operand:
     # A transposed-B (``F.linear`` serving-layout) slab: stored N-MAJOR (``tile_n × bk``, the
     # operand's own gmem orientation, K stride-1 in both) instead of the canonical K-major
     # ``bk × tile_n``. The mma drain reads it with the plain (no ``.trans``) ldmatrix — the
-    # ``LdmatrixLoad(b_trans=True)`` staged path flash's K slab already drains through. Role
+    # ``b_trans=True`` staged path flash's K slab already drains through. Role
     # "b" only, on every staged transport (cp.async / TMA / the ``smem`` fill's async B fills).
     trans: bool = False
     # Extra smem columns padding each slab row (cp.async transport only — a TMA box deposit is
@@ -648,7 +635,7 @@ class Operand:
     # bank-conflict fix for padded slabs, whose drains are not plain ldmatrix rows; the mma matmul
     # tier uses the software ``swizzle`` above instead (zero smem growth). Mutually exclusive with
     # a non-NONE ``swizzle`` (the XOR's atom derivation assumes dense rows). The fill's logical
-    # (row, col) writes stride the padded decl automatically (``render_index`` flattens against
+    # (row, col) writes stride the padded decl automatically (``address.flat_index`` flattens against
     # it), and the drain's ``ldm`` carries the padded stride. Data cells only — a chunk never
     # straddles the pad.
     pad_cols: int = 0
@@ -665,13 +652,12 @@ class Operand:
     # already spell. ``index`` / ``coords`` fold the atom into the row; the TMA fill deposits one
     # ``(bk, atom)`` box per atom because a box cannot step its gmem column between row blocks.
     atoms: int = 1
-    # This operand's OWN element dtype / size, when it differs from the transport-level
-    # ``slab_dtype`` / ``elem_bytes`` (a mixed-dtype scalar contraction — fp32 A × fp16 B, the
-    # norm→linear split-combine shape). ``None`` inherits the transport's. Sizing the B fill with
-    # A's element width issued 16 B ``cp.async`` chunks at fp32 spacing over fp16 memory —
-    # misaligned addresses + overlapped data (the Gemma ``k_linear_reduce`` bench_fail cluster).
-    dtype: str | None = None
-    elem_bytes: int | None = None
+    # This operand's OWN element dtype, when it differs from the transport-level ``slab_dtype`` (a
+    # mixed-dtype scalar contraction — fp32 A × fp16 B, the norm→linear split-combine shape).
+    # ``None`` inherits the transport's. Sizing the B fill with A's element width issued 16 B
+    # ``cp.async`` chunks at fp32 spacing over fp16 memory — misaligned addresses + overlapped data
+    # (the Gemma ``k_linear_reduce`` bench_fail cluster).
+    dtype: DataType | None = None
     # The companion BLOCK-SCALE slab of a byte-slab operand (NVFP4 or block-scaled fp8 weights) —
     # ``(slab name, the k block the scale spans, logical k per byte)``. One stored byte is one or
     # two logical K elements and every ``block`` of them share one scale, so the drain reads this
@@ -687,6 +673,11 @@ class Operand:
     @property
     def slab(self) -> str:
         return f"_{self.tag}_smem"
+
+    @property
+    def elem_bytes(self) -> int | None:
+        """The bytes of one element of this slab's own dtype, ``None`` when it inherits the transport's."""
+        return self.dtype.nbytes if self.dtype is not None else None
 
     @property
     def desc(self) -> str:
@@ -729,11 +720,10 @@ class SyncOperand:
     # COMPUTES fills its own slab and still hands the drain the stored scales beside it, so the
     # drain must read the pairing off either kind.
     scale: tuple | None = None
-    # This slab's OWN element dtype / size, when it differs from the transport's ``slab_dtype`` /
-    # ``elem_bytes`` — an fp8 weight's block-scale slab keeps its f32 scale beside 16-bit operand
-    # slabs. ``None`` inherits the transport's.
-    dtype: str | None = None
-    elem_bytes: int | None = None
+    # This slab's OWN element dtype, when it differs from the transport's ``slab_dtype`` — an fp8
+    # weight's block-scale slab keeps its f32 scale beside 16-bit operand slabs. ``None`` inherits
+    # the transport's.
+    dtype: DataType | None = None
     # ``k0 -> stmts`` run once per chunk ahead of this slab's cells, barrier included — the cone's
     # per-chunk statistic (:func:`~emmy.compiler.ir.schedule.views.cone_seam`'s ``chunk``), whose
     # rows the cells read back. ``None`` when the cone has none.
@@ -744,6 +734,11 @@ class SyncOperand:
     @property
     def slab(self) -> str:
         return f"_{self.tag}_smem"
+
+    @property
+    def elem_bytes(self) -> int | None:
+        """The bytes of one element of this slab's own dtype, ``None`` when it inherits the transport's."""
+        return self.dtype.nbytes if self.dtype is not None else None
 
     def slot_row(self, slot: Expression) -> Expression | None:  # noqa: ARG002
         """Always ``None`` — a sync-filled slab is SINGLE-BUFFER by construction: the compute /
@@ -794,11 +789,11 @@ class SyncTransport:
     The compute fill assigns each thread a run of ``V`` **contiguous** slab cells (``V`` = the
     16-byte vector width, always dividing the slab's inner extent): the ``row``/``col`` derivation
     hoists out of the per-cell code (one div/mod per run, not per cell), the per-thread gmem reads
-    and smem stores are contiguous (nvcc merges them into wide accesses), and the cone stmts are
+    and smem stores are contiguous (ptxas merges them into wide accesses), and the cone stmts are
     replicated per lane-local cell with a ``__c<j>`` SSA suffix."""
 
     operands: tuple[SyncOperand, ...]
-    slab_dtype: str
+    slab_dtype: DataType
     cta: CtaTile
     # The optional one-shot per-row statistic prologue (:func:`sync_stat_fill` — the fused
     # norm→linear cone's cooperative reduce), emitted once ahead of the K-loop.
@@ -810,7 +805,6 @@ class SyncTransport:
     # filled here, and deliberately absent from :func:`_staged_slabs`: with nothing advancing there
     # is no live range to schedule, so they never enter the pipeline at all.
     invariant_operands: tuple[Operand, ...] = ()
-    elem_bytes: int = 2
     # ``True`` → the peers copy with the BLOCKING vector load/store (no ``cp.async`` on the target).
     copy_sync: bool = False
     # ``True`` → the schedule asked for a ring (``depth >= 2``), so split that blocking copy across
@@ -819,6 +813,11 @@ class SyncTransport:
     # The kernel's gmem buffers by name — the shapes :meth:`_run_plans` proves a vector read's alignment against. A
     # read of a buffer missing here stays per-cell.
     inputs: object = None
+
+    @property
+    def elem_bytes(self) -> int:
+        """The bytes of one element of :attr:`slab_dtype`."""
+        return self.slab_dtype.nbytes
 
     @property
     def register_staged(self) -> bool:
@@ -907,13 +906,10 @@ class SyncTransport:
         return d.value if isinstance(d, Literal) and isinstance(d.value, int) else None
 
     def _run_plans(self, op: SyncOperand, v: int) -> list[str]:
-        """Per-position emission plan for one operand's ``V``-cell fill run — ``"hoist"`` /
-        ``"vector"`` / ``"cell"``. Classified by PROBING the value closure at synthetic coords
-        (col 0 vs col 1; the probe stmts are planning-only, never emitted):
+        """Per-position emission plan for one operand's ``V``-cell fill run — ``"vector"`` or
+        ``"cell"``. Classified by PROBING the value closure at synthetic coords (col 0 vs col 1; the
+        probe stmts are planning-only, never emitted):
 
-        - identical at both cols ⇒ run-INVARIANT (the stat-row loads, whose index is the run's
-          row alone) — emit once, unsuffixed, but only while its SSA deps stay outside the
-          per-cell defs (a dep on a replicated name demotes it back to per-cell);
         - a scalar ``Load`` whose last-dim index advances by exactly +1 per cell, leading dims
           col-free, and whose every run starts on a ``V``-element boundary of its buffer (the
           cone's k-indexed operand read) ⇒ the run's V scalar loads merge into ONE vector ``Load``.
@@ -922,19 +918,19 @@ class SyncTransport:
           a slice's offset, and every leading coordinate times its row stride (a 260-wide bf16 row
           puts every odd row 8 B off the 16 B grid);
         - anything else replicates per cell (a cone stmt whose read doesn't advance +1 with
-          the slab col — e.g. a col-strided gather, or a vector read no shape proves aligned)."""
+          the slab col — e.g. a col-strided gather, or a vector read no shape proves aligned). A
+          statement that is the same at every col (the stat-row loads, whose index is the run's
+          row alone) replicates too: the body's optimization holds its value once."""
         probe_row, probe_k0, probe_col, zero = Var("__srow"), Var("__sk0"), Var("__scol"), Literal(0, "int")
         s0, _ = op.value(probe_k0, probe_row, zero)
         s1, _ = op.value(probe_k0, probe_row, Literal(1, "int"))
         sz, _ = op.value(zero, probe_row, probe_col)
         ctx = SimplifyCtx.empty()
         plans: list[str] = []
-        cell_defs: set[str] = set()
         for p, (a, b) in enumerate(zip(s0, s1, strict=True)):
-            if str(a) == str(b) and not (set(a.deps()) & cell_defs):
-                plans.append("hoist")
-                continue
-            step = SyncTransport._affine_step(a.index[-1], b.index[-1], ctx) if isinstance(a, Load) and isinstance(b, Load) else None
+            # A read of a 0-d buffer (a calibrated scale) has no last-dim index: it is the same at every col.
+            loads = isinstance(a, Load) and isinstance(b, Load) and a.index and b.index
+            step = SyncTransport._affine_step(a.index[-1], b.index[-1], ctx) if loads else None
             if (
                 isinstance(a, Load)
                 and a.is_scalar
@@ -949,7 +945,6 @@ class SyncTransport:
                 plans.append("vector")
             else:
                 plans.append("cell")
-            cell_defs |= exposed_defines(a)
         return plans
 
     @property
@@ -960,7 +955,7 @@ class SyncTransport:
         Measured on the V100: issued at the top, ptxas sinks the eight 16 B loads of a 128x128 tile a
         third of the way into the mma stream, and the deposit then waits on them (a fifth of the
         partial's stall samples). Issued past the barrier through the read-only path, and carried as
-        packed vectors until the deposit unpacks them, the Qwen3-0.6B s512 projections' best rows went
+        packed vectors the deposit reads its elements from, the Qwen3-0.6B s512 projections' best rows went
         down 75.8 -> 67.1 us, o 52.3 -> 49.2, q 45.6 -> 42.5. Only a pure copy ring moves: a compute
         fill writes the current chunk at the top of the body and keeps its own order."""
         return self.register_staged and not self.fills_current_slot
@@ -1025,29 +1020,24 @@ class SyncTransport:
                 stmts, val = op.value(k0_cur, row, cell_col)
                 cell_stmts.append(stmts)
                 vals.append(val)
-            hoisted_defs = {nm for p, stmt in enumerate(cell_stmts[0]) if plans[p] == "hoist" for nm in exposed_defines(stmt)}
-            vals = [val if val in hoisted_defs else f"{val}__c{j}" for j, val in enumerate(vals)]
-            # Per-cell SSA defs — the names each replica suffixes. HOISTED positions (run-invariant
-            # stmts: the stat-row loads, whose value is identical across the run's cells) emit once,
-            # unsuffixed, and per-cell references pass through to them; VECTOR positions (a scalar
-            # gmem ``Load`` whose last-dim index advances by exactly +1 per cell — the cone's
-            # k-indexed operand read) merge the run's V scalar 2 B loads into ONE vector ``Load``
-            # binding every cell's suffixed name (one 16 B ld like the cp.async fill, instead of V
-            # scalar loads — the compute fill issued 3.6x cuBLAS's LSU instructions). Everything
-            # else replicates per cell as before.
-            local = {nm for p, st in enumerate(cell_stmts[0]) if plans[p] != "hoist" for nm in exposed_defines(st)}
+            vals = [f"{val}__w{j}" for j, val in enumerate(vals)]
+            # Each replica suffixes its SSA defs, with a suffix no kernel's own name ends in: ``v0__c2`` is a value of a
+            # subroutine written out (the crate's ``normalize/plain.rs``). VECTOR positions (a scalar gmem ``Load`` whose
+            # last-dim index advances by exactly +1 per cell — the cone's k-indexed operand read)
+            # merge the run's V scalar 2 B loads into ONE vector ``Load`` binding every cell's
+            # suffixed name (one 16 B ld like the cp.async fill, instead of V scalar loads — the
+            # compute fill issued 3.6x cuBLAS's LSU instructions). Everything else replicates per
+            # cell. The vector load takes the first cell's index, renamed with it: a leading coordinate may read a name
+            # the cell binds (a weight gathered by a statistic row's index).
+            local = {nm for st in cell_stmts[0] for nm in exposed_defines(st)}
+            renames = [{nm: f"{nm}__w{j}" for nm in local} for j in range(v)]
             for p in range(len(cell_stmts[0])):
-                if plans[p] == "hoist":
-                    body.append(cell_stmts[0][p])
-                    continue
+                cells = [cell_stmts[j][p].rewrite(lambda nm, names=names: names.get(nm, nm)) for j, names in enumerate(renames)]
                 if plans[p] == "vector":
-                    ld = cell_stmts[0][p]
-                    body.append(Load(names=tuple(f"{ld.names[0]}__c{j}" for j in range(v)), input=ld.input, index=ld.index, dtype=ld.dtype))
-                    continue
-                for j in range(v):
-                    sfx = f"__c{j}"
-                    ren = lambda nm, sfx=sfx, local=local: f"{nm}{sfx}" if nm in local else nm  # noqa: E731
-                    body.append(cell_stmts[j][p].rewrite(ren))
+                    ld = cells[0]
+                    body.append(Load(names=tuple(cell.names[0] for cell in cells), input=ld.input, index=ld.index, dtype=ld.dtype))
+                else:
+                    body += side_by_side([(cell,) for cell in cells])
             # ONE vector Write per run (the run is ``V`` contiguous 16-byte-aligned cells, so the
             # store is a single st.128 like the cp.async fill's chunk deposit) — V scalar 2 B
             # stores at 16 B thread stride were 8-way bank-conflicted, and the downstream
@@ -1055,23 +1045,21 @@ class SyncTransport:
             # its affine alignment proof). A swizzled slab relocates the whole aligned chunk
             # (the XOR passes intra-chunk bits through), so the vector store stays legal.
             body.append(Write(output=op.slab, index=(smem_row, col), values=tuple(vals), swizzle=op.swizzle))
-            out.append(StridedLoop(axis=fe, start=self.cta.linear_tid, step=_lit(self.cta.n_threads), body=Body(tuple(body)), unroll=False))
+            out.append(
+                Loop.strided(axis=fe, start=self.cta.linear_tid, step=_lit(self.cta.n_threads), body=Body(tuple(body)), unroll=False)
+            )
         return out
 
-    def deposit(self, *, slot: Expression, ring: int, unpack: bool = False) -> list[Statement]:
+    def deposit(self, *, slot: Expression, ring: int) -> list[Statement]:
         """Land the registers :meth:`fill` issued into ring ``slot`` — the second half of the split
         blocking copy, placed by :func:`pipelined_kloop` past the resident chunk's drain. Empty on
-        every unsplit transport, whose bytes land in their own ``wait``. ``unpack`` first spreads the
-        packed vectors a back-edge issue carried into the staged names (:class:`Load` ``carried``)."""
+        every unsplit transport, whose bytes land in their own ``wait``. The staged names a back-edge
+        issue carried are read from its packed vectors where the stores read them (:class:`Load`
+        ``carried``)."""
         if not self.register_staged:
             return []
         out: list[Statement] = []
         for op in self.copy_operands:
-            if unpack:
-                v, trips = _sync_copy_runs(op.shape, self.cta, op.elem_bytes or self.elem_bytes)
-                out += [
-                    Load(names=_staged_regs(op.tag, trip, v), input=op.buf, index=(_lit(0),), carried="unpack") for trip in range(trips)
-                ]
             out += sync_copy_deposit(
                 slab=op.slab,
                 shape=op.shape,
@@ -1114,9 +1102,13 @@ class CpAsyncTransport:
     masked-axis clamp)."""
 
     operands: tuple[Operand, Operand]
-    slab_dtype: str
-    elem_bytes: int
+    slab_dtype: DataType
     cta: CtaTile
+
+    @property
+    def elem_bytes(self) -> int:
+        """The bytes of one element of :attr:`slab_dtype`."""
+        return self.slab_dtype.nbytes
 
     def slab_decls(self, ring: int) -> list[Statement]:
         # Every slab here is cp.async-filled, so each aligns to its copy chunk or its swizzle atom,
@@ -1173,10 +1165,14 @@ class TmaTransport:
     gates the ring slot the same way ``CpAsyncWait(in_flight)`` gates a commit group."""
 
     operands: tuple[Operand, Operand]
-    slab_dtype: str
-    elem_bytes: int
+    slab_dtype: DataType
     cta: CtaTile
     mbar: str = "_mbar"
+
+    @property
+    def elem_bytes(self) -> int:
+        """The bytes of one element of :attr:`slab_dtype`."""
+        return self.slab_dtype.nbytes
 
     @property
     def _tid0(self) -> Expression:
@@ -1194,7 +1190,6 @@ class TmaTransport:
                 op.desc,
                 op.buf,
                 op.box_extents,
-                op.dtype or self.slab_dtype,
                 swizzle=op.swizzle,
                 elem_bytes=op.elem_bytes or self.elem_bytes,
             )
@@ -1206,15 +1201,16 @@ class TmaTransport:
             slab_smem(op.slab, ring * op.shape[0], op.shape[1], op.dtype or self.slab_dtype, align=_SWIZZLE_SLAB_ALIGN[op.swizzle])
             for op in self.operands
         ]
-        decls.append(Smem(name=self.mbar, extents=(ring,), dtype="unsigned long long"))
+        decls.append(Smem(name=self.mbar, extents=(ring,), dtype=U64))
         return decls
 
     def _box_coords(self, op: Operand, k0: Expression) -> tuple:
         """The operand's TMA box-origin coordinates at K-chunk ``k0`` — split to match a
         swizzle-split descriptor box: when the box's inner dim was split down to the swizzle atom,
         the origin's inner coordinate divides by the atom width and a literal-0 atom coordinate is
-        appended (the origin is always atom-aligned: the inner coordinate is a multiple of the slab
-        inner span — ``bk_elems`` steps for A, ``tile_n`` blocks for B — which the atom divides)."""
+        appended. The origin has to be a multiple of the atom, or the division would drop what is over it and copy
+        other elements: the schedule offers no such box (``staging.swizzled_box``), and one that comes here
+        all the same is refused."""
         coords = op.coords(k0)
         if op.swizzle == "NONE":
             return coords
@@ -1222,6 +1218,9 @@ class TmaTransport:
         atom, _ = pick_swizzle_atom(inner, op.elem_bytes or self.elem_bytes)
         if atom >= inner:
             return coords
+        # A chunk starts at a multiple of its width along K, which is the inner width where K is the inner dim.
+        if not divisible(op.coords(_lit(0))[-1], atom):
+            raise ValueError(f"the TMA box of {op.buf} starts at {coords[-1]}, which is not known to be a multiple of {atom}")
         return (*coords[:-1], BinaryExpression("/", coords[-1], _lit(atom)), _lit(0))
 
     def prologue(self, ring: int) -> list[Statement]:
@@ -1265,15 +1264,26 @@ _EMPTY_MBAR = "_mbar_empty"
 # Register redistribution between the bands (``setmaxnreg``, sm_90+ — every warp-spec kernel is
 # TMA-gated, so the ``sm_<nn>a`` compile arch is already in effect). The proven pre-rebuild split:
 # producers drop to the 24-register floor, consumers raise to 240. ``setmaxnreg.inc`` claims from
-# the SM's per-CTA pool, so emit the pair only when the raised total provably fits the 64K-register
-# file — past that envelope the split still runs, just without redistribution. ``setmaxnreg`` is a
+# the SM's per-CTA pool, so emit the pair only when the raised total provably fits the register file
+# (``REGS_PER_BLOCK``) — past that envelope the split still runs, just without redistribution. ``setmaxnreg`` is a
 # warp-GROUP instruction (``.sync.aligned`` over all four warps), so a band that is not whole warp
 # groups — the one-warp producer of ``+p1`` — runs without it: beside two consumer groups, that
 # kernel hung on the H100.
 _PRODUCER_REGS = 24
 _WARP_GROUP = 128
 _CONSUMER_REGS = 240
-_SM_REGFILE = 65536
+
+
+def _end_var(k0: str, k_end: Expression | None) -> Var | None:
+    """The chunk loop's early-stop bound as the name :func:`_end_bound` binds it under, or ``None`` with no early stop."""
+    return Var(f"{k0}_end") if k_end is not None else None
+
+
+def _end_bound(k0: str, k_end: Expression | None) -> list[Statement]:
+    """The early-stop bound ``k_end`` as one named value ahead of the chunk loop, which the loop stops at and the
+    prefetch clamps read: evaluated once, where the raw expression at every use measurably spills on the flash
+    stream. A binding rather than a name the loop would imply, so the body's optimization carries it like any value."""
+    return [Let(name=f"{k0}_end", value=k_end)] if k_end is not None else []
 
 
 def _producer_band_kloop(
@@ -1313,7 +1323,7 @@ def _producer_band_kloop(
     """
     tid = Builtin("thread_idx.x")
     decls = transport.slab_decls(ring)
-    decls.append(Smem(name=_EMPTY_MBAR, extents=(ring,), dtype="unsigned long long"))
+    decls.append(Smem(name=_EMPTY_MBAR, extents=(ring,), dtype=U64))
     # Prologue (pre-split, CTA-wide): ONE raw-tid-elected thread inits both mbarrier rings — the
     # transport's wrapped ``linear_tid == 0`` election would match one compute AND one aux thread
     # here — then a CTA barrier publishes the init. The transport's own prologue is not used.
@@ -1322,12 +1332,14 @@ def _producer_band_kloop(
     pre: list[Statement] = [Cond(cond=BinaryExpression("==", tid, _lit(0)), body=inits), Sync()]
 
     k0, K = "_ks", k_extent
+    pre += _end_bound(k0, k_end)
+    end = _end_var(k0, k_end)
     i_expression = BinaryExpression("/", Var(k0), _lit(bk_elems))
     kaxis = Axis(name=k0, extent=K)
     setmaxnreg = (
         aux_threads % _WARP_GROUP == 0
         and block_threads % _WARP_GROUP == 0
-        and _CONSUMER_REGS * block_threads + _PRODUCER_REGS * aux_threads <= _SM_REGFILE
+        and _CONSUMER_REGS * block_threads + _PRODUCER_REGS * aux_threads <= REGS_PER_BLOCK
     )
 
     # Producer: prefetch chunk ``c = i + ring - 1`` into slot ``c % ring`` (k0 clamped to the last
@@ -1341,7 +1353,7 @@ def _producer_band_kloop(
     if ring >= 2:
         k0_next = BinaryExpression("+", Var(k0), _lit((ring - 1) * bk_elems))
         if k_end is not None:  # clamp onto the last chunk this CTA drains (the causal early stop)
-            end_var = Var(f"{k0}_end")  # the loop's hoisted for-init bound (StridedLoop.end)
+            end_var = _end_var(k0, k_end)
             last_k0 = BinaryExpression("*", BinaryExpression("/", BinaryExpression("-", end_var, _lit(1)), _lit(bk_elems)), _lit(bk_elems))
             k0_pref = TernaryExpression(cond=BinaryExpression("<", k0_next, end_var), if_true=k0_next, if_false=last_k0)
         else:
@@ -1359,19 +1371,25 @@ def _producer_band_kloop(
     prod: list[Statement] = [SetMaxNReg(_PRODUCER_REGS, "dec")] if setmaxnreg else []
     for s in range(ring - 1):  # prime chunks 0..ring-2 into slots 0..ring-2 (release generation 0)
         prod += transport.fill(k0=_lit(s * bk_elems), slot=_lit(s))
-    prod.append(StridedLoop(axis=kaxis, start=_lit(0), step=_lit(bk_elems), body=Body(tuple(prod_body)), unroll=False, end=k_end))
+    # A consumer that writes its last round out behind its loop releases no slot in it, so no chunk past the last is fetched.
+    fetched = kaxis if in_flight is None else Axis(name=k0, extent=(n_chunks - ring + 1) * bk_elems)
+    prod.append(Loop.strided(axis=fetched, start=_lit(0), step=_lit(bk_elems), body=Body(tuple(prod_body)), unroll=False, end=end))
 
     # Compute: wait the data parity, drain the slot, close the band on the named barrier, release.
     # A drain that leaves its group running (``in_flight``) has waited out the PREVIOUS chunk's
     # group only, so it releases that chunk's slot, one chunk late (:func:`_in_flight_kloop`).
     read_slot = BinaryExpression("%", i_expression, _lit(ring))
     read_phase = BinaryExpression("%", BinaryExpression("/", i_expression, _lit(ring)), _lit(2))
-    cons_body: list[Statement] = list(transport.wait(in_flight=ring - 1, slot=read_slot, phase=read_phase))
+    chunk = list(transport.wait(in_flight=ring - 1, slot=read_slot, phase=read_phase))
+    band = Sync(barrier_id=1, count=block_threads)
+    last: tuple[Statement, ...] = ()
     if in_flight is None:
-        cons_body += drain(read_slot)
+        cons_body = [*chunk, *drain(read_slot), band]
     else:
-        cons_body += [*in_flight[0](read_slot), _last_chunk(k0, bk_elems, k_extent, k_end, in_flight[1])]
-    cons_body.append(Sync(barrier_id=1, count=block_threads))
+        issue, settle = in_flight
+        chunk += issue(read_slot)
+        cons_body = [*chunk, *settle(1), band]
+        last = _last_round([*chunk, *settle(0), band], k0, (n_chunks - 1) * bk_elems)
     elected = BinaryExpression("==", transport.cta.linear_tid, _lit(0))
     if in_flight is None:
         cons_body.append(Cond(cond=elected, body=(MbarrierArrive(mbar=_EMPTY_MBAR, slot=read_slot),)))
@@ -1384,7 +1402,9 @@ def _producer_band_kloop(
             )
         )
     cons: list[Statement] = [SetMaxNReg(_CONSUMER_REGS, "inc")] if setmaxnreg else []
-    cons.append(StridedLoop(axis=kaxis, start=_lit(0), step=_lit(bk_elems), body=Body(tuple(cons_body)), unroll=False, end=k_end))
+    drained = Axis(name=k0, extent=(n_chunks - 1) * bk_elems) if last else kaxis
+    cons.append(Loop.strided(axis=drained, start=_lit(0), step=_lit(bk_elems), body=Body(tuple(cons_body)), unroll=False, end=end))
+    cons += last
 
     role = Cond(cond=BinaryExpression(">=", tid, _lit(block_threads)), body=tuple(prod), else_body=tuple(cons))
     return decls, [*pre, role]
@@ -1422,11 +1442,11 @@ class _Group:
     back_edge: bool = False  # a two-slot split ring issuing past the barrier (``issues_across_back_edge``)
 
 
-def _deposit(group: _Group, slot: Expression, *, unpack: bool = False) -> list[Statement]:
+def _deposit(group: _Group, slot: Expression) -> list[Statement]:
     """The transport's register→smem landing, or nothing for a transport whose fill is not split
     (cp.async / TMA leave their in-flight bytes with the copy engine, not in registers)."""
     land = getattr(group.transport, "deposit", None)
-    return land(slot=slot, ring=group.ring, unpack=unpack) if land is not None else []
+    return land(slot=slot, ring=group.ring) if land is not None else []
 
 
 def pipelined_kloop(
@@ -1522,7 +1542,7 @@ def pipelined_kloop(
         raw expression per iteration measurably spills; a symbolic extent clamps at runtime)."""
         k0_next = BinaryExpression("+", Var(k0), _lit(lag * bk_elems))
         if k_end is not None:
-            end_var = Var(f"{k0}_end")
+            end_var = _end_var(k0, k_end)
             last_k0 = BinaryExpression("*", BinaryExpression("/", BinaryExpression("-", end_var, _lit(1)), _lit(bk_elems)), _lit(bk_elems))
             bound: Expression = end_var
         elif symbolic:
@@ -1547,7 +1567,7 @@ def pipelined_kloop(
         return TernaryExpression(cond=BinaryExpression("<", base, end), if_true=base, if_false=last_k0)
 
     decls: list[Statement] = []
-    pre: list[Statement] = []
+    pre: list[Statement] = _end_bound(k0, k_end)
     for g in groups:
         decls += g.transport.slab_decls(g.ring)
     for g in groups:
@@ -1595,10 +1615,9 @@ def pipelined_kloop(
         region := _carried_kloop(groups, carried, pre, i_expression, _fill_k0, k0, k_extent, bk_elems, k_end, seed, symbolic, k_first)
     ):
         return decls, region
-    if in_flight is not None and (
-        region := _in_flight_kloop(groups, in_flight, pre, i_expression, _fill_k0, k0, k_extent, bk_elems, k_end, seed, k_first)
-    ):
-        return decls, region
+    if in_flight is not None and not symbolic and k_first is None and k_end is None:  # else the last chunk has no number
+        if region := _in_flight_kloop(groups, in_flight, pre, i_expression, _fill_k0, k0, n_chunks, bk_elems, seed):
+            return decls, region
     body: list[Statement] = []
     for g in groups:  # top fills: the ring prefetch / the single-buffer current-chunk fill
         if g.kind == "ring":
@@ -1621,7 +1640,7 @@ def pipelined_kloop(
             # that publishes it. It targets the PREFETCH slot, which no lane is reading, so this one
             # barrier serves both the landing and the slab protection: the group needs no other.
             for g in enders:
-                body += _deposit(g, g.fill_slot, unpack=g.back_edge)
+                body += _deposit(g, g.fill_slot)
             body.append(Sync())  # every reader past the slab(s) before a refill / later prefetch overwrites them
             for g in enders:
                 if g.kind == "kill":
@@ -1632,13 +1651,13 @@ def pipelined_kloop(
                     # iteration lands it. Past the barrier nothing can sink it into the mma stream.
                     body += g.transport.fill(k0=_fill_k0(2), slot=_lit(0), carried=True)
 
-    outer = StridedLoop(
+    outer = Loop.strided(
         axis=Axis(name=k0, extent=k_extent),
         start=k_first if k_first is not None else _lit(0),
         step=_lit(bk_elems),
         body=Body(tuple(body)),
         unroll=False,
-        end=k_end,
+        end=_end_var(k0, k_end),
         seed=seed,
     )
     return decls, [*pre, outer]
@@ -1679,21 +1698,39 @@ def _carried_kloop(
             body += g.transport.wait(in_flight=in_flight, slot=slot, phase=_lit(0))
             body += next_loads(0, other)
         body += mmas(this)
-    outer = StridedLoop(
-        axis=Axis(name=k0, extent=k_extent), start=_lit(0), step=_lit(bk_elems), body=Body(tuple(body)), unroll=False, end=k_end, seed=seed
+    outer = Loop.strided(
+        axis=Axis(name=k0, extent=k_extent),
+        start=_lit(0),
+        step=_lit(bk_elems),
+        body=Body(tuple(body)),
+        unroll=False,
+        end=_end_var(k0, k_end),
+        seed=seed,
     )
     return [*head, outer]
 
 
-def _in_flight_kloop(groups, in_flight, pre, i_expression, fill_k0, k0, k_extent, bk_elems, k_end, seed, k_first) -> list[Statement] | None:
+def _last_round(stmts: list[Statement], k0: str, first: int) -> tuple[Statement, ...]:
+    """The round ``stmts`` of the chunk that starts at ``first``, the last, written out behind its loop: the wait for
+    all MMA groups closes the block of statements that holds the products it waits for. ptxas keeps a read of the
+    accumulator behind that wait there. It does not everywhere. Chosen in the loop, by whether the chunk is the last,
+    the wait makes it wait for all groups in every round, since it cannot tell which way leaves the loop (its note C7517).
+    Behind a loop of several rounds a turn and one other instruction, it moves the reads ahead of the wait (12.9 and
+    13.0): an H100 GEMM with a ReLU epilogue stored an eighth of its rows wrong."""
+    at = Sigma({k0: _lit(first)})
+    return tuple(stmt.substitute(at) for stmt in stmts)
+
+
+def _in_flight_kloop(groups, in_flight, pre, i_expression, fill_k0, k0, n_chunks: int, bk_elems, seed) -> list[Statement] | None:
     """The ring whose drain leaves its last MMA group running (the ``wgmma`` drain waiting for all
     but one group): chunk ``i``'s instructions are still in the tensor cores while chunk ``i+1``'s
     are issued, so the tensor pipe never drains between chunks. The slot chunk ``i`` read is
     released one chunk late — once chunk ``i+1``'s drain has waited it out and the CTA barrier
     after it has passed — so the prefetch of chunk ``i+ring-1`` into slot ``(i-1) % ring`` moves
     from the top of the body to past that barrier, and one fewer fill is in flight at the wait.
-    ``in_flight`` is ``(issue(slot), settle(n))``: the last chunk settles to no group in flight
-    inside the loop (:func:`_last_chunk`). ``None`` keeps the ordinary schedule: several groups, a
+    A chunk past the last is not fetched. ``in_flight`` is ``(issue(slot), settle(n))``: every chunk but the last
+    settles to one group in flight, and the last, behind the loop, to none (:func:`_last_round`).
+    ``None`` keeps the ordinary schedule: several groups, a
     single-slot ring (its refill would overwrite the slot the running group reads), or a split fill."""
     if len(groups) != 1:
         return None
@@ -1702,34 +1739,18 @@ def _in_flight_kloop(groups, in_flight, pre, i_expression, fill_k0, k0, k_extent
         return None
     issue, settle = in_flight
     fill_slot = BinaryExpression("%", BinaryExpression("+", i_expression, _lit(g.lag)), _lit(g.ring))
+    ahead = fill_k0(g.lag)
+    chunk = [*g.transport.wait(in_flight=g.ring - 2, slot=g.read_slot, phase=g.read_phase), *issue(g.read_slot)]
     body = [
-        *g.transport.wait(in_flight=g.ring - 2, slot=g.read_slot, phase=g.read_phase),
-        *issue(g.read_slot),
-        _last_chunk(k0, bk_elems, k_extent, k_end, settle),
+        *chunk,
+        *settle(1),
         Sync(),
-        *g.transport.fill(k0=fill_k0(g.lag), slot=fill_slot, k0_cur=Var(k0)),
+        Cond(cond=ahead.cond, body=tuple(g.transport.fill(k0=ahead.if_true, slot=fill_slot, k0_cur=Var(k0)))),
         *g.transport.commit(),
     ]
-    outer = StridedLoop(
-        axis=Axis(name=k0, extent=k_extent),
-        start=k_first if k_first is not None else _lit(0),
-        step=_lit(bk_elems),
-        body=Body(tuple(body)),
-        unroll=False,
-        end=k_end,
-        seed=seed,
-    )
-    return [*pre, outer]
-
-
-def _last_chunk(k0: str, bk_elems: int, k_extent, k_end: Expression | None, settle) -> Cond:
-    """``settle(1)`` on every chunk but the last, ``settle(0)`` on the last. The last group is
-    waited out INSIDE the loop, not by a wait after it: ptxas (CUDA 12.9) moved the epilogue's
-    accumulator reads above a trailing ``wgmma.wait_group 0`` once it had unrolled the loop, and
-    an H100 GEMM with a ReLU epilogue stored an eighth of its rows wrong."""
-    bound = Var(f"{k0}_end") if k_end is not None else (k_extent.expression if isinstance(k_extent, Dim) else _lit(k_extent))
-    more = BinaryExpression("<", BinaryExpression("+", Var(k0), _lit(bk_elems)), bound)
-    return Cond(cond=more, body=tuple(settle(1)), else_body=tuple(settle(0)))
+    last = (n_chunks - 1) * bk_elems
+    rounds = Loop.strided(axis=Axis(name=k0, extent=last), start=_lit(0), step=_lit(bk_elems), body=Body(body), unroll=False, seed=seed)
+    return [*pre, rounds, *_last_round([*chunk, *settle(0), Sync()], k0, last)]
 
 
 def staged_kloop(
@@ -1798,7 +1819,8 @@ def staged_kloop(
             aux_threads=32 * workers.producer_warps,
             block_threads=block_threads,
             k_end=k_end,
-            in_flight=in_flight if min(depth, n_chunks) >= 2 else None,  # one slot cannot hold a running group and its refill
+            # One slot cannot hold a running group and its refill, and an early stop leaves the last chunk no number.
+            in_flight=in_flight if min(depth, n_chunks) >= 2 and k_end is None else None,
         )
     slabs = _staged_slabs(transport)
 

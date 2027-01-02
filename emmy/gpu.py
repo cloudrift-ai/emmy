@@ -31,7 +31,11 @@ _MIB = 1024 * 1024
 STATIC_SMEM_CAP = 48 * 1024
 
 # Common register-file-per-block ceiling (modern NVIDIA: 64K 32-bit regs/CTA).
-_REGS_PER_BLOCK = 64 * 1024
+REGS_PER_BLOCK = 64 * 1024
+
+# Threads one block may launch, and the lanes of a warp: the same on every NVIDIA card since sm_20.
+MAX_THREADS_PER_BLOCK = 1024
+WARP_SIZE = 32
 
 # Per-block dynamic-smem opt-in cap by compute capability
 # (``cudaDevAttrMaxSharedMemoryPerBlockOptin``). Keyed on cc, not "arch
@@ -82,8 +86,8 @@ class GpuSpec:
     sm_count: int | None = None
     smem_per_sm: int | None = None
     smem_per_block: int = STATIC_SMEM_CAP
-    regs_per_block: int = _REGS_PER_BLOCK
-    warp_size: int = 32
+    regs_per_block: int = REGS_PER_BLOCK
+    warp_size: int = WARP_SIZE
     vram_mib: int | None = None
     # Peak dense throughput ceilings (nominal boost-clock spec, no sparsity) — used as a
     # physical-impossibility gate on benchmark rows (a measured latency implying more FLOP/s

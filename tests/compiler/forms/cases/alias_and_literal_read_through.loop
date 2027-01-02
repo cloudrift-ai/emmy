@@ -1,0 +1,19 @@
+# An alias names nothing of its own and a literal is a literal: both are read through. The literal a store reads keeps
+# its statement.
+# body
+for i in 0..8:
+  x = load X[i]
+  y = copy(x)
+  c = 2.0
+  z = y * c
+  O[i] = z
+  P[i] = c
+# form
+sub s_dd765931a2c8(p0 in 0..8) -> v0:
+  in0 = load X[p0]
+  v0 = 2.0 * in0
+let f32 v0 = 2.0
+for a0 in 0..8:
+  v1 = call s_dd765931a2c8[X](a0)
+  O[a0] = v1
+  P[a0] = v0

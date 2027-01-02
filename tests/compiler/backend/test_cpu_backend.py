@@ -12,13 +12,14 @@ from emmy.compiler import dtype as dt  # noqa: E402
 from emmy.compiler.backend.cpu import CpuBackend  # noqa: E402
 from emmy.compiler.backend.cpu.codegen import Unsupported  # noqa: E402
 from emmy.compiler.backend.numpy import NumpyBackend  # noqa: E402
+from emmy.compiler.context import Context  # noqa: E402
 from emmy.compiler.dim import Dim  # noqa: E402
 from emmy.compiler.dtype import decode_bf16, encode_bf16  # noqa: E402
 from emmy.compiler.graph import Graph, Tensor  # noqa: E402
 from emmy.compiler.ir.base import InputOp  # noqa: E402
 from emmy.compiler.ir.frontend.ir import MatmulOp, RmsNormOp, SoftmaxOp  # noqa: E402
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, ReduceOp  # noqa: E402
-from tests.compiler.helpers import inject_constants  # noqa: E402
+from emmy.compiler.ir.tile import TileOp  # noqa: E402
 
 
 def _native_available() -> bool:
@@ -76,14 +77,28 @@ def _rmsnorm(dtype):
 
 # Each graph and the strategies its cut pieces compile to.
 CASES = [
-    (_pointwise, ["pointwise"]),
+    (_pointwise, ["pointwise"]),  # the product the activation reads twice is computed once, so it is no seam
     (_sum, ["full reduction"]),
     (_row_max, ["row reduction"]),
     (_matmul, ["contraction"]),
     (_matvec, ["contraction, split-K"]),
-    (_softmax, ["pointwise", "serial"]),
+    # The row maximum and the sum are seams of their own, and so is the exponent, which the sum and the quotient read.
+    (_softmax, ["pointwise", "pointwise", "row reduction", "row reduction"]),
+    # The scale is one value a row, which every cell of the row reads: a seam of its own beside the sum it is taken from.
     (_rmsnorm, ["pointwise", "pointwise", "row reduction"]),
 ]
+
+
+@pytest.mark.parametrize(("make", "strategies"), CASES, ids=[make.__name__.strip("_") for make, _ in CASES])
+def test_one_pass_of_the_cut_places_every_seam(make, strategies) -> None:
+    """Every kernel the CPU's cut leaves, each piece of a piece included, is decided at its own fork off its own
+    seams: none is left with a seam the CPU would cut."""
+    from emmy.compiler.backend.cpu.backend import _cut_everywhere, placement  # noqa: PLC0415
+
+    cut = _cut_everywhere(make(dt.F32), Context.from_target((12, 0)))
+    tiles = [node.op.with_io(cut, node) for node in cut.nodes.values() if isinstance(node.op, TileOp) and node.op.op is not None]
+    assert len(tiles) == len(strategies) and not any(placement(cut, tile) for tile in tiles)
+
 
 # Large enough that every piece splits across threads.
 PARALLEL = [
@@ -109,13 +124,13 @@ def _inputs(graph: Graph, sizes: dict | None = None) -> dict:
 def _run(graph: Graph, data: dict, *, threads: int = 4):
     cpu = CpuBackend(threads=threads)
     program = cpu.compile(graph)
-    return program, cpu.run(program, input_data=inject_constants(dict(data), program.graph))[0].outputs
+    return program, cpu.run(program, input_data=data)[0].outputs
 
 
 def _reference(graph: Graph, data: dict) -> dict:
     ref = NumpyBackend()
     compiled = ref.compile(graph)
-    return ref.run(compiled, input_data=inject_constants(dict(data), compiled))[0].outputs
+    return ref.run(compiled, input_data=data)[0].outputs
 
 
 def _assert_close(got: dict, want: dict, rtol: float) -> None:
@@ -143,7 +158,7 @@ def test_parallel_launches_match_numpy(case):
     graph = build(dt.F32)
     data = _inputs(graph)
     program, got = _run(graph, data)
-    assert [(k.plan.strategy, k.plan.parallel) for k in program.kernels.values()] == [(strategy, True)]
+    assert {(k.plan.strategy, k.plan.parallel) for k in program.kernels.values()} == {(strategy, True)}
     _assert_close(got, _reference(graph, data), 1e-5)
 
 
@@ -196,13 +211,13 @@ def test_split_reduction_is_the_same_bits_on_any_thread_count():
 
 
 def test_unsupported_piece_fails_the_compile():
-    # The generator has no ``pow``.
+    # The generator has no ``rint``.
     graph = _graph(
-        {"x": (64, 300), "e": (64, 1)},
-        [(ReduceOp("sum", -1), ["x"], "s", (64, 1)), (ElementwiseOp("pow"), ["s", "e"], "o", (64, 1))],
+        {"x": (64, 300)},
+        [(ReduceOp("sum", -1), ["x"], "s", (64, 1)), (ElementwiseOp("rint"), ["s"], "o", (64, 1))],
         dt.F32,
     )
-    with pytest.raises(Unsupported, match="pow"):
+    with pytest.raises(Unsupported, match="rint"):
         CpuBackend().compile(graph)
 
 
@@ -257,7 +272,7 @@ def test_register_tiles_match_the_reference_with_rows_and_columns_left_over(cpu_
         program = CpuBackend(threads=4).compile(graph)
     (tile,) = program.tiles.values()
     assert tile.knobs["CPU_TILE"] == cpu_tile
-    data = inject_constants({name: a.numpy() for name, a in zip(graph.inputs, args, strict=True)}, program.graph)
+    data = {name: a.numpy() for name, a in zip(graph.inputs, args, strict=True)}
     (got,) = CpuBackend(threads=4).run(program, input_data=data)[0].outputs.values()
     np.testing.assert_allclose(got, module(*args).detach().numpy(), rtol=1e-5, atol=1e-4)
 
@@ -274,8 +289,8 @@ def test_a_pin_outranks_a_measured_cpu_tile():
 def test_nvfp4_weights_decode_inside_the_projection(cpu_tile, tmp_path):
     """An NVFP4 weight's decode stays inside its projection, reading the packed bytes and e4m3 scales, and the pair
     table lookup is the arithmetic e2m1 decode: the same values as the numpy backend on the same graph."""
-    from emmy.commands.run import _bind_inputs
     from emmy.commands.trace import graph_from_code
+    from emmy.compiler.loader.binder import bind_inputs
     from emmy.compiler.loader.synthesize import quantize_and_spell
     from emmy.compiler.pipeline.search.pins import pinned_knobs
     from emmy.compiler.trace.dynamic import build_torch_dynamic_shapes
@@ -284,14 +299,49 @@ def test_nvfp4_weights_decode_inside_the_projection(cpu_tile, tmp_path):
     graph, _, (module, args, kwargs) = graph_from_code(code, dynamic_shapes=build_torch_dynamic_shapes([("rows", "input", 0)]))
     checkpoint, *_ = quantize_and_spell(graph, (module, args, kwargs), tmp_path, scheme="nvfp4-w4a16")
     numpy = NumpyBackend()
-    data = _bind_inputs(graph, module, args, kwargs, checkpoint=checkpoint)
+    data = bind_inputs(graph, module, args, kwargs, checkpoint=checkpoint)
     (want,) = numpy.run(numpy.compile(graph), input_data=data)[0].outputs.values()
     with pinned_knobs({"CPU_TILE": cpu_tile}):
         cpu = CpuBackend(threads=4)
         program = cpu.compile(graph)
     assert len(program.kernels) == 1, "the decode is not a kernel of its own"
-    (got,) = cpu.run(program, input_data=_bind_inputs(program.graph, module, args, kwargs, checkpoint=checkpoint))[0].outputs.values()
+    (got,) = cpu.run(program, input_data=bind_inputs(program.graph, module, args, kwargs, checkpoint=checkpoint))[0].outputs.values()
     np.testing.assert_allclose(got.astype(np.float32), want.astype(np.float32), rtol=1e-2, atol=2e-3)
+
+
+@pytest.mark.skipif(__import__("platform").machine() not in ("arm64", "aarch64"), reason="the block decode is an AArch64 table lookup")
+@pytest.mark.parametrize("rows", [5, 1])
+def test_nvfp4_blocks_decode_by_table_lookup(rows, tmp_path, monkeypatch):
+    """On AArch64 an NVFP4 projection decodes each block of 16 weights with one table lookup, over symbolic rows (a
+    tiled projection) and over one static row (a row reduction). It computes the scalar decode's terms, so the outputs
+    differ from it only by the order of the sum: at most one f16 step."""
+    from emmy.commands.trace import graph_from_code
+    from emmy.compiler.backend.cpu import codegen
+    from emmy.compiler.loader.binder import bind_inputs
+    from emmy.compiler.loader.synthesize import quantize_and_spell
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+    from emmy.compiler.trace.dynamic import build_torch_dynamic_shapes
+
+    code = f"import torch.nn as nn\nlin = nn.Linear(256, 64, bias=False).half()\nx = torch.randn({rows}, 256, dtype=torch.float16)\nlin(x)"
+    dynamic = build_torch_dynamic_shapes([("rows", "input", 0)]) if rows > 1 else None
+    graph, _, (module, args, kwargs) = graph_from_code(code, dynamic_shapes=dynamic)
+    checkpoint, *_ = quantize_and_spell(graph, (module, args, kwargs), tmp_path, scheme="nvfp4-w4a16")
+
+    def run():
+        with pinned_knobs({"CPU_TILE": "4x4"}):
+            cpu = CpuBackend(threads=4)
+            program = cpu.compile(graph)
+        (kernel,) = program.kernels.values()
+        (out,) = cpu.run(program, input_data=bind_inputs(program.graph, module, args, kwargs, checkpoint=checkpoint))[0].outputs.values()
+        return kernel, out
+
+    kernel, got = run()
+    assert kernel.plan.strategy == ("tiled projection" if rows > 1 else "row reduction")
+    assert "llvm.aarch64.neon.tbl1" in kernel.ir
+    monkeypatch.setattr(codegen, "_f4_chains", lambda *_: None)
+    scalar_kernel, want = run()
+    assert "llvm.aarch64.neon.tbl1" not in scalar_kernel.ir
+    np.testing.assert_allclose(got.astype(np.float32), want.astype(np.float32), rtol=2e-3, atol=1e-6)
 
 
 def test_a_lent_weight_is_read_in_place():

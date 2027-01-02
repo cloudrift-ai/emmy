@@ -1,0 +1,34 @@
+# A projection of a row read at `j < 4 ? j : 0`, repeated by an outer loop. The row is the parameter, over the four
+# rows the clamp takes. The loop of the sixty-four columns is cut where the clamp turns: the first four call it at
+# their row, and the rest read the one call at row 0, made once ahead of them.
+# body
+for c in 0..2:
+  for i in 0..4:
+    for j in 0..64:
+      for k in 0..16:
+        x = load X[j < 4 ? j : 0, k]
+        w = load W[k, i]
+        p = x * w
+        s <- add(s, p) over k
+      m = load M[c, j]
+      b = m * s
+      out[c, i, j] = b
+# form
+sub s_7f2ac80475f8(p0 in 0..4, p1 in 0..4) -> acc0:
+  for a0 in 0..16:
+    in0 = load W[a0, p1]
+    in1 = load X[p0, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..2:
+  for a1 in 0..4:
+    v0 = call s_7f2ac80475f8[W, X](0, a1)
+    for a2 in 0..4 of 64:
+      v1 = call s_7f2ac80475f8[W, X](a2, a1)
+      in0 = load M[a0, a2]
+      v2 = in0 * v1
+      out[a0, a1, a2] = v2
+    for a3 in 4..64:
+      in1 = load M[a0, a3]
+      v3 = in1 * v0
+      out[a0, a1, a3] = v3

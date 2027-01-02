@@ -1,0 +1,30 @@
+# A loop of 6 read by h / 3 and h / 2, divisors that do not nest, in three spellings. It is one loop of 6
+# however it is given, and both loads keep their quotients.
+# body
+for h in 0..6:
+  f32 x = load X[h / 3]
+  f32 y = load Y[h / 2]
+  t = x + y
+  T[h] = t
+# body
+for a in 0..2:
+  for b in 0..3:
+    f32 x = load X[a]
+    f32 y = load Y[(3 * a + b) / 2]
+    t = x + y
+    T[3 * a + b] = t
+# body
+for a in 0..3:
+  for b in 0..2:
+    f32 x = load X[(2 * a + b) / 3]
+    f32 y = load Y[a]
+    t = x + y
+    T[2 * a + b] = t
+# form
+sub s_d2f730e614d9(p0 in 0..2, p1 in 0..3) -> v0:
+  f32 in0 = load X[p0]
+  f32 in1 = load Y[p1]
+  v0 = in0 + in1
+for a0 in 0..6:
+  v0 = call s_d2f730e614d9[X, Y](a0 / 3, a0 / 2)
+  T[a0] = v0

@@ -1,10 +1,48 @@
 {"compute_cap": [7, 0],
  "programs": [
-  {"inputs":["a","b"],"outputs":["add"],"nodes":[{"id":"a","op":"input","outputs":[["a","f32",[17,128]]]},{"id":"b","op":"input","outputs":[["b","f32",[128,24]]]},{"id":"mul_1_c1","op":"constant","attrs":{"name":"mul_1_c1","value":1.5},"outputs":[["mul_1_c1","f32",[1]]]},{"id":"mul_1_c1_bc","op":"tensor.index_map","attrs":{"out_shape":[128,24],"sources":[{"input_idx":0,"coord_map":["0"]}]},"inputs":["mul_1_c1"],"outputs":[["mul_1_c1_bc","f32",[128,24]]]},{"id":"mul_1","op":"tensor.elementwise","attrs":{"op":"multiply"},"inputs":["b","mul_1_c1_bc"],"outputs":[["mul_1","f32",[128,24]]]},{"id":"matmul_1","op":"torch.matmul","inputs":["a","mul_1"],"outputs":[["matmul_1","f32",[17,24]]]},{"id":"mul_c1","op":"constant","attrs":{"name":"mul_c1","value":0.5},"outputs":[["mul_c1","f32",[1]]]},{"id":"mul_c1_bc","op":"tensor.index_map","attrs":{"out_shape":[128,24],"sources":[{"input_idx":0,"coord_map":["0"]}]},"inputs":["mul_c1"],"outputs":[["mul_c1_bc","f32",[128,24]]]},{"id":"mul","op":"tensor.elementwise","attrs":{"op":"multiply"},"inputs":["b","mul_c1_bc"],"outputs":[["mul","f32",[128,24]]]},{"id":"matmul","op":"torch.matmul","inputs":["a","mul"],"outputs":[["matmul","f32",[17,24]]]},{"id":"add","op":"tensor.elementwise","attrs":{"op":"add"},"inputs":["matmul","matmul_1"],"outputs":[["add","f32",[17,24]]]}]}
+  {"inputs":["a","b"],"outputs":["add"],"nodes":[
+   {"id":"a","op":"input","outputs":[["a","f32",[17,128]]]},
+   {"id":"b","op":"input","outputs":[["b","f32",[128,24]]]},
+   {"id":"mul_1_c1","op":"constant","attrs":{"name":"mul_1_c1","value":1.5},"outputs":[["mul_1_c1","f32",[1]]]},
+   {"id":"mul_1_c1_bc","op":"tensor.index_map","attrs":{"out_shape":[128,24],"sources":[{"input_idx":0,"coord_map":["0"]}]},"inputs":["mul_1_c1"],"outputs":[["mul_1_c1_bc","f32",[128,24]]]},
+   {"id":"mul_1","op":"tensor.elementwise","attrs":{"op":"multiply"},"inputs":["b","mul_1_c1_bc"],"outputs":[["mul_1","f32",[128,24]]]},
+   {"id":"matmul_1","op":"torch.matmul","inputs":["a","mul_1"],"outputs":[["matmul_1","f32",[17,24]]]},
+   {"id":"mul_c1","op":"constant","attrs":{"name":"mul_c1","value":0.5},"outputs":[["mul_c1","f32",[1]]]},
+   {"id":"mul_c1_bc","op":"tensor.index_map","attrs":{"out_shape":[128,24],"sources":[{"input_idx":0,"coord_map":["0"]}]},"inputs":["mul_c1"],"outputs":[["mul_c1_bc","f32",[128,24]]]},
+   {"id":"mul","op":"tensor.elementwise","attrs":{"op":"multiply"},"inputs":["b","mul_c1_bc"],"outputs":[["mul","f32",[128,24]]]},
+   {"id":"matmul","op":"torch.matmul","inputs":["a","mul"],"outputs":[["matmul","f32",[17,24]]]},
+   {"id":"add","op":"tensor.elementwise","attrs":{"op":"add"},"inputs":["matmul","matmul_1"],"outputs":[["add","f32",[17,24]]]}
+  ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["b","a"],"outputs":["add"],"nodes":[{"id":"a","op":"input","outputs":[["a","f32",[17,128]]]},{"id":"b","op":"input","outputs":[["b","f32",[128,24]]]},{"id":"add","op":"loop","attrs":{"body":"let f32 v0 = 0.5\nlet f32 v1 = 1.5\nfor a0 in 0..17:\n    for a1 in 0..24:\n        for a2 in 0..128:\n            in0 = load a[a0, a2]\n            in1 = load b[a2, a1]\n            v2 = multiply(in1, v1)\n            v3 = multiply(in0, v2)\n            acc0 <- add(acc0, v3) over a2\n            v4 = multiply(in1, v0)\n            v5 = multiply(in0, v4)\n            acc1 <- add(acc1, v5) over a2\n        v6 = add(acc1, acc0)\n        add[a0, a1] = v6","name":"k_matmul_reduce_a67aaf"},"inputs":["b","a"],"outputs":[["add","f32",[17,24]]]}]},"name":"k_matmul_reduce_a67aaf","formed":true,"traced":0,"origins":["add","matmul","matmul_1","mul","mul_1","mul_1_c1_bc","mul_c1_bc"]}
+  {"loop_ir":{"inputs":["a","b"],"outputs":["add"],"nodes":[
+   {"id":"a","op":"input","outputs":[["a","f32",[17,128]]]},
+   {"id":"b","op":"input","outputs":[["b","f32",[128,24]]]},
+   {"id":"add","op":"loop","attrs":{"body":[
+    "for a0 in 0..17:",
+    "  for a1 in 0..24:",
+    "    for a1__c2 in 0..128:",
+    "      f32 in0__11__c3 = load a[a0, a1__c2]",
+    "      f32 in0__9__c5 = load b[a1__c2, a1]",
+    "      let f32 in1__9__c6 = 0.5",
+    "      in1__11__c4 = in0__9__c5 * in1__9__c6",
+    "      in0__12__c1 = in0__11__c3 * in1__11__c4",
+    "      in0__14 <- add(in0__14, in0__12__c1) over a1__c2",
+    "    for a1__c8 in 0..128:",
+    "      f32 in0__5__c9 = load a[a0, a1__c8]",
+    "      f32 in0__3__c11 = load b[a1__c8, a1]",
+    "      let f32 in1__3__c12 = 1.5",
+    "      in1__5__c10 = in0__3__c11 * in1__3__c12",
+    "      in0__6__c7 = in0__5__c9 * in1__5__c10",
+    "      in1__14 <- add(in1__14, in0__6__c7) over a1__c8",
+    "    v__14 = in0__14 + in1__14",
+    "    add[a0, a1] = v__14"
+   ]},"inputs":["a","b"],"outputs":[["add","f32",[17,24]]]}
+  ]},"formed":true,"traced":0,"origins":["add","matmul","matmul_1","mul","mul_1","mul_1_c1_bc","mul_c1_bc"]}
  ],
  "rows": [
-  {"name":"case.k_matmul_reduce_a67aaf","kernel":"k_matmul_reduce_a67aaf","pins":{"FAST_MATH":true},"knobs":{"WORK":"t16x8","TILE":"f2x4","REDUCE":"","STAGE":"d1/smem","RASTER":""}}
+  {"name":"case.k_matmul_reduce_a67aaf",
+   "kernel":0,
+   "pins":{"FAST_MATH":true},
+   "knobs":{"WORK":"t16x8","TILE":"f2x4","REDUCE":"","STAGE":"d1/smem","RASTER":""}}
  ]}

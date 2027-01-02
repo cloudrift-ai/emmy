@@ -24,17 +24,17 @@ special case ``axis=0``). They yield ``out_rank == idx_rank + data_rank
 from __future__ import annotations
 
 from emmy.compiler.graph import Graph, Node, Tensor
-from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import CastExpression, TernaryExpression, Var
-from emmy.compiler.ir.loop import Axis, Load, Loop, LoopOp, Write
+from emmy.compiler.ir.loop import Load, Write
 from emmy.compiler.ir.stmt import Body
 from emmy.compiler.ir.tensor.ir import GatherOp
-from emmy.compiler.pipeline import Pattern
+from emmy.compiler.pipeline import Match, Pattern
+from emmy.compiler.pipeline.passes.loop.lowering._kernel import axes_of, lowered
 
 PATTERN = [Pattern("root", GatherOp)]
 
 
-def rewrite(root: Node, inp_data: Node, inp_idx: Node, out: Tensor) -> Graph | None:
+def rewrite(match: Match, root: Node, inp_data: Node, inp_idx: Node, out: Tensor) -> Graph | None:
     out_shape = tuple(out.shape)
     out_rank = len(out_shape)
     data_rank = len(inp_data.output.shape)
@@ -43,7 +43,7 @@ def rewrite(root: Node, inp_data: Node, inp_idx: Node, out: Tensor) -> Graph | N
     index = CastExpression("int", Var("idx"))
     index = TernaryExpression(index.lt(0), index + inp_data.output.shape[axis].expression, index)
 
-    axes = tuple(Axis(name=f"a{i}", extent=d) for i, d in enumerate(out_shape))
+    axes = axes_of(out_shape)
 
     if out_rank == data_rank and out_rank == idx_rank:
         # torch.gather: idx, data, output all same rank.
@@ -63,16 +63,4 @@ def rewrite(root: Node, inp_data: Node, inp_idx: Node, out: Tensor) -> Graph | N
         Load(names=("data",), input=inp_data.id, index=data_index),
         Write(output=f"loop_{root.id}", index=tuple(Var(a.name) for a in axes), values=("data",)),
     )
-    body: Body = inner
-    for a in reversed(axes):
-        body = (Loop(axis=a, body=body),)
-    kernel = LoopOp(body=body)
-
-    frag = Graph()
-    for buf in (inp_idx, inp_data):
-        if buf.id not in frag.nodes:
-            frag.add_node(InputOp(), [], Tensor(buf.id, buf.output.shape, buf.output.dtype), node_id=buf.id)
-
-    out_id = frag.add_node(kernel, list(kernel.inputs), Tensor(out.name, out_shape, out.dtype), node_id=f"loop_{root.id}")
-    frag.outputs = [out_id]
-    return frag
+    return lowered(match.graph, root, axes, inner)

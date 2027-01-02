@@ -509,7 +509,7 @@ def test_gated_runner_post_is_the_serving_twin(tmp_path, monkeypatch):
         twin = twins["post-sym" if rows is None else f"post{rows}"]
         assert graph.structural_key() == twin.structural_key()
         if rows is not None:  # the symbolic program lowers per bound width; the static ones stand for it
-            identities = [{kernel_row(t, "k").exact_identity for t in lift_targets(g, ctx).values()} for g in (graph, twin)]
+            identities = [{kernel_row(t).exact_identity for t in lift_targets(g, ctx).values()} for g in (graph, twin)]
             assert identities[0] and identities[0] == identities[1]
 
 
@@ -597,7 +597,7 @@ def test_lora_prefill_just_below_static_bucket_uses_static_programs():
         def __init__(self):
             self.inputs = []
 
-        def run_device(self, inputs):
+        def run_device(self, inputs, clone=True):
             self.inputs.append(inputs)
             return [inputs[0]]
 
@@ -637,11 +637,11 @@ def test_a_step_above_the_decode_bucket_pads_into_a_narrow_or_nearly_full_chunk_
         def __init__(self):
             self.calls = []
 
-        def run_device(self, inputs):
+        def run_device(self, inputs, clone=True):
             self.calls.append("static")
             return [inputs[0]]
 
-        def run_device_sym(self, inputs):
+        def run_device_sym(self, inputs, clone=True):
             self.calls.append("symbolic")
             return [inputs[0]]
 

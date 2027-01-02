@@ -16,15 +16,16 @@ ahead of a lowering walk."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
 from emmy.compiler.dtype import get as get_dtype
-from emmy.compiler.ir.address import gmem_axis_step
+from emmy.compiler.ir.address import digits_of, gmem_axis_step
+from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Var, promoted_dtype
 from emmy.compiler.ir.pure.fold import (
     Fold,
 )
-from emmy.compiler.ir.pure.lam import Lambda
 from emmy.compiler.ir.schedule import PlacedTile, Reduce
 from emmy.compiler.ir.schedule.classic import (
     ReductionSchedule,
@@ -53,7 +54,7 @@ def cone_stat_dtypes(pro: tuple, stats: tuple[str, ...], inputs) -> dict[str, ob
             tensor = inputs.get(stmt.input) if inputs else None
             env.update((name, tensor.dtype if tensor is not None else None) for name in stmt.names)
         elif isinstance(stmt, Assign):
-            env[stmt.name] = _promoted(stmt, env)
+            env[stmt.name] = assign_dtype(stmt, env)
         elif isinstance(stmt, (Init, Let)):
             env[stmt.name] = stmt.dtype
         else:
@@ -61,7 +62,7 @@ def cone_stat_dtypes(pro: tuple, stats: tuple[str, ...], inputs) -> dict[str, ob
     return {nm: dt for nm in stats if (dt := env.get(nm)) is not None}
 
 
-def _promoted(stmt: Assign, env: dict) -> object:
+def assign_dtype(stmt: Assign, env: dict) -> object:
     """The dtype ``stmt`` computes at: its stamp, else the promotion of its value's named operands, node by node;
     ``None`` while an operand is untyped."""
     if stmt.dtype is not None:
@@ -107,7 +108,7 @@ def edge_dtypes(edge, inputs, cache: dict[int, tuple] | None = None, scope: dict
         elif isinstance(stmt, Fold):
             env.update(zip(stmt.exposes, edge_dtypes(stmt, inputs, cache, env), strict=True))
         elif isinstance(stmt, Assign):
-            env[stmt.name] = _promoted(stmt, env)
+            env[stmt.name] = assign_dtype(stmt, env)
         elif isinstance(stmt, (Init, Let)):
             env[stmt.name] = stmt.dtype
         elif isinstance(stmt, Select):
@@ -124,58 +125,6 @@ def edge_dtypes(edge, inputs, cache: dict[int, tuple] | None = None, scope: dict
         result = carried + tuple(env.get(name) for name in edge.exposes[len(carried) :])
     cache[key] = result
     return result
-
-
-def make_cone(cell: list, k_name: str, stat=None, sweep=()) -> Fold:
-    """Build a computed-A **cone** as a real node tree — the inline node its consuming operand edge
-    stores (there is no let table: sharing is the product contraction's channel arity). The
-    inverse of :func:`cone_seam`, kept beside it so the K-seam layout has one home.
-
-    The K seam is decided HERE, once, and lives ON the node: the maximal leading run of cone stmts
-    that never index the contraction axis is **row-invariant**, so it joins the per-row statistic
-    (``stat``, the :class:`Fold`, plus its scalar ``sweep``) in the cone's SOURCE node — one
-    projected reduce, exactly the RMSNorm shape; the k-varying remainder is the cone's ``body``, the
-    per-cell normalize. Everything downstream then READS that boundary (:func:`cone_seam`) instead of
-    re-scanning stmts: the scheduler sizes the stat smem rows off it, the materializer runs the
-    prologue once per tile row and the body per cell.
-
-    A producer NODE in ``cell`` is not a stmt of either side: it hangs off the cone's OPERANDS,
-    where ``cone_seam`` splits it by the same K seam — k-varying, so it is the per-cell producer
-    spliced ahead of its first use.
-
-    The cell's λ is CLOSED: every prologue value it reads — a statistic component the prologue
-    binds (softmax's ``m``, read by the per-cell ``exp(s − m)``) or a row-invariant def — passes
-    through as a further prologue RESULT, so the cell binds it positionally like any operand.
-    Nothing in a stored term captures; the seam between statistic and normalize is then a
-    positional edge like every other, and ``cone_seam``'s bridge is that edge's extra results."""
-    nodes = tuple(s for s in cell if isinstance(s, Fold))
-    cell = [s for s in cell if not isinstance(s, Fold)]
-    # A stmt READING a k-varying producer varies with k as surely as one that indexes it: the K
-    # seam is a dependency question, not only an index question. Without this, attention's
-    # ``exp(s − m)`` chain — which names the score rather than the KV axis — hoists into the
-    # row-invariant prologue, where the per-cell score it reads is not yet defined.
-    varying = {nm for n in nodes if k_name in n.free_axes for nm in n.exposes}
-    pro: list = []
-    rest = list(cell)
-    while rest and not refs_axis(rest[0], k_name) and not (set(rest[0].deps()) & varying):
-        pro.append(rest.pop(0))
-    pro_body = Body((*sweep, *pro))
-    pro_ops = () if stat is None else (stat,)
-    # The projection's result is its body's last definition — the value a consumer reads back.
-    pro_bound = tuple(name for edge in pro_ops for name in edge.exposes)
-    pro_results = next((stmt.defines()[-1:] for stmt in reversed(tuple(pro_body)) if stmt.defines()), ())
-    prologue = Fold(operands=pro_ops, lift=Lambda.closing(pro_bound, pro_body, pro_results))
-    cell_reads = Body(rest).ssa_uses
-    bound = (*(n for e in pro_ops for n in e.exposes), *(n for s in pro_body for n in s.defines()))
-    bridged = tuple(n for n in dict.fromkeys(bound) if n in cell_reads and n not in prologue.lift.results)
-    if bridged:
-        prologue = Fold(operands=pro_ops, lift=Lambda.closing(pro_bound, pro_body, (*prologue.lift.results, *bridged)))
-    src = (prologue,) if (pro or sweep or stat is not None) else ()
-    cell_body = Body(tuple(rest))
-    cell_ops = (*src, *nodes)
-    cell_bound = tuple(name for edge in cell_ops for name in edge.exposes)
-    cell_results = next((stmt.defines()[-1:] for stmt in reversed(tuple(cell_body)) if stmt.defines()), ())
-    return Fold(operands=cell_ops, lift=Lambda.closing(cell_bound, cell_body, cell_results))
 
 
 class Sched:
@@ -270,7 +219,7 @@ class Sched:
         placement of its own. ``axes`` stays ``compare=False`` / ``repr=False``, so binding it here
         cannot reach ``spell()``, a stamped row, a golden or a prior key.
 
-        The pair is a function of the SITE (:meth:`_mn_for`), which is what makes one rule
+        The pair is a function of the SITE (:meth:`mn_of`), which is what makes one rule
         possible where there used to be three hand-written ``.at(...)`` calls."""
         if self.schedule is None or self.materialization is None:
             return None
@@ -283,12 +232,53 @@ class Sched:
         placed geometry). Already-placed and unplaceable plans pass through."""
         if plan is None or self.place is None or isinstance(plan, PlacedTile):
             return plan
-        mn = self._mn_for(node)
+        mn = self.mn_of(node)
         return plan.at(*mn) if mn is not None else plan
 
-    def _mn_for(self, node):
-        """The cached ``(m, n)`` output axes for ``node``. Placement is a site fact: candidate
-        plans change tile sizes, never which output axes they tile."""
+    def swept(self, node) -> bool:
+        """Whether ``node``'s output rides a store's sweep, a loop of the block the grid does not bind: a tile there
+        is walked by that loop, its cells the block's threads."""
+        return bool({axis.name for spec in self.tile.output_specs for axis in spec.sweep} & node.free_axes)
+
+    def swept_pair(self, node):
+        """The block's threads walk the sweep: each side of ``node`` tiles the one sweep coordinate of its own operand
+        (:meth:`swept_sides`), as one axis over its digits, or ``None`` where a side has none."""
+        sides = self.swept_sides(node)
+        if sides is None:
+            return None
+        return tuple(side[0] if len(side) == 1 else _coordinate(side) for side in sides)
+
+    def swept_sides(self, node):
+        """The sweep axes each side of ``node`` owns, the highest digit first, or ``None`` where a side owns none or
+        several that are not one coordinate. Several sweep axes are one coordinate where every index entry of the
+        side's operand that reads any of them reads all of them, as its digits (:func:`digits_of`), and in the same
+        way, each a loop over its whole extent (no window). A digit read alone, or two digits read apart, are not one
+        coordinate."""
+        view = node.as_contraction()
+        if view is None:
+            return None
+        sweeps = {axis.name: axis for spec in self.tile.output_specs for axis in spec.sweep}
+        sides = []
+        for operand, axes in zip(node.operands[:2], (view.left_axes, view.right_axes), strict=True):
+            own = {name: sweeps[name] for name in sorted(axes) if name in sweeps}
+            if len(own) == 1:
+                sides.append(tuple(own.values()))
+                continue
+            if not own or not all(axis.extent.is_static and axis.window is None for axis in own.values()):
+                return None
+            extents = {name: axis.extent.as_static() for name, axis in own.items()}
+            entries = (entry for load in loaded_buffers(operand) for entry in load.index if set(entry.free_vars()) & set(own))
+            read = {digits_of(entry, extents) for entry in entries}
+            digits = next(iter(read)) if len(read) == 1 else None
+            if digits is None or set(digits) != set(own):
+                return None
+            sides.append(tuple(own[name] for name in digits))
+        return tuple(sides)
+
+    def mn_of(self, node):
+        """The ``(m, n)`` output axes a ``TILE`` slice at ``node``'s site tiles, or ``None`` where none does: the
+        sweep's where ``node`` rides one and has a pair there (:meth:`swept_pair`), else the grid's. Placement is a
+        site fact, cached: candidate plans change tile sizes, never which output axes they tile."""
         key = id(node)
         if key not in self._mn_by_id:
             self._mn_by_id[key] = self._derive_mn(node)
@@ -311,6 +301,8 @@ class Sched:
           the fragment clamps were built against.
         """
         free = tuple(self.place.free)
+        if self.swept(node) and (pair := self.swept_pair(node)) is not None:
+            return pair
         site = self.site_of(node)
         ancestors = tuple(candidate for candidate in self._all_sites() if site.under(candidate))
 
@@ -342,10 +334,10 @@ class Sched:
             b = node.operands[1].as_slab() if len(node.operands) > 1 else None
 
             def unit_in_b(name):
-                step = gmem_axis_step(b.load, name, self.tile.inputs)
+                step = gmem_axis_step(b.load, name, self.tile.loaded)
                 return step is not None and abs(step[0]) == 1
 
-            strided_b = b is not None and gmem_axis_step(b.load, view.axis, self.tile.inputs) is not None and not unit_in_b(view.axis)
+            strided_b = b is not None and gmem_axis_step(b.load, view.axis, self.tile.loaded) is not None and not unit_in_b(view.axis)
 
             def side(axes, reach=False):
                 pairs = (order[name] for name in axes if name in order)
@@ -381,7 +373,7 @@ class Sched:
         # builds a ``(row, chunk)`` tile per chunk whichever operand the canonical form put in A,
         # so inherit its placed row axis even when batch axes follow it in the free-axis order.
         if parent.node.chunked():
-            consumer = self._mn_for(parent.node)
+            consumer = self.mn_of(parent.node)
             return (consumer[0], stream) if consumer is not None else None
         return orient((free[-2], stream))
 
@@ -399,7 +391,6 @@ def sched_of(tile) -> Sched:
 def scheduled(
     tile,
     *,
-    name: str,
     place,
     knobs: dict,
     schedule=None,
@@ -417,11 +408,10 @@ def scheduled(
     producer = workers.producer_warps if workers is not None else 0
     if work.producer != producer:
         raise ValueError(f"WORK producer band {work.producer} disagrees with WarpSpec producer band {producer}")
-    if knobs.get("WORK") != work.spell():
+    if knobs.get("WORK", work.spell()) != work.spell():  # a row spells no WORK where the kernel offers one
         raise ValueError("encoded WORK does not agree with the accepted classic schedule")
     return replace(
         tile,
-        name=name,
         place=place,
         workers=workers,
         knobs=knobs,
@@ -498,6 +488,29 @@ def tiled_edges(operands, scheduled=None) -> tuple[Fold, ...]:
     return tuple(out.values())
 
 
+def _ownership(op: Fold, output_specs: tuple):
+    """``op``'s lift, ``output_specs`` in the operands' spelling, and the reading :func:`output_regions` partitions
+    by: the operands of ``op`` (by ``id``) that names read, through the lift's backward cone."""
+    lift = op.applied
+    spelled = dict(zip(op.lift.params, lift.params, strict=True))
+    respelled = {name: Var(new) for name, new in spelled.items()}
+    output_specs = tuple(
+        replace(
+            spec,
+            write=spec.write.rewrite(lambda name: spelled.get(name, name)),
+            when=None if spec.when is None else spec.when.substitute(respelled),
+        )
+        for spec in output_specs
+    )
+    by_name = {name: region for region in op.operands for name in region.exposes}
+
+    def read(names) -> set[int]:
+        cone = lift.body.backward_cone(names)
+        return {id(by_name[name]) for name in (*cone.external_reads, *names) if name in by_name}
+
+    return lift, output_specs, read
+
+
 def output_regions(op: Fold, output_specs: tuple) -> tuple[tuple[Fold, Body, tuple], ...]:
     """Partition a projection by OUTPUT OWNERSHIP — ``(region, tail, stores)`` per operand of ``op``:
     the operand term, the root-body statements only that operand's outputs read, and those output
@@ -519,26 +532,11 @@ def output_regions(op: Fold, output_specs: tuple) -> tuple[tuple[Fold, Body, tup
     packed-code branch owns one output over six reducing roots — unbindable as one region of one
     kernel, ordinary as a kernel).
     """
-    lift = op.applied
-    spelled = dict(zip(op.lift.params, lift.params, strict=True))
-    respelled = {name: Var(new) for name, new in spelled.items()}
-    output_specs = tuple(
-        replace(
-            spec,
-            write=spec.write.rewrite(lambda name: spelled.get(name, name)),
-            when=None if spec.when is None else spec.when.substitute(respelled),
-        )
-        for spec in output_specs
-    )
+    lift, output_specs, read = _ownership(op, output_specs)
     regions = op.operands
-    by_name = {name: region for region in regions for name in region.exposes}
     members: dict[int, set] = {id(region): set() for region in regions}
     grouped: dict[int, list] = {id(region): [] for region in regions}
     readers: dict[int, set] = {id(region): set() for region in regions}
-
-    def read(names) -> set[int]:
-        cone = lift.body.backward_cone(names)
-        return {id(by_name[name]) for name in (*cone.external_reads, *names) if name in by_name}
 
     for spec in output_specs:
         # A store reads its values, and whatever its coordinates and guard name (a scatter's row). Its values name its
@@ -583,6 +581,78 @@ def projection_regions(op: Fold, output_specs: tuple) -> tuple[tuple[Fold, Fold,
     return tuple(out)
 
 
+def _coordinate(digits: tuple[Axis, ...]) -> Axis:
+    """The one axis a tile takes over sweep axes that are the digits of one coordinate, the highest first."""
+    return Axis(name="_".join(axis.name for axis in digits), extent=math.prod(axis.extent.as_static() for axis in digits))
+
+
+def loaded_buffers(term):
+    """Every ``Load`` the STORED tree reads — each lift body's loads, through the operand edges, a term several edges
+    share once."""
+    seen, pending = set(), [term]
+    while pending:
+        each = pending.pop()
+        if id(each) not in seen:
+            seen.add(id(each))
+            yield from each.lift.body.loads
+            pending.extend(reversed(each.operands))
+
+
+def swept_projection(op: Fold, output_specs: tuple, root: Fold, axes: tuple) -> tuple[list[Statement], tuple] | None:
+    """The cell of the region a contraction over the block's sweep is about, or ``None`` where it is no region's: the
+    work of each projection between the region and ``root``, innermost first (its other operands lowered, then its
+    step), the root-body statements its stores read, each store placed after its value with no sweep around it (the
+    tile's cells are the sweep's), and those stores' specifications. A store of the region that reads no state of
+    ``root`` is none of them, and a region that loads what it stores carries a state through it, which is no cell.
+
+    The region is the operand of ``op`` a chain of zero-axis projections, one operand each, leads down to ``root``
+    by. It must own each store that reads it (:func:`output_regions`' rule, for this region alone): the tile computes
+    its values once a cell, where no other store reads them."""
+    if not (isinstance(op, Fold) and op.axis is None):
+        return None
+    found = next(((region, chain) for region in op.operands if (chain := _projections_to(region, root)) is not None), None)
+    if found is None:
+        return None
+    region, chain = found
+    lift, specs, read = _ownership(op, output_specs)
+    reading = [spec for spec in specs if id(region) in read(spec.reads)]
+    stores = tuple(spec for spec in reading if read(spec.write.values) == {id(region)})
+    if not stores or len(stores) != len(reading):
+        return None
+    epilogue = [
+        stmt
+        for level, via in reversed(chain)
+        for stmt in (*(s for edge in level.operands if edge is not via for s in edge.lower(axes=axes)), *level.step())
+    ]
+    cell = Body((*epilogue, *lift.body))
+    # A store that reads no state of ``root`` is no cell of its product: it stays on the sweep.
+    stores = tuple(spec for spec in stores if cell.backward_cone(spec.write.values).external_reads & set(root.exposes))
+    members = set().union(*(lift.body.backward_cone(spec.reads).members for spec in stores))
+    if not stores or any(read(stmt.defines()) - {id(region)} for stmt in members):
+        return None
+    tail = [stmt for stmt in lift.body if stmt in members]
+    # A store the cell loads again carries a state through it: that state's steps run inside the sweep, and the
+    # tile, walked inside the steps, never sees them.
+    if {spec.write.output for spec in stores} & {stmt.input for stmt in Body((*epilogue, *tail)).iter() if isinstance(stmt, Load)}:
+        return None
+    return list(apply_output_specs([*epilogue, *tail], tuple(replace(spec, sweep=()) for spec in stores))), stores
+
+
+def _projections_to(node: Fold, root: Fold) -> list[tuple[Fold, Fold]] | None:
+    """The zero-axis projections from ``node`` down to ``root``, each with the operand that leads on, or ``None``
+    where no such chain reaches it."""
+    chain: list[tuple[Fold, Fold]] = []
+    while node is not root:
+        if node.axis is not None:
+            return None
+        leading = [edge for edge in node.operands if edge is root or _projections_to(edge, root) is not None]
+        if len(leading) != 1:
+            return None
+        chain.append((node, leading[0]))
+        node = leading[0]
+    return chain
+
+
 def head(op):
     """The kernel's compute NODE — a :class:`~emmy.compiler.ir.pure.fold.Fold` at any role, bare or
     under its projection (zero-axis) fold — or ``None`` for a pure pointwise cell.
@@ -592,9 +662,8 @@ def head(op):
     node-level fact the scheduler dispatches on — the views, the
     reduce ``Axis``, the operand edges — is a STORED param on what this returns."""
     node = op
-    # Skip slab providers just as the kernel binder does: a captured scalar can precede the reduce.
     while isinstance(node, Fold) and node.axis is None and node.operands:
-        node = next((edge for edge in node.operands if edge.as_slab() is None), None)
+        node = root_operand(node.operands)
     return node if isinstance(node, Fold) and node.axis is not None else None
 
 
@@ -602,16 +671,29 @@ def kernel_roots(op) -> tuple[Fold, ...]:
     """The reduce nodes the kernel binder builds the kernel AROUND — the ones whose ``REDUCE``
     partition it realizes. The binder peels each zero-axis projection to one operand: the
     contraction root of a tiled edge (every such root at once for a multi-output kernel), else the
-    first non-slab operand; every other reduce in the tree lowers serially inside its reader, so a partition
-    offered on it would price a kernel the binder never builds. This is that peel, read off the
-    term alone, so the schedule projection offers the partition catalog only where it is realized."""
+    operand :func:`root_operand` names; every other reduce in the tree lowers serially inside its
+    reader, so a partition offered on it would price a kernel the binder never builds. This is that
+    peel, read off the term alone, so the schedule projection offers the partition catalog only
+    where it is realized."""
     node = op
     while isinstance(node, Fold) and node.axis is None and node.operands:
         tiled = tuple(projection_root(edge) for edge in tiled_edges(node.operands))
         if len(tiled) > 1:
             return tiled
-        node = tiled[0] if tiled else next((edge for edge in node.operands if edge.as_slab() is None), None)
+        node = tiled[0] if tiled else root_operand(node.operands)
     return (node,) if isinstance(node, Fold) else ()
+
+
+def root_operand(operands) -> Fold | None:
+    """The operand of a projection its kernel is built around where none is tiled: the first that reduces, since one that
+    only adds two loads has nothing to partition, else the first computed one. ``None`` where all are slabs. The offer
+    (:func:`kernel_roots`) and the kernel binder both read it, so no partition is offered that is not built."""
+
+    def reduces(term: Fold) -> bool:
+        return term.axis is not None or any(reduces(edge) for edge in term.operands)
+
+    computed = [edge for edge in operands if edge.as_slab() is None]
+    return next((edge for edge in computed if reduces(edge)), next(iter(computed), None))
 
 
 def refused_roots(op, output_specs: tuple) -> tuple[Fold, ...]:
@@ -652,7 +734,7 @@ def owns_outputs_it_cannot_bind(op, output_specs: tuple) -> bool:
     kernel around and lowers every reduce but one serially inside the projection.
 
     That combination is what the placement lane's full-projection cut is offered on
-    (``pipeline/passes/tile/_cut.full_projection_seams``): the ownership half says the
+    (``pipeline/passes/tile/_subroutine.full_projection_seams``): the ownership half says the
     pieces exist, the root half says the fused kernel cannot reach a tensor-core tier for more than
     one of its contractions. Where the outputs do not partition at all — one output over a whole
     tree, the ordinary fused kernel — there is no piece to hand anything to and the answer is
@@ -751,7 +833,11 @@ def carries_partition(tile) -> bool:
 
     The receipt sits on the sliced axis, and that axis is not always a NODE: a computed-A cone can
     keep its sliced contraction inside the lift as a plain ``Loop``, so a ``sites``-only scan
-    misses it. Scan the loop bodies too; the receipt is in the IR either way."""
+    misses it. Scan the loop bodies too; the receipt is in the IR either way. A walk split across the sequence keeps
+    it on the loop of its steps, an axis of the kernel's table no node binds (on the serial axis, launched once a
+    step)."""
+    if any(axis.window is not None and axis.window.partition for axis in (*tile.place.serial, *tile.axes)):
+        return True
 
     def loops(stmts):
         for s in stmts:
@@ -771,11 +857,11 @@ def carries_partition(tile) -> bool:
 
 
 def merges_partition(tile) -> bool:
-    """Whether this kernel is a split's deferred finalize: its head fold's axis is a partition window
-    over its WHOLE parent — the merge over every partition of a split that already happened, where a
-    partial's slice windows a fraction of the parent."""
+    """Whether this kernel is a split's deferred finalize: its head fold walks the whole of a partition window's
+    parent — the merge over every partition of a split that already happened, where a partial walks one block of
+    the parent."""
     node = head(tile.op)
-    if node is None or getattr(node, "axis", None) is None:
+    if node is None or getattr(node, "axis", None) is None or node.range is not None:
         return False
     axis = tile.axis_of(node.axis)
     return axis.window is not None and axis.window.partition and axis.window.parent.extent == axis.extent
@@ -808,7 +894,6 @@ __all__ = [
     "chain_form",
     "chain_members",
     "kernel_roots",
-    "make_cone",
     "output_regions",
     "projection_regions",
     "projection_tail",
@@ -816,16 +901,6 @@ __all__ = [
     "sched_of",
     "tiled_edges",
 ]
-
-
-def refs_axis(s: Statement, name: str) -> bool:
-    """``s`` references axis ``name`` in any carried expression (deep) — ``Statement.expressions``: a ``Load`` /
-    ``Write`` index, a ``Select``'s branch predicates. Both spellings are coordinate reads, so both
-    make the stmt vary with the axis; a mask ``Select`` read as invariant would be hoisted out of
-    the per-cell body it predicates."""
-    if any(name in e.free_vars() for e in s.expressions()):
-        return True
-    return any(refs_axis(child, name) for b in s.nested() for child in b)
 
 
 def stmt_axis_names(stmts) -> set[str]:

@@ -163,3 +163,73 @@ def test_the_last_gated_residual_closes_the_streams(built):
     streams = torch.randn(3, 4 * 512, dtype=torch.float16, device="cuda")
     with torch.no_grad():
         torch.testing.assert_close(model.runner.final_norm_device(streams), mixer(streams))
+
+
+def test_emmy_runs_the_sparse_attention_query_and_key_norms_and_rope(built):
+    """On a step of up to the decode bucket's tokens, a hosted sparse-attention layer takes its query and key norms and
+    rope from Emmy's program, which returns what the fork's eager modules return for text positions, every rotary axis
+    the same: the query and the key to within fp16 rounding, the value and the gate exactly. A wider step keeps the
+    fork's modules."""
+    import torch
+
+    from emmy.serving.vllm_model_gen import _emmy_query_key
+
+    _path, _vllm_config, model = built
+    layer = model.fork_attn[2]
+    fork = layer._project_qkv_gate
+    torch.manual_seed(2)
+    with torch.no_grad():
+        layer.q_norm.weight.normal_(0, 0.2)
+        layer.k_norm.weight.normal_(0, 0.2)
+    _emmy_query_key([layer], 4, torch.float16, model.config.max_position_embeddings)
+    try:
+        for rows in (1, 4, 5):
+            qkv = torch.randn(rows, 2 * (layer.q_size + layer.kv_size), dtype=torch.float16, device="cuda")
+            positions = torch.randint(0, 256, (1, rows), device="cuda").expand(3, rows).contiguous()
+            want, got = fork(qkv, positions), layer._project_qkv_gate(qkv, positions)
+            for name, w, g in zip(("query", "key", "value", "gate"), want, got, strict=True):
+                if name in ("query", "key") and rows <= 4:
+                    torch.testing.assert_close(g, w, atol=4e-3, rtol=4e-3, msg=f"{rows} rows: {name}")
+                else:
+                    assert torch.equal(g, w), f"{rows} rows: {name}"
+    finally:
+        del layer._project_qkv_gate
+
+
+@pytest.mark.parametrize("rows", [4, 4096])
+def test_a_hosted_gdn_layers_gated_norm_is_the_eager_norm_at_every_width(built, rows):
+    """A decode step's rows take the fork's exact fusion, a wider step its one-pass kernel: both compute the eager
+    gated norm to within fp16 rounding."""
+    import torch
+
+    _path, _vllm_config, model = built
+    norm = model.fork_attn[0].norm
+    torch.manual_seed(3)
+    x, z = (torch.randn(rows, norm.weight.numel(), dtype=torch.float16, device="cuda") for _ in range(2))
+    weight = norm.weight.detach()
+    want = norm.forward_static(x, z, weight, norm.eps, x.dtype, norm.group_size, norm.norm_before_gate, norm.activation)
+    torch.testing.assert_close(norm(x, z), want, atol=2e-3, rtol=2e-3)
+
+
+def test_a_wide_steps_layers_read_what_the_layer_before_wrote(built):
+    """The placement writes layer j's output into layer j + 1's symbolic pre input, which is also its post residual and
+    which no post writes. A step wider than the programs gets no buffer."""
+    import torch
+
+    _path, _vllm_config, model = built
+    runner = model.runner
+    carrier = torch.empty(200, runner.carrier_size, dtype=torch.float16, device="cuda")
+
+    def address(program, name):
+        return program.program.executor.buffer(name)[0]
+
+    reads = [runner.seam_input("pre", layer, carrier) for layer in range(runner.num_layers)]
+    for layer, (pre, post, view) in enumerate(zip(runner._pre, runner._post, reads, strict=True)):
+        assert view.shape == carrier.shape
+        assert view.data_ptr() == address(pre, pre.input_names[0]) == address(post, post.input_names[1])
+        attn_out = runner.seam_input("post", layer, carrier[:, : runner._hidden_size])
+        assert attn_out.data_ptr() == address(post, post.input_names[0])
+        written = {address(post, name) for name in post.output_names}
+        assert not written & {r.data_ptr() for r in reads}, "the post's outputs must not sit on the carrier buffers"
+    assert runner.seam_input("pre", runner.num_layers, carrier) is None
+    assert runner.seam_input("pre", 0, carrier.new_empty(4097, 1)) is None

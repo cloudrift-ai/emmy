@@ -13,18 +13,37 @@ program applies the two levels fused (see the tolerance the device tests below d
 
 from __future__ import annotations
 
-import re
-
 import numpy as np
 import pytest
 
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.frontend.ir import LinearOp
+from emmy.compiler.ir.kernel.ir import (
+    BlockScaleLoad,
+    CpAsyncCopy,
+    FragmentLoad,
+    MbarrierWait,
+    MmaSyncPtx,
+    Smem,
+    TmaDescriptor,
+    TmaLoad,
+)
+from emmy.compiler.ir.stmt import Loop
 from emmy.compiler.loader.quant import spell_quantized_constants, spell_static_fp4_activations
 from emmy.compiler.tensor import Tensor
-from tests.compiler.helpers import device_compute_capability, requires_cuda, requires_sm
+from tests.compiler.helpers import compile_with_kernels, device_compute_capability, operations, requires_cuda, requires_sm, statements
 from tests.compiler.loader.test_quant import _w4a4_checkpoint
+
+
+def _native(kernels) -> list:
+    """The kernels that hold the block-scaled ``m16n8k64`` product, its two scale registers beside the operands."""
+    return [
+        kernel
+        for kernel in kernels.values()
+        if any(tuple(mma.shape) == (16, 8, 64) and mma.sfa_frag and mma.sfb_frag for mma in statements(kernel, MmaSyncPtx))
+    ]
+
 
 pytest.importorskip("torch")
 
@@ -49,20 +68,18 @@ def _w4a4_linear(tmp_path, *, m, n, k, dtype="f16", input_scale=0.02):
 
 def test_the_spelled_w4a4_program_lowers_whole(tmp_path, monkeypatch):
     """The full CUDA pass list consumes the spelled chain — quantize, pack, decode and matmul all
-    land in kernels, with the e2m1 encode reaching the emitted source. Structure only; which
+    land in kernels, with the e2m1 encode reaching a kernel. Structure only; which
     kernel carries which piece is the scheduler's call and not pinned here."""
     from emmy.compiler.context import Context
-    from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
 
     monkeypatch.setenv("EMMY_FAST_MATH", "1")
     g = _w4a4_linear(tmp_path, m=32, n=128, k=128)
-    lowered = Pipeline.build(CUDA_PASSES).run(g, ctx=Context.from_target((12, 0)))
-    sources = [s for node in lowered.nodes.values() if (s := getattr(node.op, "kernel_source", None))]
-    assert sources, "no kernel came out of the lowering"
+    lowered, kernels = compile_with_kernels(g, ctx=Context.from_target((12, 0)))
+    assert kernels, "no kernel came out of the lowering"
     leftovers = [nid for nid, n in lowered.nodes.items() if type(n.op).__name__ not in ("CudaOp", "ConstantOp", "InputOp")]
     assert not leftovers, f"lowering left tensor ops behind: {leftovers}"
-    assert any("emmy_to_f4e2m1" in s for s in sources), "the activation encode never reached a kernel"
-    assert any("__fdiv_rn" in s for s in sources), "fast math lost the precise quotient before the FP4 encode"
+    assert "to_f4e2m1" in operations(kernels), "the activation encode never reached a kernel"
+    assert "divide_rn_f32" in operations(kernels), "fast math lost the precise quotient before the FP4 encode"
 
 
 @requires_cuda
@@ -210,11 +227,12 @@ def test_a_shared_activation_reaches_its_matmuls_as_packed_codes(tmp_path):
     codes = [t.name for node in lowered.nodes.values() if isinstance(node.op, LoopOp) for t in node.outputs if t.dtype.logical_elems == 2]
     assert len(codes) == 1, f"the activation's packed codes must materialize exactly once, got {codes}"
     readers = [
-        nid
-        for nid, node in lowered.nodes.items()
-        if isinstance(node.op, LoopOp) and any(isinstance(s, Load) and s.input == codes[0] for s in node.op.body.iter())
+        node
+        for node in lowered.nodes.values()
+        if isinstance(node.op, LoopOp) and any(isinstance(s, Load) and s.input == codes[0] for s in node.op.written_out().body.iter())
     ]
-    assert len(readers) == 3, f"each marked linear must read the shared codes, got {readers}"
+    # No path joins the three linears, so they are one kernel that stores three outputs.
+    assert [len(node.outputs) for node in readers] == [3], f"each marked linear must read the shared codes, got {readers}"
 
 
 def _bound_contractions(tmp_path):
@@ -236,26 +254,25 @@ def _bound_contractions(tmp_path):
 
 
 def _edge_readings(tile, con):
-    """``(activation, weight)`` — each operand edge's packed k-block reading, or ``None`` where the
+    """``(activation, *weights)`` — each operand edge's packed k-block reading, or ``None`` where the
     edge does not read as one."""
     from emmy.compiler.ir.schedule.packing import match_packed_kblock_b, operand_statements
 
-    return tuple(match_packed_kblock_b(operand_statements(e), con.axis, tile.inputs) for e in con.operands[:2])
+    return tuple(match_packed_kblock_b(operand_statements(e), con.axis, tile.inputs) for e in con.operands)
 
 
-def test_the_marked_matmul_binds_one_contraction_per_linear_over_plain_operand_edges(tmp_path):
-    """The half of the block-scaled atom's staging need that holds today: one fold per marked
-    linear, one channel, both operands plain operand edges, and the WEIGHT edge reading as a
-    packed-pair decode chain over 16-element blocks."""
+def test_the_marked_matmuls_bind_one_contraction_over_plain_operand_edges(tmp_path):
+    """The half of the block-scaled atom's staging need that holds today: the marked linears are one
+    kernel (no path joins them) and one fold over the activation they share, a channel per linear,
+    every operand a plain operand edge, and each WEIGHT edge reading as a packed-pair decode chain
+    over 16-element blocks."""
     from emmy.compiler.ir.pure.fold import Fold
 
-    bound = _bound_contractions(tmp_path)
-    assert bound, "no marked matmul bound as a contraction"
-    for tile, con in bound:
-        assert len(con.combine.results) == 1
-        edges = con.operands
-        assert all(isinstance(e, Fold) and e.axis is None for e in edges), "both operands must be plain operand edges"
-        weight = _edge_readings(tile, con)[1]
+    ((tile, con),) = _bound_contractions(tmp_path)
+    edges = con.operands
+    assert len(con.combine.results) == len(edges) - 1 == 3, "one channel per marked linear over the one activation"
+    assert all(isinstance(e, Fold) and e.axis is None for e in edges), "every operand must be a plain operand edge"
+    for weight in _edge_readings(tile, con)[1:]:
         assert weight is not None, "the weight edge must read as a packed decode chain"
         assert weight.block == 16
 
@@ -311,13 +328,13 @@ def test_the_block_scaled_cell_runs_and_holds_its_declared_tolerance(tmp_path):
     ref, _ = NumpyBackend().run(g, input_data={**data, **feed})
     backend = CudaBackend()
     with pinned_knobs(_fp4_tma_pins("d1/smem-async")):
-        compiled = backend.compile(g)
+        compiled, kernels = compile_with_kernels(g)
         got, _ = backend.run(compiled, input_data={**data, **feed})
-    sources = [s for node in compiled.nodes.values() if (s := getattr(node.op, "kernel_source", None))]
-    assert any("emmy_mma_m16n8k64_e2m1_f32(" in s for s in sources), "the pinned block-scaled cell never reached a kernel"
-    native = next(s for s in sources if "emmy_mma_m16n8k64_e2m1_f32(" in s)
-    assert "emmy_mma_load_sfa_f4" in native and "emmy_mma_load_sfb_f4" in native, "the cell ran without its scale operands"
-    assert "EMMY_F4_LUT" not in native, "a native cell must not decode either operand through the value table"
+    assert _native(kernels), "the pinned block-scaled cell never reached a kernel"
+    native = _native(kernels)[0]
+    assert {load.role for load in statements(native, BlockScaleLoad)} == {"a", "b"}, "the cell ran without its scale operands"
+    decoded = [load for load in statements(native, FragmentLoad) if load.scale_buffer is not None]
+    assert not decoded, "a native cell must not decode either operand through the value table"
 
     for out in g.outputs:
         r = ref.outputs[out].astype(np.float32).reshape(-1)
@@ -333,7 +350,8 @@ def test_the_block_scaled_cell_runs_and_holds_its_declared_tolerance(tmp_path):
 @pytest.mark.parametrize("consumers", [1, 3])
 def test_the_quantized_activation_survives_loop_fusion_whatever_its_consumer_count(tmp_path, consumers):
     """The packed activation buffer is a fusion boundary: the merge leaves it standing whether one
-    linear reads it or three, so both reach the block-scaled cell with the codes in memory.
+    linear reads it or three, so both reach the block-scaled cell with the codes in memory. The
+    three linears are one kernel: no path joins them.
 
     Structural and deliberately GPU-free — the shape this pins is decided in the loop dialect,
     long before a kernel exists.
@@ -358,8 +376,8 @@ def test_the_quantized_activation_survives_loop_fusion_whatever_its_consumer_cou
     # the only packed buffer any kernel COMPUTES, so a surviving LoopOp output is exactly the boundary.
     codes = [t.name for node in lowered.nodes.values() if isinstance(node.op, LoopOp) for t in node.outputs if t.dtype.logical_elems > 1]
     assert len(codes) == 1, f"expected one computed packed buffer, got {codes} among {sorted(lowered.nodes)}"
-    readers = [nid for nid, node in lowered.nodes.items() if codes[0] in node.inputs]
-    assert len(readers) == consumers, f"every linear should read the one materialized codes buffer, got {readers}"
+    readers = [node for node in lowered.nodes.values() if codes[0] in node.inputs]
+    assert [len(node.outputs) for node in readers] == [consumers], f"one kernel should read the materialized codes buffer, got {readers}"
 
 
 def _w4a4_gate_up_down(tmp_path, *, m, k):
@@ -489,12 +507,12 @@ def test_the_two_channel_block_scaled_cell_runs_and_holds_the_declared_tolerance
     ref, _ = NumpyBackend().run(g, input_data={**data, **feed})
     backend = CudaBackend()
     with pinned_knobs(_fp4_tma_pins("d1/smem-async")):
-        compiled = backend.compile(g)
+        compiled, kernels = compile_with_kernels(g)
         got, _ = backend.run(compiled, input_data={**data, **feed})
-    sources = [s for node in compiled.nodes.values() if (s := getattr(node.op, "kernel_source", None))]
-    native = [s for s in sources if "emmy_mma_m16n8k64_e2m1_f32(" in s]
+    native = _native(kernels)
     assert len(native) == 1, "the pinned block-scaled cell never reached the gate/up kernel"
-    assert "_b1_smem" in native[0] and "_b1s_smem" in native[0], "the second channel has no slabs of its own"
+    slabs = {slab.name for slab in statements(native[0], Smem)}
+    assert {"_b1_smem", "_b1s_smem"} <= slabs, "the second channel has no slabs of its own"
 
     r = ref.outputs["act"].astype(np.float32).reshape(-1)
     c = np.asarray(got.outputs["act"]).astype(np.float32).reshape(-1)
@@ -504,12 +522,12 @@ def test_the_two_channel_block_scaled_cell_runs_and_holds_the_declared_tolerance
 
 
 def _fp4_tma_program(tmp_path, channels, *, m, k):
-    """Stored activation codes under the block-scaled cell: two linears reading one quantized
-    activation, each its own single-channel contraction, or the fused gate/up pair's two channels.
+    """Stored activation codes under the block-scaled cell: a linear reading a quantized
+    activation, a single-channel contraction, or the fused gate/up pair's two channels.
     Both keep the activation encode in a kernel of its own, so every operand of the cell is a
     stored buffer."""
     if channels == 1:
-        return _w4a4_shared_linears(tmp_path, ("q", "kp"), m=m, n=128, k=k, norm=False), 0.5
+        return _w4a4_shared_linears(tmp_path, ("q",), m=m, n=128, k=k, norm=False), 0.5
     return _w4a4_gate_times_up(tmp_path, m=m, n=128, k=k), 0.02
 
 
@@ -523,33 +541,32 @@ def test_fp4_tma_copies_each_stored_buffer_by_box_ahead_of_the_mma(tmp_path, cha
     and each weight's), no cp.async left for them, and under a two-slot ring the next chunk's box
     copies issue before this chunk's wait and its native mma."""
     from emmy.compiler.context import Context
-    from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     g, _ = _fp4_tma_program(tmp_path, channels, m=16, k=1024)
     with pinned_knobs(_fp4_tma_pins("d2/smem-tma")):
-        lowered = Pipeline.build(CUDA_PASSES).run(g, ctx=Context.from_target((12, 0)))
-    sources = [s for node in lowered.nodes.values() if (s := getattr(node.op, "kernel_source", None))]
-    native = [s for s in sources if "emmy_mma_m16n8k64_e2m1_f32(" in s]
+        _, kernels = compile_with_kernels(g, ctx=Context.from_target((12, 0)))
+    native = _native(kernels)
     assert native, "the pinned block-scaled cell never reached a kernel"
-    for src in native:
-        assert len(set(re.findall(r"CUtensorMap\* __restrict__ (_desc_\w+)", src))) == 2 + 2 * channels
-        assert "emmy_cp_async_cg" not in src
-        assert "unsigned long long _mbar[2]" in src
-        body = src[src.index("for (int _ks") :]
-        assert body.index("cp_async_bulk_tensor") < body.index("mbarrier_wait_parity") < body.index("emmy_mma_m16n8k64_e2m1_f32(")
+    for kernel in native:
+        assert len({descriptor.name for descriptor in statements(kernel, TmaDescriptor)}) == 2 + 2 * channels
+        assert not statements(kernel, CpAsyncCopy)
+        assert [tuple(slab.extents) for slab in statements(kernel, Smem) if slab.name == "_mbar"] == [(2,)]
+        chunk = next(loop for loop in statements(kernel, Loop) if loop.axis.name.startswith("_ks"))
+        order = [type(stmt) for stmt in chunk.body.iter() if isinstance(stmt, (TmaLoad, MbarrierWait, MmaSyncPtx))]
+        assert order.index(TmaLoad) < order.index(MbarrierWait) < order.index(MmaSyncPtx)
 
 
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.skipif((device_compute_capability() or (0, 0))[0] != 12, reason="block-scaled FP4 mma requires sm_12x")
 @pytest.mark.parametrize("channels", [1, 2])
-@pytest.mark.parametrize(("ring", "k"), [("d1", 4096), ("d2/p2", 4096), ("d3", 4096), ("d4/p2", 4096), ("d2", 256)])
+@pytest.mark.parametrize(("ring", "k"), [("d1", 4096), ("d2/p2", 4096), ("d3", 4096), ("d4/p2", 4096), ("d2", 512)])
 def test_fp4_tma_matches_cp_async_bit_for_bit(tmp_path, channels, ring, k):
     """Only the copy mechanism differs between the two transports, so on the same buffers, tile,
     ring depth and register buffering the outputs agree to the bit, launch after launch. Sixteen
-    chunks wrap every ring and flip each slot's barrier parity more than once; a single chunk never
-    reaches the ring's steady state. 24 rows leave the second M tile partial, where the box
+    chunks wrap every ring and flip each slot's barrier parity more than once; two chunks fill a
+    two-slot ring once and never wrap it. 24 rows leave the second M tile partial, where the box
     zero-fills the rows cp.async clamps. Separately, the output stays within the cell's declared gap
     to the numpy reference."""
     from emmy.compiler.backend.cuda.backend import CudaBackend
@@ -567,11 +584,9 @@ def test_fp4_tma_matches_cp_async_bit_for_bit(tmp_path, channels, ring, k):
     for transport in ("smem-async", "smem-tma"):
         backend = CudaBackend()
         with pinned_knobs(_fp4_tma_pins("/".join((depth, transport, *register)))):
-            compiled = backend.compile(g)
-            native = [
-                s for node in compiled.nodes.values() if "emmy_mma_m16n8k64_e2m1_f32(" in (s := getattr(node.op, "kernel_source", "") or "")
-            ]
-            assert native and all(("cp_async_bulk_tensor" in s) == (transport == "smem-tma") for s in native)
+            compiled, kernels = compile_with_kernels(g)
+            native = _native(kernels)
+            assert native and all(bool(statements(kernel, TmaLoad)) == (transport == "smem-tma") for kernel in native)
             runs = [backend.run(compiled, input_data={**data, **feed})[0] for _ in range(2)]
         outputs[transport] = [np.asarray(run.outputs[out]) for run in runs for out in g.outputs]
     async_out, tma_out = outputs["smem-async"], outputs["smem-tma"]
@@ -588,7 +603,7 @@ def _seams_of(g):
     from emmy.compiler.context import Context
     from emmy.compiler.ir.tile import TileOp
     from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
-    from emmy.compiler.pipeline.passes.tile._cut import cuttable_seams
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
 
     looped = Pipeline.build(LOOP_PASSES).run(g)
     tiled = Pipeline.build(["tile/lift"], select={"lift"}).run(looped, ctx=Context.from_target((12, 0)))
@@ -596,53 +611,29 @@ def _seams_of(g):
     return [(tile, cuttable_seams(tile)) for tile in tiles]
 
 
-def test_a_block_scaled_operand_cone_is_not_a_placement_seam(tmp_path):
-    """A contraction whose operands read as a block-scaled packed pair is covered by a seam,
-    and none of its operand cones is offered.
+def _buffers_read(term) -> frozenset:
+    """The buffers a term's whole tree loads."""
+    from emmy.compiler.ir.stmt import Load
 
-    Cutting a contraction lifts it into a kernel whose grid supplies the output-axis pair a
-    fragment needs, which is how the cell reaches this shape at all. Cutting one of its operand
-    CONES is the opposite: the cone's codes and block scale are already loads, so materializing it
-    stores the decoded values and the consumer keeps neither — the reading is gone, and with it
-    every atom, for each of the (possibly clustered) occurrences the seam stands for."""
+    return frozenset(stmt.input for fold in _folds(term) for stmt in fold.lift.body if isinstance(stmt, Load))
+
+
+def test_every_block_scaled_contraction_is_a_placement_seam(tmp_path):
+    """A contraction whose operands read as a block-scaled packed pair is a seam of its kernel.
+
+    Cutting it gives it a kernel whose grid supplies the output-axis pair a fragment needs, which is how the cell
+    reaches this shape at all. Its decoded operands are seams too, as every value read at more coordinates than it is
+    computed over is: cutting one stores the decoded values and the contraction then reads a plain operand, and
+    evidence decides whether that pays. A subroutine is told from the others of its kernel by the buffers it reads."""
     seen = 0
     for tile, seams in _seams_of(_w4a4_gate_up_down(tmp_path, m=16, k=128)):
         pairs = [t for t in _folds(tile.op) if t.as_contraction() is not None and _edge_readings(tile, t)[0] is not None]
-        offered = {id(seam.node) for seam in seams}
-        covered = offered | {
-            id(sibling)
-            for seam in seams
-            for sibling in (
-                *(entry[0] for entry in seam.siblings),
-                *(entry[0] for entry in seam.indexed_siblings),
-                *(member for group in seam.contraction for member, *_ in group.members),
-            )
-        }
+        offered = {frozenset(seam.target.buffers) for seam in seams if seam.target is not None}
         for con in pairs:
             seen += 1
-            assert not [edge for edge in con.operands if id(edge) in offered], "a block-scaled operand cone was offered as a seam"
-            # A kernel's ROOT term is not a seam of its own kernel — there is no consumer left to
-            # read the workspace — so only a nested contraction is asked for its own seam.
-            assert con is tile.op or id(con) in covered, "a block-scaled contraction lost its cuttable seam"
+            # A kernel's ROOT term is the kernel: only a nested contraction is asked for its own seam.
+            assert con is tile.op or _buffers_read(con) in offered, "a block-scaled contraction lost its cuttable seam"
     assert seen, "the fixture offered no block-scaled contraction to ask about"
-
-
-def test_a_block_scaled_operand_workspace_keeps_its_producers_value_type(tmp_path):
-    """A later packed-code or FP8 scale store cannot retype the decoded operand value."""
-    from emmy.compiler.pipeline.passes.tile._cut import _dtype_table, _workspace_dtypes
-
-    asked = 0
-    for tile, _ in _seams_of(_w4a4_gate_up_down(tmp_path, m=16, k=128)):
-        if all(tensor.dtype.nbytes > 1 for tensor in tile.outputs.values()):
-            continue  # not a re-encoding kernel: its store is the values themselves
-        table = _dtype_table(tile)
-        for con in (t for t in _folds(tile.op) if t.as_contraction() is not None and _edge_readings(tile, t)[0] is not None):
-            for edge in con.operands:
-                dtypes = _workspace_dtypes(edge, table)
-                asked += 1
-                assert dtypes == table[id(edge)]
-                assert all(dtype.nbytes > 1 for dtype in dtypes), "a decoded value was typed as the consumer's encoded bytes"
-    assert asked, "the fixture never reached a decoded operand of a re-encoding kernel"
 
 
 def _pair_terms(tmp_path):
@@ -657,38 +648,104 @@ def _pair_terms(tmp_path):
     return out
 
 
-def _pair_refusal(tile, ctx, con, pair):
-    """Why static node facts rule out every tensor-core atom, asked with ``pair`` as the reading."""
-    from emmy.compiler.ir.schedule.classic import refusals as sched
-
-    tail, states = sched._fragment_projection(tile)
-    return sched._node_refusal(tile, ctx, con, sched._fragment_epilogue_ok(tail, states), (None, pair))
-
-
-def test_the_block_scaled_cell_says_why_it_declines_a_pair_it_cannot_bind(tmp_path):
-    """Each of the cell's three demands answers with its own reason.
-
-    The cell loads every B fragment out of a buffer, takes one multiplicand dtype across its
-    channels, and needs its atom to exist on the target. A node that misses one used to lose the
-    tier where the atom list is built, with nothing said; the refusal is the one place that
-    answers why, so all three state it there."""
+def test_a_pair_the_block_scaled_cell_cannot_bind_takes_the_atoms_of_its_decoded_values(tmp_path):
+    """The cell loads every B fragment out of a buffer, takes one multiplicand dtype across its channels, and needs its
+    atom to exist on the target. A product that misses one of the three is a product of the values its operands decode
+    to, and is offered the atoms of those."""
     from dataclasses import replace
 
     from emmy.compiler.context import Context
+    from emmy.compiler.ir.schedule.catalog import ATOM_REGISTRY
+    from emmy.compiler.ir.schedule.classic import refusals
 
-    terms = _pair_terms(tmp_path)
-    assert terms, "no contraction read as a block-scaled pair"
-    tile, con, pair = terms[0]
-    cc12 = Context.from_target((12, 0))
-    assert _pair_refusal(tile, cc12, con, pair) is None
+    tile, con, pair = _pair_terms(tmp_path)[0]
+    tail, states = refusals._fragment_projection(tile, con)
 
+    def offered(ctx, pair):
+        packed = (tile.packed_reading(con)[0], pair)
+        assert refusals._node_refusal(tile, ctx, con, refusals._fragment_epilogue_ok(tail, states), packed) is None
+        atoms = refusals._atom_families(tile, ctx, con, tail, packed)
+        return {ATOM_REGISTRY[name].operand_dtype("a").logical_elems for name in atoms}
+
+    blackwell = Context.from_target((12, 0))
+    assert offered(blackwell, pair) == {2}
     computed = replace(pair, b=tuple(replace(side, bits=None) for side in pair.b))
-    assert "loads its B fragments from a buffer" in _pair_refusal(tile, cc12, con, computed)
-
-    # The A-side block scale is a Load at a different storage dtype, so it stands in for a second
-    # channel whose codes disagree with the first's.
+    assert offered(blackwell, computed) == {1}
+    # The A-side block scale is a Load at a different storage dtype, so it stands in for a second channel whose codes
+    # disagree with the first's.
     mixed = replace(pair, b=(*pair.b, replace(pair.b[0], bits=pair.a.scale)))
-    assert "one cell takes one multiplicand dtype" in _pair_refusal(tile, cc12, con, mixed)
+    assert offered(blackwell, mixed) == {1}
+    assert offered(Context.from_target((8, 9)), pair) == {1}
 
-    older = _pair_refusal(tile, Context.from_target((8, 9)), con, pair)
-    assert older is not None and "multiplicand on this target" in older
+
+def _one_product_summed_twice():
+    """The corpus's W4A4 linear as a program, and the same with a second output, half of the same sum computed again."""
+    import re
+    from pathlib import Path
+
+    from emmy.compiler.pipeline.search.golden import GoldenFile
+
+    case = Path(__file__).parents[1] / "realization/cases/matmul/nvfp4-w4a4-packed-slab.json"
+    document = GoldenFile.load(case, repository=False)
+    once = document.executable(document.kernels[0], {})
+    program = document.kernels[0].loop_ir
+    node = program["nodes"][-1]
+    nest = node["attrs"]["body"].splitlines()
+    again = [re.sub(r"\b((?:in|idx|acc)\w*__\w+)\b", r"\1_b", line) for line in nest[2:-1]]
+    node["attrs"]["body"] = "\n".join([*nest, *again, "    half = 0.5 * acc__23_b", "    halved[a0, a2] = half"])
+    node["outputs"].append(["halved", *node["outputs"][0][1:]])
+    program["outputs"].append("halved")
+    twice = Graph.from_wire(program)
+    for name in once.nodes.keys() - {"linear"}:  # the constants as the program binds them, the pair tables' values among them
+        twice.nodes[name].op = once.nodes[name].op
+    twice.inputs = list(once.inputs)
+    return once, twice
+
+
+def _summed_twice_pins(stage: str) -> dict:
+    return {"FAST_MATH": False, "WORK": "w2x8", "TILE": "mma_m16n8k64_e2m1_f32/f1x2/k4", "REDUCE": "", "STAGE": stage}
+
+
+@pytest.mark.parametrize("stage", ["d1/smem-async", "d2/smem-tma"])
+def test_two_sums_of_one_product_are_two_channels_of_the_block_scaled_cell(stage):
+    """A kernel may sum one product of packed operands twice, and the lift folds both over one loop: two channels over one
+    weight edge. The pair has a side for each channel, so every channel's slabs and its per-tensor scale are there."""
+    from emmy.compiler.context import Context
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    _, twice = _one_product_summed_twice()
+    with pinned_knobs(_summed_twice_pins(stage)):
+        _, kernels = compile_with_kernels(twice, ctx=Context.from_target((12, 0)))
+    (kernel,) = _native(kernels)
+    slabs = {slab.name for slab in statements(kernel, Smem)}
+    assert {"_b_smem", "_bs_smem", "_b1_smem", "_b1s_smem"} <= slabs
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.skipif((device_compute_capability() or (0, 0))[0] != 12, reason="block-scaled FP4 mma requires sm_12x")
+def test_two_sums_of_one_product_are_each_the_sum():
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    once, twice = _one_product_summed_twice()
+    rng, feed = np.random.default_rng(0), {}
+    for name, node in twice.nodes.items():
+        if name == "linear" or name.endswith("_f4_pairs"):
+            continue
+        shape = tuple(int(extent.as_static()) for extent in node.output.shape)
+        # The bytes of positive e4m3 scales around one; every byte is a pair of codes.
+        feed[name] = (
+            rng.uniform(0.5, 2, shape).astype(np.float32)
+            if name.endswith("_2")
+            else rng.integers(*((0x30, 0x48) if "scale" in name else (0, 256)), shape, np.uint8)
+        )
+    outputs = []
+    for graph in (once, twice):
+        with pinned_knobs(_summed_twice_pins("d2/smem-async")):
+            compiled, _ = compile_with_kernels(graph)
+            outputs.append(CudaBackend().run(compiled, input_data=feed)[0].outputs)
+    (single, both) = outputs
+    assert np.abs(single["linear"]).max() > 1
+    np.testing.assert_array_equal(both["linear"], single["linear"])
+    np.testing.assert_array_equal(both["halved"], 0.5 * single["linear"])

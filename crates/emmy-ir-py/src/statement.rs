@@ -15,7 +15,7 @@ use pyo3::exceptions::{PyAttributeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyString, PyTuple, PyType};
 
-use crate::body::PyBody;
+use crate::body::{Contents, PyBody, contents_of, read_back};
 use crate::convert::{
     IntoPyErr, PyField, STATEMENT_FROM_TEXT, Slots, axis_from_py, axis_to_py, cached,
     expression_from_py, located, slots, statement_from_py, str_tuple,
@@ -94,7 +94,7 @@ fn names_tuple<'py>(py: Python<'py>, names: &[Name]) -> PyResult<Bound<'py, PyTu
     str_tuple(py, names)
 }
 
-fn sigma_from_py(value: &Bound<'_, PyAny>) -> PyResult<HashMap<Name, Expression>> {
+pub(crate) fn sigma_from_py(value: &Bound<'_, PyAny>) -> PyResult<HashMap<Name, Expression>> {
     if value.cast::<PyDict>().is_ok() {
         return mapping_from_py(value);
     }
@@ -300,12 +300,6 @@ impl PyStatement {
         names_tuple(py, &self.stmt.names())
     }
 
-    /// True iff executing this statement writes a buffer, directly or inside a child body.
-    #[getter]
-    fn has_side_effects(&self) -> bool {
-        self.stmt.has_side_effects()
-    }
-
     /// The structural form: the statement type's name over its fields' forms, trailing defaults left out.
     fn structural_form<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         let fields = self.stmt.fields();
@@ -353,10 +347,16 @@ impl PyStatement {
         hasher.finish()
     }
 
-    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<(Bound<'py, PyAny>, (String,))> {
+    fn __reduce__<'py>(
+        slf: &Bound<'py, Self>,
+    ) -> PyResult<(Bound<'py, PyAny>, (String, Contents))> {
+        let stmt = &slf.get().stmt;
         Ok((
             STATEMENT_FROM_TEXT.get(slf.py())?.clone(),
-            (statement_text(&slf.get().stmt).py()?,),
+            (
+                statement_text(stmt).py()?,
+                contents_of(&Body::new(vec![stmt.clone()]))?,
+            ),
         ))
     }
 
@@ -366,10 +366,11 @@ impl PyStatement {
     }
 }
 
-/// A statement's text read back.
+/// A pickled statement: its text, and the canonical subroutines it calls (`Contents`).
 #[pyfunction]
-pub fn _statement_from_text(py: Python<'_>, text: &str) -> PyResult<Py<PyAny>> {
-    wrap_statement(py, &parse_statement(text).py()?)
+pub fn _statement_from_text(py: Python<'_>, text: &str, contents: Contents) -> PyResult<Py<PyAny>> {
+    let read = read_back(&Body::new(vec![parse_statement(text).py()?]), contents)?;
+    wrap_statement(py, &read.stmts()[0])
 }
 
 fn too_many(type_name: &str, count: usize) -> PyErr {
@@ -489,12 +490,6 @@ macro_rules! define_py_statement_types {
                 #[classattr]
                 fn pure() -> bool {
                     emmy_ir::statement::$StatementType::FLAGS.contains(emmy_ir::statement::PURE)
-                }
-
-                /// `deps` already reports the whole subtree's reads.
-                #[classattr]
-                fn deps_deep() -> bool {
-                    emmy_ir::statement::$StatementType::FLAGS.contains(emmy_ir::statement::DEPS_DEEP)
                 }
 
                 $(
@@ -842,62 +837,71 @@ impl Accum {
 }
 
 #[pymethods]
-impl Carry {
-    /// The axes of the cell this statement defines.
-    #[getter]
-    fn cells<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
-        let carry: &emmy_ir::statement::Carry = inner(slf.as_super().get())?;
-        PyTuple::new(
-            slf.py(),
-            carry
-                .cells()
-                .iter()
-                .map(|name| PyString::new(slf.py(), name)),
-        )
-    }
-}
-
-fn carries_dict<'py>(
-    py: Python<'py>,
-    cells: Vec<(Name, Vec<Option<Arc<emmy_ir::axis::Axis>>>)>,
-) -> PyResult<Bound<'py, PyDict>> {
-    let out = PyDict::new(py);
-    for (name, shape) in cells {
-        let entries: PyResult<Vec<Bound<'py, PyAny>>> = shape
-            .iter()
-            .map(|cell| match cell {
-                Some(axis) => axis_to_py(py, axis),
-                None => Ok(1i64.into_pyobject(py)?.into_any()),
-            })
-            .collect();
-        out.set_item(&*name, PyTuple::new(py, entries?)?)?;
-    }
-    Ok(out)
-}
-
-#[pymethods]
 impl Loop {
-    /// The carried states this loop carries, each with its cell shape.
-    #[getter]
-    fn carries<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyDict>> {
-        let l: &emmy_ir::statement::Loop = inner(slf.as_super().get())?;
-        carries_dict(slf.py(), l.carries())
-    }
-
     /// A loop is a reduce loop iff it carries something.
     #[getter]
     fn is_reduce(slf: &Bound<'_, Self>) -> PyResult<bool> {
         let l: &emmy_ir::statement::Loop = inner(slf.as_super().get())?;
         Ok(l.is_reduce())
     }
-}
 
-#[pymethods]
-impl StridedLoop {
+    /// Whether the loop reads its own store back along its axis (`Body::reads_back`): its rounds run in order.
     #[getter]
-    fn is_reduce(slf: &Bound<'_, Self>) -> PyResult<bool> {
-        let l: &emmy_ir::statement::StridedLoop = inner(slf.as_super().get())?;
-        Ok(l.is_reduce())
+    fn reads_back(slf: &Bound<'_, Self>) -> PyResult<bool> {
+        let l: &emmy_ir::statement::Loop = inner(slf.as_super().get())?;
+        Ok(l.body.reads_back(&l.axis.name))
+    }
+
+    /// Where the axis walks and how: `(start, end, step)`, each filled in where the loop states none (`0`, the
+    /// axis's extent, `1`).
+    fn walk<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
+        let l: &emmy_ir::statement::Loop = inner(slf.as_super().get())?;
+        let (walk, py) = (l.walk(), slf.py());
+        PyTuple::new(
+            py,
+            [
+                PyExpression::wrap(py, &walk.start)?,
+                PyExpression::wrap(py, &walk.end)?,
+                PyExpression::wrap(py, &l.stride())?,
+            ],
+        )
+    }
+
+    /// The loop over `axis` from `start` by `step`, until `end` or else the axis's extent: what a kernel writes
+    /// where the threads of a block stride through an axis, or a trip covers a block of positions.
+    #[staticmethod]
+    #[pyo3(signature = (axis, start, step, body, unroll=false, end=None, seed=true, unrolled=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn strided(
+        py: Python<'_>,
+        axis: &Bound<'_, PyAny>,
+        start: &Bound<'_, PyAny>,
+        step: &Bound<'_, PyAny>,
+        body: &Bound<'_, PyAny>,
+        unroll: bool,
+        end: Option<&Bound<'_, PyAny>>,
+        seed: bool,
+        unrolled: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let axis = axis_from_py(axis, 0)?;
+        let start = expression_from_py(start)?;
+        let end = match end {
+            Some(end) => expression_from_py(end)?,
+            None => axis.extent.expression.clone(),
+        };
+        // The whole axis is no range to state.
+        let whole = start == Expression::int(0) && end == axis.extent.expression;
+        let stmt = Statement::Loop(emmy_ir::statement::Loop {
+            axis,
+            body: Body::new(statements_from_py(body)?),
+            unroll,
+            seed,
+            unrolled,
+            loops: 1,
+            range: (!whole).then_some((start, end)),
+            step: Some(expression_from_py(step)?),
+        });
+        wrap_statement(py, &Arc::new(stmt))
     }
 }
 

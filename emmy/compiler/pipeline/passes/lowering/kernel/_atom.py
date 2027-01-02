@@ -30,10 +30,9 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import count
 
-from emmy.compiler.backend.cuda.dtype import cuda_name
 from emmy.compiler.dim import Dim
-from emmy.compiler.dtype import F32
-from emmy.compiler.ir.address import BYTE_SLAB_PAD, clamp_bound, clamp_to, gmem_axis_step, unclamped
+from emmy.compiler.dtype import F32, INTEGER_NAMES
+from emmy.compiler.ir.address import BYTE_SLAB_PAD, clamp_bound, clamp_to, gmem_axis_step, pick_swizzle_atom, unclamped
 from emmy.compiler.ir.atom import AtomKind, wide_accumulate
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
@@ -52,6 +51,7 @@ from emmy.compiler.ir.kernel.ir import (
     VOLTA_CROSSWISE,
     BlockScaleLoad,
     FragmentApply,
+    FragmentLoad,
     FragmentPromote,
     FragmentRepack,
     FragmentRowReduce,
@@ -71,8 +71,8 @@ from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.pure.lam import Lambda
 from emmy.compiler.ir.schedule import Side, Stage, Tile
 from emmy.compiler.ir.schedule.classic.refusals import chunk_partial_columns
-from emmy.compiler.ir.schedule.mask import cell_uniform, coordinate_aliases, select_masks
-from emmy.compiler.ir.schedule.packing import block_scaled_atom, packed_readings
+from emmy.compiler.ir.schedule.mask import cell_uniform
+from emmy.compiler.ir.schedule.packing import block_scaled_atom, copied_reading, packed_readings
 from emmy.compiler.ir.schedule.staging import chunk_key_stage, chunk_slab_dtype, chunk_slab_pad, copied_b
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
@@ -87,12 +87,9 @@ from emmy.compiler.ir.stmt import (
     Select,
     SelectBranch,
     Statement,
-    StridedLoop,
     Write,
     exposed_defines,
     free_names,
-    mask_select_predicate,
-    rename_free,
 )
 from emmy.compiler.ir.tile.ops import cone_stat, cone_stat_dtypes
 from emmy.compiler.pipeline.passes.lowering.kernel._stage import (
@@ -106,7 +103,6 @@ from emmy.compiler.pipeline.passes.lowering.kernel._stage import (
     cp_async_commit,
     cp_async_fill,
     cp_async_wait,
-    pick_swizzle_atom,
     pipelined_kloop,
     slab_smem,
     software_swizzle,
@@ -114,7 +110,8 @@ from emmy.compiler.pipeline.passes.lowering.kernel._stage import (
     stat_rows,
     sync_stat_fill,
 )
-from emmy.compiler.pipeline.search.space import PAIR_LDMATRIX, UNROLL
+from emmy.compiler.pipeline.passes.lowering.kernel._unroll import side_by_side
+from emmy.compiler.pipeline.search.space import UNROLL
 
 #: The contraction semiring — multiply ⊗ then accumulate ⊕ (add). The same multiply-add ``mma.sync``
 #: realizes; in the scalar tier it is a plain scalar fma loop.
@@ -141,9 +138,9 @@ def unroll_ok_n(trips: int, cap: int | None = None) -> bool:
 def _unshadowed(body, states: tuple[str, ...]) -> list:
     """``body`` with its OWN definition of a carried state renamed apart, if it has one.
 
-    The tail replicates under the same ``__c{i}_{j}`` suffix the states take, so a tail that DEFINES
+    The tail replicates under the same ``__t{i}_{j}`` suffix the states take, so a tail that DEFINES
     a value spelled like one of them lands on that cell's accumulator: two declarations of one name
-    in one scope, which nvcc refuses (``acc0__c0_0 has already been declared``). It happens where the
+    in one scope (``acc0__t0_0`` defined twice), an SSA fault. It happens where the
     tail RECOMPUTES the carrier's own fold — one traced value whose two occurrences the tree could
     not share because they were formed differently — and however alike they look those are two
     values, so the tail's takes its own name. A tail that only READS a state is untouched, and still
@@ -158,7 +155,7 @@ def copy_cell(body, sigma, suffix: str, protected) -> list:
     """One copy of a tiled reduce ``body``: σ-substitute its indices (``sigma``) and suffix every
     per-copy SSA name (the shared grid / reduce / lane coordinates in ``protected`` pass through
     unrenamed). This is the **one** replication mechanic shared by the register tile (this module,
-    one copy per output cell ``(i, j)`` → ``__c{i}_{j}``) and the ILP register fold (``_factor``
+    one copy per output cell ``(i, j)`` → ``__t{i}_{j}``) and the ILP register fold (``_factor``
     ``_tile_reduce_axis``, one copy per accumulator chain ``r`` → ``__r{r}``); the caller supplies the per-copy
     ``sigma`` (the coordinate offset) and ``suffix`` (the SSA tag)."""
     # Replication keeps each nested loop's binder. Its coordinate reads must keep the same name.
@@ -209,8 +206,8 @@ def _hoist_k_invariant(body, k_name: str) -> tuple[tuple, tuple]:
     What a loop-varying statement defines is read off its WHOLE tree, not its own head: a reduce
     over some other axis is one statement whose accumulator its body binds, and reading only the
     head left that accumulator invariant — so the projection above it hoisted ahead of the loop
-    that fills it, and the kernel read a name declared later (nvcc: *identifier "acc7__ar0" is
-    undefined*). A statement that reads the coordinate carries everything it binds with it.
+    that fills it, and the kernel read a name defined later (``acc7__ar0``, read before its
+    definition). A statement that reads the coordinate carries everything it binds with it.
     """
     varying = {k_name}
     hoisted: list[Statement] = []
@@ -255,7 +252,9 @@ def _direct_operand(load, inputs, *, k_name: str, own: str | None, legacy: tuple
     Reduction-minor means the reduction coordinate is the unit-stride one — the A loader's only
     layout, and B's transposed one. ``legacy`` is the dim-position answer, kept for an address that
     is not affine in the coordinates and for a symbolic extent, which leaves the strides of every
-    earlier dim unknown. Neither coordinate unit-stride raises: the loader has no such address."""
+    earlier dim unknown. Neither coordinate unit-stride raises: the loader has no such address. Nor has it one
+    whose leading dimension walks backwards, a coordinate the address takes away (``w[n - 1 - j, k]``): a
+    fragment's rows run forward."""
     coords = (k_name, *(() if own is None else (own,)))
     tensor = inputs.get(load.input) if inputs else None
     if tensor is None or len(tensor.shape) != len(load.index):
@@ -278,6 +277,8 @@ def _direct_operand(load, inputs, *, k_name: str, own: str | None, legacy: tuple
         return legacy
     strides = {name: form[1].get(name, 0) for name in coords}
     own_stride = 1 if own is None else strides[own]
+    if min(strides[k_name], own_stride) < 0:
+        raise ValueError(f"gmem-direct fragment read of {load.input!r}: its leading dimension walks backwards ({strides})")
     if strides[k_name] == 1:
         return True, own_stride
     if own_stride == 1:
@@ -287,6 +288,40 @@ def _direct_operand(load, inputs, *, k_name: str, own: str | None, legacy: tuple
         f"(stride {strides[k_name]}) nor {own!r} (stride {own_stride}) is unit-stride, "
         f"so the operand has no leading dimension"
     )
+
+
+def _staged_load(
+    atom,
+    *,
+    frag: str,
+    src_buffer: str,
+    src_index,
+    role: str,
+    ldm: int,
+    swizzle: str = "NONE",
+    b_trans: bool = False,
+    byte_slab: bool = False,
+    **gather,
+) -> Statement:
+    """The drain of one fragment from a staged slab: one ``ldmatrix`` where the instruction applies (a slab of
+    16-bit elements read by a fragment of the m16n8k16 layout), else the gather element by element (a slab of bytes
+    or of 32-bit floats, which ``ldmatrix`` has no form for, and Volta, which has no ``ldmatrix``). ``gather`` holds
+    what only the gather reads: the companion slab of block scales and the fragment's register cell."""
+    if byte_slab or atom.fragment_layout == "m8n8k4" or atom.operand_dtype(role).nbytes == 4:
+        return FragmentLoad(
+            frag=frag,
+            src_buffer=src_buffer,
+            src_index=src_index,
+            role=role,
+            fragment_layout=atom.fragment_layout,
+            ldm=ldm,
+            b_trans=b_trans,
+            staged=True,
+            slab_layout=swizzle,
+            **gather,
+        )
+    assert gather.get("scale_buffer") is None, "a slab with block scales is a slab of bytes"
+    return LdmatrixLoad(frag=frag, src_buffer=src_buffer, src_index=src_index, role=role, ldm=ldm, swizzle=swizzle, b_trans=b_trans)
 
 
 def _clamp_bound(load, axis_name: str, bound: Expression | None) -> Expression | None:
@@ -372,7 +407,7 @@ def _warp_epilogue(tail: list[Statement], acc: str, m_name: str, n_name: str, si
 
 # ---- operand staging (smem slab + ldmatrix drain) ---------------------------------------------- #
 # The warp tier's smem operand pipeline, driven off the node's :class:`Stage`. Synchronous copy, cp.async, and TMA
-# share the slab + the staged-``LdmatrixLoad`` drain (:func:`_staged_inner_atom_loop`) AND the
+# share the slab + the staged fragment load drain (:func:`_staged_inner_atom_loop`) AND the
 # slab swizzle modes (:meth:`_MmaOps.slab_swizzles`); only who applies the fill-side permutation
 # differs — TMA swizzles in hardware during the box copy, a cp.async fill XORs its destination
 # index in software — and the drain XOR undoes either. Staging is a **pure perf
@@ -386,38 +421,44 @@ def _fold_frag(base: str, fold: int) -> str:
     return base if fold == 0 else f"{base}_x{fold}"
 
 
-# The f16-accumulate (``_f16acc`` atom) chunked-promote scheme: the mma chain accumulates into
-# packed f16 fragments at the full HMMA rate, and a periodic ``FragmentPromote`` folds them into
+# The chunked-promote scheme of an atom whose own sum is short (:attr:`AtomKind.sums_in_parts`): the mma chain
+# accumulates one chunk of K into partial fragments, packed f16 at the full HMMA rate or the f32 registers of an FP8
+# ``wgmma``, whose unit keeps about 14 bits of a sum, and a periodic promote (:func:`_promotes`) folds them into
 # f32 shadow fragments (which keep the ``_c{i}_{j}`` names the store / epilogue reads, so the sink
 # is untouched). Staged rows promote once per bk chunk (the chunk IS the cadence); the gmem-direct
 # K-loop promotes every ``_F16ACC_STEPS`` atom-K steps plus a final fold after the loop.
 _F16ACC_STEPS = 4  # gmem-direct promote cadence: atom-K steps per f16 chunk (64 K-elems at k16)
+# The FP8 ``wgmma`` promotes twice a chunk, every 64 terms: the longest sum no output of which missed the strict check
+# on an H100 (16.8 million outputs over 5,120 terms: 1,380 missed it at 128 and 68,467 at 256).
+_WGMMA_PART_STEPS = 2
 
 
-def _f16acc(atom) -> bool:
-    """Whether ``atom`` is an f16-accumulate mma cell (a 16-bit C operand) — selects the chunked
-    f16→f32 promote scheme above."""
-    return isinstance(atom, AtomKind) and atom.operand_dtype("c").nbytes == 2
+def _in_parts(atom) -> bool:
+    """Whether ``atom`` sums a part of K at a time — selects the chunked promote scheme above."""
+    return isinstance(atom, AtomKind) and atom.sums_in_parts
 
 
 def _mma_c_base(atom, i: int, j: int) -> str:
-    """The mma-target C fragment base name for cell ``(i, j)`` — the packed f16 ``_ch{i}_{j}`` on
-    an f16-accumulate atom (its f32 shadow keeps the ``_c{i}_{j}`` name the store reads), else the
+    """The mma-target C fragment base name for cell ``(i, j)`` — the partial ``_ch{i}_{j}`` on
+    an atom that sums in parts (its f32 shadow keeps the ``_c{i}_{j}`` name the store reads), else the
     plain ``_c{i}_{j}``."""
-    return f"_ch{i}_{j}" if _f16acc(atom) else f"_c{i}_{j}"
+    return f"_ch{i}_{j}" if _in_parts(atom) else f"_c{i}_{j}"
 
 
-def _f16acc_promotes(atom, m_reg: int, n_reg: int, n_folds: int, frag_ns: str = "") -> list[Statement]:
-    """One :class:`FragmentPromote` per C cell × fold channel — the f16 chunk fold into the f32
-    shadows (also the FINAL fold: the shadows carry the full sum only after it runs)."""
-    return [
-        FragmentPromote(
-            dst=_fold_frag(f"{frag_ns}_c{i}_{j}", f), src=_fold_frag(f"{frag_ns}_ch{i}_{j}", f), fragment_layout=atom.fragment_layout
-        )
+def _promotes(atom, m_reg: int, n_reg: int, n_folds: int, frag_ns: str = "") -> list[Statement]:
+    """One promote per C cell × fold channel — the chunk's fold into the f32 shadows (also the FINAL fold: the
+    shadows carry the full sum only after it runs). Packed halves convert and are zeroed
+    (:class:`FragmentPromote`); partials of floats are added as they are, and the next part's first product
+    overwrites them (:func:`_wgmma_drain`)."""
+    cells = [
+        (_fold_frag(f"{frag_ns}_c{i}_{j}", f), _fold_frag(f"{frag_ns}_ch{i}_{j}", f))
         for f in range(n_folds)
         for i in range(m_reg)
         for j in range(n_reg)
     ]
+    if atom.operand_dtype("c") == F32:
+        return [FragmentApply(out=total, op=_ADD, args=fragment_args((total, part), (FRAG, FRAG)), in_place=True) for total, part in cells]
+    return [FragmentPromote(dst=total, src=part, fragment_layout=atom.fragment_layout) for total, part in cells]
 
 
 def _staged_inner_atom_loop(
@@ -438,7 +479,7 @@ def _staged_inner_atom_loop(
     parts: bool = False,
 ) -> list[Statement]:
     """The inner atom-K drain shared by every staged path: read the A/B ``slabs`` via
-    ``LdmatrixLoad(staged=True)`` + ``MmaSyncPtx``. The leaf uses modern ``ldmatrix`` instructions
+    the staged drain (:func:`_staged_load`) + ``MmaSyncPtx``. The leaf uses modern ``ldmatrix`` instructions
     or the Volta cooperative shared gather according to the atom fragment layout. ``slabs`` is ``(A, B…)`` — one B slab per fold
     channel (one for the ordinary matmul; N for the multi-B gate/up node, whose ONE ldmatrix'd A
     fragment feeds a per-channel mma chain into a per-channel C fragment). Slab-local indices —
@@ -446,7 +487,7 @@ def _staged_inner_atom_loop(
     producer filled the (plain row-major, NONE-swizzle) slab; ``mn`` is the ``(m, n)`` :class:`Side`
     pair.
 
-    ``reg_depth == 1`` (default): one ``StridedLoop`` over the ``bk`` atom-K steps, fragment-load-then-mma
+    ``reg_depth == 1`` (default): one loop over the ``bk`` atom-K steps, fragment-load-then-mma
     inline (the operand fragments ``_a{i}``/``_b{j}`` reused every step). ``reg_depth >= 2`` (the
     ``STAGE`` ``/p<n>`` smem→register double-buffer): the loop is **fully unrolled** into a software
     pipeline that ldmatrixes the next atom-K step into an alternate fragment slot (``_a{i}_s{slot}``)
@@ -458,7 +499,7 @@ def _staged_inner_atom_loop(
     filled, while a later chunk prefetches into another slot.
 
     ``swizzles`` (per-slab, aligned with ``slabs``): the smem swizzle mode each slab was written
-    with (TMA in-copy, or the cp.async fill's software XOR) — threaded onto each ``LdmatrixLoad``
+    with (TMA in-copy, or the cp.async fill's software XOR) — threaded onto each drain
     so its address XOR undoes the fill's chunk permutation (``"NONE"`` reads the plain row-major
     slab).
 
@@ -466,11 +507,11 @@ def _staged_inner_atom_loop(
     — ``tile_n`` rows × ``bk_elems`` K cols, the serving ``F.linear`` layout staged in its own
     gmem orientation): the B read takes A's row/col convention (tile coord the ROW, K the col,
     ``ldm = bk_elems``) and drains via the plain (no ``.trans``) ldmatrix — the
-    ``LdmatrixLoad(b_trans=True)`` staged path. Always ``False`` for A.
+    ``b_trans=True`` staged path. Always ``False`` for A.
 
     ``byte_slabs`` (per-slab, aligned with ``slabs``): a 1-byte (fp8) slab — ldmatrix is b16-only
     below sm_100a, so its drain is the cooperative per-lane byte gather instead
-    (``LdmatrixLoad(byte_slab=True)`` — the gmem fragment-loader lane map pointed at the slab; a
+    (a staged ``FragmentLoad`` — the gmem fragment-loader lane map pointed at the slab; a
     16-bit fragment converts per element, an fp8 fragment repacks raw bytes). NONE-swizzle by
     construction; ``pads`` (per-slab row pad in elements, the cp.async byte slabs'
     ``BYTE_SLAB_PAD``) rides the drain ``ldm`` so reads stride the padded rows.
@@ -569,12 +610,12 @@ def _staged_inner_atom_loop(
                     row = BinaryExpression("+", off, row)
                 frag = f"{frag_of(x)}{suffix}"
                 reads.append(
-                    LdmatrixLoad(
+                    _staged_load(
+                        atom,
                         frag=frag,
                         src_buffer=slab,
                         src_index=(row, col),
                         role=role,
-                        staged=True,
                         ldm=ldm,
                         swizzle=swz,
                         b_trans=role == "b" and is_row,
@@ -582,7 +623,6 @@ def _staged_inner_atom_loop(
                         scale_buffer=scale_slab,
                         scale_index=scale_index,
                         scale_ldm=scale_ldm,
-                        fragment_layout=atom.fragment_layout,
                         fragment_index=x,
                     )
                 )
@@ -611,7 +651,7 @@ def _staged_inner_atom_loop(
     if reg_depth < 2 or n_steps < 2:  # single-buffer: the inline fragment-load → mma loop
         body = ldms(Var(ki), "") + mmas("")
         return [
-            StridedLoop(
+            Loop.strided(
                 axis=Axis(name=ki, extent=bk_elems),
                 start=Literal(0, "int"),
                 step=Literal(atom_k, "int"),
@@ -637,15 +677,16 @@ def _staged_inner_atom_loop(
 
 def _wgmma_drain(*, operands, slot, mn, atom, bk_elems: int, frag_ns: str, n_folds: int, wait: bool = True) -> list[Statement]:
     """The warp-group drain — the ``wgmma`` leaf reading ring ``slot``. Both operands stay in
-    shared memory: each k16 step builds one matrix descriptor per operand and issues one
+    shared memory: each step of the atom's K builds one matrix descriptor per operand and issues one
     ``wgmma.mma_async`` per group of ``cells_per_instruction`` accumulator cells along N, and the
-    chunk closes with a commit and a wait so the slot can be released. The four warps of a group
+    chunk closes with a commit and a wait so the slot can be released. An atom that sums in parts does the same
+    after each part, and adds it to the totals. The four warps of a group
     emit the same descriptors (the row block ``64·(warp/4)`` of the slot); the hardware hands warp
     ``i`` rows ``16i..16i+15`` of it, which is exactly the m16n8 row the epilogue expects at ``f1``.
 
-    Descriptor geometry (128-byte swizzle, 16-bit elements): a K-major slab (A, or a transposed B)
+    Descriptor geometry (128-byte swizzle): a K-major slab (A, or a transposed B)
     stores one swizzle row per tile row, so the stride between 8-row core groups is
-    ``8 · bk · 2`` bytes and the leading offset is unused; an N-contiguous B slab is MN-major
+    1024 bytes and the leading offset is unused; an N-contiguous B slab, of 16-bit elements alone, is MN-major
     (``trans_b``) and atom-major (``Operand.atoms``): one swizzle row per K row, its core groups
     eight rows (1024 bytes) apart and each further 64-column atom its own ``bk`` rows down, which
     is the leading offset."""
@@ -671,7 +712,11 @@ def _wgmma_drain(*, operands, slot, mn, atom, bk_elems: int, frag_ns: str, n_fol
     grp_row = BinaryExpression("*", BinaryExpression("/", Var(m.unit), Literal(4, "int")), Literal(64, "int"))
     a_cols = bk_elems + getattr(a_op, "pad_cols", 0)
     stmts: list[Statement] = [WgmmaFence()]
+    # The steps one sum of the unit spans, and what ends it.
+    period, promotes = (_WGMMA_PART_STEPS, _promotes(atom, 1, n.reg, n_folds, frag_ns)) if _in_parts(atom) else (n_steps, [])
     for step in range(n_steps):
+        if step and step % period == 0:
+            stmts += [WgmmaCommit(), WgmmaWait(0), *promotes, WgmmaFence()]
         kcol = Literal(step * atom_k, "int")
         a_desc = f"{frag_ns}_da{step}"
         stmts.append(
@@ -708,13 +753,13 @@ def _wgmma_drain(*, operands, slot, mn, atom, bk_elems: int, frag_ns: str, n_fol
                         b_desc=b_desc,
                         shape=atom.ptx_shape,
                         ab_dtype=atom.ab_dtype,
-                        scale_d=1,
+                        scale_d=0 if promotes and step % period == 0 else 1,
                         trans_a=0,
                         trans_b=0 if trans else 1,
                     )
                 )
     stmts += [WgmmaCommit(), WgmmaWait(0)] if wait else [WgmmaCommit()]
-    return stmts
+    return [*stmts, *promotes]
 
 
 def _min(a: Expression, b: Expression) -> Expression:
@@ -747,7 +792,7 @@ def _sibling_sigma(sibling: Side | None) -> dict[str, Expression]:
     return {} if sibling is None else {sibling.axis.name: _side_base(sibling)}
 
 
-def _slab_index(operand_index, *, tile: Side, tile_base, k_axis, tile_is_row: bool, sibling: Side | None = None):
+def _slab_index(operand_index, *, tile: Side, tile_base, k_axis, tile_is_row: bool, sibling: Side | None = None, ragged: bool = False):
     """The **one** cp.async slab gmem-index factory, for either operand and either tier. The slab's
     inner (contiguous) dim maps to the contraction ``k_axis``, its outer dim to the stationary ``tile``
     axis (``m`` for A, ``n`` for B). For A the tile axis is the slab ROW (K the col); for B they swap
@@ -762,12 +807,13 @@ def _slab_index(operand_index, *, tile: Side, tile_base, k_axis, tile_is_row: bo
             tc, kc = (row, col) if tile_is_row else (col, row)
             t = BinaryExpression("+", tile_base, tc)
             k = BinaryExpression("+", k0, kc)
-            # A SYMBOLIC K's last chunk overhangs the extent. Here K is the slab's OUTER dim (the
+            # A ``ragged`` K's last chunk overhangs the extent: a symbolic K, or a static one the
+            # chunk does not divide. Here K is the slab's OUTER dim (the
             # contiguous copy chunk runs along the tile axis), so the overhanging row clamps to the
             # last valid one exactly as a masked tile row does — a duplicate row is copied and the
             # compute fill zeroes the matching A lanes, so it folds to nothing. The K-major
             # orientations have no such row and stay refused (``computed_operand_cover``).
-            if not tile_is_row and not k_axis.extent.is_static:
+            if not tile_is_row and ragged:
                 k = clamp_to(k, k_axis.extent_expression())
             sig = Sigma(
                 {
@@ -881,7 +927,10 @@ def _slab_operands(
         # through σ untouched — the stage resolvers gated them tile/K-invariant). The flash K/V
         # ``(1, 1, bn, head_dim)`` convention, extended to the matmul tiers.
         box = (1,) * (len(index_srcs[i]) - 2) + block if len(index_srcs[i]) > 2 else None
-        index = _slab_index(index_srcs[i], tile=tile, tile_base=tile_base, k_axis=k_axis, tile_is_row=is_row, sibling=sibling)
+        ragged = not k_axis.extent.is_static or k_axis.extent.as_static() % bk_elems != 0
+        index = _slab_index(
+            index_srcs[i], tile=tile, tile_base=tile_base, k_axis=k_axis, tile_is_row=is_row, sibling=sibling, ragged=ragged
+        )
         ops.append(
             Operand(
                 tag=tag,
@@ -891,8 +940,7 @@ def _slab_operands(
                 coords=_box_origin(index_srcs[i], tile=tile, tile_base=tile_base, k_axis=k_axis, sibling=sibling),
                 index=_stacked(index, bk_elems, block[1]) if atoms > 1 else index,
                 swizzle=swizzles[i],
-                dtype=cuda_name(elem) if elem is not None else None,
-                elem_bytes=elem.nbytes if elem is not None else None,
+                dtype=elem,
                 trans=i == 1 and b_trans,
                 atoms=atoms,
                 pad_cols=pads[i],
@@ -925,6 +973,16 @@ def _cta(mn: tuple[Side, Side], lanes: int, n_threads: int) -> CtaTile:
 def _stat_slab(name: str) -> str:
     """The smem row buffer bridging per-row statistic ``name`` from the sync prologue to the fill."""
     return f"_a_stat_{name}"
+
+
+def _stat_read(name: str, row: Expression, dtypes: dict) -> Load:
+    """The fill's read of statistic ``name`` back from its row (:func:`_stat_slab`), typed where it is created: an
+    integer row reads back as its integer — a shift amount or a modulus the cell's integer arithmetic reads, which the
+    float default would turn into float arithmetic with no spelling — and a float row at the cell's f32."""
+    dtype = dtypes.get(name)
+    return Load(
+        names=(name,), input=_stat_slab(name), index=(row,), dtype=dtype if dtype is not None and dtype.name in INTEGER_NAMES else None
+    )
 
 
 def _k_masked(stmts: list[Statement], value: str, k: Expression, k_ext: Expression | None) -> tuple[list[Statement], str]:
@@ -998,6 +1056,8 @@ def _a_slab_operand(
     Returns ``(operand, copied, prologue)``."""
     pro, cell, stats, chunk = seam
     chunk_pro, chunk_stats, _block = chunk or ((), (), 0)
+    stat_dtypes = cone_stat_dtypes(pro, stats, inputs)
+    chunk_stat_dtypes = cone_stat_dtypes(chunk_pro, chunk_stats, inputs)
     m_name, k_name = mn[0].axis.name, k_axis.name
     a_slab = c.operands[0].as_slab()
     if a_slab is not None:
@@ -1037,8 +1097,8 @@ def _a_slab_operand(
         # σ is hygienic (:meth:`Statement.substitute`): a cone statistic re-binding the contraction axis
         # name (attention's k-norm inside the K cone) keeps its own iteration var.
         sigma = Sigma({m_name: m_coord(row), k_name: k_coord(k)})
-        reads = Body(cell).ssa_uses - Body(cell).definitions.keys()
-        stmts: list[Statement] = [Load(names=(nm,), input=_stat_slab(nm), index=(row,)) for nm in (*stats, *chunk_stats) if nm in reads]
+        reads = Body(cell).ssa_uses - Body(cell).defined
+        stmts: list[Statement] = [_stat_read(nm, row, {**stat_dtypes, **chunk_stat_dtypes}) for nm in (*stats, *chunk_stats) if nm in reads]
         stmts += [s.substitute(sigma) for s in cell]
         return _k_masked(stmts, c.operands[0].exposes[-1], k, k_ext)
 
@@ -1054,18 +1114,17 @@ def _a_slab_operand(
             row_body=row_body,
             cta=cta,
             stat=cone_stat(c.operands[0], k_name, axes),
-            dtypes={nm: cuda_name(dt) for nm, dt in cone_stat_dtypes(pro, stats, inputs).items()},
+            dtypes=stat_dtypes,
         )
     before = None
     if chunk_stats:
-        chunk_dtypes = {nm: cuda_name(dt) for nm, dt in cone_stat_dtypes(chunk_pro, chunk_stats, inputs).items()}
-        prologue += stat_rows(chunk_stats, _stat_slab, row_axis, dtypes=chunk_dtypes)
-        reads = [nm for nm in stats if nm in Body(chunk_pro).ssa_uses - Body(chunk_pro).definitions.keys()]
+        prologue += stat_rows(chunk_stats, _stat_slab, row_axis, dtypes=chunk_stat_dtypes)
+        reads = [nm for nm in stats if nm in Body(chunk_pro).ssa_uses - Body(chunk_pro).defined]
         stat = next(edge for edge in c.operands[0].operands if set(chunk_stats) & set(edge.exposes))
 
         def before(k0):
             sigma = Sigma({m_name: m_coord(Var(row_axis.name)), k_name: k_coord(k0)})
-            row_body = [Load(names=(nm,), input=_stat_slab(nm), index=(Var(row_axis.name),)) for nm in reads]
+            row_body = [_stat_read(nm, Var(row_axis.name), stat_dtypes) for nm in reads]
             row_body += [s.substitute(sigma) for s in chunk_pro]
             return sync_stat_fill(
                 stats=chunk_stats,
@@ -1074,7 +1133,7 @@ def _a_slab_operand(
                 row_body=row_body,
                 cta=cta,
                 stat=stat,
-                dtypes=chunk_dtypes,
+                dtypes=chunk_stat_dtypes,
                 declare=False,
             )
 
@@ -1153,7 +1212,7 @@ def _sync_operands(
     if pads[0]:
         a_op = replace(a_op, pad_cols=pads[0])
     if elems:
-        a_op = replace(a_op, dtype=cuda_name(elems[0]), elem_bytes=elems[0].nbytes)
+        a_op = replace(a_op, dtype=elems[0])
     # One B slab per fold channel (the multi-B node fills each projection's weights alongside the
     # one compute-filled A slab); drain order is (A, B0, B1, …) regardless of which fill each rides.
     # ``swizzles`` are the per-operand slab modes (the mma tier's ``slab_swizzles``; NONE elsewhere):
@@ -1178,7 +1237,7 @@ def _sync_operands(
         tag = "b" if f == 0 else f"b_x{f}"
         # The channel's B is a TERM: a gmem read is a slab (one ``Load`` over its coordinates) and
         # copies; anything else is a producer cone and compute-fills.
-        slab = edge.as_slab() if isinstance(edge, Fold) and copied_b(c, edge, inputs) else None
+        slab = edge.as_slab() if isinstance(edge, Fold) and copied_b(c, edge, inputs, elems[1] if elems else slab_dtype) else None
         bl = slab.load if slab is not None else edge
         if not isinstance(bl, Load):
             b_body = bl.lower(axes=axes)
@@ -1193,7 +1252,7 @@ def _sync_operands(
 
             op = SyncOperand(tag=tag, shape=(bk_elems * b_atoms, mn[1].tile // b_atoms), value=b_value, swizzle=swizzles[1])
             if elems:
-                op = replace(op, dtype=cuda_name(elems[1]), elem_bytes=elems[1].nbytes)
+                op = replace(op, dtype=elems[1])
             sync_ops.append(op)
             drain.append(op)
             continue
@@ -1213,7 +1272,7 @@ def _sync_operands(
             pads=pads,
             roles=(1,),
         )
-        op = replace(op, tag=tag, dtype=cuda_name(elems[1]) if elems else op.dtype, elem_bytes=elems[1].nbytes if elems else op.elem_bytes)
+        op = replace(op, tag=tag, dtype=elems[1] if elems else op.dtype)
         async_ops.append(op)
         drain.append(op)
     return tuple(drain), tuple(sync_ops), tuple(async_ops), prologue
@@ -1301,7 +1360,7 @@ def _packed_operands(
 
     # A packed pair's scale slab rides the transport's fragment dtype; an fp8 byte's keeps the f32
     # its scale multiplies in, so the drain's product rounds once, exactly where the fill's does.
-    f32_scale = dict(dtype="float", elem_bytes=4) if per_byte == 1 else {}
+    f32_scale = dict(dtype=F32) if per_byte == 1 else {}
 
     def channel_operands(channel, edge, tag: str) -> tuple[SyncOperand, Operand]:
         """One channel's ``(scale slab, bits slab)``: the scale compute-filled off ITS decode cone's
@@ -1358,8 +1417,7 @@ def _packed_operands(
             index=bits_index,
             trans=True,
             pad_cols=pad,
-            dtype=cuda_name(bits_dtype),
-            elem_bytes=bits_dtype.nbytes,
+            dtype=bits_dtype,
             scale=(scale_op.slab, block, per_byte),
         )
         return scale_op, bits_op
@@ -1454,8 +1512,7 @@ def _block_scaled_operands(
             index=index,
             trans=trans,
             pad_cols=pad,
-            dtype=cuda_name(dtype),
-            elem_bytes=dtype.nbytes,
+            dtype=dtype,
             scale=scale,
         )
 
@@ -1484,19 +1541,6 @@ def _block_scaled_operands(
     return (a_bits, *b_bits), copies, fills
 
 
-def _mask_add(stmt, selects: dict, frags) -> tuple[Select, str] | None:
-    """The coordinate mask ``stmt`` adds to a fragment value, with the value's name — the statement
-    pair the chunk tier lands as a coordinate-masking ``FragmentApply`` and reads for its stream bounds — or ``None``
-    for any other statement."""
-    op = stmt.value.operation if isinstance(stmt, Assign) else None
-    if op is None or op.name != "add":
-        return None
-    names = [operand.name for operand in stmt.value.operands if isinstance(operand, Var)]
-    selected = [name for name in names if name in selects]
-    source = [name for name in names if name in frags]
-    return (selects[selected[0]], source[0]) if len(selected) == len(source) == 1 else None
-
-
 def _negated(node: Expression) -> Expression | None:
     """The positive form of a negated term — ``-b`` as ``b``, ``(-c) * b`` as ``c * b`` — else ``None``."""
     if node.operation is None:
@@ -1514,6 +1558,7 @@ def _one_operation(stmts) -> list[Statement]:
     """``stmts`` with every ``Assign`` and ``Accum`` value one operation over names and literals: a nested operation
     node becomes a temp of its own, declared ahead, since a fragment program evaluates one operation at a time."""
     out: list[Statement] = []
+
     for stmt in stmts:
         if not isinstance(stmt, (Assign, Accum)):
             out.append(stmt)
@@ -1554,37 +1599,44 @@ def _mask_affine(predicate: BinaryExpression, names: frozenset[str]) -> tuple[di
     return None if form is None else (form[1], form[0])
 
 
-def _mask_key_bounds(
-    stmts, held: str, key: Axis, row: str, offset, bk: int, uniform: frozenset[str] = frozenset()
-) -> tuple[Expression | None, Expression | None]:
-    """The chunk range outside which every key is masked for every row of this CTA — the stream's
-    ``(k_first, k_end)``, each ``None`` when no mask bounds the keys on that side.
+def _outside(walked: tuple[Expression, Expression] | None, key: Axis, ragged: bool) -> tuple[BinaryExpression, ...]:
+    """Where a carrier that walks the range ``walked`` of ``key`` folds nothing, one comparison for each bound: a key
+    before a start, a key at or past an end. A start at zero bounds nothing. The axis's own extent is an end like
+    any other where the chunks do not tile it (``ragged``): the last chunk then overhangs the stream."""
 
-    The masks are the coordinate ``Select`` statements the prefix adds to the score (the pairs
-    :func:`_residence` turns into a coordinate mask), each read ONCE, ahead of the loop, for what
-    its masked branch says about whole chunks. ``key + ck > row + cr`` (or ``>=``) masks every key
-    from ``block_end + cr − ck`` on for the block's last row, and so for every row before it: the
-    stream stops there. ``key + ck < row + cr`` (or ``<=``) masks every key before
-    ``block_base + cr − ck`` for the block's first row, and so for every row after it: the stream
-    starts on the chunk that key falls in. Both are CTA-uniform in the grid var alone, and
-    bit-identical because a masked chunk folds the carrier identity exactly. The bound is derived
-    here and stored nowhere — the ``Select`` in the body is its one source. A mask that could take
-    a row's OWN key (a lead that stops a block before its last row, a lag that starts it after its
+    def past(bound: Expression) -> BinaryExpression:
+        # An end one past a coordinate is that coordinate, compared strictly: one comparison per element, no sum.
+        if isinstance(bound, BinaryExpression) and bound.op == "+" and bound.right == Literal(1, "int"):
+            return BinaryExpression(">", position, bound.left)
+        return BinaryExpression(">=", position, bound)
+
+    extent = key.extent_expression()
+    start, end = walked if walked is not None else (Literal(0, "int"), extent)
+    position = Var(key.name)
+    before = [BinaryExpression("<", position, bound) for bound in start.chain("maximum") if bound != Literal(0, "int")]
+    ends = [bound for bound in end.chain("minimum") if bound != extent]
+    return (*(past(bound) for bound in (*ends, *((extent,) if ragged else ()))), *before)
+
+
+def _key_bounds(
+    outside: tuple, key: Axis, row: str, offset, bk: int, uniform: frozenset[str]
+) -> tuple[Expression | None, Expression | None]:
+    """The chunk range outside which every key is outside the carrier's range for every row of this CTA — the
+    stream's ``(k_first, k_end)``, each ``None`` when the range bounds the keys on that side for no whole chunk.
+    ``outside`` holds the comparisons the range states (:func:`_outside`): where the carrier folds nothing.
+
+    Each is read ONCE, ahead of the loop, for what it says about whole chunks. ``key + ck > row + cr`` (or ``>=``)
+    leaves out every key from ``block_end + cr − ck`` on for the block's last row, and so for every row before it:
+    the stream stops there. ``key + ck < row + cr`` (or ``<=``) leaves out every key before ``block_base + cr − ck``
+    for the block's first row, and so for every row after it: the stream starts on the chunk that key falls in.
+    Both are CTA-uniform in the grid var alone, and bit-identical because a chunk outside the range folds the
+    carrier identity exactly. The bound is derived here and stored nowhere — the range is its one source. A bound
+    that could take a row's OWN key (a lead that stops a block before its last row, a lag that starts it after its
     first) could empty a row's stream, and is left to the per-element mask."""
-    selects = {stmt.name: stmt for stmt in stmts if isinstance(stmt, Select)}
-    fragments = {held}  # the score and every value the prefix derives from it (its scaling, say)
     first: Expression | None = None
     end: Expression | None = None
-    for stmt in _one_operation(stmts):  # a mask added inside a sum is one operation of its spelling
-        if isinstance(stmt, Assign) and stmt.value.free_vars() & fragments:
-            fragments.add(stmt.name)
-        masked = _mask_add(stmt, selects, fragments)
-        predicate = mask_select_predicate(masked[0]) if masked is not None else None
-        affine = _mask_affine(predicate, frozenset({key.name, row})) if predicate is not None else None
-        if affine is not None and affine[0] == {key.name: -1, row: 1}:
-            swapped = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
-            predicate = BinaryExpression(swapped[predicate.op], predicate.right, predicate.left)
-            affine = _mask_affine(predicate, frozenset({key.name, row}))
+    for predicate in outside:
+        affine = _mask_affine(predicate, frozenset({key.name, row}))  # the key is on the left of every comparison
         if affine is None or affine[0] != {key.name: 1, row: -1} or not affine[1].free_vars() <= uniform:
             continue
         if affine[1].free_vars():
@@ -1653,9 +1705,7 @@ def _staged(ops: _AtomOps, cells, offset, mn: tuple[Side, Side]):
     finalize: list[Statement] = []
     # The BLOCK-SCALED pair, keyed on the ATOM: both operands packed under a 16-bit atom is still
     # the single-sided shape, whose drain decodes each into 16-bit fragments.
-    single, pair = packed_readings((c,), ops.inputs)[id(c)]
-    bs_pair = pair if stage.is_async and block_scaled_atom(tile.atom) else None
-    packed = single if bs_pair is None and stage.is_async else None
+    packed, bs_pair = copied_reading(packed_readings((c,), ops.inputs)[id(c)], tile.atom, stage)
     if bs_pair is not None:
         tma = stage.transport == "smem-tma"
         operands, copies, fills = _block_scaled_operands(
@@ -1668,7 +1718,7 @@ def _staged(ops: _AtomOps, cells, offset, mn: tuple[Side, Side]):
             pad=0 if tma else BYTE_SLAB_PAD,
             k_axis=k_axis,
         )
-        common = dict(slab_dtype=cuda_name(elem), elem_bytes=elem.nbytes, cta=cta)
+        common = dict(slab_dtype=elem, cta=cta)
         # Pure copies when both operands' codes are stored; a fill underneath them when this
         # matmul computes its own A codes, which is the same two-group shape the packed
         # byte-slab stage takes for its scale fill. ``staging._block_scaled_warp_stage`` offers
@@ -1755,7 +1805,7 @@ def _staged(ops: _AtomOps, cells, offset, mn: tuple[Side, Side]):
                 pads=ops.slab_pads(),
                 elems=ops.slab_elems(),
             )
-        common = dict(slab_dtype=cuda_name(elem), elem_bytes=elem.nbytes, cta=cta)
+        common = dict(slab_dtype=elem, cta=cta)
         if stage.transport == "smem-tma":
             # TWO operand groups, not one. cp.async can ride inside the ``sync`` producer because
             # both are issued by the same threads under one CTA barrier; a TMA copy is armed on an
@@ -1794,10 +1844,11 @@ def _staged(ops: _AtomOps, cells, offset, mn: tuple[Side, Side]):
     else:
         # A cp.async-staged 1-byte (fp8) slab pads its rows (`BYTE_SLAB_PAD`) so the cooperative
         # byte-gather drain spreads across banks; a TMA box deposit is dense, so its byte slab
-        # stays unpadded (the resolver sized the budget with the same rule).
+        # stays unpadded (the resolver sized the budget with the same rule), and so does one a wgmma
+        # descriptor reads, whose rows are 128-byte swizzle rows.
         elems = ops.slab_elems()
         pads = tuple(
-            BYTE_SLAB_PAD if e.nbytes == 1 and stage.transport == "smem-async" else pad
+            BYTE_SLAB_PAD if e.nbytes == 1 and stage.transport == "smem-async" and not tile.atom.is_wgmma else pad
             for e, pad in zip(elems, ops.slab_pads(), strict=True)
         )
         geometry = dict(
@@ -1825,8 +1876,7 @@ def _staged(ops: _AtomOps, cells, offset, mn: tuple[Side, Side]):
         operands = (a_op, *b_ops)
         common = dict(
             operands=operands,
-            slab_dtype=cuda_name(elem),
-            elem_bytes=elem.nbytes,
+            slab_dtype=elem,
             cta=cta,
         )
         transport = TmaTransport(**common) if stage.transport == "smem-tma" else CpAsyncTransport(**common)
@@ -1858,26 +1908,25 @@ def _contract_kloop(c, cells, *, read_row, read_col, contract, wrap):
     operand reuse — an A read is shared across the row's columns and vice versa), contract every
     ``(row, col)`` pair into its accumulator, then wrap the whole body in the reduce loop. The only
     per-atom variation is the four leaf constructors (the "atom factory"): ``read_row`` / ``read_col``
-    build the operand read (``LdmatrixLoad`` fragment vs scalar ``Load``), ``contract`` the ⊗+accumulate
-    (``MmaSyncPtx`` vs ``Assign``+``Accum``), ``wrap`` the K-loop (``StridedLoop`` step ``atom_k`` vs a
+    build the operand read (a fragment load vs scalar ``Load``), ``contract`` the ⊗+accumulate
+    (``MmaSyncPtx`` vs ``Assign``+``Accum``), ``wrap`` the K-loop (a loop of step ``atom_k`` vs a
     unit ``Loop``). Returns ``(pre_decls, kloop_stmts)`` — no pre-decls here (accumulators ride
     ``state``).
 
     An operand read answers as ``(hoisted, per-step)``: what a computed cone evaluates ONCE for the
     row (its K seam's row-invariant prologue) rides ahead of the loop, the rest inside it. Only a
     read is split this way — the fold ``step`` accumulates, so it belongs to the step whatever it
-    reads."""
+    reads. A loop inside a computed operand is one loop for the rows of the tile
+    (:func:`~._unroll.side_by_side`): the rows of a product read one column operand in it."""
     rows = sorted({i for i, _ in cells})
     cols = sorted({j for _, j in cells})
     pre: list[Statement] = []
     body: list[Statement] = []
     for read, cells_of in ((read_row, rows), (read_col, cols)):
-        for index in cells_of:
-            hoisted, per_step = read(index)
-            pre += hoisted
-            body += per_step
-    for i, j in cells:
-        body += contract(i, j)
+        hoisted, per_step = zip(*map(read, cells_of), strict=True)
+        pre += side_by_side(hoisted)
+        body += side_by_side(per_step)
+    body += side_by_side([contract(i, j) for i, j in cells])
     return [], wrap(pre, body)
 
 
@@ -1899,34 +1948,9 @@ def _cell_varying(body, side: Side | None) -> bool:
     A[m, k, n]``) — and then the row read is BOTH the wrong value for every column but the first and
     a reference to a coordinate the kernel does not define: after the tile split only the ``_b`` /
     ``_u`` split vars are bound, so the per-copy rename (:func:`copy_cell`) suffixes the surviving
-    axis name into an undefined identifier (nvcc: ``identifier "a1__ar9" is undefined``, the
-    whole-model qwen3-0.6b layer-0 o_proj on sm_89). Such an operand is read per CELL instead."""
+    axis name into a name nothing defines (``a1__ar9``, the whole-model qwen3-0.6b layer-0 o_proj on sm_89).
+    Such an operand is read per CELL instead."""
     return side is not None and any(side.name in free_names(stmt) for stmt in body)
-
-
-def _dedup_loads(stmts: list[Statement]) -> list[Statement]:
-    """Collapse syntactically-identical scalar ``Load``s (same buffer + index) to one binding,
-    rewriting the dropped names to the survivor — the operand reuse a register tile exists for (a
-    load not referencing the ``m`` cell axis is shared across the ``n`` cells, and vice versa).
-
-    Dedup itself is per-``stmts`` (this list only); the rewrite reaches nested scopes, since an
-    epilogue cell's output sweep consumes the loads hoisted above it. It goes through
-    :func:`~emmy.compiler.ir.stmt.rename_free` so a nested scope re-binding a dropped
-    name keeps its own binding."""
-    seen: dict = {}
-    rename: dict[str, str] = {}
-    kept: list[Statement] = []
-    for s in stmts:
-        if isinstance(s, Load) and s.is_scalar:
-            sig = (s.input, tuple(str(e) for e in s.index))
-            if sig in seen:
-                rename[s.names[0]] = seen[sig]
-                continue
-            seen[sig] = s.names[0]
-        kept.append(s)
-    if rename:
-        kept = [rename_free(s, rename) for s in kept]
-    return kept
 
 
 def _guard_writes(stmts: list[Statement], cond) -> list[Statement]:
@@ -1969,7 +1993,7 @@ def _scalar_bound(mn, offset, i: int, j: int):
 
 def _scalar_protected(tile: Tile, lead: tuple = (), *, k_axis: Axis) -> frozenset[str]:
     """The shared iteration coordinates — the block / unit / loop / extent vars excluded from the
-    per-cell SSA rename (everything else is suffixed ``__c{i}_{j}`` so each cell owns its names).
+    per-cell SSA rename (everything else is suffixed ``__t{i}_{j}`` so each cell owns its names).
     ``lead`` is the kernel's leading (batch / ksplit) grid axes: one coordinate for the whole cell
     block, so renaming one would emit a reference no enclosing loop defines. ``copy_cell`` protects
     the coordinates bound inside each copy."""
@@ -1990,7 +2014,7 @@ def _scalar_drain(c: Fold, cells, offset, operands, ki: str, bk_elems: int, base
     (NOT via the masked gmem-direct σ, whose ``% extent`` wrap would corrupt the slab index for an
     overhanging cell): the slab is indexed by the **local** tile coordinate ``offset[{0,1}].base(...) −
     base`` (``m_uvar·reg_m + i`` ∈ [0, tile_m), always in-slab), so an overhanging cell reads a
-    clamped / zero-filled slab row and its store is discarded by the guard. ``_dedup_loads`` still
+    clamped / zero-filled slab row and its store is discarded by the guard. The body's optimization
     shares A across the n-cells and B across the m-cells exactly as gmem-direct does. **Seed-less**
     (the accumulators are pre-seeded once by :meth:`_ScalarOps.state` outside the
     outer slab loop, so the drain folds into them without re-seeding. Each operand adds its
@@ -2001,7 +2025,7 @@ def _scalar_drain(c: Fold, cells, offset, operands, ki: str, bk_elems: int, base
     a_name = c.operands[0].exposes[-1]
     body: list[Statement] = []
     for i, j in cells:
-        sfx = f"__c{i}_{j}"
+        sfx = f"__t{i}_{j}"
         an = f"{a_name}{sfx}"
         m_local = BinaryExpression("-", offset[0].base(i), row_base)
         n_local = BinaryExpression("-", offset[1].base(j), col_base)
@@ -2017,7 +2041,7 @@ def _scalar_drain(c: Fold, cells, offset, operands, ki: str, bk_elems: int, base
             body.append(Load(names=(bn,), input=op.slab, index=(b_row, b_col)))
             body.append(Assign(vn, apply(_MUL, bn, an)))
             body.append(Accum(name=cn, value=vn, op=_ADD, axes=(ki,)))
-    body = _dedup_loads(body)
+    body = list(body)
     # seed=False: the accumulators are pre-seeded once by _ScalarOps.state outside the outer slab loop, so
     # this inner drain must NOT re-declare (re-zero) them each slab iteration.
     return Loop(axis=Axis(name=ki, extent=bk_elems), body=Body(tuple(body)), unroll=unroll_ok_n(bk_elems, 64), seed=False)
@@ -2148,23 +2172,21 @@ class _MmaOps(_AtomOps):
         return self.tile.atom.operand_dtype("a")
 
     def slab_elems(self) -> tuple:
-        """Per-operand slab element dtypes — the atom's operand dtype, except a 1-byte
-        (fp8-stored) operand, whose slab keeps the STORAGE dtype: the raw bytes stage verbatim
-        and the drain converts (W8A16) or repacks (the k32 atoms). Mirrors the resolver's dtype
+        """Per-operand slab element dtypes (``AtomKind.slab_dtype``): a 1-byte (fp8-stored) operand keeps
+        the STORAGE dtype where the drain converts (W8A16) or repacks (the k32 atoms). Mirrors the resolver's dtype
         legality (``schedule.staging.resolve_warp_stage``), so a mismatch that staged would already
         have declined there."""
         out = []
         for edge, role in ((self.c.operands[0], "a"), (self.c.operands[1], "b")):
-            dt = self.tile.atom.operand_dtype(role)
             t = self.inputs.get(edge.as_slab().load.input) if self.inputs and edge.as_slab() is not None else None
-            out.append(t.dtype if t is not None and t.dtype.nbytes == 1 else dt)
+            out.append(self.tile.atom.slab_dtype(role, None if t is None else t.dtype))
         return tuple(out)
 
     def carried_drain(self, operands, mn):
         """The drain as ``slot -> (steps, loads(step, suffix), mmas(suffix))`` for a K loop that
         double-buffers the fragments across chunk boundaries (``STAGE`` ``/p2`` on a cp.async ring,
         :func:`pipelined_kloop`), or ``None`` where the drain has more to it than loads and mmas."""
-        if self.tile.atom.is_wgmma or _f16acc(self.tile.atom) or self.stage.reg_depth != 2:
+        if self.tile.atom.is_wgmma or _in_parts(self.tile.atom) or self.stage.reg_depth != 2:
             return None
         if any(getattr(op, "scale", None) is not None for op in operands):
             return None
@@ -2189,7 +2211,7 @@ class _MmaOps(_AtomOps):
         A ``wgmma`` drain loads no fragments, so its ``STAGE`` ``/p2`` is this register-side
         pipeline instead: one group in the tensor cores while the next is issued. ``/p1`` waits
         each chunk out, which keeps one more chunk of the ring in flight."""
-        if not self.tile.atom.is_wgmma or self.stage.reg_depth < 2:
+        if not self.tile.atom.is_wgmma or self.stage.reg_depth < 2 or _in_parts(self.tile.atom):
             return None
         common = dict(
             operands=operands, mn=mn, atom=self.tile.atom, bk_elems=self.stage.bk_elems, frag_ns=self.frag_ns, n_folds=len(self.channels)
@@ -2231,8 +2253,8 @@ class _MmaOps(_AtomOps):
             frag_ns=self.frag_ns,
             scales=tuple(self._drain_scale(op) for op in operands),
         )
-        if _f16acc(self.tile.atom):
-            stmts = [*stmts, *_f16acc_promotes(self.tile.atom, mn[0].reg, mn[1].reg, len(self.channels), self.frag_ns)]
+        if _in_parts(self.tile.atom):
+            stmts = [*stmts, *_promotes(self.tile.atom, mn[0].reg, mn[1].reg, len(self.channels), self.frag_ns)]
         return stmts
 
     def _drain_scale(self, op):
@@ -2244,7 +2266,7 @@ class _MmaOps(_AtomOps):
 
     def _volta_pair_layout(self, mn) -> bool:
         """Whether this staged cell can use the coupled Volta operand and accumulator layouts."""
-        if self.stage is None or self.tile.atom.fragment_layout != "m8n8k4" or PAIR_LDMATRIX.narrow((True,)) != (True,):
+        if self.stage is None or self.tile.atom.fragment_layout != "m8n8k4":
             return False
         return mn[0].reg % 2 == 0 and mn[1].reg % 2 == 0
 
@@ -2266,8 +2288,7 @@ class _MmaOps(_AtomOps):
         b16-indexed); the cp.async byte slab's bank spread is the row pad instead. Complete paired
         Volta tiles instead use CUTLASS's own layouts: crosswise for A, and for B the congruous
         layout when it is N-contiguous or crosswise again when it is TRANSPOSED, whose slab is
-        K-contiguous exactly like A's. The existing ``PAIR_LDMATRIX`` policy pin can disable that
-        lowering and retain the ordinary gather."""
+        K-contiguous exactly like A's; a tile of odd register rows or columns keeps the ordinary gather."""
         if self.tile.atom.fragment_layout == "m8n8k4":
             # Volta has no ldmatrix. Row-major A uses CUTLASS's crosswise layout; canonical B
             # uses its B-congruous layout and the row/row mma form, and a transposed B — staged
@@ -2276,12 +2297,18 @@ class _MmaOps(_AtomOps):
             # the same swizzled Write. Each layout requires complete pairs
             # of logical 16-row/column fragments, because one ordinary LDS.128 drains each pair.
             paired = self._volta_pair_layout(mn)
-            # A transposed B stages K-contiguous like A, so it takes A's crosswise layout rather
-            # than the congruous one, which is for the N-contiguous canonical B.
-            b_mode = VOLTA_CROSSWISE if self.c.as_contraction().b_trans else VOLTA_B_CONGRUOUS
+            if not paired:
+                return ("NONE",) * (1 + len(self.channels))
+            # A transposed B that is copied stages K-contiguous like A, so it takes A's crosswise layout rather
+            # than the congruous one, which is for an N-contiguous slab: the canonical B's, and that of any B
+            # the fill stores.
+            trans, elem = self.c.as_contraction().b_trans, self.slab_elems()[1]
             return (
-                VOLTA_CROSSWISE if paired else "NONE",
-                *((b_mode if paired else "NONE") for _ in self.channels),
+                VOLTA_CROSSWISE,
+                *(
+                    VOLTA_CROSSWISE if trans and copied_b(self.c, edge, self.inputs, elem) else VOLTA_B_CONGRUOUS
+                    for edge, *_ in self.channels
+                ),
             )
         b_inner = self.stage.bk_elems if self.c.as_contraction().b_trans else mn[1].tile // self.b_atoms(mn)
         return tuple(self.slab_swizzle(inner, e.nbytes) for e, inner in zip(self.slab_elems(), (self.stage.bk_elems, b_inner), strict=True))
@@ -2297,8 +2324,8 @@ class _MmaOps(_AtomOps):
     def slab_swizzle(self, inner: int, nbytes: int) -> str:
         """One slab's swizzle mode from its inner (contiguous) row span — the reading
         :meth:`slab_swizzles` applies to A and B, and the chunk tier to each of its two streams."""
-        if nbytes == 1:
-            return "NONE"  # the byte gather reads an ordinary padded row
+        if nbytes == 4 or (nbytes == 1 and not self.tile.atom.is_wgmma):
+            return "NONE"  # the gather reads an ordinary row: a padded one of bytes, a plain one of 32-bit floats
         # A TMA slab keeps the hardware spelling (the copy engine fixes its permutation, and the
         # descriptor splits its box down to the atom); every other transport writes the slab in
         # software, so its XOR reads the row index at the slab's OWN stride.
@@ -2323,50 +2350,37 @@ class _MmaOps(_AtomOps):
         decls: list[Statement] = []
         if not atom.is_wgmma:  # a descriptor-fed atom reads its operands from shared memory, not fragments
             decls += [
-                RegFragment(
-                    name=nm,
-                    role="a",
-                    shape=atom.ptx_shape,
-                    dtype=atom.operand_dtype("a"),
-                    nregs=atom.fragment_nregs("a"),
-                )
+                RegFragment(name=nm, role="a", dtype=atom.operand_dtype("a"), fragment_layout=atom.fragment_layout)
                 for nm in frags(lambda i: self.frag(f"_a{i}"), m.reg)
             ]
             for f in range(n_folds):
                 decls += [
-                    RegFragment(
-                        name=nm,
-                        role="b",
-                        shape=atom.ptx_shape,
-                        dtype=atom.operand_dtype("b"),
-                        nregs=atom.fragment_nregs("b"),
-                    )
+                    RegFragment(name=nm, role="b", dtype=atom.operand_dtype("b"), fragment_layout=atom.fragment_layout)
                     for nm in frags(lambda i, ff=f: _fold_frag(self.frag(f"_b{i}"), ff), n.reg)
                 ]
         if block_scaled_atom(atom):
             # The block-scale fragments — one 32-bit register per operand fragment, reloaded per
             # k-step into the same name (``BlockScaleLoad`` assigns), so they are declared here once.
-            scale = dict(role="a", shape=atom.ptx_shape, dtype=atom.operand_dtype("a"), nregs=0)
-            decls += [RegFragment(name=nm, **scale) for nm in frags(lambda i: f"_sfa{i}", m.reg)]
+            scale = dict(dtype=atom.operand_dtype("a"), fragment_layout=atom.fragment_layout)
+            decls += [RegFragment(name=nm, role="sfa", **scale) for nm in frags(lambda i: f"_sfa{i}", m.reg)]
             for f in range(n_folds):
-                decls += [RegFragment(name=nm, **scale) for nm in frags(lambda i, ff=f: _fold_frag(f"_sfb{i}", ff), n.reg)]
+                decls += [RegFragment(name=nm, role="sfb", **scale) for nm in frags(lambda i, ff=f: _fold_frag(f"_sfb{i}", ff), n.reg)]
         decls += [
             RegFragment(
                 name=_fold_frag(self.frag(_mma_c_base(atom, i, j)), f),
                 role="c",
-                shape=atom.ptx_shape,
                 dtype=atom.operand_dtype("c"),
-                nregs=atom.fragment_nregs("c"),
+                fragment_layout=atom.fragment_layout,
             )
             for f in range(n_folds)
             for i in range(m.reg)
             for j in range(n.reg)
         ]
-        if _f16acc(atom):
+        if _in_parts(atom):
             # The f32 shadow accumulators — they keep the ``_c{i}_{j}`` names the store reads;
-            # the packed f16 mma targets above are the ``_ch{i}_{j}`` family FragmentPromote folds.
+            # the partial sums above are the ``_ch{i}_{j}`` family a promote folds.
             decls += [
-                RegFragment(name=_fold_frag(self.frag(f"_c{i}_{j}"), f), role="c", shape=atom.shape, dtype=F32)
+                RegFragment(name=_fold_frag(self.frag(f"_c{i}_{j}"), f), role="c", dtype=F32, fragment_layout=atom.fragment_layout)
                 for f in range(n_folds)
                 for i in range(m.reg)
                 for j in range(n.reg)
@@ -2375,7 +2389,7 @@ class _MmaOps(_AtomOps):
 
     def gmem_leaves(self, offset, mn):
         """The gmem-direct mma leaf constructors: ``ldmatrix`` each operand fragment straight from
-        gmem, ``mma.sync`` every cell, the K-loop a ``StridedLoop`` of step ``atom_k`` (a symbolic /
+        gmem, ``mma.sync`` every cell, the K-loop a loop of step ``atom_k`` (a symbolic /
         non-divisible K zero-fills the masked-K tail via the ``k_zero`` helper variants — canonical
         and transposed-B both have gmem-direct K zero-fill helpers)."""
         c = self.c
@@ -2415,15 +2429,8 @@ class _MmaOps(_AtomOps):
                     "+", BinaryExpression("*", Var(m.unit), Literal(m.reg * atom.atom_m, "int")), Literal(i * atom.atom_m, "int")
                 )
                 return [], [
-                    LdmatrixLoad(
-                        frag=self.frag(f"_a{i}"),
-                        src_buffer=slab,
-                        src_index=(prim, Var(k_axis.name)),
-                        role="a",
-                        staged=True,
-                        ldm=ldm,
-                        swizzle=swz,
-                        fragment_layout=atom.fragment_layout,
+                    _staged_load(
+                        atom, frag=self.frag(f"_a{i}"), src_buffer=slab, src_index=(prim, Var(k_axis.name)), role="a", ldm=ldm, swizzle=swz
                     )
                 ]
             cell = offset[0].base(i)
@@ -2435,14 +2442,13 @@ class _MmaOps(_AtomOps):
             # A fragment read indexes the K-loop's own coordinate, so a gmem-direct mma leaf never
             # hoists: the split the scalar tier takes is empty here.
             return [], [
-                LdmatrixLoad(
+                FragmentLoad(
                     frag=self.frag(f"_a{i}"),
                     src_buffer=a_load.input,
                     src_index=idx,
                     role="a",
-                    staged=False,
-                    ldm=a_ldm,
-                    gmem_guard=_guard(m, cell),
+                    ldm=a_ldm or None,
+                    clamp=_guard(m, cell),
                     k_zero=a_k_zero,
                     fragment_layout=atom.fragment_layout,
                 )
@@ -2454,30 +2460,28 @@ class _MmaOps(_AtomOps):
                 # this tile's N span, so the absolute base drops out) and the K-loop's own row.
                 slab, ldm, swz = self.slabs[1]
                 return [], [
-                    LdmatrixLoad(
+                    _staged_load(
+                        atom,
                         frag=self.frag(f"_b{j}"),
                         src_buffer=slab,
                         src_index=(Literal(j * atom.atom_n, "int"), Var(k_axis.name)),
                         role="b",
-                        staged=True,
                         ldm=ldm,
                         b_trans=True,
                         swizzle=swz,
-                        fragment_layout=atom.fragment_layout,
                     )
                 ]
             cell = offset[1].base(j)
             idx = tuple(Sigma({n.axis.name: cell, **_sibling_sigma(m)}).apply(e) for e in b_load.index)
             return [], [
-                LdmatrixLoad(
+                FragmentLoad(
                     frag=self.frag(f"_b{j}"),
                     src_buffer=b_load.input,
                     src_index=idx,
                     role="b",
-                    staged=False,
                     b_trans=b_trans,
-                    ldm=b_ldm,
-                    gmem_guard=_guard(n, cell),
+                    ldm=b_ldm or None,
+                    clamp=_guard(n, cell),
                     k_zero=b_k_zero,
                     fragment_layout=atom.fragment_layout,
                 )
@@ -2498,11 +2502,11 @@ class _MmaOps(_AtomOps):
         def wrap(pre, body):
             step = Literal(atom.atom_k, "int")
             stmts, tail = list(body), []
-            if _f16acc(atom):
+            if _in_parts(atom):
                 # Promote every _F16ACC_STEPS atom-K steps (a compile-time-foldable modulo when
                 # the loop unrolls), plus the unconditional final fold after the loop — it also
                 # covers a symbolic / non-multiple K's partial last chunk.
-                promotes = _f16acc_promotes(self.tile.atom, m.reg, n.reg, 1, self.frag_ns)
+                promotes = _promotes(self.tile.atom, m.reg, n.reg, 1, self.frag_ns)
                 period = atom.atom_k * _F16ACC_STEPS
                 fire = BinaryExpression(
                     "==", BinaryExpression("%", Var(k_axis.name), Literal(period, "int")), Literal(period - atom.atom_k, "int")
@@ -2511,7 +2515,7 @@ class _MmaOps(_AtomOps):
                 tail = promotes
             return [
                 *pre,
-                StridedLoop(axis=k_axis, start=Literal(0, "int"), step=step, body=Body(tuple(stmts)), unroll=unroll_ok(k_axis.extent)),
+                Loop.strided(axis=k_axis, start=Literal(0, "int"), step=step, body=Body(tuple(stmts)), unroll=unroll_ok(k_axis.extent)),
                 *tail,
             ]
 
@@ -2618,14 +2622,14 @@ class _ScalarOps(_AtomOps):
     def state(self, cells):
         """The scalar accumulator seeds. Gmem-direct (unstaged): none — the accumulators are seeded
         inside the reduce ``Loop`` (the dissolved fold ``Accum``\\ s + ``Loop``'s render). **Staged**: a
-        per-cell ``Init(acc__c{i}_{j} = 0)`` emitted here, **outside** the outer slab loop, so the
+        per-cell ``Init(acc__t{i}_{j} = 0)`` emitted here, **outside** the outer slab loop, so the
         carrier-less :func:`_scalar_drain` folds across every slab without re-seeding (the nested-loop
         accumulator-lifetime split — the scalar analogue of :meth:`_MmaOps.state` declaring the ``_c``
         fragments outside the mma K-loop)."""
         c = self.c
         if self.stage is None:
             return []
-        return [Init(name=f"{name}__c{i}_{j}", identity=_ADD.identity, dtype=F32) for name in c.exposes for i, j in cells]
+        return [Init(name=f"{name}__t{i}_{j}", identity=_ADD.identity, dtype=F32) for name in c.exposes for i, j in cells]
 
     def gmem_leaves(self, offset, mn):
         """The gmem-direct scalar leaf constructors: each register ROW reads its A operand once (a
@@ -2635,7 +2639,7 @@ class _ScalarOps(_AtomOps):
         masked axis wraps its read in-bounds (``% extent``) and the overhanging store is guarded
         (:meth:`store`).
 
-        Folding the step rather than a written-out ``acc__c{i}_{j} += b·a`` is what lets a recipe
+        Folding the step rather than a written-out ``acc__t{i}_{j} += b·a`` is what lets a recipe
         reach this tier: a twisted carrier's three states, their own ops and the stable merge
         between them are all in that step already, and each cell owns a copy of every one of them.
         Any further operand is uniform across the tile (the projection offers no scalar tile
@@ -2697,22 +2701,30 @@ class _ScalarOps(_AtomOps):
             ]
             bound = {**{name: f"{name}{a_sfx}" for name in a_names}, **{name: f"{name}{b_sfx}" for name in b_names}}
             rebound = [stmt.rewrite(lambda name: bound.get(name, name)) for stmt in step]
-            return [*reads, *copy_cell(rebound, cell, f"__c{i}_{j}", prot | set(bound.values()))]
+            return [*reads, *copy_cell(rebound, cell, f"__t{i}_{j}", prot | set(bound.values()))]
+
+        # A fold that walks a range walks it at the thread's own cell: the schedule offers a scalar tile on such a
+        # fold with one register cell along each output axis the range reads (``_plan_node_refusal``).
+        walked = c.applied_range
+        if walked is not None:
+            own = Sigma({**at_m(0), **at_n(0)})
+            walked = tuple(own.apply(bound) for bound in walked)
 
         def wrap(pre, body):
-            return [*uniform, *pre, Loop(axis=k_axis, body=Body(tuple(body)), unroll=_unroll_inner(k_axis))]
+            unroll = walked is None and _unroll_inner(k_axis)
+            return [*uniform, *pre, Loop(axis=k_axis, range=walked, body=Body(tuple(body)), unroll=unroll)]
 
         return dict(read_row=read_row, read_col=read_col, contract=contract, wrap=wrap)
 
     def store(self, i, j, offset, mn):
         """Replicate the projection ``tail`` for cell ``(i, j)`` — σ-offset, suffix the SSA names, guard
-        the (overhanging) write, dedup shared operand loads."""
+        the (overhanging) write."""
         c = self.c
         sigma = _scalar_sigma(mn, offset, i, j)
         tail = _unshadowed(self.epilogue, c.exposes)
-        cell = copy_cell(tail, sigma, f"__c{i}_{j}", _scalar_protected(self.tile, self.lead, k_axis=self.k_axis))
+        cell = copy_cell(tail, sigma, f"__t{i}_{j}", _scalar_protected(self.tile, self.lead, k_axis=self.k_axis))
         cell = _guard_writes(cell, _scalar_bound(mn, offset, i, j))
-        return _dedup_loads(cell)
+        return cell
 
 
 # ---- the twisted carrier's chunk tier ------------------------------------------------------- #
@@ -2756,10 +2768,6 @@ def _residence(
     memo: dict | None = None,
     frags_only: bool = False,
     layout: str = "m16n8k16",
-    select_sigma: Sigma | None = None,
-    row_base: Expression | None = None,
-    col_base: Expression | None = None,
-    mask_fill: float | None = None,
 ):
     """Evaluate one straight-line scalar program at the residence each value it reads has.
 
@@ -2789,43 +2797,8 @@ def _residence(
     out: list[Statement] = []
     frags, rows, memo = dict(frags), dict(rows), memo if memo is not None else {}
     frag_tag = tag if frag_tag is None else frag_tag
-    selects: dict[str, Select] = {}
     stmts = _one_operation(stmts)  # a sum is evaluated one operation at a time here
     for stmt in stmts:
-        if isinstance(stmt, Select) and select_sigma is not None:
-            selects[stmt.name] = stmt
-            continue
-        masked = _mask_add(stmt, selects, frags) if mask_fill is not None and select_sigma is not None else None
-        if masked is not None and row_base is not None and col_base is not None:
-            mask, source = masked
-            del selects[mask.name]
-            predicate = mask_select_predicate(mask)
-            if predicate is None:
-                raise RuleSkipped("the chunk tier needs complementary branches for a coordinate mask")
-            name = f"{frag_tag}{stmt.name}"
-            # The keep branch applies the authored scalar to every element; the masked elements then
-            # take the carrier's finite identity, so an all-masked chunk never sees ``-inf - -inf``.
-            out.append(
-                FragmentApply(
-                    out=name,
-                    op=stmt.value.operation,
-                    args=fragment_args((frags[source], mask.branches[0].value), (FRAG, UNIFORM)),
-                    layout=layout,
-                )
-            )
-            out.append(
-                FragmentApply(
-                    out=name,
-                    op=ElementwiseImpl("where"),
-                    args=fragment_args((select_sigma.apply(predicate), Literal(float(mask_fill)), name), (COORD, UNIFORM, FRAG)),
-                    in_place=True,
-                    layout=layout,
-                    row_base=row_base,
-                    col_base=col_base,
-                )
-            )
-            frags[stmt.name] = name
-            continue
         accum = isinstance(stmt, Accum)
         if not isinstance(stmt, (Assign, Accum)):
             if not frags_only:
@@ -2887,8 +2860,6 @@ def _residence(
             rows[stmt.name] = pair
         elif not frags_only:
             out.append(stmt)
-    if selects:
-        raise RuleSkipped("the chunk tier needs each coordinate Select to form an additive mask")
     return out, frags, rows
 
 
@@ -3001,13 +2972,7 @@ class _FlashOps(_MmaOps):
         """One register fragment of ``atom`` (the carrier's cell by default — the score passes its
         own, which differs from the carrier's only in the accumulator)."""
         atom = self.tile.atom if atom is None else atom
-        return RegFragment(
-            name=self.frag(name),
-            role=role,
-            shape=atom.ptx_shape,
-            dtype=atom.operand_dtype(role),
-            nregs=atom.fragment_nregs(role),
-        )
+        return RegFragment(name=self.frag(name), role=role, dtype=atom.operand_dtype(role), fragment_layout=atom.fragment_layout)
 
     # ---- the chunk ---------------------------------------------------------------------------- #
 
@@ -3041,39 +3006,45 @@ class _FlashOps(_MmaOps):
         # what scales it — the prefix reads that result and the carrier's uniform leaves, nothing
         # else. Both are the gate's own reading (``_chunk_refusal``).
         prefix = self.c.applied.cone(self.c.roles[0])
-        leaves = [edge for edge in self.c.operands[1:] if set(edge.exposes) & set(prefix.params)]
+        # The keys a row folds are the carrier's range, a program's own mask read as one (``TileOp.scheduled``), so
+        # the prefix reads no coordinate: every value it takes beside the score is one for the whole cell. The range
+        # reads such values too (a position loaded from memory), so their leaves stand ahead of the chunk loop.
+        walked = self.c.applied_range
+        ranged = {name for bound in walked or () for name in bound.free_vars()}
+        leaves = [edge for edge in self.c.operands[1:] if set(edge.exposes) & (set(prefix.params) | ranged)]
         assert all(self.c.axis not in edge.free_axes for edge in leaves), (
             "the chunk tier reads the score's prefix leaves once, ahead of the chunk loop"
         )
-        # The mask the prefix adds, in the one form the tier lands (``select_masks``): its coordinate aliases fold into
-        # the predicates, so the leaves' remaining values are uniform and read once.
         coord_axes = {self.c.axis, *self.c.as_contraction().left_axes}
-        uniform = cell_uniform(self.axes, self.c, coord_axes)
-        aliases = coordinate_aliases((*prefix.body, *(stmt for edge in leaves for stmt in edge.lift.body)), coord_axes, uniform)
-        prefix_body = select_masks(prefix.body, aliases, uniform, coord_axes)
-        assert prefix_body is not None, "the score's prefix reads a coordinate outside an additive mask"
-        pre = [stmt for edge in leaves for stmt in edge.lower(axes=self.axes) if not (isinstance(stmt, Let) and stmt.name in aliases)]
+        # The tile holds one row axis of the contraction; any other (a verify step's query token) is a coordinate the
+        # launch fixes, one value per CTA, as the gate reads it.
+        uniform = cell_uniform(self.axes, self.c, coord_axes) | (coord_axes - {self.c.axis, m.axis.name})
+        pre = [stmt for edge in leaves for stmt in edge.lower(axes=self.axes)]
         pre += self._query_slab(mn) if self._score_atom.is_wgmma else self._query(offset, mn)
-        # A coordinate mask makes every chunk outside this CTA's rows pure identity work, and the
-        # loop skips it: it stops at a causal diagonal (``k_end``) and starts at a band's near edge
-        # (``k_first``), which gives a causal stream half its work back and a banded one its band.
-        # Not with one bound alone on a one-wave launch: the kernel takes as long as its longest
-        # CTA, which walks the whole stream there, and the dynamic trip count only costs (9%
-        # measured at the 128-CTA head-width-256 shape). Bounded at both ends, every CTA shortens.
         scored_name = (score if score is not None else self.c.operands[0]).exposes[0]
-        k_first, k_end = _mask_key_bounds(prefix_body, scored_name, key, m.axis.name, offset[0], bk, uniform)
+        # A key extent the chunk does not tile — a symbolic stream, or a static one with a remainder — leaves the
+        # last chunk ragged. Its overhanging columns are outside like any other: they fill with the pivot ⊕'s
+        # identity, so the pivot ignores them and every channel's pattern folds a zero weight through them; the
+        # loads that reach past the extent clamp and zero the same way every gmem-direct fragment loader already does.
+        ragged = not key.extent.is_static or key.extent.as_static() % bk
+        # Where the carrier folds nothing, one comparison for each bound of its range. The tier reads them twice:
+        # here, for the chunks every row of the CTA skips, and below, as the mask of the elements a bound cuts.
+        outside = _outside(walked, key, bool(ragged))
+        assert all(predicate.free_vars() <= {key.name, m.axis.name} | uniform for predicate in outside), (
+            "the carrier's range reads the row, the key and the values one CTA holds — the gate's own reading (``_chunk_refusal``)"
+        )
+        # Every chunk outside this CTA's rows is pure identity work, and the loop skips it: it stops at a causal
+        # diagonal (``k_end``) and starts at a band's near edge (``k_first``), which gives a causal stream half its
+        # work back and a banded one its band. Not with one bound alone on a one-wave launch: the kernel takes as
+        # long as its longest CTA, which walks the whole stream there, and the dynamic trip count only costs (9%
+        # measured at the 128-CTA head-width-256 shape). Bounded at both ends, every CTA shortens.
+        k_first, k_end = _key_bounds(outside, key, m.axis.name, offset[0], bk, uniform)
         if self.one_wave and (k_first is None or k_end is None):
             k_first = k_end = None
 
         chunk = Axis(name=f"{key.name}__ck", extent=key.extent)
         base = Var(chunk.name)
         select_sigma = Sigma({m.axis.name: Var(FRAG_ROW), key.name: Var(FRAG_COL)})
-        # A key extent the chunk does not tile — a symbolic stream, or a static one with a
-        # remainder — leaves the last chunk ragged. Its overhanging columns fill with the pivot ⊕'s
-        # identity, so the pivot ignores them and every channel's pattern folds a zero weight
-        # through them; the loads that reach past the extent clamp and zero the same way every
-        # gmem-direct fragment loader already does.
-        ragged = not key.extent.is_static or key.extent.as_static() % bk
         bound = key.extent_expression() if ragged else None
 
         streams = self._streams(mn, bk)
@@ -3097,34 +3068,27 @@ class _FlashOps(_MmaOps):
             for i in range(m.reg):
                 for j in range(cols):
                     stmts, frags, _ = _residence(
-                        prefix_body,
+                        prefix.body,
                         frags={held: self.frag(f"_s{i}_{j}")},
                         rows={},
                         tag=f"_w{i}_{j}_",
                         memo=memo.setdefault((i, j), {}),
                         layout=layout,
-                        select_sigma=select_sigma,
-                        row_base=offset[0].base(i),
-                        col_base=BinaryExpression("+", base, Literal(j * atom.atom_n, "int")),
-                        mask_fill=self.c.base.components()[0].identity,
                     )
                     body += stmts
                     scored[i, j] = frags[self.c.roles[0]]
-                    if bound is not None:
+                    for predicate in outside:
                         body.append(
                             FragmentApply(
                                 out=scored[i, j],
                                 op=ElementwiseImpl("where"),
                                 args=fragment_args(
-                                    (
-                                        BinaryExpression(">=", Var(FRAG_COL), bound),
-                                        Literal(float(self.c.base.components()[0].identity)),
-                                        scored[i, j],
-                                    ),
+                                    (select_sigma.apply(predicate), Literal(float(self.c.base.components()[0].identity)), scored[i, j]),
                                     (COORD, UNIFORM, FRAG),
                                 ),
                                 in_place=True,
                                 layout=layout,
+                                row_base=offset[0].base(i) if m.axis.name in predicate.free_vars() else None,
                                 col_base=BinaryExpression("+", base, Literal(j * atom.atom_n, "int")),
                             )
                         )
@@ -3191,7 +3155,7 @@ class _FlashOps(_MmaOps):
         if streams is None:
             gmem = Body(tuple(stmt for stmts, _ in chunk_segments((None,)) for stmt in stmts))
             start = k_first if k_first is not None else Literal(0, "int")
-            loop = StridedLoop(axis=chunk, start=start, step=Literal(bk, "int"), body=gmem, unroll=False, seed=False, end=k_end)
+            loop = Loop.strided(axis=chunk, start=start, step=Literal(bk, "int"), body=gmem, unroll=False, seed=False, end=k_end)
             return pre, [loop]
         # The staged form is the same body under the shared fill→drain skeleton, with the chunk loop
         # built by it: one operand group per staged operand, the score and the expectation as the
@@ -3279,7 +3243,7 @@ class _FlashOps(_MmaOps):
         cta = _cta(mn, self.tile.atom.lanes, self.tile.launch_threads)
 
         def group(operands: tuple, tag: str = ""):
-            common = dict(slab_dtype=cuda_name(elem), elem_bytes=elem.nbytes, cta=cta)
+            common = dict(slab_dtype=elem, cta=cta)
             if self.stage.transport == "smem":
                 # Volta: the same slabs, filled by the blocking vector copy the CTA barrier closes; a
                 # two-slot ring splits that copy so the next chunk's loads fly under this one's softmax.
@@ -3434,10 +3398,12 @@ class _FlashOps(_MmaOps):
 
     def _query_slab(self, mn) -> list[Statement]:
         """Fill the query's slab once, ahead of the chunk loop: it does not move with the chunk.
-        A cp.async copy the CTA waits on and barriers before the first score reads it."""
-        m, _ = mn
-        if m.mask:
-            raise ValueError("the wgmma score stages a whole query tile (an overhanging query tile is not staged)")
+        A cp.async copy the CTA waits on and barriers before the first score reads it. A query tile
+        that overhangs the rows copies the last valid row into its tail (the slab factory's clamp),
+        and the store guard discards those rows. Empty for the carrier whose A edge is a stored
+        tile — that shape has no query (:meth:`_query`)."""
+        if self.inner is None:
+            return []
         query = self._query_operand(mn)
         elem = self._score_atom.operand_dtype("a")
         cta = _cta(mn, self.tile.atom.lanes, self.tile.launch_threads)
@@ -3451,9 +3417,7 @@ class _FlashOps(_MmaOps):
             name=query.tag,
             swizzle=query.swizzle,
         )
-        decl = slab_smem(
-            query.slab, query.shape[0], query.shape[1], cuda_name(elem), align=_fill_align(query.shape[1], elem.nbytes, query.swizzle)
-        )
+        decl = slab_smem(query.slab, query.shape[0], query.shape[1], elem, align=_fill_align(query.shape[1], elem.nbytes, query.swizzle))
         return [decl, *fill, *cp_async_commit(), *cp_async_wait(0)]
 
     def _wgmma_score(self, m, cols: int, key, slot) -> list[Statement]:
@@ -3521,8 +3485,7 @@ class _FlashOps(_MmaOps):
     def _score_steps(self) -> int:
         """The score's atom-K steps within one chunk. They go STRAIGHT-LINE, which is what lets the
         query hoist hold a fragment per step — a rolled loop would have nowhere to keep them.
-        ``_chunk_refusal`` gates the symbolic extent that has no step count (``LOOPIFY`` re-rolls
-        the run for a readable listing)."""
+        ``_chunk_refusal`` gates the symbolic extent that has no step count."""
         return self._score_k.extent.as_static() // self.tile.atom.atom_k
 
     def _query(self, offset, mn) -> list[Statement]:
@@ -3546,14 +3509,13 @@ class _FlashOps(_MmaOps):
                 sigma = Sigma({m.axis.name: offset[0].base(i), self._score_k.name: Literal(t * atom.atom_k, "int")})
                 out.append(self._frag(f"_qa{i}_{t}", "a", atom))
                 out.append(
-                    LdmatrixLoad(
+                    FragmentLoad(
                         frag=self.frag(f"_qa{i}_{t}"),
                         src_buffer=a_load.input,
                         src_index=tuple(sigma.apply(e) for e in a_load.index),
                         role="a",
-                        staged=False,
-                        ldm=ldm,
-                        gmem_guard=_guard(m, offset[0].base(i)),
+                        ldm=ldm or None,
+                        clamp=_guard(m, offset[0].base(i)),
                         fragment_layout=atom.fragment_layout,
                     )
                 )
@@ -3572,28 +3534,26 @@ class _FlashOps(_MmaOps):
             sigma = Sigma({self.k_axis.name: col, self._score_k.name: k})
             trans, ldm = _direct_operand(b_load, self.inputs, k_name=self._score_k.name, own=self.k_axis.name, legacy=(trans, 0))
             bound = _clamp_bound(b_load, self.k_axis.name, bound)
-            return LdmatrixLoad(
+            return FragmentLoad(
                 frag=self.frag(f"_kb{j}"),
                 src_buffer=b_load.input,
                 src_index=tuple(sigma.apply(e) for e in b_load.index),
                 role="b",
-                staged=False,
-                ldm=ldm,
+                ldm=ldm or None,
                 b_trans=trans,
-                gmem_guard=None if bound is None else (col, bound),
+                clamp=None if bound is None else (col, bound),
                 fragment_layout=atom.fragment_layout,
             )
-        return LdmatrixLoad(
+        return _staged_load(
+            atom,
             frag=self.frag(f"_kb{j}"),
             src_buffer=key.slab,
             src_index=(_slab_row(key, slot, Literal(j * atom.atom_n, "int")), k),
             role="b",
-            staged=True,
             ldm=key.shape[1] + key.pad_cols,
             swizzle=key.swizzle,
             b_trans=True,
             byte_slab=key.elem_bytes == 1,
-            fragment_layout=atom.fragment_layout,
         )
 
     def _expectation(self, offset, mn, base, weights, steps, bound, streams, slot) -> list[Statement]:
@@ -3614,10 +3574,10 @@ class _FlashOps(_MmaOps):
         # The mma's own target. On a REDUCED-accumulate cell that is the packed ``_ph`` fragment,
         # promoted into the f32 carrier once this chunk's mmas are done — the chunk IS the promote
         # cadence, so the reduced chain never accumulates past one chunk of keys.
-        cell = "_ph" if _f16acc(atom) else "_c"
+        cell = "_ph" if _in_parts(atom) else "_c"
         out: list[Statement] = [self._frag(f"_a{i}_{t}", "a") for i in range(m.reg) for t in range(steps)]
         out += [self._frag(f"_b{j}_{t}", "b") for j in range(n.reg) for t in range(steps)]
-        if _f16acc(atom):
+        if _in_parts(atom):
             out += [self._frag(f"{cell}{i}_{j}", "c") for i in range(m.reg) for j in range(n.reg)]
 
         def repack(t: int) -> list[Statement]:
@@ -3656,14 +3616,14 @@ class _FlashOps(_MmaOps):
         # step drains the whole row; past that (head width 256: 64 registers over the envelope) the chunk drains
         # ``width`` columns through all its steps and folds them at once — the offer's own rule.
         producer = None if self.inner is None else self.inner[0]
-        width = chunk_partial_columns(self.c, producer, self.tile, self.stage) if _f16acc(atom) else n.reg
+        width = chunk_partial_columns(self.c, producer, self.tile, self.stage) if _in_parts(atom) else n.reg
         if width < n.reg:
             out += [stmt for t in range(steps) for stmt in repack(t)]
         for j0 in range(0, n.reg, width):
             cols = range(j0, min(j0 + width, n.reg))
             for t in range(steps):
                 out += (repack(t) if width == n.reg else []) + drain(t, cols)
-            if _f16acc(atom):
+            if _in_parts(atom):
                 out += [
                     FragmentPromote(dst=self.frag(f"_c{i}_{j}"), src=self.frag(f"{cell}{i}_{j}"), fragment_layout=atom.fragment_layout)
                     for i in range(m.reg)
@@ -3738,15 +3698,14 @@ class _FlashOps(_MmaOps):
             legacy = (self.c.as_contraction().b_trans, 0)
             trans, ldm = _direct_operand(v_load, self.inputs, k_name=self.k_axis.name, own=n.axis.name, legacy=legacy)
             bound = _clamp_bound(v_load, self.k_axis.name, bound)
-            return LdmatrixLoad(
+            return FragmentLoad(
                 frag=self.frag(f"_b{j}_{t}"),
                 src_buffer=v_load.input,
                 src_index=tuple(Sigma({self.k_axis.name: row, n.axis.name: offset[1].base(j)}).apply(e) for e in v_load.index),
                 role="b",
-                staged=False,
-                ldm=ldm,
+                ldm=ldm or None,
                 b_trans=trans,
-                gmem_guard=_guard(n, offset[1].base(j)),
+                clamp=_guard(n, offset[1].base(j)),
                 k_zero=None if bound is None else (row, bound),
                 fragment_layout=atom.fragment_layout,
             )
@@ -3756,17 +3715,16 @@ class _FlashOps(_MmaOps):
         step: Expression = Literal(t * atom.atom_k, "int")
         trans = value.trans
         slab_row = _slab_row(value, slot, within if trans else step)
-        return LdmatrixLoad(
+        return _staged_load(
+            atom,
             frag=self.frag(f"_b{j}_{t}"),
             src_buffer=value.slab,
             src_index=(slab_row, step) if trans else (slab_row, within),
             role="b",
-            staged=True,
             ldm=value.shape[1] + value.pad_cols,
             swizzle=value.swizzle,
             b_trans=trans,
             byte_slab=value.elem_bytes == 1,
-            fragment_layout=atom.fragment_layout,
         )
 
     def _advance(self, i: int, chunk_pivot: tuple[str, str], layout) -> tuple[list[Statement], tuple[str, str], tuple[str, str]]:

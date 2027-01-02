@@ -1,10 +1,39 @@
 {"compute_cap": [12, 0],
  "programs": [
-  {"inputs":["x"],"outputs":["rms_norm"],"nodes":[{"id":"p_weight","op":"constant","attrs":{"name":"p_weight","source_path":"weight","source_shape":[128],"source_dtype":"float16"},"outputs":[["p_weight","f16",[128]]]},{"id":"x","op":"input","outputs":[["x","f16",[2048,128]]]},{"id":"rms_norm","op":"torch.rms_norm","inputs":["x","p_weight"],"outputs":[["rms_norm","f16",[2048,128]]]}]}
+  {"inputs":["x"],"outputs":["rms_norm"],"nodes":[
+   {"id":"p_weight","op":"constant","attrs":{"name":"p_weight","source_path":"weight","source_shape":[128],"source_dtype":"float16"},"outputs":[["p_weight","f16",[128]]]},
+   {"id":"x","op":"input","outputs":[["x","f16",[2048,128]]]},
+   {"id":"rms_norm","op":"torch.rms_norm","inputs":["x","p_weight"],"outputs":[["rms_norm","f16",[2048,128]]]}
+  ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["rms_norm_mean_count","rms_norm_eps","x","p_weight"],"outputs":["rms_norm"],"nodes":[{"id":"p_weight","op":"input","outputs":[["p_weight","f16",[128]]]},{"id":"rms_norm_eps","op":"input","outputs":[["rms_norm_eps","f16",[1]]]},{"id":"rms_norm_mean_count","op":"input","outputs":[["rms_norm_mean_count","f16",[1]]]},{"id":"x","op":"input","outputs":[["x","f16",[2048,128]]]},{"id":"rms_norm","op":"loop","attrs":{"body":"in0 = load rms_norm_eps[0]\nin1 = load rms_norm_mean_count[0]\nfor a0 in 0..2048:\n    for a1 in 0..128:\n        in2 = load x[a0, a1]\n        v0 = multiply(in2, in2)\n        acc0 <- add(acc0, v0) over a1\n    v1 = divide(acc0, in1)\n    v2 = add(in0, v1)\n    v3 = rsqrt(v2)\n    for a2 in 0..128:\n        in3 = load x[a0, a2]\n        v4 = multiply(in3, v3)\n        in4 = load p_weight[a2]\n        v5 = multiply(in4, v4)\n        rms_norm[a0, a2] = v5","name":"k_rms_norm_ab0462"},"inputs":["rms_norm_mean_count","rms_norm_eps","x","p_weight"],"outputs":[["rms_norm","f16",[2048,128]]]}]},"name":"k_rms_norm_ab0462","formed":true,"traced":0,"origins":["rms_norm"]}
+  {"loop_ir":{"inputs":["x","p_weight"],"outputs":["rms_norm"],"nodes":[
+   {"id":"p_weight","op":"input","outputs":[["p_weight","f16",[128]]]},
+   {"id":"x","op":"input","outputs":[["x","f16",[2048,128]]]},
+   {"id":"rms_norm","op":"loop","attrs":{"body":[
+    "for a0 in 0..2048:",
+    "  for a1 in 0..128:",
+    "    f16 in0__9__c1 = load x[a0, a1]",
+    "    for a1__c9 in 0..128:",
+    "      f16 in0__3__c10 = load x[a0, a1__c9]",
+    "      f16 in1__3__c11 = load x[a0, a1__c9]",
+    "      in0__4__c8 = in0__3__c10 * in1__3__c11",
+    "      in0__5__c6 <- add(in0__5__c6, in0__4__c8) over a1__c9",
+    "    let f16 in1__5__c7 = 128.0",
+    "    in0__6__c4 = in0__5__c6 / in1__5__c7",
+    "    let f16 in1__6__c5 = 1.0132789611816406e-06",
+    "    in0__7__c3 = in0__6__c4 + in1__6__c5",
+    "    in1__9__c2 = rsqrt(in0__7__c3)",
+    "    in0__10 = in0__9__c1 * in1__9__c2",
+    "    f16 in1__10 = load p_weight[a1]",
+    "    v__10 = in0__10 * in1__10",
+    "    rms_norm[a0, a1] = v__10"
+   ]},"inputs":["x","p_weight"],"outputs":[["rms_norm","f16",[2048,128]]]}
+  ]},"formed":true,"traced":0,"origins":["rms_norm"]}
  ],
  "rows": [
-  {"name":"k_rms_norm_ab0462","kernel":"k_rms_norm_ab0462","pins":{"FAST_MATH":false},"knobs":{"WORK":"t32x4","REDUCE":"coop"}}
+  {"name":"k_rms_norm_ab0462",
+   "kernel":0,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"WORK":"t32x4","REDUCE":"coop"}}
  ]}

@@ -12,7 +12,9 @@ from emmy.compiler.ir.schedule.base import pin_refusal
 from emmy.compiler.ir.schedule.classic import CLASSIC_FAMILIES
 from emmy.compiler.pipeline.knob import (
     KERNEL_DECISION_FAMILIES,
+    SCHEDULE_FAMILIES,
     axis_of,
+    carries,
     family_of,
     family_pins,
     get,
@@ -20,7 +22,8 @@ from emmy.compiler.pipeline.knob import (
     kernel_scoped,
     parse_knob_spec,
     pin_key_matches,
-    reaches,
+    pinned_kernel,
+    realizes,
     values_equal,
 )
 
@@ -64,33 +67,25 @@ def fork_ahead(tile, decision: Mapping) -> bool:
     return True
 
 
-def seam_aliases(options) -> dict[str, str]:
-    """Every other spelling of a seam a cut-pass fork's ``options`` offer, mapped to the seam's own
-    spelling: the places a kernel reads one value at (a clustered value), whose cut is one decision under any of them.
-    A row's key and an arm's key name the same seam when both map to one spelling through it."""
-    return {str(alias): str(seam) for option in options for alias, seam in (getattr(option, "aliases", None) or {}).items()}
+def spelled_arm(fp, row) -> tuple[object, dict[str, str]] | None:
+    """The kernel-set arm a knob row spells at a cut-pass fork ``fp``, as ``(option, its knobs)`` — or ``None`` when
+    the row decides nothing at this fork.
 
+    At a placement fork the row's ``PLACE`` keys are one decision of the kernel: the ballot's arm of the same
+    decision where the ballot holds one, else the arm that takes it (:func:`~emmy.compiler.pipeline.passes.tile.
+    _subroutine.arm`), and nothing where a key names no seam of this kernel — a stale spelling, or another kernel's
+    seam — or where a pin took another decision, so the ballot is that one arm. A row that cuts nothing, a
+    schedule row with no ``PLACE`` key among them, says the kernel it decorates ran fused. A decision the kernel cannot
+    take decides nothing either. At a split fork it spells the
+    offered plan whose cross-CTA half equals its ``REDUCE`` value's, and the unsplit arm when that value carries no such
+    half or the row carries no ``REDUCE`` at all — a schedule row measured the kernel whole. One reading for every
+    consumer: the deploy's evidence pick reads every measured row of the kernel through it, and the golden replay
+    follows a record's route and knobs through it.
+    Nothing is installed on the kernel; the pieces an arm mints are brand-new kernels whose own forks consult their
+    own rows."""
+    from emmy.compiler.pipeline.fork import leaf_knobs, left_out  # noqa: PLC0415
 
-def spelled_arm(options, row) -> tuple[object, dict[str, str]] | None:
-    """The kernel-set arm a knob row spells among a cut-pass fork's ``options``, as ``(option, its
-    knobs)`` — or ``None`` when the row decides nothing at this fork.
-
-    At a placement fork the row spells the composed arm that cuts exactly the seams it marks when
-    it marks several of this kernel's offered seams — the one decision a pinned compile consumed
-    them as, and the one ``run --record-greedy`` wrote — else the first offered seam it marks
-    ``cut`` (a bare ``PLACE=cut`` takes the root-most offered seam), the fuse arm when it marks no
-    seam ``cut`` — a schedule row with no ``PLACE`` key says the kernel it decorates ran fused — and
-    nothing when the seams it marks are not on this kernel's ballot. At a split fork it spells the offered plan
-    whose cross-CTA half equals its ``REDUCE`` value's, and the unsplit arm when that value carries
-    no such half or the row carries no ``REDUCE`` at all — a schedule row measured the kernel
-    whole. One reading for both consumers:
-    the deploy's evidence pick reads every measured row of the kernel through it, and the golden
-    replay follows a record's route and knobs through it. Nothing is installed on the kernel — the
-    arm is the pass's own offer, and the pieces it mints are brand-new kernels whose own forks
-    consult their own rows."""
-    from emmy.compiler.pipeline.fork import leaf_knobs  # noqa: PLC0415
-
-    arms = [(option, {str(key): str(value) for key, value in leaf_knobs(option).items()}) for option in options]
+    arms = [(option, {str(key): str(value) for key, value in leaf_knobs(option).items()}) for option in fp.leaves()]
     keys = {key for _, knobs in arms for key in knobs}
     if any(family_of(key) == "LAYOUT" for key in keys):
         offered = {key for key in keys if family_of(key) == "LAYOUT"}
@@ -99,27 +94,24 @@ def spelled_arm(options, row) -> tuple[object, dict[str, str]] | None:
             return next(((option, knobs) for option, knobs in arms if knobs == want), None)
         return next(((option, knobs) for option, knobs in arms if all(value == "folded" for value in knobs.values())), None)
     if any(family_of(key) == "PLACE" for key in keys):
-        # Every spelling of a clustered value names the seam it stands for: the row's keys and
-        # each arm's are read as those seams, so a row recorded at any occurrence spells the arm.
-        aliases = seam_aliases(options)
-        route = {aliases.get(str(key), str(key)): str(value) for key, value in row.items() if family_of(str(key)) == "PLACE"}
-        cuts = {key for key, value in route.items() if value == "cut"}
-        seams = [(option, knobs, {aliases.get(key, key) for key, value in knobs.items() if value == "cut"}) for option, knobs in arms]
-        ballot = cuts & {key for _, _, cut in seams for key in cut}
-        for option, knobs, cut in seams:
-            if ballot and cut == ballot:
-                return option, knobs
-        wanted = {key for _, _, cut in seams for key in cut if key in cuts}
-        if len(wanted) > 1:
-            for option, knobs, cut in seams:
-                if cut == wanted:
-                    return option, knobs
-        for option, knobs, cut in seams:
-            if any(key in cuts or "PLACE" in cuts for key in cut):
-                return option, knobs
-        if cuts:
-            return None  # a cut this kernel does not offer: a stale spelling, or another kernel's seam
-        return next(((option, knobs) for option, knobs in arms if knobs.get("PLACE") == "fuse"), None)
+        from emmy.compiler.ir.loop.assembly import NotSupported  # noqa: PLC0415
+        from emmy.compiler.pipeline.passes.tile._subroutine import arm  # noqa: PLC0415
+
+        taken = dict(decided({str(key): str(value) for key, value in row.items()}))
+        if not taken:
+            return next(((option, knobs) for option, knobs in arms if knobs.get("PLACE") == "fuse"), None)
+        offered = next(((option, knobs) for option, knobs in arms if dict(decided(knobs)) == taken), None)
+        if offered is not None or len(arms) == 1:  # one arm: a pin took the decision
+            return offered
+        built = arm(fp.match.root, taken)
+        if built is None:
+            return None
+        try:
+            built.expand()  # a cut that cannot be built, as one whose value has no known type, decides nothing
+        except (ValueError, NotSupported) as refused:
+            left_out(fp.root_op.name, taken, refused)
+            return None
+        return built, dict(built.knobs)
     key = next((key for key in sorted(keys) if family_of(key) == "REDUCE"), None)
     if key is None:
         return None
@@ -132,9 +124,31 @@ def spelled_arm(options, row) -> tuple[object, dict[str, str]] | None:
         if got is None:
             if want is None or not want.needs_split:
                 return option, knobs  # the row measured the kernel whole: no cross-CTA split
-        elif want is not None and want.needs_split and got.cta == want.cta and got.finalize == want.finalize:
+        elif want is not None and want.needs_split and (got.cta, got.finalize, got.pairs) == (want.cta, want.finalize, want.pairs):
             return option, knobs
     return None
+
+
+def held_whole(document, row, kernel) -> dict[str, str]:
+    """The pins that hold the kernel of ``row``, a row of the golden ``document``, whole while its schedule is replayed: no
+    cut and no split. A row is of one kernel, and a decision that leaves others is the routing's to record
+    (:func:`spelled_arm` reads a measured row the same way). For a replay alone: a compile and a serve take the kernel
+    set the evidence says. ``kernel`` is the row's kernel as lifted; a loop op over a derived body has no split to hold.
+
+    The split is decided at the key of a ``REDUCE`` site (``_split.split_key``), and a row leaves out a key whose site
+    offers one value, so the pin says that value. Where the site offers several and the row names none, the row leaves
+    the schedule open there, and a pin of the split would close it: none is made."""
+    from emmy.compiler.context import Context  # noqa: PLC0415
+    from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import kernel_offers  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._split import split_key  # noqa: PLC0415
+
+    key = split_key(kernel) if isinstance(kernel, TileOp) else None
+    if key is None or {key, "REDUCE"} & (row.knobs or {}).keys():
+        return {"PLACE": "fuse"}
+    ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name or None)
+    offered = {value for _, offers in kernel_offers(kernel, ctx) for value in offers.get(key, ())}
+    return {"PLACE": "fuse", key: ""} if offered <= {""} else {"PLACE": "fuse"}
 
 
 def stampable_reduce(want: str) -> str | None:
@@ -168,28 +182,30 @@ def unreproducible_pin_flag(
     *,
     placement_knobs: list[dict] | None = None,
     reject_conflicts: bool = False,
-    kernel_names: list[tuple[str, ...]] | None = None,
+    kernel_names: list[str] | None = None,
     applied_place_pins: dict[str, str] | None = None,
 ) -> str | None:
     """Describe pins not realized by any compiled CUDA kernel, or return ``None``.
 
     A registered family with no realized key is ungateable because serialized IR
     can omit knob stamps. Declared OFF values mean not-applicable rather than a
-    conflicting realization; a bare fuse pin also accepts a placement trace that
-    records no cut (a kernel with no seam stamps only its layout receipts).
+    conflicting realization; a bare fuse or folded pin also accepts a trace that
+    records no other placement or layout (a kernel with no seam, or no weight to read
+    another way, stamps none). A decision another pin asks for is none against a bare fuse.
     ``reject_conflicts`` additionally rejects any matching child scope that decided
     a different non-OFF value, even when another child realized the requested pin.
     """
     if not any(kernel_knobs) and not any(placement_knobs or []):
         return None
     misses: list[str] = []
+    # Each named PLACE pin by the key its receipt carries, which is local to the kernel a kernel pin names.
+    asked = {f"PLACE@{axis_of(key).rpartition('/')[2]}": want for key, want in pinned.items() if family_of(key) == "PLACE" and axis_of(key)}
     for label, want in pinned.items():
         fam = family_of(label)
         # A kernel pin is its family's bare pin, asked of the kernels it names (``kernel_names``, launch
-        # order beside ``kernel_knobs``: each kernel's name and graph node id, the two names the compile's
-        # ``kernel_pin`` reads -- a cut piece's node id carries its ordinal, its kernel name does not);
-        # without names, of every kernel, as a bare pin is. A placement receipt names a local seam;
-        # a kernel-scoped PLACE pin instead needs the exact source-key receipt from the cut pass.
+        # order beside ``kernel_knobs``); without names, of every kernel, as a bare pin is. A placement
+        # receipt names a local seam; a kernel-scoped PLACE pin instead needs the exact source-key receipt
+        # from the cut pass.
         name = fam if kernel_scoped(label) and fam != "PLACE" else label
         if fam in {"PLACE", "LAYOUT"}:
             if placement_knobs is None:
@@ -202,21 +218,15 @@ def unreproducible_pin_flag(
                 if label in applied_place_pins and values_equal(label, want, applied_place_pins[label]):
                     continue
         elif kernel_scoped(label) and kernel_names is not None:
-            realized_knobs = [
-                knobs for knobs, names in zip(kernel_knobs, kernel_names, strict=True) if any(reaches(label, name) for name in names)
-            ]
+            realized_knobs = [knobs for knobs, kernel in zip(kernel_knobs, kernel_names, strict=True) if pinned_kernel(label) == kernel]
         else:
             realized_knobs = kernel_knobs
             if name == fam and kernel_names is not None:
                 # A kernel-scoped pin supersedes the bare family pin on that
                 # kernel, including when the scoped value is OFF. Other kernels
                 # remain subject to the bare pin and are still checked below.
-                scoped = [key for key in pinned if family_of(key) == fam and kernel_scoped(key)]
-                realized_knobs = [
-                    raw
-                    for raw, names in zip(kernel_knobs, kernel_names, strict=True)
-                    if not any(any(reaches(key, kernel) for kernel in names) for key in scoped)
-                ]
+                scoped = {pinned_kernel(key) for key in pinned if family_of(key) == fam and kernel_scoped(key)}
+                realized_knobs = [raw for raw, kernel in zip(kernel_knobs, kernel_names, strict=True) if kernel not in scoped]
                 if not realized_knobs:
                     continue
         probe = want
@@ -232,13 +242,17 @@ def unreproducible_pin_flag(
         conflicts: list[str] = []
         saw_off = False
         hit = False
+        # A schedule knob a kernel carries is realized as the evidence pick reads it (``knob.realizes``), so a row
+        # this gate refuses is a row no compile takes as evidence either.
+        site = fam in SCHEDULE_FAMILIES
         for raw in realized_knobs:
+            hit = hit or (site and carries(raw, name) and realizes(raw, name, probe))
             for key, got in raw.items():
-                if family_of(key) != fam:
+                if family_of(key) != fam or (label == "PLACE" and asked.get(key) == got):
                     continue
                 same_scope = pin_key_matches(name, key)
                 if same_scope and values_equal(name, probe, got):
-                    hit = True
+                    hit = hit or not site
                 elif is_off_value(fam, got):
                     saw_off = True
                 else:
@@ -251,11 +265,11 @@ def unreproducible_pin_flag(
                 break
         if hit and (not reject_conflicts or not conflicts):
             continue
-        if not conflicts and (is_off_value(fam, probe) or (name == "PLACE" and probe == "fuse" and not others)):
+        if not conflicts and (is_off_value(fam, probe) or ((name, probe) in {("PLACE", "fuse"), ("LAYOUT", "folded")} and not others)):
             continue  # a family pinned OFF is what a kernel that never stamps it realizes
         # An unstamped registered family is ungateable, except PLACE beside a resolution trace: the trace
         # records every placement decision, so a pinned cut it does not carry was not taken.
-        if not others and not saw_off and get(fam) is not None and fam not in CLASSIC_FAMILIES and fam not in {"PLACE", "LAYOUT"}:
+        if not others and not saw_off and get(fam) is not None and fam not in {*CLASSIC_FAMILIES, "WORK", "PLACE", "LAYOUT"}:
             continue
         ran_values = conflicts if reject_conflicts and conflicts else others
         ran = "/".join(ran_values) if ran_values else ("(off)" if saw_off else "(unset)")
@@ -264,10 +278,6 @@ def unreproducible_pin_flag(
     return f"unreproducible pin: {'; '.join(misses)}" if misses else None
 
 
-#: Measured composed routes the cut pass offers beside its single seams: ``(kernel, cut keys)``
-#: entries — the kernel's exact identity (``None``: every kernel of the compile, a record
-#: replaying its own target), the keys the ``PLACE@…`` seams one measured row marks ``cut`` together.
-_COMPOSED_ROUTES: list[tuple[str | None, tuple[str, ...]]] = []
 _RESOLVED_PLACE_KEYS: list[set[str]] = []
 
 
@@ -303,25 +313,10 @@ def note_place_key(key: str) -> None:
         seen.add(key)
 
 
-@contextlib.contextmanager
-def composed_routes(entries):
-    """Register measured placement routes for composed offers and child continuation."""
-    saved = list(_COMPOSED_ROUTES)
-    _COMPOSED_ROUTES.extend(entries)
-    try:
-        yield
-    finally:
-        _COMPOSED_ROUTES[:] = saved
-
-
-def composed_cuts_for(kernel: str | None) -> list[tuple[str, ...]]:
-    """The registered composed routes recorded on the kernel of exact identity ``kernel``, or registered for
-    every kernel."""
-    out: list[tuple[str, ...]] = []
-    for recorded, keys in _COMPOSED_ROUTES:
-        if (recorded is None or recorded == kernel) and keys not in out:
-            out.append(keys)
-    return out
+def decided(arm: dict[str, str]) -> tuple[tuple[str, str], ...]:
+    """The seams a kernel-set arm decides, each with its value: every ``PLACE`` key whose value is not ``fuse``, in
+    key order. The fuse arm decides none."""
+    return tuple(sorted((key, value) for key, value in arm.items() if family_of(key) == "PLACE" and value != "fuse"))
 
 
 def measured_regime_pins() -> dict[str, bool]:
@@ -450,8 +445,8 @@ def fast_math_knobs(knobs: Mapping) -> bool:
 
 
 def precision_trading_pins(pins: Mapping) -> bool:
-    """Whether recorded pins enable a precision-trading compiler or NVCC policy."""
-    from emmy.compiler.pipeline.search.space import FAST_MATH, PRECISION_KNOBS  # noqa: PLC0415
+    """Whether recorded pins enable a precision-trading decision: one the standard regime leaves off."""
+    from emmy.compiler.pipeline.search.space import precision_pins  # noqa: PLC0415
 
-    umbrella = bool(pins.get(FAST_MATH.name, False))
-    return umbrella or any(bool(pins.get(knob.name, False)) for knob in PRECISION_KNOBS if knob is not FAST_MATH)
+    standard = precision_pins({})
+    return any(value and not standard[name] for name, value in precision_pins(dict(pins)).items())

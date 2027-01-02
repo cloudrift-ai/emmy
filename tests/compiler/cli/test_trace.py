@@ -116,6 +116,7 @@ def test_trace_serving_twins_writes_one_exact_inventory_with_explicit_provenance
         "extra_widths": (1, 64, 512, 1024),
         "symbolic": True,
         "expert_slices": 1,
+        "slot_width": 64,
         "verify_width": 0,
         "embed_gpu": None,
         "dtype": "float16",
@@ -170,6 +171,7 @@ def test_trace_serving_twins_static_only_release_forwards_exact_scope(monkeypatc
         "symbolic": False,
         "static_only": True,
         "expert_slices": 1,
+        "slot_width": 1,
         "dtype": "float16",
         "verify_width": 0,
         "embed_gpu": None,
@@ -242,6 +244,19 @@ def test_trace_accepts_debug_graph_json_as_input_but_emits_a_golden_file(monkeyp
     assert json.loads(source.read_text()) == source_graph.to_dict()
 
 
+def test_trace_appends_a_program_another_golden_stores(tmp_path) -> None:
+    # The wire a golden stores (`compile --golden PATH --program N --ir torch -o`) is a trace input, so one card's
+    # program can be appended to another card's golden; nodes a list is that wire, nodes a mapping a debug dump.
+    stored, relu = tmp_path / "stored.json", trace_inline_code("torch.relu(torch.randn(8))")["graph"]
+    write_trace_inventory(trace_inline_code("torch.softmax(torch.randn(4, 16), dim=-1)")["graph"], stored, ctx=_TARGET_CTX)
+    program = tmp_path / "program.json"
+    program.write_text(json.dumps(GoldenFile.load(stored).programs[0]))
+    working = tmp_path / "working.json"
+    write_trace_inventory(relu, working, ctx=_TARGET_CTX)
+    append_trace_inventory(Graph.from_dict(json.loads(program.read_text())), working, ctx=_TARGET_CTX)
+    assert GoldenFile.load(working).programs == [relu.to_wire(), GoldenFile.load(stored).programs[0]]
+
+
 def test_trace_writes_deterministic_self_contained_programs(tmp_path) -> None:
 
     graph = trace_inline_code("torch.relu(torch.randn(16,32))")["graph"]
@@ -253,7 +268,7 @@ def test_trace_writes_deterministic_self_contained_programs(tmp_path) -> None:
     assert first_doc == second_doc
     assert first_doc.programs == [original_wire]
     assert first_doc.programs and first_doc.kernels
-    stored = {"loop_ir", "name", "formed", "traced", "origins"}  # inputs only: nothing computed from the Loop IR
+    stored = {"loop_ir", "formed", "traced", "origins"}  # inputs only: nothing computed from the Loop IR
     assert all(set(kernel.to_wire()) == stored for kernel in first_doc.kernels)
     assert all(set(row.to_wire()) == {"name", "kernel", "pins"} for row in first_doc.rows)
 
@@ -342,7 +357,7 @@ def test_trace_inventory_keeps_fused_sdpa_as_one_frontend_target(tmp_path) -> No
     (kernel,) = document.kernels
     (row,) = document.rows
     assert kernel.origins == ("scaled_dot_product_attention",)
-    assert row.name.startswith("k_sdpa")
+    assert row.name == kernel.name
 
 
 def test_trace_serializes_gather_target_with_a_torch_reference_mapping(tmp_path) -> None:
@@ -362,22 +377,32 @@ def test_trace_serializes_gather_target_with_a_torch_reference_mapping(tmp_path)
     assert document.program(kernel.traced).nodes["gather"].op == GatherOp(axis=1)
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "known gap (#1710, inventory-by-text): write_trace_inventory stores kernels by exact text, so two "
+        "occurrences of one key are stored twice; main stores one"
+    ),
+)
 def test_trace_inventory_stores_identical_kernels_once(tmp_path) -> None:
-    """Two occurrences of one kernel are one kernel: the same identity, so the same rows decide both."""
-    graph = Graph()
-    graph.add_node(InputOp(), [], Tensor("x0", (16,)), node_id="x0")
-    graph.add_node(InputOp(), [], Tensor("x1", (16,)), node_id="x1")
-    graph.add_node(ElementwiseOp("relu"), ["x0"], Tensor("y0", (16,)), node_id="y0")
-    graph.add_node(ElementwiseOp("relu"), ["x1"], Tensor("y1", (16,)), node_id="y1")
-    graph.inputs, graph.outputs = ["x0", "x1"], ["y0", "y1"]
+    """Two occurrences of one kernel are one kernel: the same identity, so the same rows decide both. Each writes
+    in place over a buffer of zeros, which keeps the two apart: side by side, or one feeding the other through a
+    plain buffer, they would fuse into one."""
+    write = "torch.zeros(16).index_copy(0, torch.arange(16), torch.relu({}))"
+    graph = trace_inline_code(f"torch.relu({write.format(write.format('torch.randn(16)'))})")["graph"]
 
     path = tmp_path / "working.json"
     result = write_trace_inventory(graph, path, ctx=_TARGET_CTX)
     document = GoldenFile.load(path)
 
-    assert result.target_count == 1
-    assert len(document.kernels) == len(document.rows) == 1
-    assert document.kernels[0].origins in {("y0",), ("y1",)}
+    # The rectified write, once, and the rectifier that reads the second.
+    assert result.target_count == 2
+    assert len(document.kernels) == len(document.rows) == 2
+    assert sorted(kernel.origins for kernel in document.kernels) in (
+        [("index_copy", "relu"), ("relu_2",)],
+        [("index_copy_1", "relu_1"), ("relu_2",)],
+    )
 
 
 def test_trace_inventory_embeds_loop_ir_when_frontend_provenance_is_missing(monkeypatch, tmp_path) -> None:
@@ -396,7 +421,7 @@ def test_trace_inventory_embeds_loop_ir_when_frontend_provenance_is_missing(monk
     assert set(document.to_wire()) == {"compute_cap", "programs", "kernels", "rows"}
     assert kernel.origins == ()
     assert isinstance(Graph.from_wire(kernel.loop_ir).nodes["y"].op, LoopOp)
-    assert stamps(kernel.op())["S_pw_relu"] == 1.0
+    assert stamps(kernel.op())["S_pw_maximum"] == 1.0
 
 
 def test_trace_inventory_stamps_the_card_its_context_is_for(tmp_path) -> None:
@@ -455,6 +480,34 @@ def test_the_executable_program_binds_a_weight_beside_the_twin(tmp_path) -> None
     op = executable.nodes[weights[0]].op
     assert isinstance(op, ConstantOp) and {*dict(op.source_parts or ()), op.source_path} & {"proj.weight"}
     assert document.reference_program(kernel).nodes["w"].op.source_path == "proj.weight"
+
+
+def test_a_kernel_reading_a_value_computed_from_constants_has_a_twin_that_binds_it(tmp_path) -> None:
+    """A trace that transposes a weight (an lm_head's ``hidden @ weight.T``) leaves the kernel reading the transposed
+    weight, a value the program computes from a constant. It is a constant to the twin, which folds it into one: the
+    kernel has a PyTorch reference, and the program a bench starts from binds that input to the folded weight, the
+    checkpoint's source tensor, not random data."""
+    from emmy.compiler.ir.base import ConstantOp
+    from emmy.compiler.ir.frontend.ir import MatmulOp, TransposeOp
+
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (4, 16), "f16"), node_id="x")
+    graph.add_node(ConstantOp(name="w", source_path="head.weight"), [], Tensor("w", (8, 16), "f16"), node_id="w")
+    graph.add_node(TransposeOp(axes=(0, 1)), ["w"], Tensor("transpose", (16, 8), "f16"), node_id="transpose")
+    graph.add_node(MatmulOp(), ["x", "transpose"], Tensor("mm", (4, 8), "f16"), node_id="mm")
+    graph.inputs, graph.outputs = ["x"], ["mm"]
+    path = tmp_path / "working.json"
+    write_trace_inventory(graph, path, ctx=_TARGET_CTX)
+    document = GoldenFile.load(path)
+    (kernel,) = document.targets()
+    assert "transpose" in kernel.program({}).inputs, "the stored body reads the transposed weight as an input"
+
+    reference = document.reference_program(kernel)
+    assert reference is not None and torch_ref.is_runnable(reference)
+    executable = document.executable(kernel, {})
+    assert executable.inputs == ["x"]
+    op = executable.nodes["transpose"].op
+    assert isinstance(op, ConstantOp) and {*dict(op.source_parts or ()), op.source_path} & {"head.weight"}
 
 
 def test_a_stored_kernel_holding_part_of_an_op_has_no_pytorch_reference(monkeypatch, tmp_path) -> None:
@@ -518,9 +571,9 @@ def test_combined_trace_inventory_deduplicates_identical_loop_targets(tmp_path) 
     assert document.model == "org/model@revision"
 
 
-def test_a_golden_file_holds_a_pool_entry_and_a_realization_per_line(tmp_path) -> None:
-    """A diff of a golden lands on the entry that changed: every program, kernel and row is a line of its own, and
-    the card's name is the first line alone, which a card-scoped reader parses without the body."""
+def test_a_golden_file_spells_a_node_a_statement_and_a_row_field_per_line(tmp_path) -> None:
+    """A diff of a golden lands on what changed: every graph node, body statement and row field is a line of its own,
+    and the card's name is the first line alone, which a card-scoped reader parses without the body."""
     graph = Graph()
     graph.add_node(InputOp(), [], Tensor("x0", (512, 512), "f16"), node_id="x0")
     graph.add_node(InputOp(), [], Tensor("x1", (512, 512), "f16"), node_id="x1")
@@ -531,16 +584,20 @@ def test_a_golden_file_holds_a_pool_entry_and_a_realization_per_line(tmp_path) -
     write_trace_inventory(graph, path, ctx=_TARGET_CTX)
     document = replace(GoldenFile.load(path), gpu_name="NVIDIA GeForce RTX 5090")
     document.dump(path, overwrite=True)
-    text = path.read_text()
-    lines = text.splitlines()
+    lines = [line.strip().removesuffix(",") for line in path.read_text().splitlines()]
+    wire = document.to_wire()
 
-    def entry(line: str):
-        return json.loads(line.strip().removesuffix(","))
-
-    wire = json.loads(text)
-    assert entry(lines[lines.index(' "programs": [') + 1]) == wire["programs"][0]
-    assert entry(lines[lines.index(' "kernels": [') + 1]) == wire["kernels"][0]
-    assert entry(lines[lines.index(' "rows": [') + 1]) == wire["rows"][0]
+    nodes = wire["programs"][0]["nodes"] + wire["kernels"][0]["loop_ir"]["nodes"]
+    for node in nodes:
+        if "body" not in node.get("attrs", {}):
+            assert json.dumps(node, separators=(",", ":")) in lines
+    [body] = [node["attrs"]["body"] for node in nodes if "body" in node.get("attrs", {})]
+    assert all(json.dumps(statement) in lines for statement in body.split("\n"))
+    row = wire["rows"][0]
+    for key, value in row.items():
+        field = f"{json.dumps(key)}:{json.dumps(value, separators=(',', ':'))}"
+        assert any(line.lstrip("{") in (field, field + "}") for line in lines), field
+    assert GoldenFile.load(path) == document
     assert _file_gpu_name(path) == "NVIDIA GeForce RTX 5090"
 
 

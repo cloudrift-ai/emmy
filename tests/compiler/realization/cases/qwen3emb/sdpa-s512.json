@@ -1,11 +1,63 @@
 {"compute_cap": [12, 0],
  "note": "Qwen3-Embedding-0.6B decoder layer 0, kernels 6 and 7: causal GQA attention. hidden=1024 heads=16 kv_heads=8 head_dim=128, fp32, seq 512. One of the twelve layer-0 kernels the perf suite curated before the corpus became its case source.\n\nThe schedule is SITE-SCOPED (TILE@map.1/twist.1/inner is the score, TILE@map.1/twist the weighted sum) because a flash tree decides per site. The carrier's scalar register tile is the schedule this case is about: the tier folds the term's own step, so the recipe's three states each get a cell copy and the fp32 target needs no mma atom for them.",
  "programs": [
-  {"inputs":["q","k","v"],"outputs":["o"],"nodes":[{"id":"k","op":"input","outputs":[["k","f32",[1,8,512,128]]]},{"id":"q","op":"input","outputs":[["q","f32",[1,16,512,128]]]},{"id":"v","op":"input","outputs":[["v","f32",[1,8,512,128]]]},{"id":"o","op":"torch.sdpa","attrs":{"is_causal":true},"inputs":["q","k","v"],"outputs":[["o","f32",[1,16,512,128]]]}]}
+  {"inputs":["q","k","v"],"outputs":["o"],"nodes":[
+   {"id":"k","op":"input","outputs":[["k","f32",[1,8,512,128]]]},
+   {"id":"q","op":"input","outputs":[["q","f32",[1,16,512,128]]]},
+   {"id":"v","op":"input","outputs":[["v","f32",[1,8,512,128]]]},
+   {"id":"o","op":"torch.sdpa","attrs":{"is_causal":true},"inputs":["q","k","v"],"outputs":[["o","f32",[1,16,512,128]]]}
+  ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["k","q","v"],"outputs":["o"],"nodes":[{"id":"k","op":"input","outputs":[["k","f32",[1,8,512,128]]]},{"id":"q","op":"input","outputs":[["q","f32",[1,16,512,128]]]},{"id":"v","op":"input","outputs":[["v","f32",[1,8,512,128]]]},{"id":"o","op":"loop","attrs":{"body":"let f32 v0 = -1000000000.0\nlet f32 v1 = 0.0\nlet f32 v2 = 0.0883883461356163\nfor a0 in 0..16:\n    for a1 in 0..512:\n        for a2 in 0..512:\n            for a3 in 0..128:\n                in0 = load k[0, a0 / 2, a2, a3]\n                in1 = load q[0, a0, a1, a3]\n                v3 = multiply(in0, in1)\n                acc1 <- add(acc1, v3) over a3\n            v4 = multiply(acc1, v2)\n            v5 = select:\n                v1 when a2 <= a1\n                v0 when a1 < a2\n            v6 = add(v5, v4)\n            acc0 <- maximum(acc0, v6) over a2\n        for a2 in 0..512:\n            for a5 in 0..128:\n                in2 = load k[0, a0 / 2, a2, a5]\n                in3 = load q[0, a0, a1, a5]\n                v7 = multiply(in2, in3)\n                acc3 <- add(acc3, v7) over a5\n            v8 = multiply(acc3, v2)\n            v9 = select:\n                v1 when a2 <= a1\n                v0 when a1 < a2\n            v10 = add(v9, v8)\n            v11 = subtract(v10, acc0)\n            v12 = exp(v11)\n            acc2 <- add(acc2, v12) over a2\n        for a6 in 0..128:\n            for a7 in 0..512:\n                for a8 in 0..128:\n                    in4 = load k[0, a0 / 2, a7, a8]\n                    in5 = load q[0, a0, a1, a8]\n                    v13 = multiply(in4, in5)\n                    acc5 <- add(acc5, v13) over a8\n                v14 = multiply(acc5, v2)\n                in6 = load v[0, a0 / 2, a7, a6]\n                v15 = select:\n                    v1 when a7 <= a1\n                    v0 when a1 < a7\n                v16 = add(v15, v14)\n                v17 = subtract(v16, acc0)\n                v18 = exp(v17)\n                v19 = divide(v18, acc2)\n                v20 = multiply(in6, v19)\n                acc4 <- add(acc4, v20) over a7\n            o[0, a0, a1, a6] = acc4","name":"k_sdpa_6f4673"},"inputs":["k","q","v"],"outputs":[["o","f32",[1,16,512,128]]]}]},"name":"k_sdpa_6f4673","formed":true,"traced":0,"origins":["o"]}
+  {"loop_ir":{"inputs":["q","k","v"],"outputs":["o"],"nodes":[
+   {"id":"k","op":"input","outputs":[["k","f32",[1,8,512,128]]]},
+   {"id":"q","op":"input","outputs":[["q","f32",[1,16,512,128]]]},
+   {"id":"v","op":"input","outputs":[["v","f32",[1,8,512,128]]]},
+   {"id":"o","op":"loop","attrs":{"body":[
+    "for a1 in 0..16:",
+    "  for a2 in 0..512:",
+    "    for a4 in 0..128:",
+    "      for a3 in 0..a2 + 1 of 512:",
+    "        for a3__c11 in 0..128:",
+    "          f32 in0__3__c12 = load q[0, a1, a2, a3__c11]",
+    "          f32 in1__3__c13 = load k[0, a1 / 2, a3, a3__c11]",
+    "          in0__4__c10 = in0__3__c12 * in1__3__c13",
+    "          in0__6__c8 <- add(in0__6__c8, in0__4__c10) over a3__c11",
+    "        let f32 in1__6__c9 = 0.0883883461356163",
+    "        in0__9__c6 = in0__6__c8 * in1__6__c9",
+    "        for a3__c15 in 0..a2 + 1 of 512:",
+    "          for a3__c19 in 0..128:",
+    "            f32 in0__3__c20 = load q[0, a1, a2, a3__c19]",
+    "            f32 in1__3__c21 = load k[0, a1 / 2, a3__c15, a3__c19]",
+    "            in0__4__c18 = in0__3__c20 * in1__3__c21",
+    "            in0__6__c16 <- add(in0__6__c16, in0__4__c18) over a3__c19",
+    "          let f32 in1__6__c17 = 0.0883883461356163",
+    "          in0__7__c14 = in0__6__c16 * in1__6__c17",
+    "          in1__9__c7 <- maximum(in1__9__c7, in0__7__c14) over a3__c15",
+    "        in0__10__c5 = in0__9__c6 - in1__9__c7",
+    "        in0__13__c3 = exp(in0__10__c5)",
+    "        for a3__c23 in 0..a2 + 1 of 512:",
+    "          for a3__c30 in 0..128:",
+    "            f32 in0__3__c31 = load q[0, a1, a2, a3__c30]",
+    "            f32 in1__3__c32 = load k[0, a1 / 2, a3__c23, a3__c30]",
+    "            in0__4__c29 = in0__3__c31 * in1__3__c32",
+    "            in0__6__c27 <- add(in0__6__c27, in0__4__c29) over a3__c30",
+    "          let f32 in1__6__c28 = 0.0883883461356163",
+    "          in0__9__c25 = in0__6__c27 * in1__6__c28",
+    "          in0__10__c24 = in0__9__c25 - in1__9__c7",
+    "          in0__11__c22 = exp(in0__10__c24)",
+    "          in1__13__c4 <- add(in1__13__c4, in0__11__c22) over a3__c23",
+    "        in0__16__c1 = in0__13__c3 / in1__13__c4",
+    "        f32 in1__16__c2 = load v[0, a1 / 2, a3, a4]",
+    "        in0__17 = in0__16__c1 * in1__16__c2",
+    "        acc__17 <- add(acc__17, in0__17) over a3",
+    "      o[0, a1, a2, a4] = acc__17"
+   ]},"inputs":["q","k","v"],"outputs":[["o","f32",[1,16,512,128]]]}
+  ]},"formed":true,"traced":0,"origins":["o"]}
  ],
  "rows": [
-  {"name":"k_sdpa_65c6b3","kernel":"k_sdpa_6f4673","pins":{"FAST_MATH":false},"knobs":{"TILE@map.1/twist":"f1","TILE@map.1/twist.1/inner":"","WORK":"t32x8","REDUCE":"","STAGE":"","RASTER":""}}
+  {"name":"k_sdpa_65c6b3",
+   "kernel":0,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"TILE@map.1/twist":"f1","TILE@map.1/twist.1/inner":"","WORK":"t32x8","REDUCE":"","RASTER":""}}
  ]}

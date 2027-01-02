@@ -6,8 +6,7 @@
 //! A role says what a field is to the rest of the compiler: `DEFINES` / `READS` / `UPDATES` / `LOCAL` for SSA names,
 //! `BUFFER_READ` / `BUFFER_WRITE` / `LOCAL_BUFFER` for buffers, `EXPRESSION`, `AXIS` and `AXIS_NAME`, `BODY` for a
 //! child body, `STMTS` for carried statements, `TERM` for the body of a pure term whose names are private,
-//! and `RECORD` for records whose own fields play roles. A number where a name, a buffer or an expression is expected
-//! is plain data ([`NumOr`]). A field with no role is plain data.
+//! and `RECORD` for records whose own fields play roles. A field with no role is plain data.
 
 /// The roles a field's values play, as a set.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -23,14 +22,6 @@ impl Roles {
     /// Whether any role of `other` is one of these.
     pub const fn contains_any(self, other: Roles) -> bool {
         self.0 & other.0 != 0
-    }
-}
-
-impl std::ops::BitOr for Roles {
-    type Output = Roles;
-
-    fn bitor(self, other: Roles) -> Roles {
-        self.or(other)
     }
 }
 
@@ -58,7 +49,6 @@ pub const NAMES: Roles = DEFINES.or(READS).or(UPDATES).or(LOCAL);
 pub const DEFINING: Roles = DEFINES.or(UPDATES);
 pub const READING: Roles = READS.or(UPDATES);
 pub const BUFFERS: Roles = BUFFER_READ.or(BUFFER_WRITE);
-pub const CARRIED: Roles = STMTS.or(TERM);
 
 /// What a statement type is as a whole, as a set of flags.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -77,7 +67,6 @@ impl StatementFlags {
 }
 
 pub const PURE: StatementFlags = StatementFlags(1);
-pub const SIDE_EFFECTS: StatementFlags = StatementFlags(2);
 pub const DEPS_DEEP: StatementFlags = StatementFlags(4);
 /// The statement type checks its fields on construction (`validate`, in the protocol's checks).
 pub const CHECKED: StatementFlags = StatementFlags(8);
@@ -98,23 +87,21 @@ macro_rules! with_statement_types {
                 /// A load takes its fields as declared: `names` is a tuple, one name for a scalar load. Use `.is_vector` /
                 /// `.is_scalar` / `.width` / `.name` (asserts scalar) / `.names` to test shape.
                 ///
-                /// A scalar Load is rendered as a literal binding (`float name = <value>;`) when `ctx.literal_constants` carries
-                /// a value for `input` — the scalar-constant-inlining path populates that map at the cuda lowering boundary so
-                /// kernels can embed `ConstantOp` values directly instead of taking them as `float*` parameters.
+                /// `dtype` is optional and, when set, names the source-buffer element dtype that this Load produces. A
+                /// fused Loop kernel's loads say it (the fusion rule `020_type_loads`), and the `030_stamp_types`
+                /// Kernel-IR pass populates it on the loads a later pass built, once before any analytical pass runs;
+                /// downstream passes (vectorize_loads, demote, etc.) read it instead of reaching for the
+                /// matcher-populated `KernelOp.inputs`/`outputs` side channels. A body a code generator reads carries
+                /// it on every Load (`types::check_types`). It is the buffer's fact: no value number, identity or
+                /// subroutine name reads it off the load.
                 ///
-                /// `dtype` is optional and, when set, names the source-buffer element dtype that this Load produces. The
-                /// `030_stamp_types` Kernel-IR pass populates it once before any analytical pass runs; downstream passes
-                /// (vectorize_loads, demote, etc.) read it instead of reaching for the matcher-populated
-                /// `KernelOp.inputs`/`outputs` side channels. `None` keeps the legacy render-time inference path working for
-                /// tests that construct Loads by hand without dtype.
-                ///
-                /// `carried` marks the two halves of a staged copy that crosses the chunk loop's back edge. The names and their
-                /// packed vector are the ones an earlier Load of the same names DECLARED ahead of the loop. `"load"` re-assigns
-                /// only the packed vector, through the read-only (non-coherent) path — the operand is one the kernel never writes
-                /// — so the loaded chunk survives into the next iteration as the few registers the vector holds. `"unpack"` re-
-                /// assigns the names from that vector and touches no memory; it sits right before the names' consumer. Measured
-                /// on the V100: unpacking at the load instead keeps every element live across the mma stream and ptxas then
-                /// serializes the loads behind it (a 128x128 partial 84 us against 67).
+                /// `carried` marks a staged copy that crosses the chunk loop's back edge. The names and their packed vector are
+                /// the ones an earlier Load of the same names DECLARED ahead of the loop. `"load"` re-assigns the packed vector,
+                /// through the read-only (non-coherent) path — the operand is one the kernel never writes — so the loaded chunk
+                /// survives into the next iteration as the few registers the vector holds. From there a read of one of the
+                /// names reads its lane of the vector where the read stands: nothing spreads the vector into the names.
+                /// Measured on the V100: spreading it at the load keeps every element live across the mma stream and ptxas
+                /// then serializes the loads behind it (a 128x128 partial 84 us against 67).
                 shared Load {PURE | CHECKED} {
                     names: Names [DEFINES],
                     input: Name [BUFFER_READ],
@@ -124,10 +111,8 @@ macro_rules! with_statement_types {
                 }
                 /// The one scalar definition: `name = value`, a pure value of the `Value` class over SSA names and
                 /// literals, one operation of the table: the normal form gives every nested operation node a definition
-                /// of its own, and a sum in affine form is one node. `dtype` overrides the promotion of the operands when set: the
-                /// `demote_to_write_dtype` Kernel IR pass stamps it on an `Assign` whose result only feeds dtype-narrower
-                /// consumers, so a softmax or RMSNorm epilogue feeding an `__half*` store computes in `__half` end to
-                /// end without spurious promotions.
+                /// of its own, and a sum in affine form is one node. `dtype` overrides the promotion of the operands when
+                /// set. The `120_explicit_conversions` pass sets it on every definition of a lowered body.
                 shared Assign {PURE} {
                     name: Name [DEFINES],
                     value: Expression [EXPRESSION | READS] : Value,
@@ -162,37 +147,6 @@ macro_rules! with_statement_types {
                     dtype: Option<DType> [] = None,
                     axes: Names [] = Names::from([]),
                     base: Option<Name> [READS] = None,
-                }
-                /// The next value of one cell of a CARRIED STATE: `name[index] <- value`.
-                ///
-                /// A recurrence's state, which a fold is not: its steps run in order, its step is any computation, and it holds
-                /// `seed` before the first. So it has no op — an op would declare an algebra (a reorderable sum) the state does
-                /// not have — and nothing else to declare either: the loop that carries it is the nearest enclosing `Loop` whose
-                /// axis `index` does not read (`protocol::shared::carried_cells`), and its shape is those of
-                /// the loops over its cells, each entry of `index` a bare axis. The loop over the steps therefore sits OUTSIDE
-                /// the loops over the cells, which is what lets a step read OTHER cells of its own state (a delta rule's `k @ S`)
-                /// through `Pre`; a scalar `Accum` lives inside the cell loops and cannot. One statement defines a state;
-                /// a cell it skips keeps its value.
-                shared Carry {} {
-                    name: Name [DEFINES],
-                    value: Name [READS],
-                    index: Exprs [EXPRESSION] : Index,
-                    seed: NumOr<Name> [BUFFER_READ],
-                    dtype: Option<DType> [] = None,
-                }
-                /// A read of one cell of a carried state: `name = carrier[index]`.
-                ///
-                /// Inside the `Loop` that carries it, the value the PREVIOUS step left (the seed on the first step) — no read of
-                /// a step sees what that step defines; after that loop closes, the last step's. `index` is any coordinate
-                /// expression, so a step may read a cell other than the one it defines — under a reduce over it, a contraction
-                /// over the state. See :class:`Carry`.
-                ///
-                /// A read like a `Load`, so a term may hold one: a carrier read is a slab over one `Pre` (`Fold.carrier_read`),
-                /// the way a gmem read is a slab over one `Load`.
-                shared Pre {PURE} {
-                    name: Name [DEFINES],
-                    carrier: Name [READS],
-                    index: Exprs [EXPRESSION | READS] : Index,
                 }
                 /// Explicit accumulator / carried-state seed at this scope: `<dtype> <name> = <identity>;` — a scope-local
                 /// declaration.
@@ -234,9 +188,10 @@ macro_rules! with_statement_types {
                 /// `output` is the destination buffer's name (matches the owning graph node's id, or — for multi-output kernels —
                 /// one of its output buffer names). `index` uses axis Vars to compute the per-dim offset.
                 ///
-                /// `value_dtype` is optional; when set, names the SSA-value dtype being stored. Stamped by `030_stamp_types`;
-                /// downstream passes read it instead of querying `ctx.ssa_dtypes` at render time.
-                shared Write {SIDE_EFFECTS | CHECKED} {
+                /// `value_dtype` is optional; when set, names the SSA-value dtype being stored. Stamped by `030_stamp_types`
+                /// for the passes after it. In a body typed in full (`types::check_types`) the values are already at the
+                /// buffer's element type, so it names both.
+                shared Write {CHECKED} {
                     output: Name [BUFFER_WRITE],
                     index: Exprs [EXPRESSION | READS] : Index,
                     values: Names [READS],
@@ -268,7 +223,7 @@ macro_rules! with_statement_types {
                 /// `dst` names the target buffer — it joins the carrying kernel's `outputs` (and thus its signature /
                 /// `arg_names`) WITHOUT a graph edge: an edge would be a cycle (the target is the downstream kernel's own
                 /// output). The slab planner learns the earlier first-write through `CudaOp.zero_prologues` instead.
-                shared ZeroPrologue {SIDE_EFFECTS} {
+                shared ZeroPrologue {} {
                     dst: Name [BUFFER_WRITE],
                     words: i64 [],
                 }
@@ -284,37 +239,44 @@ macro_rules! with_statement_types {
                 /// Used by Loop IR for general iteration; reused by Kernel IR for serial (post-materialization) loops inside
                 /// cooperative blocks.
                 ///
-                /// `unroll=True` annotates the loop for `#pragma unroll` at render time. Set by scheduling passes
-                /// (`mark_unroll`); has no effect on the IR's iteration semantics.
+                /// `unroll=True` asks the kernel lowering for the loop's copies: its unroll pass replaces a flagged loop
+                /// whose trip count is static by one copy of the body per trip and clears the flag on any other. Set by
+                /// the kernel lowering's own sites; it has no effect on the IR's iteration semantics, and a body a code
+                /// generator reads carries none (`input::check_input`).
+                ///
+                /// `unrolled=True` says the kernel lowering already wrote the loop's copies: its body runs several trips of
+                /// the loop it came from, and a code generator keeps it as it is (`.pragma "nounroll"`). A fact of the
+                /// kernel body, set by the unroll passes on the loops they leave; it too has no effect on the iteration
+                /// semantics, and a Loop IR body carries none.
+                ///
+                /// `loops` is how many loops this one stands for: the copies of one loop that share its walk, which the
+                /// kernel lowering wrote as one. The unroll by size gives each of them its limit. It has no effect on
+                /// the iteration semantics, and a Loop IR body carries one everywhere.
                 ///
                 /// The loop carries NO algebra — the fold's ⊕ lives on the :class:`~emmy.compiler.ir.pure.fold.Fold` node's
                 /// stored `combine`, and the dissolved fold `Accum`\ s in the body are the loop-level spelling; a loop folds iff
                 /// its body carries one.
+                ///
+                /// `range` is where the axis walks when that is not `0..extent`: a start and an exclusive end
+                /// (`axis::Range`), each over the coordinates around the loop, the symbolic dims and the values in
+                /// scope ahead of the loop. The axis then takes the values `start..end`, which lie inside `0..extent`:
+                /// the extent stays the bound every index is analysed under, and the range says how many trips the
+                /// loop takes. A reduce loop with a range folds the values of that range alone, where a select of the
+                /// fold's neutral element would mask the rest.
+                ///
+                /// `step` is how far the axis moves each trip when that is not one: `for (axis = start; axis < end;
+                /// axis += step)`. A kernel loop takes one where the threads of a block stride through an axis
+                /// (`start` a thread's lane, `step` the lanes) or a trip covers a block of positions; a Loop IR body
+                /// states none.
                 shared Loop {} {
                     axis: AxisRef [AXIS],
                     body: Body [BODY],
                     unroll: bool [] = false,
                     seed: bool [] = true,
-                }
-                /// Strided iteration: `for (axis = start; axis < axis.extent; axis += step)`.
-                ///
-                /// Cooperative variant of `Loop` — used at Tile IR to express "threads of the CUDA block stride through this
-                /// axis" (typical `start = Var('t'), step = BLOCK_SIZE`). The body uses the original axis Var directly; the
-                /// strided iteration shape is encoded by the loop construct itself rather than via affine indexing in the body.
-                ///
-                /// `end` overrides the `<` bound with an arbitrary `Expression` over in-scope names (default: the axis extent) —
-                /// a data-independent early stop such as the causal flash stream's triangular kv bound. The axis extent stays the
-                /// analysis-visible range; `end` must never exceed it.
-                ///
-                /// Reduction detection mirrors `Loop`: a `StridedLoop` is a reduce-loop iff its body contains an `Accum`.
-                shared StridedLoop {} {
-                    axis: AxisRef [AXIS],
-                    start: Expression [EXPRESSION] : Index,
-                    step: Expression [EXPRESSION] : Index,
-                    body: Body [BODY],
-                    unroll: bool [] = false,
-                    end: Option<Expression> [EXPRESSION] : Index = None,
-                    seed: bool [] = true,
+                    unrolled: bool [] = false,
+                    loops: i64 [] = 1,
+                    range: Option<(Expression, Expression)> [EXPRESSION | READS] : Index = None,
+                    step: Option<Expression> [EXPRESSION] : Index = None,
                 }
                 /// Conditional block — `if (cond) { body } [else { else_body }]`.
                 ///
@@ -333,20 +295,38 @@ macro_rules! with_statement_types {
                     body: Body [BODY],
                     else_body: Body [BODY] = Body::empty(),
                 }
-                /// A fusion-only scalar call; its definition stays outside generic statement-tree walks.
+                /// A scalar call of a subroutine; its definition stays outside generic statement-tree walks.
                 ///
-                /// Fusion expands its calls before a LoopOp is built. They are not members of Tile IR lambdas, and a body that
-                /// holds one has no normal form.
+                /// A body with calls is the one fusion builds a region with and the one a cut rewrites. Its normal
+                /// form names each subroutine by its content (`normalize::subroutines`). They are not members of
+                /// Tile IR lambdas: the lift takes a kernel.
+                ///
+                /// `recur` is the recurrence the target's `Recur` statements read, where the target is a value of
+                /// a step (`Subroutine::open`) and the call stands outside that recurrence's step. Inside the step
+                /// it is `None`: the target reads the recurrence whose step holds the call.
                 shared Call {DEPS_DEEP | CHECKED} {
                     name: Name [DEFINES],
                     target: SubroutineRef [],
                     args: Exprs [EXPRESSION | READS] : Index,
+                    recur: Option<SubroutineRef> [] = None,
                 }
-                /// Declare a per-block `__shared__` array.
+                /// A read of the recurrence a body is a step of: `name = recur(args)`, its value at `args`.
                 ///
-                /// Renders to `__shared__ [__align__(N)] <dtype> <name>[<prod(extents)>];`. `extents` is the multi-dim shape used
-                /// to flatten `Load` / `Write` indices against this buffer. smem_bytes for `CudaOp` is computed by walking the
-                /// KernelOp body and summing `prod(extents) * sizeof(dtype)` across distinct `Smem` declarations.
+                /// A recurrence is a subroutine with a seed (`Subroutine::seed`): its first parameter is the step,
+                /// the rest are the cell, and its body reads it at the step before through this statement. Before
+                /// the first step (a step argument below zero) the value is the seed's at the cell. The statement
+                /// names no target, so a subroutine never holds itself. A subroutine with no seed that holds one
+                /// is a value of a step: it reads the recurrence its call names, or the one whose step holds its
+                /// call.
+                shared Recur {PURE} {
+                    name: Name [DEFINES],
+                    args: Exprs [EXPRESSION | READS] : Index,
+                }
+                /// Declare a per-block shared array of `dtype` elements.
+                ///
+                /// `extents` is the multi-dim shape `Load` / `Write` indices against this buffer flatten with. Every shared
+                /// array has its place in one pool the launch sizes: the sum of `prod(extents)` elements of each distinct
+                /// declaration, each placed at its alignment.
                 ///
                 /// `align` is an optional explicit byte alignment. TMA destinations (`cp.async.bulk.tensor`) require 16-byte
                 /// aligned smem; the materializer sets `align=16` on TMA-target slabs. Default 0 means "no explicit alignment" —
@@ -354,21 +334,21 @@ macro_rules! with_statement_types {
                 kernel Smem {} {
                     name: Name [LOCAL_BUFFER],
                     extents: Ints [],
-                    dtype: Name [] = Name::from("float"),
+                    dtype: DType [] = DType::F32,
                     align: i64 [] = 0,
                 }
                 /// Thread-group barrier.
                 ///
-                /// `barrier_id == 0` (default): `__syncthreads();` — CTA-wide.
+                /// `barrier_id == 0` (default): `bar.sync 0;` — CTA-wide.
                 ///
-                /// `warp=True`: `__syncwarp();` — warp-scope only. For ordering a warp's own smem writes before its own reads of
+                /// `warp=True`: `bar.warp.sync` — warp-scope only. For ordering a warp's own smem writes before its own reads of
                 /// a WARP-PRIVATE buffer (the flash C→A handoff slab): post-Volta independent thread scheduling means even intra-
                 /// warp write→read needs the sync, but a CTA-wide barrier there convoys the block's warps for no ordering
                 /// benefit.
                 ///
                 /// `barrier_id > 0` and `count` set: `bar.sync <id>, <count>;` — named-barrier synchronizing exactly `count`
                 /// threads on barrier id `<id>` (one of 1..15). Used inside warp-specialized branches where only a subset of CTA
-                /// threads execute the sync — `__syncthreads()` would be CUDA UB because the enclosing `if (warp < P)` condition
+                /// threads execute the sync — a CTA-wide barrier would be undefined because the enclosing `if (warp < P)` condition
                 /// diverges across warps. The count must equal the number of threads that actually arrive at this barrier in
                 /// flight.
                 kernel Sync {} {
@@ -381,14 +361,11 @@ macro_rules! with_statement_types {
                 /// The kernel-IR realization of a :class:`~emmy.compiler.ir.tile.TileOp`'s thread schedule (geometry only — the
                 /// combine, if any, lives in the wrapped `body`): it maps the kernel's iteration space (the product of its `axes`
                 /// extents — the tile's `grid_axes`) onto a 1-D linear thread grid. Each thread derives a global linear id `_gid
-                /// = blockIdx.x * blockDim.x + threadIdx.x`, guards `_gid < N` (`N` = ∏ extents), decodes its per-axis indices
-                /// from `_gid`, and runs the `body` once. Index motion (broadcast, transpose, gather) is already encoded in the
-                /// body's `Load` index Expressions, so the decode only has to bind the axis induction variables.
-                ///
-                /// Renders to::
-                ///
-                /// int _gid = blockIdx.x * blockDim.x + threadIdx.x; if (_gid < N) { int a0 = _gid / s0;          // outermost
-                /// (s0 = ∏ inner extents) int a1 = _gid / s1 % e1; ... <body> }
+                /// = block_idx.x * block_dim.x + thread_idx.x`, guards `_gid < N` (`N` = ∏ extents), decodes its per-axis
+                /// indices from `_gid` (`a0 = _gid / s0` with `s0` = ∏ inner extents, `a1 = _gid / s1 % e1`, ...), and runs the
+                /// `body` once. Index motion (broadcast, transpose, gather) is already encoded in the body's `Load` index
+                /// Expressions, so the decode only has to bind the axis induction variables. The target lowering spells the
+                /// decode out as a `Grid`.
                 ///
                 /// The cuda lowering reads `N` to size the launch grid (`ceil(N / blockDim)` CTAs of `blockDim` threads). Static
                 /// extents only for now — a symbolic axis raises (the runtime-arg / masked-tile forms land as the skeleton
@@ -400,11 +377,11 @@ macro_rules! with_statement_types {
                 /// cooperative lanes). `None` is the scalar tier (one thread per cell, `blockDim = _BLOCK_SIZE`).
                 ///
                 /// `aux_threads` is the warp-specialized producer band appended PAST the cooperative cells (`blockDim =
-                /// block_threads + aux_threads`, the grid still `N / block_threads`). The decode becomes `_gid = blockIdx.x ·
-                /// block_threads + threadIdx.x % block_threads`: a compute thread decodes its own cell exactly as before, while
-                /// an aux thread wraps onto the CTA's first cells — its BLOCK-axis vars (functions of `blockIdx` alone) are
+                /// block_threads + aux_threads`, the grid still `N / block_threads`). The decode becomes `_gid = block_idx.x ·
+                /// block_threads + thread_idx.x % block_threads`: a compute thread decodes its own cell exactly as before, while
+                /// an aux thread wraps onto the CTA's first cells — its BLOCK-axis vars (functions of `block_idx` alone) are
                 /// correct (the producer fill needs the CTA tile origin), its unit/lane vars alias a compute cell and are never
-                /// read (the producer branch guards on the raw `threadIdx.x`, and the store side is guarded to compute threads).
+                /// read (the producer branch guards on the raw `thread_idx.x`, and the store side is guarded to compute threads).
                 kernel Tile {CHECKED} {
                     axes: Axes [AXIS],
                     body: Body [BODY],
@@ -413,7 +390,22 @@ macro_rules! with_statement_types {
                     raster_axes: Option<(Name, Name)> [AXIS_NAME] = None,
                     raster_group: Option<i64> [] = None,
                     raster_orient: Name [] = Name::from("m"),
-                    spread: bool [] = false,
+                }
+                /// A thread grid with its decode spelled out: `ceil(∏extents / block_threads)` CTAs of `block_threads +
+                /// aux_threads` threads, each binding every axis to its `decode` expression over `thread_idx.x` and
+                /// `block_idx.x` and running `body` once.
+                ///
+                /// The target lowering turns a `Tile` into one before the kernel is compiled, so the decode is Kernel IR
+                /// the optimizer simplifies and the PTX compiler spells, not text. The axes keep their ranges for the body; a
+                /// `Cond` in the body masks the threads past the cells where the launch does not cover them exactly, and
+                /// the axes hold their ranges only under it. A thread's lane and warp, where the body reads them, are a
+                /// `Let` each ahead of that `Cond`.
+                kernel Grid {} {
+                    axes: Axes [AXIS],
+                    decode: Exprs [EXPRESSION] : Index,
+                    body: Body [BODY],
+                    block_threads: i64 [],
+                    aux_threads: i64 [] = 0,
                 }
                 /// Issue one `cp.async.{ca,cg}.shared.global` instruction.
                 ///
@@ -424,21 +416,20 @@ macro_rules! with_statement_types {
                 /// `nbytes` ∈ {4, 8, 16} (the cp.async copy sizes). 16-byte copies use the `.cg` (cache-global, bypass-L1)
                 /// qualifier — the streaming form CUTLASS / cuBLAS use, requiring 16-byte-aligned smem + global addresses — and
                 /// 4/8-byte copies use `.ca`. `smem_index` / `src_index` address the *start* of the contiguous chunk;
-                /// `_stage_expand` picks the widest legal `nbytes` so e.g. an fp16 tile stages 8 halves per `cp.async`.
+                /// `cp_async_fill` picks the widest legal `nbytes` so e.g. an fp16 tile stages 8 halves per `cp.async`.
                 ///
-                /// Renders to inline PTX. The asm reads the smem address via `cvta.to.shared.u32` and the global pointer as a
-                /// 64-bit value; indices flatten via `render_index` against the buffer's declared shape (same as `Load` /
-                /// `Write`).
+                /// The shared address is 32-bit and the global one 64-bit; indices flatten against the buffer's declared shape
+                /// (same as `Load` / `Write`).
                 kernel CpAsyncCopy {} {
-                    smem: Name [],
-                    smem_index: Exprs [EXPRESSION] : Index,
+                    smem: Name [BUFFER_WRITE],
+                    smem_index: Exprs [EXPRESSION | READS] : Index,
                     src: Name [BUFFER_READ],
-                    src_index: Exprs [EXPRESSION] : Index,
+                    src_index: Exprs [EXPRESSION | READS] : Index,
                     nbytes: i64 [] = 4,
                     swizzle: Name [] = Name::from("NONE"),
-                    lane_index: Option<Exprs> [EXPRESSION] : Index = None,
+                    lane_index: Option<Exprs> [EXPRESSION | READS] : Index = None,
                     lane_rows: i64 [] = 0,
-                    valid: Option<Expression> [EXPRESSION] : Index = None,
+                    valid: Option<Expression> [EXPRESSION | READS] : Index = None,
                 }
                 /// `cp.async.commit_group;` — finalize the preceding cp.async copies issued by this thread into a commit group.
                 /// Pairs with `CpAsyncWait` to wait for that group to drain.
@@ -450,9 +441,9 @@ macro_rules! with_statement_types {
                 }
                 /// Host-built `CUtensorMap` descriptor for a TMA box copy.
                 ///
-                /// Declarative — renders nothing inside the kernel. The CUDA backend walks the `KernelOp` body, calls
-                /// `cuTensorMapEncodeTiled` once per distinct `TmaDescriptor` at compile time, and binds the resulting 128-byte
-                /// descriptor as a `__grid_constant__` kernel arg. `name` matches the parameter name referenced by sibling
+                /// Declarative — writes no instruction. The CUDA backend walks the `KernelOp` body, calls
+                /// `cuTensorMapEncodeTiled` once per distinct `TmaDescriptor` at launch, and passes the resulting 128-byte
+                /// descriptor as a kernel parameter. `name` matches the parameter name referenced by sibling
                 /// `TmaLoad` stmts. `src_buf` names the global buffer the descriptor addresses (used by the kernel-arg pipeline
                 /// to add `src_buf` to the parameter list).
                 kernel TmaDescriptor {} {
@@ -461,7 +452,6 @@ macro_rules! with_statement_types {
                     src_shape: Ints [],
                     box_extents: Ints [],
                     swizzle: Name [] = Name::from("NONE"),
-                    dtype: Name [] = Name::from("float"),
                 }
                 /// `cp.async.bulk.tensor.<rank>d` — single-thread box copy.
                 ///
@@ -470,18 +460,18 @@ macro_rules! with_statement_types {
                 /// with `MbarrierArriveExpectTx` (issued immediately before) and `MbarrierWait` (issued by every consumer
                 /// thread).
                 kernel TmaLoad {} {
-                    smem: Name [],
-                    smem_index: Exprs [EXPRESSION] : Index,
+                    smem: Name [BUFFER_WRITE],
+                    smem_index: Exprs [EXPRESSION | READS] : Index,
                     desc: Name [],
-                    coords: Exprs [EXPRESSION] : Index,
+                    coords: Exprs [EXPRESSION | READS] : Index,
                     mbar: Name [],
-                    mbar_slot: Option<Expression> [EXPRESSION] : Index = None,
+                    mbar_slot: Option<Expression> [EXPRESSION | READS] : Index = None,
                 }
                 /// `mbarrier.init.shared.b64 [&mbar[slot]], count;` — one-shot init.
                 ///
                 /// With `slot=None`: initializes a scalar mbarrier (single-slot path). With `slot=Expression`: initializes one
                 /// element of a per-slot mbarrier array. The materializer emits one `MbarrierInit` per literal slot index in the
-                /// buffer count, hoisted to the kernel prologue inside `Cond(threadIdx.x == 0, [...]) + Sync()`.
+                /// buffer count, hoisted to the kernel prologue inside `Cond(thread_idx.x == 0, [...]) + Sync()`.
                 kernel MbarrierInit {} {
                     mbar: Name [],
                     count: i64 [] = 1,
@@ -506,7 +496,7 @@ macro_rules! with_statement_types {
                 /// up to `count` registers. Used by warp- specialized kernels so producer warps drop registers and consumer warps
                 /// claim them, decoupling occupancy from the consumer's pressure.
                 ///
-                /// Requires sm_90+. On older targets NVCC rejects the instruction at compile time — only a warp-specialized
+                /// Requires sm_90+. On older targets ptxas rejects the instruction — only a warp-specialized
                 /// materialization emits this Statement, and that path is already TMA-gated to sm_90+ anyway.
                 kernel SetMaxNReg {} {
                     count: i64 [],
@@ -532,19 +522,25 @@ macro_rules! with_statement_types {
                 /// ("acc","acc__o")),)`).
                 ///
                 /// Named-barrier support: `barrier_id > 0` routes the per-iter sync to `bar.sync <id>, <count>` instead of
-                /// `__syncthreads()` — required inside a warp-specialized consumer branch (a __syncthreads on a warp-divergent
-                /// cond is UB).
+                /// `bar.sync 0` — required inside a warp-specialized consumer branch (a CTA-wide barrier on a warp-divergent
+                /// cond is undefined).
+                ///
+                /// `lane` set: the slab holds one partial per warp and `tid_var` is the thread's warp. Warp 0 alone folds
+                /// the slab, in registers: its lane `lane` takes slot `lane % length`, one `WarpShuffle` butterfly over
+                /// `length` lanes folds them and lane 0 stores slot 0. One barrier before the broadcast instead of one per
+                /// halving step. The lowering passes the thread's lane, a value the grid decode binds.
                 kernel TreeHalve {CHECKED} {
                     bufs: Names [],
-                    state: Names [READS],
+                    state: Names [UPDATES],
                     state_b: Names [LOCAL],
                     combine_states: Stmts [STMTS],
                     length: i64 [],
-                    tid_var: Name [],
+                    tid_var: Expression [EXPRESSION] : Index,
                     dtype: DType [] = DType::F32,
                     barrier_id: i64 [] = 0,
                     barrier_count: Option<i64> [] = None,
-                    inner: Option<(Name, i64)> [] = None,
+                    inner: Option<(Expression, i64)> [EXPRESSION] : Index = None,
+                    lane: Option<Expression> [EXPRESSION] : Index = None,
                 }
                 /// Cross-thread combine of a (possibly multi-component) monoid state over `length` lanes via `__shfl_xor_sync` —
                 /// a register-only butterfly (no smem, no syncthreads).
@@ -568,7 +564,7 @@ macro_rules! with_statement_types {
                 /// returns exactly the participating lanes — correct for a partial warp, a full warp, AND a non-warp-multiple
                 /// block's partial final warp (where no single static literal mask is correct per warp).
                 kernel WarpShuffle {CHECKED} {
-                    state: Names [READS],
+                    state: Names [UPDATES],
                     state_b: Names [LOCAL],
                     combine_states: Stmts [STMTS],
                     length: i64 [],
@@ -577,7 +573,7 @@ macro_rules! with_statement_types {
                 }
                 /// Broadcast the last lane's state within each aligned lane group, in place.
                 kernel WarpBroadcast {} {
-                    state: Names [READS],
+                    state: Names [UPDATES],
                     length: i64 [],
                 }
                 /// The one per-element pointwise node over an `mma.sync` C fragment — the fragment-tier sibling of the scalar
@@ -611,7 +607,6 @@ macro_rules! with_statement_types {
                     args: FragmentArgs [RECORD],
                     in_place: bool [] = false,
                     layout: Name [] = Name::from("m16n8k16"),
-                    post: ElementwiseOps [] = ElementwiseOps::from([]),
                     row_base: Option<Expression> [EXPRESSION] : Index = None,
                     col_base: Option<Expression> [EXPRESSION] : Index = None,
                 }
@@ -635,97 +630,130 @@ macro_rules! with_statement_types {
                     layout: Name [] = Name::from("m16n8k16"),
                     dtype: DType [] = DType::F32,
                 }
-                /// Declare an mma.sync per-thread register array.
+                /// Declare one tensor-core fragment: the registers each lane of a warp holds for one operand or
+                /// accumulator of a product.
                 ///
-                /// mma.sync multiplicands are explicit per-lane register arrays — `unsigned a[4]` / `unsigned b[2]` (f16, two
-                /// halfs per 32-bit reg) — and the accumulator is `float c[4]` (f32) or, on the f16-accumulate atom, packed
-                /// `unsigned c[2]` (two halfs per reg — the same element map, pair-packed, on m16n8k16). Volta uses explicit
-                /// counts and distinct f16/f32 accumulator lane maps. `shape` is the cell `(M, N, K)`; the count derives from
-                /// `shape` + `role` (+ the C dtype) via :func:`_mma_sync_nregs`. The `c` array is zero-initialised at
-                /// declaration, so the mma.sync path needs no separate fill node.
-                ///
-                /// `count` (default 1) arrays a whole fragment FAMILY into one declaration — `float O_i_f[count][n_regs]` — so a
-                /// run of `count` sibling fragments (`O_i_f0 … O_i_f{count-1}`) collapses to a single arrayed decl indexed
-                /// `O_i_f[t]`. Only `100_loopify` sets `count > 1` (the pin-gated re-roll); `count == 1` renders the flat `float
-                /// name[n_regs]` form, byte-identical. A family of SCALAR registers (`nregs == 0` — the fp4 block-scale
-                /// fragments) arrays to one dimension, `unsigned name[count]`, because its member is the register itself and not
-                /// an array of them.
-                kernel RegFragment {} {
+                /// `fragment_layout`, `role` and `dtype` name the fragment's row of the lane-to-element table
+                /// (`fragment::fragment_table`), which says how many registers a lane holds and which elements of the tile
+                /// stand in each: `a` and `b` are the multiplicands (32-bit registers of packed 16-bit or 8-bit elements),
+                /// `c` the accumulator (a float a register, or two packed halves on the f16-accumulate atom), `sfa` and `sfb`
+                /// one lane's register of block scales, a scalar. The count is the table's (`RegFragment::registers`),
+                /// never a field. An accumulator is zero at its declaration; an operand holds nothing until a statement
+                /// loads it.
+                kernel RegFragment {CHECKED} {
                     name: Name [DEFINES | LOCAL_BUFFER],
                     role: Name [],
-                    shape: Shape3 [],
                     dtype: DType [],
-                    count: i64 [] = 1,
-                    nregs: Option<i64> [] = None,
+                    fragment_layout: Name [] = Name::from("m16n8k16"),
                 }
                 /// Load one lane's b32 of ue4m3 block scales for the block-scaled fp4 mma.
                 ///
                 /// The instruction takes its per-16-element scales as two ordinary register operands beside the multiplicands,
                 /// one per side, and applies them itself. A supplying lane holds four K blocks as the four bytes of one b32 —
                 /// exactly the `k = 64` an atom step spans — and the lane→row map differs per side and is NOT the data
-                /// fragment's: SFA's supplying lanes are picked by `(lane & 3)` against a thread-id selector, SFB's by equality
-                /// with one. Both maps were found by probing the hardware, and the render's prelude records them beside the PTX
-                /// (the PTX ISA's documented thread-id range is wrong for `scale_vec::4X` — ptxas takes 0..1, not 0..3).
+                /// fragment's: the `sfa` and `sfb` rows of the lane-to-element table (`fragment::fragment_table`) hold
+                /// both, with the lanes that supply a register, under the two selectors the instruction takes
+                /// (`fragment::SCALE_SELECTOR_A`, `fragment::SCALE_SELECTOR_B`). Both maps were found by probing the
+                /// hardware (the PTX ISA's documented thread-id range is wrong for `scale_vec::4X` — ptxas takes 0..1,
+                /// not 0..3).
                 ///
-                /// `src_buffer` is the scale slab, `src_index` the fragment's `(row, k-block)` base and `ldm` the slab's row
-                /// stride in bytes. Non-supplying lanes read nothing and the instruction ignores their register, so there is no
-                /// guard here.
+                /// `src_buffer` is the scale slab, `src_index` the fragment's `(row, k-block)` base, one index per
+                /// dimension of the slab, and `ldm` the slab's row stride in bytes. `role` is the side, `a` or `b`.
+                /// Non-supplying lanes read nothing and the instruction ignores their register.
                 ///
-                /// Distinct from :class:`LdmatrixLoad`'s `scale_buffer`, which is the OTHER way to spend a block scale: there the
-                /// k16 drain folds it into a 16-bit fragment and no scale reaches the instruction. These two never appear on one
-                /// operand.
-                kernel BlockScaleLoad {} {
-                    frag: Name [DEFINES],
-                    src_buffer: Name [BUFFER_READ],
-                    src_index: Exprs [EXPRESSION] : Index,
-                    role: Name [],
-                    ldm: i64 [] = 0,
-                }
-                /// `ldmatrix.sync.aligned.m8n8.x{2,4}[.trans].b16` — load one operand fragment from smem into a per-thread
-                /// register array.
-                ///
-                /// `frag` is the destination :class:`RegFragment`; `src_buffer` / `src_index` are the cell's smem tile base (the
-                /// same `(buffer, base-offset)` `_mma_src_index` computes); `ldm` is the smem row stride in elements. Each lane
-                /// derives its own row address from its warp lane id (`threadIdx.x & 31`): the 16×K `a` tile uses `x4` (`row =
-                /// lane%16`, K-col block `(lane/16)*8`); the K×8 `b` tile uses `x2.trans` (`row = lane%16`) so a row-major smem
-                /// slab feeds the mma's col-major B operand.
-                ///
-                /// `staged` (default `True`) selects the transport. The modern fragment layout's `ldmatrix` is **smem only**,
-                /// while the Volta layout uses its cooperative gather against either address space. When the operand was NOT
-                /// staged into shared memory (`staged=False`, `src_buffer` is the gmem operand) the render emits the
-                /// `emmy_mma_load_{a,b}_gmem` helper instead — a gmem-direct fragment load that replicates the same lane→element
-                /// map without ldmatrix. Slower (no smem reuse) but correct; the atom lowering picks per operand based on whether
-                /// an enclosing `StageBundle` staged it.
-                ///
-                /// `gmem_guard` (gmem-direct only) carries a masked-tile boundary as `(base Expression, bound Expression)` on the
-                /// operand's lane-varying output axis (A's M rows, B's N cols): the render switches to the `_mclamp` / `_nclamp`
-                /// helper, which clamps the lane coordinate to the `bound - base` in-range elements — the gmem-direct analogue of
-                /// the staged slab-fill clamp, so an unstaged masked cell still lowers instead of reading past the runtime-sized
-                /// buffer. Clamped lanes read duplicates; their stores are masked by the RegStore guards.
-                kernel LdmatrixLoad {} {
+                /// Distinct from :class:`FragmentLoad`'s `scale_buffer`, which is the OTHER way to spend a block scale:
+                /// there the drain folds it into a 16-bit fragment and no scale reaches the instruction. These two never
+                /// appear on one operand.
+                kernel BlockScaleLoad {CHECKED} {
                     frag: Name [UPDATES],
                     src_buffer: Name [BUFFER_READ],
                     src_index: Exprs [EXPRESSION] : Index,
                     role: Name [],
-                    ldm: i64 [] = 0,
+                    ldm: i64 [],
+                }
+                /// `ldmatrix.sync.aligned.m8n8.x{2,4}[.trans].shared.b16`: one operand fragment, or two side by side, read
+                /// from a shared-memory slab of 16-bit elements by one instruction.
+                ///
+                /// Each lane gives the address of one row of eight elements: the tile base `src_index` (the slab's row and
+                /// column) plus the lane's own offset, through the slab's `swizzle` (`"NONE"`, or the XOR mode the fill
+                /// wrote it with). `ldm` is the slab's row stride in elements. The form and the lane's offset follow from
+                /// `role`, `b_trans` and `pair_frag`:
+                ///
+                /// - `a`: `x4`, the 16×16 A tile. Row `lane % 16`, column block `(lane / 16) * 8`.
+                /// - `b`: `x2.trans`, a K-major slab (K rows × N columns). Row `lane % 16`.
+                /// - `b` with `b_trans`: `x2`, an N-major slab (N rows × K columns), which is the product's own
+                ///   column-major B. Row `lane % 8`, column block `((lane / 8) % 2) * 8`.
+                /// - `pair_frag` set (a `b` only, `096_pair_ldmatrix_loads`): `x4` or `x4.trans`, `frag` and the fragment
+                ///   eight N further in one instruction; lanes 16 to 31 address the second.
+                ///
+                /// A fragment `ldmatrix` cannot load (a slab of bytes, Volta's layout, global memory) is a
+                /// :class:`FragmentLoad`.
+                kernel LdmatrixLoad {CHECKED} {
+                    frag: Name [UPDATES],
+                    src_buffer: Name [BUFFER_READ],
+                    src_index: Exprs [EXPRESSION] : Index,
+                    role: Name [],
+                    ldm: i64 [],
                     swizzle: Name [] = Name::from("NONE"),
-                    staged: bool [] = true,
-                    gmem_guard: Option<(Expression, Expression)> [EXPRESSION] : Index = None,
-                    k_zero: Option<(Expression, Expression)> [EXPRESSION] : Index = None,
                     b_trans: bool [] = false,
                     pair_frag: Option<Name> [UPDATES] = None,
-                    byte_slab: bool [] = false,
+                }
+                /// One operand fragment gathered element by element: each lane reads the elements the lane-to-element
+                /// table (`fragment::fragment_table`, the row of `fragment_layout`, `role` and `dtype`) gives it, converts
+                /// each from `src_dtype` to `dtype` and packs them into its registers.
+                ///
+                /// `src_index` is the tile's base, one index per dimension of `src_buffer`. An element at the table's
+                /// `(row, column)` stands `row * ldm + column` elements past it; with `b_trans` (a `b` whose source holds
+                /// N along its rows and K along a row) it stands `column * ldm + row` past it. `ldm` is the source's row
+                /// stride in elements; `None` is the extent of the source's last dimension, a launch-time value when that
+                /// extent is symbolic.
+                ///
+                /// Read from global memory (`staged` false):
+                ///
+                /// - `clamp`, `(base, bound)` on the operand's own tile axis (A's M rows, B's N columns): the lanes past
+                ///   `bound - base` read the last element in range instead. A masked tile that straddles its axis's extent
+                ///   never reads past the buffer; the duplicates are masked by the store's guards.
+                /// - `k_zero`, `(base, bound)` on K: the elements past `bound - base` are zero, not read. K is summed, so
+                ///   a duplicate would corrupt the product.
+                ///
+                /// Read from a shared-memory slab the kernel filled (`staged`), where `ldmatrix` does not apply: a slab of
+                /// bytes, or any slab under Volta's layout. The fill clamps and zero-fills, so the two bounds are absent.
+                ///
+                /// - `slab_layout` (`"NONE"`, `"V70A"`, `"V70B"`): the permutation the fill stored the slab under; the
+                ///   element's address is that layout's function of its logical row and column.
+                /// - `pair_frag` (`096_pair_ldmatrix_loads`, Volta's two layouts): the fragment next to `frag`, loaded by
+                ///   the same 128-bit reads. `fragment_index` is the fragment's register cell along its tile axis, which
+                ///   that pass reads to pair neighbours.
+                /// - `scale_buffer`, `scale_index`, `scale_ldm`: a slab of block scales beside a slab of codes. Each byte
+                ///   is decoded and multiplied by the scale of its K block before the pack.
+                ///
+                /// `src_dtype` and `dtype` are the element types of the source and of the fragment, stamped by
+                /// `120_explicit_conversions` like a `Load`'s.
+                kernel FragmentLoad {CHECKED} {
+                    frag: Name [UPDATES],
+                    src_buffer: Name [BUFFER_READ],
+                    src_index: Exprs [EXPRESSION] : Index,
+                    role: Name [],
+                    fragment_layout: Name [] = Name::from("m16n8k16"),
+                    ldm: Option<i64> [] = None,
+                    b_trans: bool [] = false,
+                    staged: bool [] = false,
+                    clamp: Option<(Expression, Expression)> [EXPRESSION] : Index = None,
+                    k_zero: Option<(Expression, Expression)> [EXPRESSION] : Index = None,
+                    slab_layout: Name [] = Name::from("NONE"),
+                    pair_frag: Option<Name> [UPDATES] = None,
+                    fragment_index: i64 [] = 0,
                     scale_buffer: Option<Name> [BUFFER_READ] = None,
                     scale_index: Exprs [EXPRESSION] : Index = Exprs::from([]),
                     scale_ldm: i64 [] = 0,
-                    fragment_layout: Name [] = Name::from("m16n8k16"),
-                    fragment_index: i64 [] = 0,
+                    src_dtype: Option<DType> [] = None,
+                    dtype: Option<DType> [] = None,
                 }
                 /// `mma.sync.aligned.m{M}n{N}k{K}.row.col.f32.{ab}.{ab}.f32` — one tensor-core MMA via inline PTX (the `s16816`
                 /// instruction).
                 ///
                 /// `c_frag` is the accumulator array (both input and output — `d = a·b + c`); `a_frag` / `b_frag` are the
-                /// multiplicand arrays filled by :class:`LdmatrixLoad`. `shape` spells the M/N/K. `ab_dtype` (`"f16"` / `"bf16"`
+                /// multiplicand arrays filled by :class:`LdmatrixLoad` or :class:`FragmentLoad`. `shape` spells the M/N/K. `ab_dtype` (`"f16"` / `"bf16"`
                 /// / `"e4m3"` / `"e5m2"` — the PTX dtype field, :attr:`AtomKind.ab_dtype`) tags the operand element type — same-
                 /// width dtypes share a fragment layout and differ only in the PTX instruction's dtype field, so the render just
                 /// picks the matching `emmy_mma_…` wrapper. `c_dtype` is the accumulator element type: `"f32"` (the default —
@@ -760,9 +788,10 @@ macro_rules! with_statement_types {
                 /// takes one logical 16×16 C fragment and selects a four-column A slice or four-row B slice with warp shuffles.
                 /// The emitter gates on the atom's C→A/C→B repack capabilities at schedule time. The m16n8k16 f16 B layout takes
                 /// one C fragment and exchanges its packed column pairs between lanes. Every lane of the warp must participate in
-                /// that exchange.
+                /// that exchange. `frag` is a fragment a :class:`RegFragment` declared: the repack fills its registers, as a
+                /// load does.
                 kernel FragmentRepack {} {
-                    frag: Name [DEFINES],
+                    frag: Name [UPDATES],
                     srcs: Names [READS],
                     ab_dtype: Name [] = Name::from("f16"),
                     fragment_layout: Name [] = Name::from("m16n8k16"),
@@ -770,7 +799,7 @@ macro_rules! with_statement_types {
                     role: Name [] = Name::from("a"),
                 }
                 /// `unsigned long long name = emmy_wgmma_desc(...)` — the shared-memory matrix descriptor a `wgmma.mma_async`
-                /// operand is read through (:func:`wgmma_descriptor_bits`). Replaces :class:`LdmatrixLoad` on a descriptor-fed
+                /// operand is read through. Replaces :class:`LdmatrixLoad` on a descriptor-fed
                 /// operand: the tensor core reads the slab itself, so no per-lane registers are filled. `smem_index` (elements
                 /// into `smem`) selects the ring slot and the k step; `lbo_bytes` / `sbo_bytes` are the leading / stride byte
                 /// offsets between core matrices, which the lowering derives from the slab's layout.
@@ -782,8 +811,8 @@ macro_rules! with_statement_types {
                     lbo_bytes: i64 [],
                     sbo_bytes: i64 [],
                 }
-                /// `wgmma.mma_async.sync.aligned.m64n{N}k16.f32.{ab}.{ab}` — one warp-group tensor-core MMA, issued
-                /// asynchronously by the four warps of a group together.
+                /// `wgmma.mma_async.sync.aligned.m64n{N}k{K}.f32.{ab}.{ab}` — one warp-group tensor-core MMA, issued
+                /// asynchronously by the four warps of a group together. `K` is 16 at f16 and bf16, 32 at e4m3.
                 ///
                 /// `c_frags` is the accumulator: per warp, the `m64nN` instruction's `N / 2` f32 registers are the `N / 8`
                 /// ordinary `m16n8` C fragments (:class:`RegFragment`, `float c[4]`) side by side — instruction register `d[4j +
@@ -791,7 +820,7 @@ macro_rules! with_statement_types {
                 /// maps. Exactly one of `a_desc` (the shared-memory form, `_ss`) and `a_frag` (the register form, `_rs` — the
                 /// `m16n8k16` A fragment, K-major only) names the A operand; `b_desc` is always a :class:`WgmmaDescriptor`.
                 /// `scale_d = 0` discards the old accumulator (`d = a·b`, the first step of a fresh accumulator); `trans_a` /
-                /// `trans_b` are the descriptor operands' MN-major transpose bits.
+                /// `trans_b` are the descriptor operands' MN-major transpose bits, which the e4m3 form has not.
                 ///
                 /// The discipline around the cells (:class:`WgmmaFence`, :class:`WgmmaCommit`, :class:`WgmmaWait`) is the
                 /// lowering's: nothing here orders the accumulator read.
@@ -806,10 +835,14 @@ macro_rules! with_statement_types {
                     trans_a: i64 [] = 0,
                     trans_b: i64 [] = 0,
                 }
-                /// `wgmma.fence.sync.aligned` — orders the group's earlier register and shared-memory accesses before the
+                /// `wgmma.fence.sync.aligned` — orders the group's earlier accesses to the accumulator's registers before the
                 /// `wgmma.mma_async` that follows. The lowering issues it before the first cell after anything else touched the
-                /// accumulator (the epilogue, the softmax rescale).
+                /// accumulator (the epilogue, the softmax rescale). It orders no shared memory: that is :class:`ProxyFence`.
                 kernel WgmmaFence {} {}
+                /// `fence.proxy.async.shared::cta` — orders this thread's earlier stores and `cp.async` copies into shared memory
+                /// before the block's later accesses through the asynchronous proxy, the one a `wgmma.mma_async` reads its slabs
+                /// through. A CTA barrier orders the two proxies in no way: a thread fences what it wrote, then meets the others.
+                kernel ProxyFence {} {}
                 /// `wgmma.commit_group.sync.aligned` — closes the `wgmma.mma_async` cells issued since the last commit into one
                 /// group for :class:`WgmmaWait` to count. The lowering commits after a chunk's cells.
                 kernel WgmmaCommit {} {}
@@ -823,8 +856,8 @@ macro_rules! with_statement_types {
                 /// Store an mma.sync f32 accumulator array to the output buffer with a per-lane epilogue downconvert.
                 ///
                 /// mma.sync has no `store_matrix_sync` — each lane owns 4 elements of the M×N=16×8 C tile (rows `g` / `g+8` with
-                /// `g = lane/4`, cols `(lane%4)*2 + {0,1}`) and writes them directly. `frag` is the f32 `float c[4]`; when the
-                /// destination buffer is narrower (`__half*`) each value is converted via `__float2half`. `ldm` is the output row
+                /// `g = lane/4`, cols `(lane%4)*2 + {0,1}`) and writes them directly. `frag` is the f32 accumulator; when the
+                /// destination buffer is narrower (f16) each value is converted to it. `ldm` is the output row
                 /// stride (N) — `0` auto-resolves from the buffer's inner extent.
                 ///
                 /// `epilogue` optionally carries a fused pointwise chain — residual adds, bias / scale broadcasts, activations, a
@@ -832,10 +865,11 @@ macro_rules! with_statement_types {
                 /// tail, stored as its body: `epilogue_params` bind, in order, the accumulator names to `frag` and `extra_frags`
                 /// (a multi-fold node's additional C fragments, so the chain combines the channels per cell — SwiGLU et al.),
                 /// every other name the body reads is a coordinate, and `epilogue_result` names the stored value. The lowering
-                /// forms the body through `Lambda.closing`, which fixes its statement order. Evaluated per fragment element right
-                /// before the downconvert (the CUTLASS epilogue-visitor pattern): floating loads widen to f32, while integer
-                /// loads retain their type for arithmetic on packed codes. Each param substitutes to that element, and the
-                /// reserved :data:`ELEM_ROW` / :data:`ELEM_COL` vars in a `Load` index or `Select` predicate substitute to the
+                /// forms the body through `Lambda.closing`, which fixes its statement order, and the type pass types it like any
+                /// body over f32 params (`ir.types.epilogue_conversions`): a floating load widens to f32 by a conversion of its
+                /// own, while an integer load retains its type for arithmetic on packed codes. Evaluated per fragment element
+                /// right before the downconvert (the CUTLASS epilogue-visitor pattern). Each param substitutes to that element,
+                /// and the reserved :data:`ELEM_ROW` / :data:`ELEM_COL` vars in a `Load` index or `Select` predicate substitute to the
                 /// element's row / col offset within the fragment (the cell base is already in the expression).
                 ///
                 /// `m_guard` / `n_guard` carry a masked-tile boundary as `(base Expression, bound Expression)` — the tile's row /
@@ -857,10 +891,10 @@ macro_rules! with_statement_types {
                 /// `fragment_index`. Together they select the coupled 32×32 accumulator map; neither is a schedule choice or a
                 /// wire-codec field.
                 ///
-                /// `atomic` renders each store as an `atomicAdd` accumulate instead of a plain assign — `030_cut`'s atomic
+                /// `atomic` makes each store an `atom.add` accumulate instead of a plain assign — `030_cut`'s atomic
                 /// finalize on the mma tier: every split partition's C fragment adds into the (per-launch zero-init'd) output.
-                /// f16 / bf16 keep the vectorized row pair (native packed-pair `atomicAdd`); an f32 destination has no packed
-                /// atomic below sm_90, so it drops to per-element scalar `atomicAdd`\ s.
+                /// f16 / bf16 keep the vectorized row pair (native packed-pair add); an f32 destination has no packed
+                /// atomic below sm_90, so it drops to per-element scalar adds.
                 kernel RegStore {CHECKED} {
                     dst_buffer: Name [BUFFER_WRITE],
                     dst_index: Exprs [EXPRESSION] : Index,
@@ -1346,8 +1380,8 @@ use crate::dtype::DType;
 use crate::elementwise::ElementwiseOp;
 use crate::expr::Expression;
 use crate::field::{
-    Axes, AxisRef, Branches, ElementwiseOps, Exprs, Float, FragmentArgs, Int2, Ints, Names, NumOr,
-    Shape3, Stmts, SubroutineRef,
+    Axes, AxisRef, Branches, Exprs, Float, FragmentArgs, Int2, Ints, Names, Shape3, Stmts,
+    SubroutineRef,
 };
 
 with_statement_types!(define_statement_types);
@@ -1382,7 +1416,7 @@ mod tests {
         }
         assert_eq!(
             blake3::hash(listing.as_bytes()).to_hex().as_str(),
-            "f3d5e7918178e3202a93f607d93db4b332d5ccdaa6a31e8429b3f012e810b18b",
+            "b9a9f52eee0aa89918fbc020710406e0fe6ae6c1e8a7fd25b0b0535c2a1dad4c",
             "{listing}"
         );
     }

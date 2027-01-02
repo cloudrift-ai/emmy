@@ -41,7 +41,7 @@ from emmy.compiler.dtype import BF16, DataType, decode_bf16, encode_bf16
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.tensor.ir import BitcastOp, CastOp, ElementwiseOp
-from emmy.compiler.loader.binder import apply_load_ops, evaluate_source_graph
+from emmy.compiler.loader.binder import record_value
 
 if TYPE_CHECKING:
     from emmy.compiler.graph import Graph
@@ -104,6 +104,9 @@ class BenchmarkResult:
     # the bench fell back to plain launches — callers that pair this result
     # with peer torch timings use the flag to keep one table single-semantics.
     captured: bool = False
+    # Why a graph asked for could not be captured, the launches' or the whole program's: the headline time then holds
+    # host launches, or sums kernels replayed alone, and stands beside no captured one.
+    capture_error: str | None = None
     # Whole-program time per iteration, measured as replays of ONE CUDA graph
     # holding every launch in program order (median / min over measured iters).
     # ``time_ms``/``min_ms`` sum per-launch windows that each replay a single
@@ -114,6 +117,28 @@ class BenchmarkResult:
     # time) and when capture was off or fell back.
     e2e_ms: float | None = None
     e2e_min_ms: float | None = None
+
+    @property
+    def launch_sum_us(self) -> float:
+        """The per-launch windows summed, in microseconds, each launch at its fastest sample."""
+        return (self.min_ms if self.min_ms is not None else self.time_ms) * 1000
+
+    @property
+    def total_us(self) -> float:
+        """The program's headline microseconds: its fastest whole-program replay when the bench captured one, else
+        :attr:`launch_sum_us`. A stored latency and a reported one are this number."""
+        return self.e2e_min_ms * 1000 if self.e2e_min_ms is not None else self.launch_sum_us
+
+    @property
+    def timing_semantics(self) -> str:
+        """What :attr:`total_us` timed."""
+        if self.e2e_min_ms is not None:
+            return "whole_program_e2e"
+        return "single_launch" if (self.num_launches or len(self.per_launch or [])) <= 1 else "per_launch_sum"
+
+    def launch_us(self) -> dict[int, float]:
+        """Each launch's fastest sample in microseconds, by launch index."""
+        return {lt.idx: (min(lt.samples) if lt.samples else lt.time_ms) * 1000 for lt in self.per_launch or []}
 
 
 class Backend(ABC):
@@ -137,8 +162,8 @@ class Backend(ABC):
     # finishes so the worker raises cleanly and no daemon thread is ever
     # left holding the CUDA context. Autotune cache pins ``bench_fail``
     # latency to (this + ``bench_run_timeout_s``). Default 30 s gives the
-    # whole-graph compile/run commands headroom for a large kernel's nvcc
-    # compile; the ``tune`` sweep overrides it (single kernels) — see ``commands/tune.py``.
+    # whole-graph compile/run commands headroom for a large kernel's ptxas
+    # assembly; the ``tune`` sweep overrides it (single kernels) — see ``commands/tune.py``.
     _bench_compile_timeout_s: float = 30.0
     # Cumulative GPU-time cap on the iter loop. Enforced *after* each
     # iter completes — checked against the running sum of per-launch
@@ -221,9 +246,9 @@ class Backend(ABC):
                     values[nid] = _coerce(input_data[nid], shape, node.output.dtype)
                 elif node.op.value is not None:
                     values[nid] = _coerce([node.op.value], shape, node.output.dtype)
-                elif node.op.source_graph is not None and (generated := evaluate_source_graph(node.op.source_graph, {})) is not None:
-                    # A self-contained constant — an ``arange`` the program built — is its own source.
-                    values[nid] = _coerce(apply_load_ops(generated, node.op.load_ops), shape, node.output.dtype)
+                elif (generated := record_value(node.op, {})) is not None:
+                    # A self-contained constant — a table the program built from literals — is its own source.
+                    values[nid] = _coerce(generated, shape, node.output.dtype)
                 else:
                     raise KeyError(f"ConstantOp {nid!r} has no value and was not supplied in input_data")
                 continue
@@ -236,7 +261,9 @@ class Backend(ABC):
             # (``Tensor.alias``) is an edge the body never loads: it seeds the output instead.
             aliased = {t.name: values[t.alias] for t in node.outputs if t.alias is not None}
             op_inputs = set(getattr(node.op, "inputs", ()))
-            order = list(node.op.inputs) if op_inputs == set(node.inputs) - {t.alias for t in node.outputs} else list(node.inputs)
+            # An elementwise op takes its operands by position, one buffer twice in ``x * x``.
+            by_name = not isinstance(node.op, ElementwiseOp) and op_inputs == set(node.inputs) - {t.alias for t in node.outputs}
+            order = list(node.op.inputs) if by_name else list(node.inputs)
             args = [
                 decode_bf16(values[inp]) if not isinstance(node.op, BitcastOp) and compiled.buffer(inp).dtype == BF16 else values[inp]
                 for inp in order

@@ -8,5 +8,12 @@ description = "The compiler's statement and expression vocabulary: statement typ
 [dependencies]
 blake3 = "1"
 libm = "0.2"
+num-bigint = "0.4"
+num-integer = "0.1"
+num-rational = "0.4.2"
+num-traits = "0.2.19"
 quick_cache = { version = "0.7", features = ["stats"] }
 sha2 = "0.10"
+
+[dev-dependencies]
+serde_json = "1"

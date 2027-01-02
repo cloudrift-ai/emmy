@@ -40,9 +40,10 @@ The legacy stored unary `pad` form is an identity; coordinate-changing padding i
 `Conv1dOp` uses `torch.nn.functional.conv1d`, preserving groups, bias, stride, padding and dilation; `Conv2dOp` and
 `ConvTranspose1dOp` use `conv2d` and `conv_transpose1d` with their captured geometry.
 FP8 tensors remain exact `uint8` bit carriers; `to_f8*` casts to torch float8 and reinterprets its storage, while
-`from_f8*` performs the inverse reinterpretation before widening. Generic integer casts, shifts, masks, and `RangeOp`
-also keep their Torch integer dtypes, which lets loader-spelled reconstruction algebra serve as an exact pre-fusion
-reference. A source-free `RangeOp` graph defaults to a CPU tensor; otherwise range construction and scalar-only
+`from_f8*` performs the inverse reinterpretation before widening. An index map typed at a wider float reads FP8 cells by
+value too: that is how a trace spells a cache's `keys.to(torch.float32)`. Generic integer casts, shifts, masks, and
+`RangeOp` also keep their Torch integer dtypes, which lets loader-spelled reconstruction algebra serve as an exact
+pre-fusion reference. A source-free `RangeOp` graph defaults to a CPU tensor; otherwise range construction and scalar-only
 `IndexMapOp` broadcasts follow the supplied input tensors' device. `is_runnable(graph)` is `True` only when every compute
 op and every elementwise operation name has a
 mapping. `GatherOp` supports both elementwise selection and table lookup, including the NVFP4 pair table.
@@ -53,16 +54,16 @@ so `torch.compile` can trace it. A single-output graph returns its tensor direct
 ordered tuple following `graph.outputs`, matching the backend result boundary. Symbolic
 graphs work too: `build_callable` binds every symbolic axis name to its concrete extent read off the supplied tensors
 (the CUDA launch convention) and bakes the env into the per-node callables — shape-resolving sites (`ReshapeOp` target
-shape, `IndexMapOp` out-shape and coord/select expressions) eval through it, so a dynamic frontend provenance slice
+shape, a symbolic `RangeOp`'s length, `IndexMapOp` out-shape and coord/select expressions) eval through it, so a dynamic frontend provenance slice
 gets the same vs-torch comparison as a static one (benched at the `Dim` hint by
 `commands/run.py::bench_lowered_vs_torch`, which sizes its random inputs by hint-resolving symbolic dims). Used to
 benchmark decoded golden programs and in-memory provenance slices against torch.
 
-The strict run path evaluates Emmy and eager on the same inputs and returns a direct `rtol=atol=1e-3` proof with
-error statistics; an elementwise failure is then weighed against an FP64 evaluation of the frontend graph
-(`torch_ref.build_callable(..., compute_dtype=torch.float64)`). The isolated CUDA worker transports that proof, the
-eager reference outputs and the FP64 outputs back to the parent, so exact-pinned rows are checked against the same
-references rather than against another Emmy realization.
+The strict run path evaluates Emmy and eager on the same inputs and returns a direct proof with error statistics: each
+value within a thousandth of itself plus a thousandth of its output's size; an elementwise failure is then weighed
+against an FP64 evaluation of the frontend graph (`torch_ref.build_callable(..., compute_dtype=torch.float64)`). The
+isolated CUDA worker transports that proof, the eager reference outputs and the FP64 outputs back to the parent, so
+exact-pinned rows are checked against the same references rather than against another Emmy realization.
 
 ## Backend ABC (`base.py`)
 
@@ -92,7 +93,7 @@ CUDA backend overrides it to populate per-launch CUDA-event timings.
 Result dataclasses:
 
 - `RunResult(outputs, time_ms)`
-- `BenchmarkResult(time_ms, min_ms?, max_ms?, num_launches, per_launch?, captured, e2e_ms?, e2e_min_ms?)` —
+- `BenchmarkResult(time_ms, min_ms?, max_ms?, num_launches, per_launch?, captured, capture_error?, e2e_ms?, e2e_min_ms?)` —
   `time_ms`/`min_ms` sum per-launch solo windows; `e2e_ms`/`e2e_min_ms` (automatic for multi-launch programs
   under capture) time the whole program as replays of one all-launches CUDA graph — the only
   end-to-end-comparable number for multi-kernel programs.
@@ -125,7 +126,7 @@ generator, not fusion.**
 
 ## CUDA backend (`cuda/`)
 
-See `cuda/ARCHITECTURE.md`. Runs the full lowering chain, compiles every kernel with `nvcc`
+See `cuda/ARCHITECTURE.md`. Runs the full lowering chain, assembles every kernel's PTX with `ptxas`
 into the cubin cache, and executes the program through the Rust runtime.
 The `COLD_CACHE` input regime measures one replay per kernel after same-stream eviction of L2 and the instruction
 caches outside the event window. It reports a sum of per-kernel times, with no whole-program timing; worker requests carry the regime
@@ -146,6 +147,15 @@ dispatcher. `splice` joins one plan into another under a prefix — the paging p
 programs into its step — sharing each buffer the target already holds under its mapped name and merging kernels by name
 (`merge_kernels`: a different source under a taken name takes a suffix from its own).
 
+**Kernels of one identity share one source.** A kernel's name is `k_` and the first 12 hex digits of its exact
+identity (`pipeline/ARCHITECTURE.md`). Lowering gives every buffer of that identity its role slot (`buf0`, `buf1`,
+…) and declares the parameters in role order, inputs before outputs (`canonical_buffers`), so kernels of one identity
+under one schedule compile to one PTX text and share one cubin; `arg_order` maps the slots back to the graph's
+buffers in the same order. A buffer outside the identity (a neighbor's delegated zero-init) keeps its name. The plan
+keeps one source per name. A kernel of a taken name whose code differs — a neighbor's delegated zero-init, another
+schedule pick — launches under its own symbol, `k_<hash>_<8 hex digits of its source>`, the same rule `merge_kernels`
+applies when programs merge. No source is dropped in favor of another.
+
 `plan.py` defines the **execution plan** — the serializable runtime projection of a lowered `Graph[CudaOp]`:
 buffer specs (one `BufferSpec` per BUFFER — a multi-output node mints one per output slot, each with its own
 role via `graph.buffer_role`), scalar/runtime constants, the launch list (`LaunchSpec.writes` names every
@@ -153,15 +163,11 @@ buffer a launch produces; a scratch planner's first-write test reads it, falling
 stored before the field existed; `LaunchSpec.size_range` limits a launch to a range of one symbolic size, as native
 runs each range of windows' attention), symbolic-axis plumbing, kernel refs (source and/or a content-addressed
 cubin-cache key), and per-weight checkpoint bindings (`source_path` + a pack-own load-op vocabulary applied
-with pure numpy). A kernel ref also records `arch_specific` — whether it must compile for the arch-SUFFIXED
-target (`sm_120a`, `sm_90a`). Three unrelated instruction families need that suffix: TMA, which announces itself
-through the launch's descriptors, and the block-scaled fp4 mma and Hopper's `wgmma`, which a plan can only recognize
-by their wrapper names in
-the rendered source. Plans stored under the older `uses_tma` key still read, since the meaning is the same and
-only the name narrowed. A kernel ref also records `dependent_launch`, read the same way off the source: every kernel
-the renderer emits waits on the grid ahead of it (`griddepcontrol.wait`, compiled in on sm_90 and later) before its
-first memory access, and that wait is what lets the runtime launch it as a programmatic dependent launch. A plan
-stored before the renderer emitted the wait carries no flag, and its kernels launch serialized.
+with pure numpy). Whether a kernel needs the arch-SUFFIXED target (`sm_120a`, `sm_90a`) is no field: its PTX names
+its target, and ptxas assembles for it. A kernel ref records `dependent_launch`, which the PTX compiler reports: a
+kernel for sm_90 and later waits on the grid ahead of it (`griddepcontrol.wait`) before its first memory access, and
+that wait is what lets the runtime launch it as a programmatic dependent launch. A plan stored before the wait
+carries no flag, and its kernels launch serialized.
 A deterministic source-free bind record is the third binding kind: `plan_from_graph`
 evaluates it once and its bytes ride the plan (`WeightSpec.generated`), so no checkpoint can supply it and
 `build_from_plan` fills that buffer from the plan itself — a caller-supplied array still wins, but an
@@ -204,8 +210,10 @@ derives the pages the launch touches as a function of its inputs — an affine i
 loaded index the pages its buffer's values name, a mix their union — and emits, per launch, the program that writes
 that page list for the runtime's paging program (runtime `ARCHITECTURE.md`, "Paging"). An index computed inside the
 kernel is recomputed in that program from the kernel's inputs by its backward slice, which may be the whole producer
-run twice: a cost, never a cut or a fusion gate. A launch that touches one page of a buffer takes that page's base
-once in the preamble and addresses it flat, so staged copies and fragment stores work over it unchanged. The schedule
+run twice: a cost, never a cut or a fusion gate. A buffer that fits one page takes that page's base once in the
+preamble and is addressed flat, so staged copies and fragment stores work over it unchanged. A symbolic extent fits
+one page when the declaration carries a bound (`(name, axis, page, slots, bound)`), the largest extent the runtime
+gives it, and the page holds it: the KV cache read to its window, whose bound is the context. The schedule
 search reads the same hint (`ClassicProblem.paged`): a transport that takes an operand's base address cannot feed a
 paged one, so TMA, which bakes the address into its descriptor, never stages a paged operand, and cp.async never
 stages one of several pages. The plan carries the declaration so the runtime knows the buffer has no slab: it is
@@ -234,11 +242,22 @@ pages than its buffer has slots reads host memory, so residency does not join th
 no slots (a fourth element of `0`) takes no inspector and no paging program, since nothing can move: its launches
 read every page in place, through a page table the pager points at the pages' homes once.
 
-The paging step is three programs — the decisions, the table update, and the copy over the step's list of moved
-pages — traced once per page word with every size symbolic and read off the tables (`arange` over a table's length),
-so one kernel serves every paged buffer of every geometry. Ranks are counted per element and inverted by a scatter,
-never by a scan, so the decision kernels have no serial step. They are compiled at one fixed set of sizes (`paging.HINTS`), and the card's hardware
-golden holds their rows at those sizes, so a serving compile picks the recorded kernels whatever its geometry. Each
+The paging step is four programs — the decisions, the update of the slots' state, the update of one buffer's page
+table, and the copy over the step's list of moved pages — traced once per page word with every size symbolic and read
+off the tables (`arange` over a table's length), so one kernel serves every paged buffer of every geometry. A miss's
+rank is a running count of the misses before it (a scan, O(pages) work), and the victims' ranks, over the slots, are
+counted per element; both are inverted by a scatter. A pairwise count of the misses ran pages-squared steps on one
+thread block, 34 us a run at 256 pages on the RTX 5090. Buffers of one program with the same page count and slots
+share one page list (`paging._groups`): a MoE layer's expert codes and scales are read at one expert's index, so a
+launch that reads them takes one inspector, one decision and one state update over the first buffer's tables by
+name, then each buffer's page table update and copy. Their slots move in step, so every program that pages one of
+them pages them all. One run serves every later launch of the group whose inspector reads nothing written since the
+first: its inspector marks the same page list ahead of the run, and the launch takes no run of its own. A MoE layer's
+gate-up and down launches read one selection, so they take one run; a run per launch paged the layer twice, the
+second moving nothing. The programs are compiled at one fixed set of sizes (`paging.HINTS`), and the card's hardware
+golden holds their rows at those sizes, so a serving compile picks the recorded kernels whatever its geometry. A
+launch takes an inspector per read or write of a paged buffer, each cut to what its own index reads: a kernel stores
+each cell once, and two reads may mark one page. The first clears the page list and the rest add to it. Each
 launch's inspector is a slice of a kernel, with no program a record run could bench. The pager's kernels lower with
 strict evidence off: a fork no row decides — an inspector's, or a kernel with nothing to re-bench alone — takes the
 prior, under a scope that refuses that for the kernels they serve. A host whose launches run in an order it knows
@@ -258,10 +277,11 @@ Compiler version stays out; a pack keeps serving its frozen snapshot.
 
 The golden rows are validity per program, since a re-recorded golden exists to change what a compile deploys. Each
 entry keeps the exact identities of the kernels whose evidence its compile read (`policy.greedy.evidence_reads`;
-the plan template cache hands a hit its template's reads) and a digest of the golden rows in scope that those reach
-(`golden.rows_digests`). The manifest also keeps the card's scope digest (`golden.scope_digest`, file bytes only):
-while it holds, nothing is compared. When it moved, `load_pack` computes the digests again over the files in scope;
-an entry whose digest moved comes back with no plan, and so does every other twin of its wrapper (the plans binding
+the plan template cache hands a hit its template's reads) and a digest of the evidence those reach in the tune DB,
+the golden rows in scope imported among it (`SearchDB.evidence_digest`). The manifest also keeps the card's scope
+digest (`golden.scope_digest`, file bytes only): while it holds, nothing is compared. When it moved, `load_pack`
+imports the scope into the tune DB as a compile does and computes the digests again from its rows; an entry whose
+digest moved comes back with no plan, and so does every other twin of its wrapper (the plans binding
 the same checkpoint tensors), since the first twin built settles the layout of each weight for the rest. When no
 entry moved, the manifest takes the new scope digest. Cubins are **not** copied — plans
 reference the shared `EMMY_CUBIN_CACHE` by content-addressed key, so packs dedupe kernels against each other and
@@ -276,5 +296,6 @@ full compile — a stale pack costs a recompile, never a wrong result. The servi
   `forward`. It doesn't know about dialects — it just dispatches
   through `Op.forward`.
 - A new backend (ROCm, SYCL, Metal) reuses `ir/` and
-  `pipeline/passes/lowering/` wholesale; only its own executor
-  (the equivalent of the Rust runtime behind `cuda/program.py`) needs to be written.
+  `pipeline/passes/lowering/` wholesale; it needs its own code for a kernel, its assembler wrapper and its
+  executor (the equivalent of the Rust runtime behind `cuda/program.py`). For an AMD card the first exists: the
+  PTX compiler writes a kernel as LLVM IR (`crates/emmy-ptx/ARCHITECTURE.md`).

@@ -1,0 +1,46 @@
+# The reader of a sum over a running total stands in a loop and is folded into another total. Given ahead of a later
+# update of the first total or behind it, it is one form.
+# body
+for i in 0..8:
+  for k in 0..4:
+    x = load X[i, k]
+    y = load Y[i, k]
+    acc <- add(acc, x) over k
+    t = acc + y
+    b <- add(b, y) over k
+    for j in 0..3:
+      z = load Z[i, k, j]
+      w = t - z
+      b <- add(b, w) over k
+    acc <- add(acc, y) over k
+  O[i] = acc
+  B[i] = b
+# body
+for i in 0..8:
+  for k in 0..4:
+    x = load X[i, k]
+    y = load Y[i, k]
+    acc <- add(acc, x) over k
+    t = acc + y
+    acc <- add(acc, y) over k
+    b <- add(b, y) over k
+    for j in 0..3:
+      z = load Z[i, k, j]
+      w = t - z
+      b <- add(b, w) over k
+  O[i] = acc
+  B[i] = b
+# form
+for a0 in 0..8:
+  for a1 in 0..4:
+    in0 = load X[a0, a1]
+    in1 = load Y[a0, a1]
+    acc0 <- add(acc0, in0) over a1
+    acc1 <- add(acc1, in1) over a1
+    for a2 in 0..3:
+      in2 = load Z[a0, a1, a2]
+      v0 = acc0 + in1 - in2
+      acc1 <- add(acc1, v0) over a1
+    acc0 <- add(acc0, in1) over a1
+  O[a0] = acc0
+  B[a0] = acc1

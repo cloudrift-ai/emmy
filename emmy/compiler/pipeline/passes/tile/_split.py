@@ -1,7 +1,7 @@
 """Offer and realize the cross-CTA reduce split as a STRUCTURAL graph rewrite.
 
 The split changes the kernel SET, exactly like a ``PLACE`` cut: a kernel that splits does not run, so
-the split is decided from the pieces it leaves (``policy/greedy._kernel_set_pick``), which is why it is
+the split is decided from the pieces it leaves (``policy/greedy.kernel_set_ranking``), which is why it is
 the ``030_cut`` fork and not a schedule row. It runs BEFORE scheduling — the
 rewrite consumes only the stored :class:`Fold` algebra, never a schedule decision — and each piece
 is a fresh unmapped :class:`TileOp` that re-enters the pass scan and decides its own row at
@@ -10,10 +10,9 @@ is a fresh unmapped :class:`TileOp` that re-enters the pass scan and decides its
 Each partial evaluates the same ``Fold(init, combine)`` over a contiguous axis slice and writes its
 complete state tuple. The deferred finalize identity-lifts those tuples through the same ``init``
 and ``combine``, then applies the original projection. This is the common path for additive and
-exp-family monoids; the split does not recognize carrier families. A CONTRACTION slices through
-``Fold.contraction`` over the σ-reindexed operand edges — the cone's row-invariant prologue stays
-FULL-ROW in every partition (the redundant-statistic split); any other fold slices through the
-generic ``Fold.rewrite``.
+exp-family monoids; the split does not recognize carrier families. The fold keeps its body and walks
+the range of one block (``ir/tile/split.py``), so a cone's row-invariant prologue stays FULL-ROW in
+every partition (the redundant-statistic split).
 
 The atomic arm is the generic exception: it is legal only for a single additive state component
 whose projection distributes over addition. Otherwise the deferred f32 workspace preserves the
@@ -26,52 +25,66 @@ already been consumed and prevents recursive splitting — the receipt is the IR
 A kernel that CARRIES A STATE has a split of its own, across the sequence (:func:`realize_carry_split`):
 the parts of a step affine in the state compose as affine maps, so a probe reads each part's map
 off two walks from known seeds, a prefix carries the state across the parts, and the walk itself
-runs every part from the state it starts from. Its pieces are Loop IR lifted like the walk.
+runs every part from the state it starts from. The maps compose as matrix products, so the split
+can halve them pairwise before the prefix. Its pieces are Loop IR lifted like the walk.
+
+A step that defines ONE ROW of its state from the rows above (a forward substitution) is such a map too, but no one
+matrix acts on every kept cell: a step writes the cells left of its row's diagonal. Its maps differ from the identity
+on the rows they wrote, so the split composes them as those rows (:func:`realize_walk_split`,
+``_compose_walk.composition``): the same decision, one step a part composed to every depth, with no probe, no prefix
+and no kernel that carries a state.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from dataclasses import replace
 
 from emmy.compiler.dim import Dim
-from emmy.compiler.dtype import BF16, F16, F32
+from emmy.compiler.dtype import BF16, BOOL, F16, F32, INTEGER_NAMES
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.address import clamp_to, gmem_axis_step
 from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.expression import BinaryExpression, Literal, Var, apply
-from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.expression import BinaryExpression, Interval, Literal, SimplifyCtx, Var, affine_form, apply
+from emmy.compiler.ir.loop.assembly import typed
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import Fold
-from emmy.compiler.ir.pure.twist import Twist
 from emmy.compiler.ir.schedule import Reduce, Work
 from emmy.compiler.ir.schedule.catalog import splitk_moves
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Carry, Let, Load, Loop, Pre, Select, SelectBranch, Statement, Write
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, NotTold, Select, SelectBranch, Write, written_out
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
-from emmy.compiler.ir.tile.ops import Sched, carries_partition, head, projection_regions, projection_root, projection_tail
+from emmy.compiler.ir.tile.ir import loaded_buffers
+from emmy.compiler.ir.tile.ops import Sched, head, projection_regions, projection_root, projection_tail
+from emmy.compiler.ir.tile.split import merged, split_axis
 from emmy.compiler.pipeline import Match
 from emmy.compiler.pipeline.fork import DeferredFork
 from emmy.compiler.pipeline.knob import axis_of, consume_kernel_row, kernel_pin
-from emmy.compiler.pipeline.passes.tile._fromloop import carrying_loops, stored_states
-from emmy.compiler.pipeline.passes.tile._row import io_shapes, lift_kernel, reformed
+from emmy.compiler.pipeline.passes.tile._compose_walk import composition, walk_of
+from emmy.compiler.pipeline.passes.tile._fromloop import (
+    State,
+    as_recurrences,
+    buffer_seed,
+    carried,
+    carries,
+    seed_read,
+    state_port,
+)
+from emmy.compiler.pipeline.passes.tile._row import io_shapes, lift_nest, one_step, reformed
 from emmy.compiler.pipeline.search.space import REDUCE, WORK
-from emmy.compiler.structural import digest
 
 logger = logging.getLogger(__name__)
-
-_SPLIT = "_ksplit"  # the cross-CTA split grid axis
-
 
 # ---- what a kernel / an axis can carry -------------------------------------------------------- #
 
 
 def splitk_width(k_axis: Axis, width: int) -> str | None:
-    """A cross-CTA split needs a STATIC reduce axis its width divides evenly — the σ-reindex
-    reconstructs an absolute k from ``ksplit·(K/w) + kslice``, which is a bijection only when the
-    extent is known and ``w`` divides it. Total over a symbolic axis rather than raising out of
-    ``as_static``, so the catalog drops the width and a pin reports the reason."""
+    """A cross-CTA split needs a STATIC reduce axis its width divides evenly — blocks of ``K/w``
+    positions tile the stream exactly only when the extent is known and ``w`` divides it. Total over
+    a symbolic axis rather than raising out of ``as_static``, so the catalog drops the width and a
+    pin reports the reason."""
     if not k_axis.extent.is_static:
         return f"cross-CTA split of the symbolic reduce axis {k_axis.name!r} is not built"
     big_k = k_axis.extent.as_static()
@@ -82,62 +95,13 @@ def splitk_width(k_axis: Axis, width: int) -> str | None:
 
 def _stream_refusal(node: Fold, k_axis: Axis, width: int) -> str | None:
     """Why the head fold's stream cannot split ``width`` ways (``None`` when it can): :func:`splitk_width` over a static
-    stream. A symbolic one splits into slices of ``⌈K/w⌉`` positions, the last overhanging ``K``, whose loads clamp
-    to the stream's last position and whose lift masks every position past its end (:func:`_masked`) — a monoid's or
-    a twisted carrier's, never a carried state's or an observed scan's."""
+    stream. A symbolic one splits into blocks of ``⌈K/w⌉`` positions, the last ending where the stream does, which
+    is built for a monoid and a twisted carrier."""
     if k_axis.extent.is_static:
         return splitk_width(k_axis, width)
-    if node.carries or node.observe is not None:
+    if node.observe is not None:
         return f"cross-CTA split of the symbolic reduce axis {k_axis.name!r} is built for a monoid or a twisted carrier"
     return None
-
-
-def _slice_length(k_axis: Axis, width: int):
-    """The positions one partition's slice of the stream spans: ``K/w``, or ``⌈K/w⌉`` of a symbolic stream."""
-    if k_axis.extent.is_static:
-        return Literal(k_axis.extent.as_static() // width, "int")
-    return BinaryExpression("/", BinaryExpression("+", k_axis.extent.expression, Literal(width - 1, "int")), Literal(width, "int"))
-
-
-def _clamped(k_axis: Axis, position):
-    """``position`` as the stream's loads read it: a symbolic stream's overhanging slice reads its last position
-    (:func:`~emmy.compiler.ir.address.clamp_to`, which the gmem-direct fragment loaders read back)."""
-    return position if k_axis.extent.is_static else clamp_to(position, k_axis.extent.expression)
-
-
-def _masked(fold: Fold, k_axis: Axis, position) -> Fold:
-    """``fold`` folding nothing at any ``position`` past a symbolic stream's end, which the last slice overhangs; a
-    static stream's slices tile it exactly. A monoid folds its seed there. A twisted carrier's score takes the
-    pivot's identity, added through the `where` selects a program's own mask spells — the coordinate mask the chunk tier
-    lands — so the carrier past the end weighs its channels by nothing, and an all-overhang slice folds a finite
-    state the combine then scales away."""
-    if k_axis.extent.is_static:
-        return fold
-    end = k_axis.extent.expression
-    stmts: list[Statement] = []
-    if fold.twist is None:
-        inside = BinaryExpression("<", position, end)
-        results = []
-        for name, seed in zip(fold.lift.results, fold.init, strict=True):
-            stmts += [
-                Let(name=f"{name}__seed", value=seed),
-                Select(name=f"{name}__in", branches=(SelectBranch(name, inside), SelectBranch(f"{name}__seed", Literal(True, "bool")))),
-            ]
-            results.append(f"{name}__in")
-    else:
-        score, *channels = fold.lift.results
-        stmts += [
-            Let(name=f"{score}__key", value=position),
-            Let(name=f"{score}__end", value=end),
-            Let(name=f"{score}__keep", value=Literal(0.0, "float")),
-            Let(name=f"{score}__fill", value=Literal(float(fold.init[0]), "float")),
-            Assign(f"{score}__inside", apply("less", f"{score}__key", f"{score}__end")),
-            Assign(f"{score}__mask", apply("where", f"{score}__inside", f"{score}__keep", f"{score}__fill")),
-            Assign(f"{score}__in", apply("add", score, f"{score}__mask")),
-        ]
-        results = [f"{score}__in", *channels]
-    body = Body((*fold.lift.body, *stmts))
-    return replace(fold, lift=Lambda.closing(fold.lift.params, body, tuple(results)))
 
 
 def _direct_atomic_output(outputs) -> str | None:
@@ -172,9 +136,8 @@ def atomic_finalize(node: Fold, tail, outputs) -> str | None:
       CTA's contribution.
 
     Storage is asked BEFORE the projection: a narrowing store spells its rounding as a conversion
-    in that same epilogue (``loop/lowering/090_spell_store_rounding``), which no linear-homogeneous
-    reading admits — so both refuse a low-precision output and the storage reason is the one that
-    names why.
+    in that same epilogue (``loop/lowering/090_spell_store_rounding``). A conversion to a narrower
+    float reads as linear there, so storage alone refuses a low-precision output.
 
     ``tail`` differs between the two askers: the OFFER passes the kernel's whole projection tail,
     the realization the MIMO-selected region's. The offer's read is the superset, so the only
@@ -264,17 +227,45 @@ def _statistic_refusal(node: Fold) -> str | None:
 
 
 def split_pending(tile: TileOp) -> bool:
-    """Whether this kernel still has a cross-CTA split decision for ``030_cut`` to consume."""
+    """Whether this kernel still has a cross-CTA split decision for ``030_cut`` to consume. A kernel that stores and
+    loads its own buffers has none: a round of its batch runs every nest in one block, its steps among them, and the
+    split of a recurrence's steps is offered on the kernel of its own steps, which its cut leaves."""
     node = head(tile.op)
     return (
         node is not None
         and node.axis is not None
         and node.combine is not None
         and node.observe is None
-        and not node.carries
-        and not carries_partition(tile)
-        and not tile.split_consumed
+        and not tile.own_buffers
+        and not tile.split_taken
     )
+
+
+def split_key(tile: TileOp) -> str | None:
+    """The key ``tile``'s cross-CTA split is decided at, or ``None`` where no split is left to decide: the state's for a
+    kernel that carries one, bare where its step has no reduction of its own, else its head fold's. It is the key of
+    that site's in-kernel ``REDUCE`` too, so a row spells it only where the site offers several values."""
+    if (carrying := one_step(tile)) is not None:
+        if carrying.split_taken:
+            return None
+        return f"REDUCE@{carrying.state_routes[0]}" if carrying.family_sites["REDUCE"] else "REDUCE"
+    if not split_pending(tile):
+        return None
+    return Sched(tile).key("REDUCE", head(tile.op)) or "REDUCE"
+
+
+def _pinned_split(tile: TileOp, key: str) -> tuple[str | None, Reduce | None]:
+    """The ``REDUCE`` pin that decides ``tile``'s split at ``key``, and the plan it names under the ``WORK`` pin beside
+    it: a pin on the kernel by its name, as the schedule pass reads them (``040_schedule.pin_row``), else the one at
+    ``key``. ``(None, None)`` where nothing is pinned."""
+    element = axis_of(key)
+    pin = kernel_pin("REDUCE", tile.name)
+    if pin is None:
+        pin = REDUCE.narrow_at(element) if element else REDUCE.raw()
+    if pin is None:
+        return None, None
+    work = kernel_pin("WORK", tile.name)
+    return pin, Reduce.parse(pin, Work.parse(work if work is not None else WORK.raw()))
 
 
 def split_forks(match: Match | None, root: Node, *, unsplit_tile: TileOp | None = None) -> list[DeferredFork] | None:
@@ -292,27 +283,22 @@ def split_forks(match: Match | None, root: Node, *, unsplit_tile: TileOp | None 
     a pin with no ``g`` half decides UNSPLIT, exactly as a spelled row with no ``g`` half does.
     Enumeration-only callers may omit ``match``; materializing an arm requires it."""
     tile: TileOp = root.op
+    if (carrying := one_step(tile)) is not None:
+        return _carry_split_forks(match, root, carrying)
     node = head(tile.op)
-    if node is not None and node.carries:
-        return _carry_split_forks(match, root, tile, node)
     if not split_pending(tile):
         return None
     assert node is not None and node.axis is not None
     k_axis = tile.axis_of(node.axis)  # the node names its K; the kernel's axis table holds its extent
-    key = Sched(tile).key("REDUCE", node) or "REDUCE"
+    key = split_key(tile)
     unsplit = DeferredFork(lambda: replace(unsplit_tile or tile, split_consumed=True), {key: ""})
-    element = axis_of(key)
-    # A kernel pin names the piece by its name, a ``node_`` pin the uncut root by its node id; the
-    # schedule pass reads them the same way (``040_schedule.pin_row``).
-    pin = kernel_pin("REDUCE", tile.name, root.id)
-    if pin is None:
-        pin = REDUCE.narrow_at(element) if element else REDUCE.raw()
+    pin, plan = _pinned_split(tile, key)
     tail = projection_tail(tile)
-    if pin is not None:
-        work = kernel_pin("WORK", tile.name, root.id)
-        plan = Reduce.parse(pin, Work.parse(work if work is not None else WORK.raw()))
+    if plan is not None:
         if not plan.needs_split:
             return [unsplit]
+        if plan.pairs:
+            raise ValueError(f"REDUCE={pin}: only the parts of a carried state compose pairwise; a reduction's split is g<n>k")
         _enforce(_stream_refusal(node, k_axis, plan.cta))
         _enforce(_projection_refusal(tile, node) or _statistic_refusal(node))
         if plan.finalize == "atomic":
@@ -344,64 +330,326 @@ def _split_fork(match: Match | None, root: Node, key: str, cta: int, finalize: s
 # ---- a carried state: the split across the sequence ------------------------------------------- #
 
 
-def _carry_split_forks(match: Match, root: Node, tile: TileOp, node: Fold) -> list[DeferredFork] | None:
+def _carrying_body(tile: TileOp) -> tuple[Body, dict[str, State]] | None:
+    """The statements of ``tile``'s storing kernel (``carried``) the loop over its steps sits among, each
+    size-one free loop outside it opened at its one coordinate, and its states; ``None`` under a free loop that holds
+    more than one, whose nest the realizer does not rebuild."""
+    body, states = carried(tile)
+    while not any(isinstance(stmt, Loop) and carries(stmt, states) for stmt in body):
+        loops = [stmt for stmt in body if isinstance(stmt, Loop)]
+        if len(loops) != 1 or loops[0].axis.extent != 1:
+            return None
+        (outer,) = loops
+        here = Sigma({outer.axis.name: Literal(0, "int")})
+        body = Body((*(stmt for stmt in body if stmt is not outer), *(stmt.substitute(here) for stmt in outer.body)))
+    return body, states
+
+
+def _step_maps(step: Body, state: str, mixed: int | None, column, stores) -> tuple[Body, Body] | None:
+    """One step's affine map read off the step itself — ``(matrix, offset)`` bodies, the step with its carrier
+    reads resolved and its store of the state handed to ``stores`` — or ``None`` when a read has a shape this does not take.
+
+    The matrix is the step from the identity less the offset, and the offset the step from zero. A contraction
+    over the previous state (a reduction whose axis is the read's mixed coordinate, its term linear in the read)
+    never runs: from the identity only the term at ``column`` is left, so the loop is that one term with the read
+    at one, and from zero it is nothing. Any other read is the identity's own entry, one where its mixed
+    coordinate is ``column``. No walk, and no contraction against a seed."""
+
+    def reads_state(stmt) -> bool:
+        return isinstance(stmt, Load) and stmt.input == state
+
+    def contracts(loop: Loop) -> bool:
+        reads = [stmt for stmt in loop.body if reads_state(stmt)]
+        if not loop.is_reduce or not reads or mixed is None or any(read.index[1 + mixed] != Var(loop.axis.name) for read in reads):
+            return False
+        linear = {read.name for read in reads}
+        for stmt in loop.body:
+            if isinstance(stmt, Assign):
+                kind = _homogeneity(stmt, linear)
+                if kind is None:
+                    return False
+                if kind == "linear":
+                    linear.add(stmt.name)
+            elif isinstance(stmt, Accum):
+                if (
+                    stmt.op.name != "add"
+                    or stmt.init != Literal(0.0, "float")
+                    or not isinstance(stmt.value, Var)
+                    or stmt.value.name not in linear
+                ):
+                    return False
+            elif not isinstance(stmt, Load | Let):
+                return False
+        return True
+
+    def taken(loop: Loop, accum: Accum) -> tuple:
+        # The term at ``column``, which is no trip of a loop whose range ends ahead of it.
+        if loop.range is None:
+            return (Assign(accum.name, accum.value),)
+        start, end = loop.range
+        hit = BinaryExpression("&&", BinaryExpression("<=", start, column), BinaryExpression("<", column, end))
+        zero = f"{accum.name}_zero"
+        branches = (SelectBranch(accum.value.name, hit), SelectBranch(zero, Literal(True, "bool")))
+        return (Let(name=zero, value=0.0), Select(name=accum.name, branches=branches))
+
+    def resolved(body, identity: bool) -> tuple | None:
+        out: list = []
+        for stmt in body:
+            if isinstance(stmt, Loop) and contracts(stmt):
+                if not identity:
+                    out += [Let(name=inner.name, value=0.0) for inner in stmt.body if isinstance(inner, Accum)]
+                    continue
+                at = Sigma({stmt.axis.name: column})
+                for inner in stmt.body:
+                    if reads_state(inner):
+                        out.append(Let(name=inner.name, value=1.0))
+                    elif isinstance(inner, Accum):
+                        out += taken(stmt, inner)
+                    else:
+                        out.append(inner.substitute(at))
+            elif isinstance(stmt, Loop):
+                if (inner := resolved(stmt.body, identity)) is None:
+                    return None
+                out.append(stmt.replace(body=Body(inner)))
+            elif reads_state(stmt):
+                if not identity or mixed is None:
+                    out.append(Let(name=stmt.name, value=1.0 if identity else 0.0))
+                else:
+                    hit = BinaryExpression("==", stmt.index[1 + mixed], column)
+                    out += [Let(name=f"{stmt.name}_one", value=1.0), Let(name=f"{stmt.name}_zero", value=0.0)]
+                    branches = (SelectBranch(f"{stmt.name}_one", hit), SelectBranch(f"{stmt.name}_zero", Literal(True, "bool")))
+                    out.append(Select(name=stmt.name, branches=branches))
+            elif isinstance(stmt, Write) and stmt.output == state:
+                out += stores(stmt, identity)
+            elif not isinstance(stmt, Write):
+                out.append(stmt)
+        return tuple(out)
+
+    matrix, offset = resolved(step, True), resolved(step, False)
+    return None if matrix is None or offset is None else (Body(matrix).pruned(()), Body(offset).pruned(()))
+
+
+def _carry_stores(loop: Loop, states: dict[str, State]) -> str | None:
+    """What the parts of a split walk may store: ``"steps"`` when every store is indexed by the step, so each
+    part writes cells of its own; ``"last"`` when the one store is the state itself, each step over the last
+    one's, which only the final state reaches; ``None`` for a mix, which parts running side by side cannot write."""
+    stmts = tuple(loop.body.iter())
+    writes = tuple(stmt for stmt in stmts if isinstance(stmt, Write) and stmt.output not in states)
+    stepped = [any(loop.axis.name in expression.free_vars() for expression in write.index) for write in writes]
+    if writes and all(stepped):
+        return "steps"
+    if len(writes) != 1 or not writes[0].is_scalar:
+        return None
+    carried = {state.value for state in carries(loop, states)}
+    copies = {stmt.name: stmt.value.name for stmt in stmts if isinstance(stmt, Assign) and isinstance(stmt.value, Var)}
+    value = writes[0].value
+    while value not in carried and value in copies:
+        value = copies[value]
+    return "last" if value in carried else None
+
+
+def _keeps_a_value(tile: TileOp) -> bool:
+    """Whether ``tile`` loads a buffer of its own that is no state it carries: no part of its steps is a kernel of
+    its own, since only the statements of the whole kernel store what that load reads."""
+    return not set(tile.own_buffers) <= {spec.write.output for spec in tile.states}
+
+
+def _affine_state(tile: TileOp):
+    """The one state ``tile`` carries, as ``(its update, the affine reading of the step in it)``, or ``None``: several
+    states, or a step that is not affine in its state (:meth:`Fold.affine`). The cell a probe packs along is the
+    state's row, by what the step does with it (``TileOp.state_roles``) and not by where it stands. A step that
+    treats two of the state's own cells alike (one map for every row of a batch) names no row, and is not read. A step
+    that loads another buffer the kernel stores is not read either: what stands in that buffer
+    may be computed from the state, and the load does not show it."""
+    if len(tile.states) != 1 or _keeps_a_value(tile):
+        return None
+    carry = State(tile.states[0].write, tile.states[0].seed)
+    rows = tile.state_roles.rows
+    view = tile.op.affine(carry.name, carry.cells, carry.value, rows[0] if len(rows) == 1 else None)
+    return None if view is None else (carry, view)
+
+
+def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredFork] | None:
     """The split fork for a kernel that CARRIES A STATE — the unsplit walk beside one structural
     option per width the step axis divides into — or ``None`` when there is nothing to decide: a
-    step that is not affine in its state (:meth:`Fold.affine`), a block the probe cannot pack
-    (fewer kept than mixed cells), a walk under a free loop outside the carrying one, a piece of a
-    realized split. Only the deferred finalize exists here (``g<n>k``): the parts' maps compose in a
-    kernel, there is nothing to add atomically."""
-    view = node.affine()
-    if view is None or carries_partition(tile) or tile.split_consumed or tile.place.free:
-        return None  # a free loop outside the carrying one: the realizer rebuilds the carrying nest alone
-    time = tile.axis_of(node.axis)
+    step that is not affine in its state, names no one row of it or loads another buffer the kernel stores
+    (:func:`_affine_state`), a block the probe cannot pack (fewer kept than mixed cells), a walk under a free loop of
+    more than one coordinate outside the carrying one (:func:`_carrying_body`), stores the parts cannot write side by
+    side (:func:`_carry_stores`), a piece of a realized split. Only the
+    deferred finalize exists here (``g<n>k``): the parts' maps compose in a kernel, there is nothing
+    to add atomically. The pairwise compositions of the maps (``g<n>k<p>``) are offered at one step a part,
+    where the maps cost no probe; a pin may name them at any width."""
+    found = _affine_state(tile)
+    if found is None:
+        return _walk_split_forks(match, root, tile)
+    if tile.split_taken or (carrying := _carrying_body(tile)) is None:
+        return None
+    body, states = carrying
+    carry, view = found
+    (time,) = tile.place.serial
     if view.mixed is not None:
-        mixed, kept = (tile.axis_of(node.cells[position]).extent for position in (view.mixed, view.kept))
+        mixed, kept = (tile.axis_of(carry.cells[position]).extent for position in (view.mixed, view.kept))
         if not (mixed.is_static and kept.is_static) or kept.as_static() < mixed.as_static():
             return None
-    key = Sched(tile).key("REDUCE", node) or "REDUCE"
-    unsplit = DeferredFork(lambda: replace(tile, split_consumed=True), {key: ""})
-    element = axis_of(key)
-    pin = kernel_pin("REDUCE", tile.name, root.id)
-    if pin is None:
-        pin = REDUCE.narrow_at(element) if element else REDUCE.raw()
+    (loop,) = (stmt for stmt in body if isinstance(stmt, Loop) and carries(stmt, states))
+    if _carry_stores(loop, states) is None:
+        return None
+    written = {spec.write.output for spec in tile.output_specs if spec not in tile.states}
+    key = split_key(root.op)
+    unsplit = DeferredFork(lambda: replace(root.op, split_consumed=True), {key: ""})
+    pin, plan = _pinned_split(tile, key)
 
-    output = redirects(root) if match is not None else None  # an enumeration-only arm carries none
+    def arm(cta: int, pairs: int = 0) -> DeferredFork:
+        spelling = Reduce.of(cta=cta, pairs=pairs).spell()
+        # The kernel's outputs are redirected, and its state port is no other kernel's: a piece that carries a state
+        # takes a port of its own, at its own node (``state_port``).
+        output = redirects(output_root(root, written)) if match is not None else None  # an enumeration-only arm carries none
+        return DeferredFork(lambda: realize_carry_split(match, root, cta, pairs), {key: spelling}, structural=True, output=output)
 
-    def arm(cta: int) -> DeferredFork:
-        spelling = Reduce.of(cta=cta).spell()
-        return DeferredFork(lambda: realize_carry_split(match, root, cta), {key: spelling}, structural=True, output=output)
-
-    if pin is not None:
-        work = kernel_pin("WORK", tile.name, root.id)
-        plan = Reduce.parse(pin, Work.parse(work if work is not None else WORK.raw()))
+    if plan is not None:
         if not plan.needs_split:
             return [unsplit]
         _enforce(splitk_width(time, plan.cta))
         if plan.finalize != "kernel":
             raise ValueError("a carried state's split composes its parts in a finalize kernel: spell it REDUCE=g<n>k")
-        return [arm(plan.cta)]
-    options = [unsplit]
-    for plan in splitk_moves():
-        if plan.finalize == "kernel" and splitk_width(time, plan.cta) is None:
-            options.append(arm(plan.cta))
+        if plan.pairs > (plan.cta - 1).bit_length():
+            raise ValueError(f"REDUCE={pin}: {plan.cta} parts are one map after {(plan.cta - 1).bit_length()} compositions")
+        return [arm(plan.cta, plan.pairs)]
+    # The catalog's widths, then one step a part composed to every depth: at that width the maps are read off the
+    # step, and how far composing them pays against walking what is left is the pieces' to price.
+    steps = time.extent.as_static() if time.extent.is_static else 1
+    widths = [
+        plan.cta for plan in splitk_moves() if plan.finalize == "kernel" and plan.cta != steps and splitk_width(time, plan.cta) is None
+    ]
+    options = [unsplit, *(arm(width) for width in widths)]
+    if steps > 1:
+        options += [arm(steps, pairs) for pairs in range((steps - 1).bit_length() + 1)]
     return options
 
 
-def state_ports(tile: TileOp, prefix: str) -> tuple[Tensor, ...]:
-    """The buffers the classic realization of ``tile``'s carried states owns, named under
-    ``prefix`` — one per state over ``(time, *free, *cells)``, the index ``states_as_buffers``
-    writes. The lift adds them to the node; register storage drops them again. A size-one free axis has no loop
-    in the Loop IR the index comes from, so the buffer has no axis for it either. A state the term stores that
-    way itself (``stored_states``) has that output for its buffer and no port."""
-    outer = tuple(axis.name for axis in tile.place.free if tile.axis_of(axis.name).extent != 1)
-    stored = {state for loop, above in carrying_loops(tile.loop_body) for state in stored_states(loop, above)}
-    return tuple(
-        Tensor(name=f"{prefix}__{state}", shape=tuple(tile.axis_of(axis).extent for axis in (node.axis, *outer, *node.cells)), dtype=F32)
-        for node in (site.node for site in tile.sites if site.node.carries)
-        for state in node.base.results
-        if state not in stored
-    )
+def _row_walk(tile: TileOp):
+    """``tile``'s reading as a walk that defines one row of its one state a step and composes at one row a part
+    (``_compose_walk``). ``ValueError`` names why it is none, and ``NotTold`` what its step does not say."""
+    if len(tile.states) != 1 or (walk := walk_of(*carried(tile))) is None:
+        raise ValueError("the step is no affine map of its state, and defines no one row of it from the rows above")
+    composition(walk)
+    return walk
+
+
+def _walk_split_forks(match: Match | None, root: Node, tile: TileOp) -> list[DeferredFork] | None:
+    """The split fork for a kernel whose step defines one row of its state from the rows above (:func:`_row_walk`):
+    the unsplit walk beside its steps composed, one step a part to every depth — the last arm of
+    :func:`_carry_split_forks`, spelled the same on the same site. ``None`` when the body is no such walk, or is a
+    piece of a realized split. A pin that asks for a split of a body that is no such walk raises why it is none."""
+    if tile.split_taken or _keeps_a_value(tile):
+        return None
+    key = split_key(root.op)
+    pin, plan = _pinned_split(tile, key)
+    try:
+        walk = _row_walk(tile)
+    except (ValueError, NotTold) as why:
+        if plan is not None and plan.needs_split:
+            raise ValueError(f"REDUCE={pin}: {why}") from why
+        logger.debug("no split offered: %s", why)
+        return None
+    # The composition reads the seed where no step writes, at the index the walk stores at.
+    buffers = match.graph.buffer if match is not None else None
+    if buffers is not None and any(buffers(seed).shape != buffers(walk.writes[0].output).shape for seed in _seed_buffers(walk.carry)):
+        return None
+    (time,) = tile.place.serial
+    steps = time.extent.as_static()
+    unsplit = DeferredFork(lambda: replace(root.op, split_consumed=True), {key: ""})
+    spelling = Reduce.of(cta=steps, pairs=(steps - 1).bit_length()).spell()
+    (stored,) = (spec.write.output for spec in tile.output_specs if spec not in tile.states)
+    output = redirects(output_root(root, {stored})) if match is not None else None  # an enumeration-only arm carries none
+    arm = DeferredFork(lambda: realize_walk_split(match, root), {key: spelling}, structural=True, output=output)
+    if plan is None:
+        return [unsplit, arm]
+    if not plan.needs_split:
+        return [unsplit]
+    if plan.spell() != spelling:
+        raise ValueError(f"REDUCE={pin}: a step that defines one row of its state composes at one step a part, to every depth ({spelling})")
+    return [arm]
+
+
+def realize_walk_split(match: Match, root: Node) -> Graph:
+    """Split a walk that defines one row of its state a step into the kernels of the composition of its steps
+    (``_compose_walk.composition`` at one row a part), lifted from Loop IR like the walk: the first holds what every
+    row starts from, then one a level composes neighbour parts. None carries a state, and the last stores what the
+    walk stored."""
+    tile = one_step(root.op)
+    made = composition(_row_walk(tile))
+    (stored,) = (spec.write.output for spec in tile.output_specs if spec not in tile.states)
+    shapes = io_shapes(tile)
+    shapes |= {name: shapes[stored] for _, stores in made for name in stores}
+    frag = input_fragment(root, match.graph.buffer)
+    fresh: list[str] = []  # the buffers the kernels before this one stored
+    types = {name: F32 for _, stores in made[:-1] for name in stores}  # as in :func:`realize_carry_split`
+
+    def piece(body: Body) -> tuple[TileOp, list[str]]:
+        lifted = lift_nest(typed(body, types), shapes)
+        reads = {load.input for load in body.loads}
+        inputs = _piece_inputs(root, body, *(name for name in fresh if name in reads))
+        return replace(lifted, knobs=consume_kernel_row(lifted.knobs)), inputs
+
+    for body, stores in made[:-1]:
+        op, inputs = piece(body)
+        frag.add_node(op=op, inputs=inputs, outputs=tuple(Tensor(name, shapes[name], F32) for name in stores), node_id=stores[0])
+        fresh += stores
+    op, inputs = piece(made[-1][0])
+    return add_output_piece(frag, output_root(root, {stored}), op, inputs)
+
+
+def _seed_buffers(state) -> tuple[str, ...]:
+    """The buffers the seed of ``state`` reads: none where the seed is a number."""
+    return () if isinstance(state.seed, Literal) else state.seed.buffers
+
+
+def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tuple[Tensor, ...]:
+    """The buffers the node of ``tile`` owns for the kernel's own buffers (``TileOp.own_buffers``), named under
+    ``prefix``: one per buffer, with a slot for every position a store of it reaches, of the type its loads say. The
+    lift adds them to the node. A buffer the node has already under the kernel's own name for it (an output of
+    ``tile``, or of ``declared`` where the tile is not bound to its node yet) needs none."""
+
+    def reach(index) -> tuple[Dim, int]:
+        """One past the last position ``index`` reaches, and the least that is: every extent is at least one. Over
+        extents that are numbers it is the end of the index's range, whatever the index is (a digit of a coordinate
+        that walks two loops as one). Over a symbolic one it is a sum of coordinates and a number."""
+        extents = {name: tile.axis_of(name).extent for name in index.free_vars()}
+        if all(extent.is_static for extent in extents.values()):
+            span = index.range(SimplifyCtx({name: Interval(0, extent.as_static() - 1) for name, extent in extents.items()}))
+            if span is not None:
+                return Dim(span.hi + 1), span.hi + 1
+        anchor, terms = affine_form(index, index.free_vars()) or (None, {})
+        anchor = None if anchor is None else anchor.simplify(SimplifyCtx.empty())
+        assert isinstance(anchor, Literal) and all(by > 0 for by in terms.values()), (
+            f"TileOp {tile.name!r}: no extent bounds the store of one of its own buffers at {index}"
+        )
+        ends = (by * extents[name] for name, by in terms.items())
+        return sum(ends, Dim(1 + int(anchor.value) - sum(terms.values()))), 1 + int(anchor.value)
+
+    def widest(reaches: list[tuple[Dim, int]]) -> Dim:
+        """The reach no other passes: a number at most another's least, or a size the same as another's or a number
+        apart. Reaches that pass one another at some sizes have no one slot count."""
+
+        def covers(this: tuple[Dim, int], other: tuple[Dim, int]) -> bool:
+            gap = this[0] - other[0]
+            return (gap.is_static and gap.as_static() >= 0) or (other[0].is_static and this[1] >= other[0].as_static())
+
+        found = next((this for this in reaches if all(covers(this, other) for other in reaches)), None)
+        assert found is not None, f"TileOp {tile.name!r}: the stores of one of its own buffers reach {[str(r) for r, _ in reaches]}"
+        return found[0]
+
+    ports = []
+    for name in tile.own_buffers:
+        if name in declared or name in tile.outputs:
+            continue
+        writes = [spec.write for spec in tile.output_specs if spec.write.output == name]
+        dtype = next((load.dtype for load in loaded_buffers(tile.op) if load.input == name and load.dtype is not None), F32)
+        reached = ([reach(write.index[place]) for write in writes] for place in range(len(writes[0].index)))
+        shape = tuple(widest(reaches) for reaches in reached)
+        ports.append(Tensor(name=state_port(tile, name, prefix), shape=shape, dtype=dtype))
+    return tuple(ports)
 
 
 def _nest(body: Body, axes: tuple) -> Body:
@@ -411,68 +659,83 @@ def _nest(body: Body, axes: tuple) -> Body:
     return body
 
 
-def realize_carry_split(match: Match, root: Node, cta: int) -> Graph:
-    """Split a carried state's walk across the sequence into ``cta`` parts — three kernels, each
-    lifted from Loop IR like the walk itself:
+def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> Graph:
+    """Split a carried state's walk across the sequence into ``cta`` parts — kernels lifted from
+    Loop IR like the walk itself:
 
     1. the PROBE walks every part's range twice from known seeds, zero and the identity packed
        along the kept cells, and stores every step's state: a step affine in the state composes as
        an affine map, so a part's map is read off the two walks — its offset is the zero walk's last
        state, its matrix the difference of the two walks' last states;
-    2. the PREFIX carries the state across the parts, applying each part's map to the state the
-       part before it left, and stores the state every part starts from;
-    3. the WALK is the kernel itself over each part's range from that state, one part per batch
+    2. ``pairs`` times, a PAIR of kernels halves the maps: ``(A, b)`` of parts ``2t`` and ``2t + 1``
+       compose as ``(A₁·A₀, A₁·b₀ + b₁)``, one matrix product each, and an odd map out passes through;
+    3. the PREFIX carries the state across the maps that are left, applying each to the state the
+       one before it left, and stores the state each starts from;
+    4. a FILL-IN per composition gives every map of the level below its start: the even ones the
+       start of their pair, the odd ones that start through the even map;
+    5. the WALK is the kernel itself over each part's range from its start, one part per batch
        cell, storing what the kernel stored.
+
+    A kernel whose one store is the state itself, each step over the last one's, ends at the prefix:
+    the final state is the prefix's last, which stores it, and nothing reads a part's start.
 
     Three walks of a part's range where the sequence took one, for ``cta`` times the parallelism:
     the price a card mostly idle on one CTA per head pays gladly, and evidence's to decide."""
-    tile: TileOp = root.op
-    node = head(tile.op)
-    view = node.affine()
-    assert view is not None, "the split offer fires on affine carried states only"
-    (state,) = node.base.results
-    cells = node.cells
+    tile = one_step(root.op)
+    found = _affine_state(tile)
+    assert found is not None, "the split offer fires on affine carried states only"
+    carry, view = found
+    state, cells = carry.name, carry.cells
     cell_axes = tuple(tile.axis_of(name) for name in cells)
     own = tuple(Var(name) for name in cells)
-    time = tile.axis_of(node.axis)
+    (time,) = tile.place.serial
     steps = time.extent.as_static() // cta
     out = root.output
-    body = tile.loop_body
-    (position,) = (index for index, stmt in enumerate(body) if isinstance(stmt, Loop) and stmt.carries)
+    body, states = _carrying_body(tile)
+    (position,) = (index for index, stmt in enumerate(body) if isinstance(stmt, Loop) and carries(stmt, states))
     loop, before, after = body[position], tuple(body[:position]), tuple(body[position + 1 :])
+    stores = _carry_stores(loop, states)
     part, probe = Axis("_part", Dim(cta)), Axis("_probe", Dim(2))
+    here = Var(part.name)
     sliced = replace(loop.axis, extent=Dim(steps), window=Window(parent=loop.axis.source_axis or loop.axis, partition=True))
-    sigma = Sigma(
-        {loop.axis.name: BinaryExpression("+", BinaryExpression("*", Var(part.name), Literal(steps, "int")), Var(loop.axis.name))}
-    )
+    sigma = Sigma({loop.axis.name: BinaryExpression("+", BinaryExpression("*", here, Literal(steps, "int")), Var(loop.axis.name))})
     step = Body(tuple(stmt.substitute(sigma) for stmt in loop.body))
-    probe_seed, probe_states, starts = f"{out.name}__probe_seed", f"{out.name}__probe", f"{out.name}__start"
+    probe_seed, probe_states = f"{out.name}__probe_seed", f"{out.name}__probe"
+    # Level 0 holds the parts' maps; each level above, half the maps of the one below.
+    counts = [cta]
+    for _ in range(pairs):
+        counts.append((counts[-1] + 1) // 2)
+    maps = [f"{out.name}__map{level}" for level in range(pairs + 1)]
+    offsets = [f"{out.name}__offset{level}" for level in range(pairs + 1)]
+    starts = [f"{out.name}__start{level or ''}" for level in range(pairs + 1)]
 
-    def indexed(stmts: Body, lead: tuple[Axis, ...], seed: str) -> Body:
-        # The state under the lead coordinates too — a part, a probe — and seeded from ``seed``.
-        prefix = tuple(Var(axis.name) for axis in lead)
+    def indexed(stmts: Body, lead: tuple[Axis, ...]) -> Body:
+        # The state under the lead coordinates too — a part, a probe — its step the trip of the sliced loop.
+        prefix, trip = tuple(Var(axis.name) for axis in lead), Var(loop.axis.name)
 
         def rewrite(stmt):
-            if isinstance(stmt, Carry):
-                return stmt.replace(index=(*prefix, *stmt.index), seed=seed)
-            if isinstance(stmt, Pre) and stmt.carrier == state:
-                return stmt.replace(index=(*prefix, *stmt.index))
+            if isinstance(stmt, Write) and stmt.output == state:
+                return stmt.replace(index=(trip, *prefix, *stmt.index[1:]))
+            if isinstance(stmt, Load) and stmt.input == state:
+                return stmt.replace(index=(trip - Literal(1, "int"), *prefix, *stmt.index[1:]))
             return stmt
 
         return stmts.map(rewrite)
 
     # The probe: the walk with its stores replaced by one store of the state every step.
     def probed(stmt):
+        if isinstance(stmt, Write) and stmt.output == state:
+            return (stmt, Write(output=probe_states, index=(Var(probe.name), here, Var(sliced.name), *own), values=stmt.values))
         if isinstance(stmt, Write):
             return None
-        if isinstance(stmt, Loop) and not stmt.is_reduce and not stmt.body.carries and not stmt.body.iter_of_type(Write):
+        if isinstance(stmt, Loop) and not stmt.is_reduce and not stmt.body.iter_of_type(Write):
             return None  # an output sweep with nothing left to store
-        if isinstance(stmt, Carry):
-            return (stmt, Write(output=probe_states, index=(Var(probe.name), Var(part.name), Var(sliced.name), *own), values=(stmt.value,)))
         return stmt
 
-    walk = indexed(step, (probe, part), probe_seed).map(probed)
+    # What only a dropped store read goes with it: a second value the step stored beside its state.
+    walk = indexed(step, (probe, part)).map(probed).pruned(())
     probe_body = Body((*before, *_nest(walk, (sliced, probe, part)), *after))
+    probe_body = as_recurrences(probe_body, {state: buffer_seed(probe_seed, (probe, part, *cell_axes))})
     # The probe's seeds: zero, and the identity between the mixed and the kept cell — ones
     # everywhere for a step reading its own cell alone, whose map is diagonal.
     hit = BinaryExpression(">", Var(probe.name), Literal(0, "int"))
@@ -483,185 +746,232 @@ def realize_carry_split(match: Match, root: Node, cta: int) -> Graph:
             Let(name="_one", value=1.0),
             Let(name="_zero", value=0.0),
             Select(name="_seed", branches=(SelectBranch("_one", hit), SelectBranch("_zero", Literal(True, "bool")))),
-            Write(output=probe_seed, index=(Var(probe.name), Var(part.name), *own), values=("_seed",)),
+            Write(output=probe_seed, index=(Var(probe.name), here, *own), values=("_seed",)),
         )
     )
     seed_kernel = _nest(seed_body, (probe, part, *cell_axes))
-    # The prefix: S ← A_p · S + b_p across the parts, A_p[i, k] the identity walk less the zero walk
-    # at kept cell k, b_p the zero walk; each part's start is the state before its step. A diagonal
-    # map applies cell by cell, with no contraction.
+
+    # A map ``S ← A·S + b``: ``A[i, k]`` at the cell whose kept coordinate is ``k``, the identity walk less the
+    # zero walk at level 0; ``b`` the zero walk. A diagonal map applies cell by cell, with no contraction.
     last = Literal(steps - 1, "int")
-    carried = f"{state}__across"
+    basis = None if view.mixed is None else Axis("_basis", cell_axes[view.mixed].extent)
+    # A matrix's cells: the state's, its kept coordinate running over the columns the probe packed.
+    map_axes = tuple(replace(axis, extent=basis.extent) if index == view.kept else axis for index, axis in enumerate(cell_axes))
 
     def at(position: int | None, expression) -> tuple:
         return tuple(expression if index == position else coordinate for index, coordinate in enumerate(own))
 
-    def applied(along) -> tuple:
-        # ``A_p`` at this cell's row and column ``along`` times the state at column ``along``.
+    # One step a part: the step's own matrix and offset, read off it, in place of the probe.
+    # A step that is zero from zero has no offset at any level: its maps are their matrices.
+    direct, linear = None, False
+    if steps == 1:
+
+        def stored(carry: Write, identity: bool) -> tuple:
+            if not identity:
+                return (Write(output=offsets[0], index=(here, *own), values=carry.values),)
+            if linear:
+                return (Write(output=maps[0], index=(here, *own), values=carry.values),)
+            return (
+                Load(names=("_b",), input=offsets[0], index=(here, *own)),
+                Assign("_a", apply("subtract", carry.values[0], "_b")),
+                Write(output=maps[0], index=(here, *own), values=("_a",)),
+            )
+
+        once = Body(tuple(stmt.substitute(Sigma({loop.axis.name: here})) for stmt in loop.body))
+        column = None if view.kept is None else own[view.kept]
+        direct = _step_maps(once, state, view.mixed, column, stored)
+        if direct is not None:
+            # Normalization folds a product with zero, so an offset that is nothing stores a literal zero.
+            formed = tuple(written_out(Body((*before, *_nest(direct[1], (part,)), *after))).iter())
+            zeros = {stmt.name for stmt in formed if isinstance(stmt, Let) and stmt.value == Literal(0.0, "float")}
+            linear = all(stmt.value in zeros for stmt in formed if isinstance(stmt, Write))
+        if linear:
+            direct = _step_maps(once, state, view.mixed, column, stored)
+    if direct is not None and basis is not None:
+        # The matrix has a column per mixed cell: its kept loop runs over those alone.
+        columns = cells[view.kept]
+        narrowed = direct[0].map(
+            lambda stmt: stmt.replace(axis=map_axes[view.kept]) if isinstance(stmt, Loop) and stmt.axis.name == columns else stmt
+        )
+        direct = (narrowed, direct[1])
+
+    def matrix(level: int, where, index: tuple, name: str) -> tuple:
+        if level or direct is not None:
+            return (Load(names=(name,), input=maps[level], index=(where, *index)),)
         return (
-            Load(names=("_one_walk",), input=probe_states, index=(Literal(1, "int"), Var(part.name), last, *at(view.kept, along))),
-            Load(names=("_zero_walk",), input=probe_states, index=(Literal(0, "int"), Var(part.name), last, *at(view.kept, along))),
-            Assign("_a", apply("subtract", "_one_walk", "_zero_walk")),
-            Pre(name="_s", carrier=carried, index=at(view.mixed, along)),
-            Assign("_as", apply("multiply", "_a", "_s")),
+            Load(names=(f"{name}_one",), input=probe_states, index=(Literal(1, "int"), where, last, *index)),
+            Load(names=(f"{name}_zero",), input=probe_states, index=(Literal(0, "int"), where, last, *index)),
+            Assign(name, apply("subtract", f"{name}_one", f"{name}_zero")),
         )
 
-    if view.mixed is None:
-        mapped = applied(None)
-        product = "_as"
-    else:
-        basis = Axis("_basis", cell_axes[view.mixed].extent)
-        mapped = (Loop(axis=basis, body=Body((*applied(Var(basis.name)), Accum(name="_acc", value="_as")))),)
-        product = "_acc"
-    prefix_body = _nest(
-        Body(
-            (
-                *mapped,
-                Load(names=("_b",), input=probe_states, index=(Literal(0, "int"), Var(part.name), last, *own)),
-                Pre(name="_from", carrier=carried, index=own),
-                Assign("_next", apply("add", product, "_b")),
-                Carry(name=carried, value="_next", index=own, seed=node.init[0]),
-                Write(output=starts, index=(Var(part.name), *own), values=("_from",)),
-            )
-        ),
-        (part, *cell_axes),
-    )
-    # The walk: the kernel over each part's range, from the state the prefix stored for it.
-    walk_body = Body((*before, *_nest(indexed(step, (part,), starts), (sliced, part)), *after))
+    def offset(level: int, where, index: tuple, name: str) -> tuple:
+        if linear:
+            return (Let(name=name, value=0.0),)
+        if level or direct is not None:
+            return (Load(names=(name,), input=offsets[level], index=(where, *index)),)
+        return (Load(names=(name,), input=probe_states, index=(Literal(0, "int"), where, last, *index)),)
 
-    # Every buffer a piece reads or writes: the kernel's own and the three the split adds.
+    def applied(level: int, where, operand) -> tuple[tuple, str]:
+        # ``A`` of map ``where`` times ``operand``, a value read at the cell whose mixed coordinate is the column.
+        def term(along) -> tuple:
+            return (
+                *matrix(level, where, at(view.kept, along), "_a"),
+                *operand(at(view.mixed, along), "_s"),
+                Assign("_as", apply("multiply", "_a", "_s")),
+            )
+
+        if basis is None:
+            return term(None), "_as"
+        return (Loop(axis=basis, body=Body((*term(Var(basis.name)), Accum(name="_acc", value="_as")))),), "_acc"
+
     extents = tuple(axis.extent for axis in cell_axes)
     shapes = io_shapes(tile) | {
         probe_seed: (Dim(2), Dim(cta), *extents),
         probe_states: (Dim(2), Dim(cta), Dim(steps), *extents),
-        starts: (Dim(cta), *extents),
+        **{maps[level]: (Dim(counts[level]), *(axis.extent for axis in map_axes)) for level in range(pairs + 1)},
+        **{offsets[level]: (Dim(counts[level]), *extents) for level in range(pairs + 1)},
+        **{name: (Dim(count), *extents) for name, count in zip(starts, counts, strict=True)},
     }
 
-    def piece(body: Body, name: str) -> TileOp:
-        lifted = lift_kernel(LoopOp(body=body), name=name, shapes=shapes)
+    # Every buffer the split adds holds f32, and a piece's loads say so, as the lift of its stored definition will.
+    types = dict.fromkeys((probe_seed, probe_states, *maps, *offsets, *starts), F32)
+
+    def piece(body: Body) -> TileOp:
+        lifted = lift_nest(typed(body, types), shapes)
         return replace(lifted, knobs=consume_kernel_row(lifted.knobs))
 
-    frag = _frag(match, root)
-    seed_tile = piece(seed_kernel, f"{tile.name}__probe_seed")
-    frag.add_node(op=seed_tile, inputs=[], output=Tensor(probe_seed, shapes[probe_seed], F32), node_id=probe_seed)
-    probe_tile = piece(probe_body, f"{tile.name}__probe")
-    frag.add_node(
-        op=probe_tile,
-        inputs=_piece_inputs(root, probe_tile, probe_seed),
-        outputs=(Tensor(probe_states, shapes[probe_states], F32), *state_ports(probe_tile, probe_states)),
-        node_id=probe_states,
+    def add(name: str, body: Body, inputs: list[str], *, carried: bool = False) -> None:
+        made = replace(piece(body), split_consumed=True) if carried else piece(body)
+        ports = state_ports(made, name)
+        frag.add_node(op=made, inputs=inputs, outputs=(Tensor(name, shapes[name], F32), *ports), node_id=name)
+
+    frag = input_fragment(root, match.graph.buffer)
+    if direct is not None:
+        for name, body, first in ((offsets[0], direct[1], ()), (maps[0], direct[0], (offsets[0],)))[linear:]:
+            first = () if linear else first
+            whole = Body((*before, *_nest(body, (part,)), *after))
+            add(name, whole, _piece_inputs(root, whole, *first))
+    else:
+        add(probe_seed, seed_kernel, [])
+        probe_tile = piece(probe_body)
+        frag.add_node(
+            op=probe_tile,
+            inputs=_piece_inputs(root, probe_tile, probe_seed),
+            outputs=(Tensor(probe_states, shapes[probe_states], F32), *state_ports(probe_tile, probe_states)),
+            node_id=probe_states,
+        )
+
+    # The pairs: level by level, the maps ``2t`` and ``2t + 1`` of the level below composed as one.
+    for level in range(1, pairs + 1):
+        below, pair = level - 1, Axis(part.name, Dim(counts[level]))
+        low = BinaryExpression("*", here, Literal(2, "int"))
+        high = BinaryExpression("+", low, Literal(1, "int"))
+        odd = counts[below] % 2 == 1
+        whole = BinaryExpression("<", high, Literal(counts[below], "int"))
+        if odd:
+            high = clamp_to(high, Literal(counts[below], "int"))
+        for target, axes, lower in ((maps, map_axes, matrix), (offsets, cell_axes, offset))[: 2 - linear]:
+            product, value = applied(below, high, lambda index, name, lower=lower, below=below, low=low: lower(below, low, index, name))
+            stmts = [*product]
+            if target is offsets:
+                stmts += [*offset(below, high, own, "_b"), Assign("_sum", apply("add", value, "_b"))]
+                value = "_sum"
+            if odd:
+                keep = Select(name="_next", branches=(SelectBranch(value, whole), SelectBranch("_keep", Literal(True, "bool"))))
+                stmts += [*lower(below, low, own, "_keep"), keep]
+                value = "_next"
+            stmts.append(Write(output=target[level], index=(here, *own), values=(value,)))
+            composed = [maps[below]] if target is maps else [maps[below], offsets[below]]
+            reads = [probe_states] if below == 0 and direct is None else composed
+            add(target[level], _nest(Body(tuple(stmts)), (pair, *axes)), reads)
+
+    # The prefix: the state carried across the maps of the top level, each one's start the state before it.
+    # One map left applies to the seed, and nothing is carried.
+    carried, single = f"{state}__across", counts[pairs] == 1
+    where = Literal(0, "int") if single else here
+
+    def prior(index: tuple, name: str) -> tuple:
+        if not single:
+            return (Load(names=(name,), input=carried, index=(here - Literal(1, "int"), *index)),)
+        return (seed_read(carry, index, name),)
+
+    product, value = applied(pairs, where, prior)
+    if stores == "steps":
+        kept = Write(output=starts[pairs], index=(where, *own), values=("_from",))
+    else:
+        (kept,) = (stmt.replace(values=("_next",)) for stmt in loop.body.iter() if isinstance(stmt, Write) and stmt.output != state)
+    prefix_body = _nest(
+        Body(
+            (
+                *product,
+                *offset(pairs, where, own, "_b"),
+                *prior(own, "_from"),
+                Assign("_next", apply("add", value, "_b")),
+                *(() if single else (Write(output=carried, index=(here, *own), values=("_next",)),)),
+                kept,
+            )
+        ),
+        (*(() if single else (Axis(part.name, Dim(counts[pairs])),)), *cell_axes),
     )
-    prefix_tile = replace(piece(prefix_body, f"{tile.name}__prefix"), split_consumed=True)
-    seeded = [node.init[0]] if isinstance(node.init[0], str) else []
-    frag.add_node(
-        op=prefix_tile,
-        inputs=[probe_states, *seeded],
-        outputs=(Tensor(starts, shapes[starts], F32), *state_ports(prefix_tile, starts)),
-        node_id=starts,
-    )
-    walk_tile = piece(walk_body, tile.name)
-    # The walk owns the outputs the kernel stored, not the state port the lift gave the kernel:
-    # its own port replaces that one, travelling under a temporary until the splice hands it the
-    # name, the way every replaced buffer does.
-    written = output_root(root, {spec.write.output for spec in tile.output_specs})
-    ports = tuple(
-        replace(port, name=f"{port.name}__split") if port.name in root.buffer_names() else port for port in state_ports(walk_tile, root.id)
-    )
-    result = add_output_piece(frag, written, walk_tile, _piece_inputs(root, walk_tile, starts), states=ports)
-    result.outputs.extend(port.name for port in ports if port.name.endswith("__split"))
-    return result
+    if not single:
+        prefix_body = as_recurrences(prefix_body, {carried: carry.seed})
+    seeded = list(_seed_buffers(carry))
+    read = [probe_states] if pairs == 0 and direct is None else [maps[pairs], *offsets[pairs : pairs + 1 - linear]]
+    written = output_root(root, {spec.write.output for spec in tile.output_specs if spec not in tile.states})
 
+    def owned(made: TileOp) -> tuple:
+        # The piece that stores what the kernel stored owns the kernel's outputs, not the state port the lift gave
+        # the kernel: it takes a port of its own.
+        return state_ports(made, redirects(written)[written.buffer_names()[0]])
 
-# ---- slicing the head fold -------------------------------------------------------------------- #
+    if stores == "last":
+        prefix_tile = replace(piece(prefix_body), split_consumed=True) if not single else piece(prefix_body)
+        return add_output_piece(frag, written, prefix_tile, [*read, *seeded], states=owned(prefix_tile))
+    add(starts[pairs], prefix_body, [*read, *seeded], carried=not single)
 
+    # The fill-in: every map of the level below starts where its pair starts, the odd one through the even map.
+    for level in range(pairs, 0, -1):
+        below, half = level - 1, BinaryExpression("/", here, Literal(2, "int"))
+        parity = BinaryExpression("%", here, Literal(2, "int"))
+        even = BinaryExpression("-", here, parity)
+        product, value = applied(
+            below, even, lambda index, name, level=level, half=half: (Load(names=(name,), input=starts[level], index=(half, *index)),)
+        )
+        fill = Body(
+            (
+                *product,
+                *offset(below, even, own, "_b"),
+                Assign("_through", apply("add", value, "_b")),
+                Load(names=("_same",), input=starts[level], index=(half, *own)),
+                Select(
+                    name="_from",
+                    branches=(
+                        SelectBranch("_through", BinaryExpression("==", parity, Literal(1, "int"))),
+                        SelectBranch("_same", Literal(True, "bool")),
+                    ),
+                ),
+                Write(output=starts[below], index=(here, *own), values=("_from",)),
+            )
+        )
+        composed = [maps[below], *offsets[below : below + 1 - linear]]
+        reads = [starts[level], *([probe_states] if below == 0 and direct is None else composed)]
+        add(starts[below], _nest(fill, (Axis(part.name, Dim(counts[below])), *cell_axes)), reads)
 
-def _slice_fold(fold: Fold, axis: Axis, width: int, split: Axis) -> tuple[Axis, Fold]:
-    """``(the sliced axis, the same monoid Fold over one CTA's absolute contiguous slice)`` — the
-    generic (non-contraction) slicer: the whole fold rides ``Fold.rewrite`` under the σ-offset."""
-    b = _slice_length(axis, width)
-    offset = BinaryExpression("+", Var(axis.name), BinaryExpression("*", Var(_SPLIT), b))
-    sigma = Sigma({axis.name: _clamped(axis, offset)})
-    sliced_axis = replace(axis, extent=Dim(b), window=Window(parent=axis.source_axis or axis, partition=True))
-    # RE-DERIVED over a narrower axis, not renamed and not substituted-through: the fold keeps its
-    # own binder (same name, sliced extent) while its operands' coordinates take the σ-offset. A
-    # blanket σ would be refused as capture — this fold BINDS the name σ maps — and rightly so;
-    # what changes here is the axis itself, which only the caller can say.
-    operands = tuple(_sliced_edge(edge, sigma, axis.name, sliced_axis, split) for edge in fold.operands)
-    body = Body(tuple(stmt.substitute(sigma) for stmt in fold.lift.body))
-    # Re-CLOSED, exactly as the contraction slicer closes its own: a lift that reads the reduce
-    # coordinate directly — a causal mask's ``row <= key`` — reads the partition coordinate once the
-    # σ-offset lands, and keeping the original param list leaves it unbound. The cut that mints a
-    # piece whose head IS such a masked reduce makes the split pass offer ``g<n>k`` on it, and greedy
-    # prices a fork by materializing every arm, so merely OFFERING the split raised.
-    lift = Lambda.closing(fold.lift.params, body, fold.lift.results)
-    return sliced_axis, _masked(replace(fold, operands=operands, lift=lift), axis, offset)
+    # The walk: the kernel over each part's range, from the state its start holds. One step a part carries
+    # nothing: the step reads its start where it read the state, and is a kernel like any other.
+    if steps == 1:
 
+        def started(stmt):
+            if isinstance(stmt, Load) and stmt.input == state:
+                return Load(names=(stmt.name,), input=starts[0], index=(here, *stmt.index[1:]))
+            return None if isinstance(stmt, Write) and stmt.output == state else stmt
 
-def _factor_k(k_axis: Axis, w: int) -> tuple[Axis, Axis, Sigma, BinaryExpression]:
-    """Factor a contraction axis into ``ksplit × kslice``. ``ksplit`` (extent ``w``, name
-    ``_<k>_ks``) becomes the partial's lead grid axis, parallelized across CTAs and combined in
-    the finalize; ``kslice`` (extent ``K/w``, or ``⌈K/w⌉`` of a symbolic axis, the ORIGINAL name)
-    is the sliced contraction's. The ``sigma`` maps the original ``k`` to ``ksplit·(K/w) + kslice``,
-    clamped to a symbolic axis's last position (:func:`_clamped`), so the operand loads reconstruct
-    the absolute index, returned last; distinct names are what avoid a double-reduce. The slice
-    carries its parentage: a cross-CTA split is CONSUMED by the rewrite that realizes it, and an
-    axis that is already a partition window is one nothing may partition again."""
-    b = _slice_length(k_axis, w)
-    ksplit = Axis(name=f"_{k_axis.name}_ks", extent=Dim(w))
-    kslice = replace(k_axis, extent=Dim(b), window=Window(parent=k_axis.source_axis or k_axis, partition=True))
-    position = BinaryExpression("+", BinaryExpression("*", Var(ksplit.name), b), Var(k_axis.name))
-    return ksplit, kslice, Sigma({k_axis.name: _clamped(k_axis, position)}), position
-
-
-def _sliced_edge(edge, sigma: Sigma, k_name: str, kslice=None, ksplit: Axis | None = None):
-    """An operand edge σ-reindexed to absolute k for a split partition — the SAME rule on either
-    edge. A MATERIALIZED edge rewrites its gmem index; a COMPUTED cone rewrites its per-cell BODY
-    and every K-VARYING producer edge it composes (attention's per-cell score contraction — the
-    slice's own k coordinate reaches gmem through that node, so leaving it unreindexed makes every
-    partition recompute partition 0's scores). The cone's row-invariant prologue (the per-row
-    statistic the K seam reads off the node boundary) spans the whole row and stays FULL-ROW in
-    every partition, each recomputing it — the REDUNDANT-STATISTIC split. That redundancy is what
-    the split trades for parallelism; whether it pays on a given shape is evidence's decision."""
-    if isinstance(edge, Load):
-        return edge.replace(index=tuple(sigma.apply(e) for e in edge.index))
-
-    ops = tuple(_sliced_edge(e, sigma, k_name, kslice, ksplit) if k_name in e.free_axes else e for e in edge.operands)
-    body = Body(tuple(s.substitute(sigma) for s in edge.lift.body))
-    # Re-CLOSED, like every other σ-reindexed lift here. σ maps one coordinate onto an expression
-    # over TWO (slice and partition), and expanding a param in PLACE shifted the operand
-    # correspondence the prefix carries — by a ``free_vars()`` set order, so which name landed there
-    # moved with the hash seed and ``_prune_unread`` then dropped a param the body still read.
-    # Closing keeps the prefix exactly and appends the partition coordinate where a coordinate sits.
-    lift = Lambda.closing(edge.lift.params, body, edge.lift.results)
-    return replace(edge, operands=ops, lift=lift)
-
-
-def _sliced_contraction(node: Fold, k_axis: Axis, w: int) -> tuple[Axis, Axis, Fold]:
-    """``(ksplit, kslice, sliced)`` for a contraction head: the SAME bilinear node a non-split matmul
-    builds, over ``kslice`` with operands σ-reindexed to absolute k, threading the node's OWN
-    semiring (the reassociation ``fold_k = fold_{ksplit} ∘ fold_{kslice}`` is licensed by that
-    ⊕-monoid's associativity). ``Fold.contraction`` regenerates the componentwise ⊕ over the same
-    accumulator names, so the finalize folds the workspace states through the same monoid."""
-    ksplit, kslice, sigma, position = _factor_k(k_axis, w)
-    # Rebuilt DIRECTLY over the σ-reindexed operands, in stored order: the slice is the same term
-    # with a narrower axis, so its monoid and seeds are the node's own — there is nothing for a
-    # former to re-derive, and no role to re-name.
-    operands = tuple(_sliced_edge(edge, sigma, node.axis, kslice, ksplit) for edge in node.operands)
-    # The LIFT takes σ too, per statement so the binder is not shadowed away — the same rule
-    # :func:`_slice_fold` applies on the generic side. A lift that only weighs its operands reads
-    # no k and this changes nothing; one that reads the contraction coordinate DIRECTLY is
-    # comparing against a partition-local index while its operands already reach absolute k.
-    # Causal attention is exactly that lift: its mask is ``row < key``, and left unreindexed every
-    # partition above the first admits keys far above the diagonal. The lift reads the absolute key
-    # UNCLAMPED: only a load needs the clamp, and a mask that compared a clamped key would admit the
-    # overhang as the stream's last position — :func:`_masked` masks it, and the chunk tier reads
-    # the comparison for its stream bounds, which a clamp would hide.
-    # Re-CLOSED, not re-spelled: the head's first param is its iteration binder, which must keep
-    # its position, so the partition coordinate the substituted body now reads joins as a TRAILING
-    # param — where a coordinate already sits, and past the operand correspondence.
-    body = Body(tuple(stmt.substitute(Sigma({node.axis: position})) for stmt in node.lift.body))
-    lift = Lambda.closing(node.lift.params, body, node.lift.results)
-    return ksplit, kslice, _masked(replace(node, operands=operands, lift=lift), k_axis, position)
+        once = Body(tuple(stmt.substitute(Sigma({loop.axis.name: here})) for stmt in loop.body))
+        walk_tile = piece(Body((*before, *_nest(once.map(started), (part,)), *after)))
+    else:
+        walked = Body((*before, *_nest(indexed(step, (part,)), (sliced, part)), *after))
+        walk_tile = piece(as_recurrences(walked, {state: buffer_seed(starts[0], (part, *cell_axes))}))
+    return add_output_piece(frag, written, walk_tile, _piece_inputs(root, walk_tile, starts[0]), states=owned(walk_tile))
 
 
 # ---- the piece / fragment builders ------------------------------------------------------------ #
@@ -673,12 +983,13 @@ def _cell_index(stores: tuple, free) -> tuple:
     return stores[0].write.index if stores else tuple(Var(ax.name) for ax in free)
 
 
-def _frag(match: Match, root: Node) -> Graph:
-    """A fragment seeded with the split node's inputs — the graph a piece is stamped against (its
-    structural features fold in its operands' dtypes, which need the buffers)."""
+def input_fragment(root: Node, buffer) -> Graph:
+    """A fragment seeded with ``root``'s inputs, each the tensor ``buffer`` gives for its name: the graph the pieces
+    that replace ``root`` are stamped against (their structural features fold in their operands' dtypes, which need
+    the buffers)."""
     frag = Graph()
     for inp in root.inputs:
-        frag.add_node(op=InputOp(), inputs=[], output=match.graph.buffer(inp), node_id=inp)
+        frag.add_node(op=InputOp(), inputs=[], output=buffer(inp), node_id=inp)
     return frag
 
 
@@ -711,9 +1022,7 @@ def add_output_piece(frag: Graph, root: Node, piece: TileOp, inputs: list[str], 
     renamed = redirects(root, suffix)
     piece = replace(
         piece,
-        output_specs=tuple(
-            replace(spec, write=spec.write.replace(output=renamed.get(spec.write.output, spec.write.output))) for spec in piece.output_specs
-        ),
+        output_specs=tuple(replace(spec, write=spec.write.rename_buffers(renamed)) for spec in piece.output_specs),
     )
     tensors = (
         replace(root.outputs[0], name=buffers[0]),
@@ -746,31 +1055,15 @@ def _with_axes(axes: tuple, *new: Axis) -> tuple:
     return tuple({**{axis.name: axis for axis in axes}, **{axis.name: axis for axis in new}}.values())
 
 
-def _piece(op: Fold, free, *, output_specs: tuple = (), axes: tuple, name: str = "", shapes: dict) -> TileOp:
+def _piece(op: Fold, free, *, output_specs: tuple = (), axes: tuple, shapes: dict) -> TileOp:
     """One fresh unscheduled Tile kernel over ``op`` and the axis table ``axes``, formed as its own kernel
     (:func:`~._row.reformed`) over the buffers ``shapes`` names: its nest lowered and lifted again, the loop op it
-    came from kept as its source. An unnamed piece launches under its graph node's id."""
-    piece = reformed(TileOp(op=op, place=Placement(free=tuple(free)), output_specs=output_specs, axes=axes, name=name), shapes)
+    came from kept as its source."""
+    piece = reformed(TileOp(op=op, place=Placement(free=tuple(free)), output_specs=output_specs, axes=axes), shapes)
     # A split CONSUMES the kernel it replaces: the piece drops its schedule row and its structural
     # identity. Built fresh here, so this states the contract rather than doing work — and the rule
     # that mints a kernel is where that has to be said.
     return replace(piece, knobs=consume_kernel_row(piece.knobs))
-
-
-def _state_fold(axis: Axis, algebra: Fold, loads: tuple[Load, ...]) -> Fold:
-    """Fold already-reduced state tuples through ``algebra``'s unchanged monoid."""
-    values = tuple(name for load in loads for name in load.defines())
-    return Fold(
-        # The workspace reads are slabs like any other gmem read, over the split axis and the
-        # output coordinates the enclosing placement binds.
-        operands=tuple(Fold.slab(load) for load in loads),
-        lift=Lambda(params=(axis.name, *values), body=Body(), results=values),
-        init=algebra.init,
-        base=algebra.base,
-        # The SAME ⊕ the partials were produced under — but over finished carrier states read out
-        # of the workspace, so there is no per-element contribution left for ψ to be applied to.
-        twist=None if algebra.twist is None else Twist(recipe=algebra.twist.recipe, channels=()),
-    )
 
 
 def _project(fold: Fold, body, axes: tuple) -> Fold:
@@ -786,7 +1079,7 @@ def _rebind(term: Fold, node: Fold, replacement: Fold) -> Fold:
     if term is node:
         return replacement
     operands = tuple(_rebind(edge, node, replacement) for edge in term.operands)
-    return term if operands == term.operands else replace(term, operands=operands)
+    return term if operands == term.operands else term.replace(operands=operands)
 
 
 def output_root(root: Node, outputs: set[str]) -> Node:
@@ -820,21 +1113,6 @@ def _split_projection(tile: TileOp, root: Node, selected: Fold):
     return (*chosen, tuple(pieces))
 
 
-def _projection_piece_name(root: Node) -> str:
-    """Keep a cut producer's output token when a split detaches its other projection roots.
-
-    The output buffer already names the cut that produced it. A split can separate several
-    independent roots of that producer, so each fresh sibling needs its own last ``__place_``
-    token for child-scoped PLACE pins. Ordinary outputs use their own stable buffer identity.
-    """
-    parent = root.op.name
-    suffix = root.id.rpartition("__place_")[2]
-    token, separator, ordinal = suffix.rpartition("_")
-    if not (separator and len(token) == 10 and all(c in "0123456789abcdef" for c in token) and ordinal.isdigit()):
-        token = digest(*root.buffer_names())[:10]
-    return f"{parent}__place_{token}"
-
-
 def _add_projection_pieces(match: Match, frag: Graph, pieces: tuple, free: tuple, shapes: dict) -> Graph:
     """Add the unsplit independent projection Folds as fresh schedulable kernels. Each is a piece
     of the REALIZED split — the kernel-set decision was consumed by the kernel it addressed, and
@@ -848,7 +1126,6 @@ def _add_projection_pieces(match: Match, frag: Graph, pieces: tuple, free: tuple
                 free,
                 output_specs=stores,
                 axes=root.op.axes,
-                name=_projection_piece_name(root),
                 shapes=shapes,
             ),
             split_consumed=True,
@@ -876,12 +1153,9 @@ def realize_split(match: Match, root: Node, cta: int, finalize: str) -> Graph:
     root, region, body, stores, projection_pieces = _split_projection(tile, root, node)
     free = tuple(tile.place.free)
     k_axis = tile.axis_of(node.axis)
-    if node.as_contraction() is not None:
-        split, kslice, partial_fold = _sliced_contraction(node, k_axis, cta)
-    else:
+    if node.as_contraction() is None:
         _enforce(_stream_refusal(node, k_axis, cta))
-        split = Axis(name=_SPLIT, extent=Dim(cta))
-        kslice, partial_fold = _slice_fold(node, k_axis, cta, split)
+    split, kslice, partial_fold = split_axis(node, k_axis, cta)
     axes = _with_axes(tile.axes, split, kslice)  # the pieces' axis table: the slice under its own name
     states = partial_fold.combine.results
     n_comp = len(states)
@@ -889,7 +1163,7 @@ def realize_split(match: Match, root: Node, cta: int, finalize: str) -> Graph:
     cell = _cell_index(stores, free)
     # The epilogue the atomic arm would apply per partition: the region's projection and its stores.
     projection = (*(region.step() if region.axis is None else ()), *body, *(store.write for store in stores))
-    frag = _frag(match, root)
+    frag = input_fragment(root, match.graph.buffer)
     shapes = io_shapes(tile)
 
     if finalize == "atomic":
@@ -909,14 +1183,13 @@ def realize_split(match: Match, root: Node, cta: int, finalize: str) -> Graph:
             (split, *free),
             output_specs=p_stores,
             axes=axes,
-            name=tile.name,
             shapes=shapes,
         )
         result = _one(frag, root, piece)
         return _add_projection_pieces(match, result, projection_pieces, free, shapes)
 
     # Deferred finalize: write every raw component to ``ws[(comp,) ksplit, *cell]``. The workspace
-    # shape MUST match the rank of the index the writes/loads use — ``render_index`` refuses
+    # shape MUST match the rank of the index the writes/loads use — ``address.flat_index`` refuses
     # any other. ``ws_cell``
     # is the FREE-axis vars (the partial has no original ``Write`` to copy), so size the workspace
     # by the free extents, not ``out.shape`` (whose extent-1 batch dims the grid never carries). A
@@ -946,12 +1219,7 @@ def realize_split(match: Match, root: Node, cta: int, finalize: str) -> Graph:
     # split axis joins as a lead grid axis via the partial tile's OWN placement — the view derives
     # lead axes from the placement, so nothing is restamped on the node.
     ws_stores = tuple(OutputSpec(write=Write(output=ws_name, index=ws_index(i), values=(states[i],))) for i in range(n_comp))
-    # The partial and the finalize keep the name of the kernel they split, so a kernel pin naming a
-    # piece (``place_<token>_1``) still names both halves of its split; an unnamed kernel (a route's
-    # uncut root) keeps launching under its graph node's id, which a ``node_`` pin names.
-    partial_tile = _piece(
-        partial_fold, (split, *free), output_specs=ws_stores, axes=axes, name=tile.name and f"{tile.name}__partial", shapes=shapes
-    )
+    partial_tile = _piece(partial_fold, (split, *free), output_specs=ws_stores, axes=axes, shapes=shapes)
 
     # --- finalize kernel: identity-lift each workspace state tuple through the SAME monoid.
     # The merge axis carries the SAME consumed-split receipt the partial's slice does: the
@@ -960,8 +1228,8 @@ def realize_split(match: Match, root: Node, cta: int, finalize: str) -> Graph:
     # finalize too and its workspace collides with the partial's (``<out>__partial`` exists).
     fin_axis = replace(split, window=Window(parent=split, partition=True))
     other = tuple(f"{nm}__p" for nm in states)
-    loads = tuple(Load(names=(other[i],), input=ws_name, index=ws_index(i)) for i in range(n_comp))
-    fin_fold = _state_fold(fin_axis, partial_fold, loads)
+    loads = tuple(Load(names=(other[i],), input=ws_name, index=ws_index(i), dtype=F32) for i in range(n_comp))
+    fin_fold = merged(fin_axis, partial_fold, loads)
     fin_stores = stores
     if not fin_stores:
         # A bare carrier's grid-cell store is materializer glue; the finalize spells it over the
@@ -977,7 +1245,6 @@ def realize_split(match: Match, root: Node, cta: int, finalize: str) -> Graph:
         free,
         output_specs=fin_stores,
         axes=_with_axes(tile.axes, fin_axis),
-        name=tile.name,
         shapes=shapes,
     )
     result = add_output_piece(frag, root, fin_tile, _piece_inputs(root, fin_tile, ws_name))
@@ -993,17 +1260,22 @@ def projection_distributes(body, states: tuple[str, ...]) -> bool:
     partition before the ``atomicAdd`` equals applying it once after the cross-CTA sum
     (``Σ c·xₛ = c·(Σ xₛ)``). A bare state write (``proj = id``) trivially distributes; a constant
     *scale* — ``mean``'s ``/N`` — does; an additive offset (a fused bias), a nonlinear unary
-    (``relu`` / ``reciprocal`` of the *state*), or a product of two state-derived values do NOT.
+    (``relu`` / ``reciprocal`` of the *state*), a product of two state-derived values, or a
+    conversion to a whole number do NOT.
 
     Conservative forward dataflow: ``linear`` is the set of SSA names that are a
     linear-homogeneous function of the state. Multiplication by or division by a state-independent
     operand grows this set; division requires the state in the numerator. Any other op that consumes a
-    ``linear`` value — or any projection stmt we can't reason about — refuses. The final ``Write``
-    must store only ``linear`` values."""
+    ``linear`` value — or any projection stmt we can't reason about, a loop among them — refuses.
+    Every ``Write`` must store only ``linear`` values, and there must be one."""
     linear = set(states)
+    stores = False
     for s in body:
         if isinstance(s, Write):
-            return all(v in linear for v in s.values)
+            if not linear.issuperset(s.values):
+                return False
+            stores = True
+            continue
         if isinstance(s, Load):
             continue  # reads memory (the count / a per-output operand) — state-independent
         if isinstance(s, Let):
@@ -1012,19 +1284,24 @@ def projection_distributes(body, states: tuple[str, ...]) -> bool:
             continue  # a literal or coordinate expression independent of the carried state
         if not isinstance(s, Assign):
             return False  # an unfamiliar projection stmt — can't prove distributivity
-        kind = _homogeneity(s.value, linear)
+        kind = _homogeneity(s, linear)
         if kind == "constant":
             continue  # state-independent — a constant w.r.t. the split
         if kind is None:
             return False  # offset / inverse / nonlinear of a state value breaks distributivity
         linear.add(s.name)
-    return False  # no Write reached
+    return stores
 
 
 def _homogeneity(value, linear: set[str]) -> str | None:
     """How ``value`` depends on the carried state: ``"linear"`` for a linear-homogeneous function of the ``linear``
     names (a sum of them, one scaled or divided by a constant), ``"constant"`` for none of them, ``None`` for anything
-    else (an offset beside a state term, a product of two state values, a nonlinear unary of one)."""
+    else (an offset beside a state term, a product of two state values, a nonlinear unary of one, a state value an
+    assignment converts to a whole number: a whole number of a sum is no sum of whole numbers)."""
+    if isinstance(value, Assign):
+        kind = _homogeneity(value.value, linear)
+        whole = value.dtype is not None and (value.dtype == BOOL or value.dtype.name in INTEGER_NAMES)
+        return None if whole and kind == "linear" else kind
     if isinstance(value, Var):
         return "linear" if value.name in linear else "constant"
     if isinstance(value, Literal):

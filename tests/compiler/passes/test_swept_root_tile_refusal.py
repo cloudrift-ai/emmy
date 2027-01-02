@@ -1,5 +1,6 @@
-"""Sibling contraction roots whose stores ride different widths keep their sweeps serial: no output tile can own a
-swept coordinate, so the schedule offers none there and the binder declines one that reaches it."""
+"""Sibling contraction roots whose stores ride different widths keep their sweeps as loops of the block. A tile over a
+sweep needs one sweep coordinate on each side; these products' query side is a grid coordinate, one cell a block, so
+the schedule offers no tile there and a pin naming one raises with why."""
 
 from dataclasses import replace
 from importlib import import_module
@@ -9,12 +10,8 @@ import pytest
 from emmy.commands.trace import graph_from_code
 from emmy.compiler.context import Context
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.schedule.base import clear_pin_refusals, pin_refusal
-from emmy.compiler.ir.schedule.classic import sites as classic_sites
-from emmy.compiler.ir.tile.ops import UnbindableProjection
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.fork import iter_leaves
-from emmy.compiler.pipeline.passes.lowering.kernel._factor import factorize
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 
@@ -36,7 +33,7 @@ def _lifted():
     """The two contractions' one fused kernel, lifted and not yet scheduled."""
     lowered = Pipeline.build(LOOP_PASSES).run(graph_from_code(CODE)[0], ctx=CTX)
     (loop,) = (node.op for node in lowered.nodes.values() if isinstance(node.op, LoopOp))
-    return replace(lift_loop_op(loop, name=loop.name), knobs=dict(loop.knobs), inputs=dict(loop.inputs), outputs=dict(loop.outputs))
+    return replace(lift_loop_op(loop), knobs=dict(loop.knobs), inputs=dict(loop.inputs), outputs=dict(loop.outputs))
 
 
 def _tiled(knobs) -> bool:
@@ -46,23 +43,9 @@ def _tiled(knobs) -> bool:
 def test_swept_roots_offer_no_tile() -> None:
     tile = _lifted()
     assert all(spec.sweep for spec in tile.output_specs), "each store keeps its own sweep"
-    leaves = list(iter_leaves(classic_forks(tile, tile.name, tile.knobs, CTX)))
+    leaves = list(iter_leaves(classic_forks(tile, tile.knobs, CTX)))
     assert leaves
     assert not any(_tiled(leaf.knobs) for leaf in leaves)
 
-    clear_pin_refusals()
-    with pinned_knobs({"TILE@map.1/inner": "f1x2"}):
-        list(iter_leaves(classic_forks(tile, tile.name, tile.knobs, CTX)))
-    assert "stays a serial loop" in (pin_refusal("TILE", "f1x2") or "")
-
-
-def test_binder_declines_a_swept_tiled_root(monkeypatch) -> None:
-    """With the offer's rule switched off, a row tiling both roots reaches the binder, which must decline it rather
-    than emit register cells over a coordinate nothing binds."""
-    tile = _lifted()
-    monkeypatch.setattr(classic_sites, "_swept_root_refusal", lambda _tile, _node: None)
-    both = lambda knobs: all(value for key, value in knobs.items() if key.partition("@")[0] == "TILE")  # noqa: E731
-    leaf = next(leaf for leaf in iter_leaves(classic_forks(tile, tile.name, tile.knobs, CTX)) if both(leaf.knobs))
-    (realized,) = leaf.expand()
-    with pytest.raises(UnbindableProjection, match="output sweep axis"):
-        factorize(realized, root=None)
+    with pinned_knobs({"TILE@map.1/inner": "f1x2"}), pytest.raises(ValueError, match="do not each own one sweep coordinate"):
+        list(iter_leaves(classic_forks(tile, tile.knobs, CTX)))

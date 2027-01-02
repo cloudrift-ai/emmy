@@ -1,0 +1,57 @@
+# Nests whose loops fold one reduction, with something in them that asks for the order of the trips or for the total of
+# an inner loop. The loops are one loop only where that gives the same numbers.
+# kernel: the running total is stored at each trip
+for i in 0..2:
+  for j in 0..4 seed=false:
+    f32 x = load X[2 * j + i]
+    s <- add(s, x) over i, j
+    O[2 * j + i] = s
+# kernel: the running total is stored between the loops
+for i in 0..2:
+  for j in 0..4 seed=false:
+    f32 x = load X[4 * i + j]
+    s <- add(s, x) over i, j
+  O[i] = s
+# kernel: the total of the inner loop is stored too
+for i in 0..2:
+  for j in 0..4:
+    f32 x = load X[4 * i + j]
+    t <- add(t, x) over j
+  O[i] = t
+  s <- add(s, t) over i
+P[0] = s
+# kernel: the total of the inner loop is folded twice
+for i in 0..2:
+  for j in 0..4:
+    f32 x = load X[4 * i + j]
+    t <- add(t, x) over j
+  s <- add(s, t) over i
+  s <- add(s, t) over i
+O[0] = s
+# kernel: a sum of maxima
+for i in 0..2:
+  for j in 0..4:
+    f32 x = load X[4 * i + j]
+    t <- maximum(t, x) over j
+  s <- add(s, t) over i
+O[0] = s
+# kernel: a value between the loops, and a store in the inner one
+for i in 0..2:
+  f32 y = load Y[i]
+  for j in 0..4 seed=false:
+    f32 x = load X[4 * i + j]
+    z = x * y
+    O[4 * i + j] = z
+    s <- add(s, z) over i, j
+P[0] = s
+# kernel: A product of four loads at the digits of one loop. Its operands stand by what each computes alone: by the role of its buffer in the kernel, which follows the nest the product was given in, it had two forms in turn.
+for a0 in 0..32:
+  f32 y2 = load Y2[a0 / 4 % 2]
+  f32 y0 = load Y0[a0 / 2 % 2]
+  a = y2 * y0
+  f32 y1 = load Y1[a0 / 8]
+  b = y1 * a
+  f32 x = load X[a0]
+  c = x * b
+  s <- add(s, c) over a0
+O[0] = s

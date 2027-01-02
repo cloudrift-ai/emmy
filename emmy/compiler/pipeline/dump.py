@@ -136,14 +136,14 @@ class CompilerDump:
         kernel node plus its transitive ``InputOp`` / ``ConstantOp``
         producers, so it can be loaded standalone via
         ``emmy run --ir <subgraph>.json --bench`` for per-kernel
-        diagnosis. Also writes ``<prefix>.kernels/<kname>.txt`` with
-        the op's pretty-printed body (CUDA source for ``CudaOp``,
-        loop / kernel IR for the lower-level dialects) so the readable
-        version is co-located with the sub-graph reproducer.
+        diagnosis. Also writes the op's pretty-printed body beside it — the
+        PTX of a ``CudaOp`` as ``<kname>.ptx``, the loop / kernel IR of the
+        lower-level dialects as ``<kname>.txt`` — so the readable version is
+        co-located with the sub-graph reproducer.
 
         Multiple ``CudaOp`` nodes that share a ``kernel_name`` (a single
         kernel reused at several launch sites) are deduped on the
-        ``.txt`` side — the body is identical so writing it once is
+        ``.ptx`` side — the body is identical so writing it once is
         enough — but each launch still gets its own ``.json``
         sub-graph since the input bindings differ per node."""
         from emmy.compiler.ir.cuda.ir import CudaOp
@@ -166,15 +166,15 @@ class CompilerDump:
             safe = self._safe_filename(kname)
             self._write_json(f"{prefix}.kernels/{safe}.json", sub.to_dict())
             self._capture_frontend_reproducer(safe, node)
-            # Co-locate the pretty body. Skip duplicate CUDA kernel
-            # names (same body across reuse sites).
+            # Co-locate the pretty body: a kernel's PTX as ``.ptx``. Skip duplicate kernel
+            # names (same code across reuse sites).
             if isinstance(node.op, CudaOp):
                 if kname in seen_cuda:
                     continue
                 seen_cuda.add(kname)
             body = node.op.pretty_body()
             if body is not None:
-                self._write_text(f"{prefix}.kernels/{safe}.txt", body)
+                self._write_text(f"{prefix}.kernels/{safe}.{'ptx' if isinstance(node.op, CudaOp) else 'txt'}", body)
 
     def _capture_frontend_reproducer(self, safe: str, node) -> None:
         """Keep the original frontend slice for a CUDA kernel in memory."""
@@ -191,21 +191,6 @@ class CompilerDump:
     def frontend_reproducers(self) -> dict[str, Graph]:
         """Copies of the frontend slices recovered for emitted CUDA kernels."""
         return {name: graph.copy() for name, graph in self._frontend_reproducers.items()}
-
-    @classmethod
-    def frontend_reproducer_graph(cls, input_graph: Graph, node, *, absorbed=()) -> Graph | None:
-        """Return the standalone frontend graph implemented by ``node``.
-
-        Callers that need reproducers without a full compiler dump use this seam so
-        provenance slicing has one implementation. ``None`` means the lowered node carries no frontend
-        provenance. ``absorbed`` carries compute producers which the target's
-        fold-aware lowering consumes (for example, flash attention's score
-        producer), so the reproducer covers the complete tuning target.
-        """
-        from emmy.compiler import provenance  # noqa: PLC0415
-
-        origins = {oid for lowered in (node, *absorbed) for oid in provenance.get(lowered) if oid in input_graph.nodes}
-        return cls._frontend_repro_subgraph_from(input_graph, origins) if origins else None
 
     @classmethod
     def frontend_reproducer_from_origins(cls, input_graph: Graph, origins: set[str]) -> Graph:
@@ -368,14 +353,7 @@ def format_kernels(graph: Graph) -> str:
     that share a ``kernel_name`` are emitted only once. The surrounding
     syntax identifies the IR level, so block headers stay minimal:
     ``=== N: <name> ===``.
-
-    Scalar ``ConstantOp`` inputs are inlined as literals: header
-    ``in_k = load <buf>[0]`` lines for scalar constants are dropped, and
-    the literal value is substituted at every use site in the body.
-    Behaves like ``RenderCtx.literal_constants`` does for the cuda
-    renderer — same idea, applied to the human-readable IR dump.
     """
-    from emmy.compiler.ir.base import ConstantOp
     from emmy.compiler.ir.cuda import CudaOp
 
     rename_map = {nid: _canonical_node_id(nid) for nid in graph.nodes if _canonical_node_id(nid) != nid}
@@ -398,13 +376,6 @@ def format_kernels(graph: Graph) -> str:
             name = op.name
         else:
             name = f"{rename_map.get(nid, nid)} -> {node.output.name}"
-        # Inline scalar constants before applying the canonicalization
-        # rename: Load.input fields carry the producer's pre-rename id
-        # (e.g. ``mul_1_c1``), which is also the graph node id we look
-        # up here.
-        scalar_inputs = _scalar_constant_inputs(graph, node, ConstantOp)
-        if scalar_inputs:
-            body = _inline_scalar_loads(body, scalar_inputs)
         # Apply the same canonicalization to the rendered body so Load/Write
         # references to peer nodes use clean names too. Replace longest names
         # first to avoid prefix-eating ``merged_lift_n0`` before ``merged_merged_lift_n0``.
@@ -415,41 +386,6 @@ def format_kernels(graph: Graph) -> str:
         blocks.append("")
         i += 1
     return "\n".join(blocks)
-
-
-def _scalar_constant_inputs(graph, node, constant_op_type) -> dict[str, float]:
-    """``{producer_id: value}`` for every direct input of ``node`` whose
-    producer is a 0-D ``ConstantOp`` with a captured scalar value."""
-    out: dict[str, float] = {}
-    for inp in node.inputs:
-        p = graph.producer(inp)
-        if p is None:
-            continue
-        op = p.op
-        if isinstance(op, constant_op_type) and op.value is not None:
-            out[inp] = float(op.value)
-    return out
-
-
-def _inline_scalar_loads(body: str, scalar_inputs: dict[str, float]) -> str:
-    """Drop ``in_k = load <buf>[0]`` lines whose buf is a scalar constant
-    and substitute the literal value at every use site in the body."""
-    import re
-
-    # The prefix is whitespace at loop-IR level and a tree connector in the tile dump.
-    pat = re.compile(r"^(.*?)(\w+)\s*=\s*load\s+(\S+)\[0\]\s*$")
-    name_to_lit: dict[str, str] = {}
-    out_lines: list[str] = []
-    for line in body.splitlines():
-        m = pat.match(line)
-        if m and m.group(3) in scalar_inputs:
-            name_to_lit[m.group(2)] = format(scalar_inputs[m.group(3)], "g")
-            continue
-        out_lines.append(line)
-    if not name_to_lit:
-        return body
-    name_pat = re.compile(r"\b(" + "|".join(re.escape(n) for n in name_to_lit) + r")\b")
-    return "\n".join(name_pat.sub(lambda m: name_to_lit[m.group(1)], ln) for ln in out_lines)
 
 
 # ---------------------------------------------------------------------------

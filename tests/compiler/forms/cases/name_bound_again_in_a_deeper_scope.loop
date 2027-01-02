@@ -1,0 +1,18 @@
+# A scope inside a block binds again the name the block reads: the block still waits on the binding around it, which
+# stands ahead.
+# body
+if true:
+  y = abs(x)
+  if true:
+    let x = 2.0
+    P[] = x
+  O[] = y
+x = load X[]
+# form
+in0 = load X[]
+if true:
+  v0 = abs(in0)
+  if true:
+    let f32 v1 = 2.0
+    P[] = v1
+  O[] = v0

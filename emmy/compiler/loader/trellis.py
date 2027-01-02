@@ -86,16 +86,16 @@ class _Builder:
         shape = tuple(self.node(src).output.shape)
         return self.ew(op, (src,), shape, dtype, suffix)
 
-    def range(self, stop: int, suffix: str) -> str:
+    def range(self, count: int, suffix: str, *, start: int = 0, step: int = 1) -> str:
         # Reconstruction ranges are static lookup tables, not runtime work.
         # Keep the Range only inside a source-free constant record, evaluated
         # once by the binder; no Range enters the executable graph or needs a
         # lowering path.
         source = Graph()
         source_id = source.add_node(
-            op=RangeOp(stop=stop, dtype="i32"),
+            op=RangeOp(start=start, stop=start + count * step, step=step, dtype="i32"),
             inputs=[],
-            output=Tensor("value", (stop,), "i32"),
+            output=Tensor("value", (count,), "i32"),
             node_id="value",
         )
         source.outputs = [source_id]
@@ -103,11 +103,11 @@ class _Builder:
             op=ConstantOp(
                 name=f"{self.prefix}_{suffix}",
                 source_graph=source,
-                source_shape=(stop,),
+                source_shape=(count,),
                 source_dtype="i32",
             ),
             inputs=[],
-            output=Tensor(f"{self.prefix}_{suffix}", (stop,), "i32"),
+            output=Tensor(f"{self.prefix}_{suffix}", (count,), "i32"),
         )
 
     def indexed(self, src: str, shape: tuple[int, ...], coords: tuple, suffix: str) -> str:
@@ -148,12 +148,8 @@ def _unpack_windows(b: _Builder, codes: str) -> tuple[str, int, int]:
     lo = b.indexed(words, shape, leading + (word_idx,), "window_lo")
     hi = b.indexed(words, shape, leading + (next_idx,), "window_hi")
 
-    shift_step = b.range(256, "shift_step")
-    one = b.scalar("shift_one", 1, "i32")
-    start = b.binary("add", shift_step, one, (256,), "i32", "shift_step1")
-    start = b.binary("multiply", start, b.scalar("shift_k", K, "i32"), (256,), "i32", "shift_end")
-    start = b.binary("subtract", start, b.scalar("shift_bias", 16, "i32"), (256,), "i32", "shift_start")
-    start = b.binary("add", start, b.scalar("shift_modulus", modulus, "i32"), (256,), "i32", "shift_start_nonnegative")
+    # The same ``start`` as the word index reads: step ``i``'s window begins at bit ``(i + 1) * K - 16 + modulus``.
+    start = b.range(256, "shift_start", start=K - 16 + modulus, step=K)
     intra = b.binary("remainder", start, b.scalar("shift_word", 32, "i32"), (256,), "i32", "shift_intra")
     shift = b.binary("subtract", b.scalar("shift_top", 48, "i32"), intra, (256,), "i32", "window_shift")
     lo64, hi64 = b.cast(lo, "u64", "window_lo_u64"), b.cast(hi, "u64", "window_hi_u64")

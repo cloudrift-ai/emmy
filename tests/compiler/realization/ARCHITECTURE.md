@@ -28,7 +28,7 @@ A case earns a place in the corpus in either of two ways:
 - A realization gap: a schedule family that is never offered, a pin that refuses or fails to lower, or a pin that
   runs wrong.
 - Capability coverage: a small representative set from a model-agnostic hardware golden when that capability would
-  otherwise run no `built` or `correct` nodes. Keep distinct kernel kinds and schedules, omit measurements and GPU
+  otherwise run no `correct` nodes. Keep distinct kernel kinds and schedules, omit measurements and GPU
   names, and stop once the main paths have live coverage. This proves those rows still build and run; it does not
   qualify the full golden.
 
@@ -65,10 +65,10 @@ kernel of the set — and nothing else:
   {"inputs":["a","b"],"outputs":["c"],"nodes":[…]}
  ],
  "kernels": [
-  {"loop_ir":{…},"name":"k_matmul_5b7645","formed":true,"traced":0,"origins":["c"]}
+  {"loop_ir":{…},"formed":true,"traced":0,"origins":["c"]}
  ],
  "rows": [
-  {"name":"k_matmul_5b7645","kernel":"k_matmul_5b7645","pins":{"FAST_MATH":true},"knobs":{"WORK":"w2x2","TILE":"mma_m16n8k16_f16_f16/f4x8/k2","REDUCE":"g2k","STAGE":""}}
+  {"name":"k_matmul_5b7645","kernel":0,"pins":{"FAST_MATH":true},"knobs":{"WORK":"w2x2","TILE":"mma_m16n8k16_f16_f16/f4x8/k2","REDUCE":"g2k","STAGE":""}}
  ]}
 ```
 
@@ -82,14 +82,12 @@ Why each part, and why nothing else:
 - `routing` — the kernel-set decisions the case authors: each `PLACE@seam: cut` or cross-CTA `REDUCE` arm on the
   kernel it is offered on, and the pieces it mints. A case that cuts its target carries no row on the target: the
   target never runs, its pieces do.
-- `rows` — the authored schedules, one per kernel of the set, each naming its kernel by its `ref` in the file (the
-  kernel's `key`, or its C name where no key is set; a second kernel sharing a C name carries a key like
-  `k_matmul_5b7645#2`). `name` is a label, written once and never re-derived: the kernel's provenance name for the
-  target's row (`k_matmul_5b7645` — the ops it realizes, as the backend and the profiler show it), that name plus the
-  piece's identity prefix for a further row. `--realization` selects a row by it, so it has to stay put whatever the
-  compiler does to keys and features. `pins` are the input regime; `knobs` are the row the kernel realizes, spelled
-  on that kernel's own tree. Regeneration structurally cannot produce these, which is what makes the staleness
-  mechanism safe.
+- `rows` — the authored schedules, one per kernel of the set, each naming its kernel by its position in the file's
+  kernel list. `name` is a label, written once and never re-derived: the name the case was written under for the
+  target's row (`k_matmul_5b7645`), that name plus the piece's own name for a further row. `--realization` selects a
+  row by it, so it has to stay put whatever the compiler does to keys and features. `pins` are the input regime;
+  `knobs` are the row the kernel realizes, spelled on that kernel's own tree. Regeneration structurally cannot produce
+  these, which is what makes the staleness mechanism safe.
 - The optional per-card `latency` block on a row is the only addition the corpus makes to the golden schema.
 
 Three spelling rules decide what a case actually asserts:
@@ -106,6 +104,12 @@ Three spelling rules decide what a case actually asserts:
   the dimension's own `Dim` hint — the size `emmy run` already resolves a symbolic reproducer to. The corpus has no
   spelling for "compile at the hint, run at some other size", so a sweep of one symbolic kernel across many runtime
   sizes stays in Python.
+
+Every row is of a kernel the case's compile launches. A row of any other kernel is asked for by nothing: strict evidence
+never misses it, so a case whose lowering stopped forming the kernel it was written for would still pass every stage.
+`test_no_corpus_row_is_of_a_kernel_the_compile_never_forms` holds each case to it by exact identity or by key, on any
+machine, whatever stage the case is open at; only a case open at `realized` is left out, since its compile takes no
+kernel set to compare with.
 
 ## Expectations live in the filename
 
@@ -135,7 +139,7 @@ note is prose about where the gap came from; regeneration keeps it.
 | Stage | Assertion | GPU |
 | --- | --- | --- |
 | `realized` | with the case as the compile's only evidence, the graph lowers through `CUDA_PASSES` at the declared capability, `unreproducible_pin_flag` is `None`, every authored family is stamped, and every kernel-set decision the case records was taken | no |
-| `built` | lower the same way on the live card, then build a `CompiledProgram` — nvcc accepts it | yes, exact capability |
+| `built` | lower the same way, then assemble every kernel's PTX with ptxas for the declared card | no; a ptxas that takes the target |
 | `correct` | run against the reference within tolerance | yes, exact capability |
 
 All three run under `helpers.evidence_scope`: the case's file is the whole golden scope, strictly (`golden.sole_evidence`,
@@ -156,20 +160,30 @@ Each is its own test node, so an `_xfail_<stage>` suffix lands on exactly the st
 declared gap are skipped, because a schedule that never realizes has nothing to run.
 
 `realized` always runs at the **declared** capability, so an sm_70 lockout is exercised on any box, GPU or not. `built`
-and `correct` run only when the live capability **equals** the declared one — a pinned schedule is a claim about one
-capability, never about a merely newer card.
+assembles that code for the declared card on any box: ptxas assembles any target it supports, with no card. A ptxas
+that does not take the target skips the node (`helpers.assembles` asks it once per card): CUDA 13's no longer takes
+`sm_70`, so a Volta case is built where an older toolkit is installed, as on the V100 hosts. CI has no toolkit: it
+installs NVIDIA's wheel of the CUDA 12.9 assembler, which takes every declared card. `correct` runs only when the live
+capability **equals** the declared one — a pinned schedule is a claim about one capability, never about a merely newer
+card — and lowers on the live card, as a deploy there does.
 
 The reference for `correct` is the kernel's traced ops (the target's `origins`) run on the numpy backend, the slice
 `emmy run` benchmarks against (`GoldenFile.reference_program`); a kernel with no exact frontend twin compares against
 the same-input greedy execution of the same program. Both sides share random weights by source path and bind them
 through their own load transformations, so a lowered transpose still reads the reference's weight.
 
+Every input holds values of its own dtype: an fp8 buffer holds the codes of unit-sized, non-negative values (a block
+scale's size and sign), and a buffer of e2m1 pairs holds random bytes. An output the reference leaves at zero fails
+the case, because a kernel that computes nothing would pass it. An output stored as fp8 or fp4 codes compares by
+code, not by value: re-encoding turns a drift far under the tolerance into a flip to the next code at a rounding
+boundary. No code may be more than one step from the reference's, and at most 1% may be one step away.
+
 ## Latency
 
-A case may also carry measured microseconds. **The measuring lives in `tests/perf/`**, not here: `make test` compiles
-at `-Xcicc -O1`, which is not a measurement lane, so a latency assertion in this directory would measure the wrong
-regime entirely. That lane benches every closed case its card can run, joins the result to its comparison table, and
-compares the same measurement against the stored number — one bench, both answers. See `tests/perf/ARCHITECTURE.md`.
+A case may also carry measured microseconds. **The measuring lives in `tests/perf/`**, not here: `make test` runs its
+workers side by side on one card, which is not a measurement lane. That lane benches every closed case its card can run,
+joins the result to its comparison table, and compares the same measurement against the stored number — one bench, both
+answers. See `tests/perf/ARCHITECTURE.md`.
 
 A slower case **reports** rather than fails: enforcement belongs in a human reviewing the timing-refresh pull request,
 not in a red test a legitimate correctness fix could pin red forever. Nothing auto-updates a stored number — an
@@ -222,8 +236,9 @@ Four rules make it load-bearing:
 3. **Refuse to write when the verdict contradicts the filename.** If one commit re-keys a kernel and breaks
    realization, regeneration fixes the first and must not let the second ride along; a gap that closed is a file to
    rename. The restamped case is what is judged — a stale route spelling makes the stored half unreplayable, which says
-   nothing about the case. It names the affected cases and exits non-zero; resolving them is a review conversation,
-   not a mechanical step.
+   nothing about the case. A case whose restamp drops every row is refused too: an open case does not realize without
+   its rows either, so the verdict would not tell. It names the affected cases and exits non-zero; resolving them is a
+   review conversation, not a mechanical step.
 4. **Keep the note.** A case's evidence citation is the file's `note` field, not a comment, so a regeneration and
    every dump carry it.
 

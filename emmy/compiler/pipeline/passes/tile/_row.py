@@ -17,22 +17,33 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
-from math import prod
+from functools import lru_cache
 
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, Var, affine_form
+from emmy.compiler.ir.expression import Expression, Literal, Var, affine_form
 from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.loop.assembly import recurrences
 from emmy.compiler.ir.pure import Fold
-from emmy.compiler.ir.pure.lam import Lambda
-from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Body, Load, Loop, Statement, Write
+from emmy.compiler.ir.pure.fold import EXTENTS, binding_extents
+from emmy.compiler.ir.schedule.choices import Stage, Tile, Work
+from emmy.compiler.ir.schedule.classic import ClassicProblem
+from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys
+from emmy.compiler.ir.schedule.classic.sites import site_offers
+from emmy.compiler.ir.stmt import Body, Load, Loop, Statement, Write, loops_shared
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.ir.tile.ops import UnbindableProjection, output_regions
 from emmy.compiler.ir.tile.path import sites
 from emmy.compiler.pipeline.passes.tile._free_axes import canonical_free_axes
-from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+from emmy.compiler.pipeline.passes.tile._fromloop import (
+    in_fewest_slots,
+    lift_loop_op,
+    own_ports,
+    own_shared_shapes,
+    ported,
+    running_sums,
+    shared_state_bytes,
+)
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
-from emmy.compiler.structural import form
+from emmy.compiler.wire import formed_from, symbolic_bindings
 
 ROW_AXIS = "_row"
 
@@ -111,7 +122,7 @@ def row_candidates(op: LoopOp, tile: TileOp, shapes: Mapping) -> tuple[int, ...]
     # The batched-matvec unit row is only placement geometry. A size-one output
     # coordinate may still bind into A, which gives the contraction its own row.
     batched_unit = any(axis.name == "_um" for axis in tile.place.free) and any(
-        (view := node.as_contraction()) is not None and not view.left_axes and view.shared_axes for node in tile.views
+        (view := node.as_contraction()) is not None and not view.left_axes and tile.batch_axes(node) for node in tile.views
     )
     if unit and not batched_unit:
         return ()
@@ -123,236 +134,247 @@ def io_shapes(op) -> dict:
     return {name: tensor.shape for name, tensor in {**op.inputs, **op.outputs}.items()}
 
 
-def lift_kernel(loop: LoopOp, *, name: str, shapes: Mapping | None = None) -> TileOp:
+def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool = False, used: bool = False) -> TileOp | None:
     """One kernel formed from its program, a fused region and a piece alike: its free coordinates canonical over the
     buffer ``shapes`` (``loop``'s own io by default), the complete nest as one Fold tree, then, for a contraction
     that owns no free axis, its size-one row bound back so a tier has a row to tile. Every question reads ``shapes``,
     so a bare nest a cut is forming binds the row its stored definition binds when the lift takes it back: the piece
-    and its stored definition are one kernel with one identity."""
-    shapes = io_shapes(loop) if shapes is None else shapes
-    if (body := canonical_free_axes(loop.body, shapes)) is not None:
-        loop = replace(loop, body=body)
-    tile = lift_loop_op(loop, name=name)
-    # Independent output regions whose loops fusion paired by position re-form with the coordinates their shared
-    # reads agree on; the swapped term is lowered and lifted again, so the grid comes out of the same lift.
-    paired = _paired_by_loads(tile)
-    if paired is not tile:
-        body = paired.op.lower(bound=frozenset(), stores=paired.output_specs, axes=paired.axes)
-        try:
-            again = lift_loop_op(replace(loop, body=body), name=name)
-            again.op.lower(bound=frozenset(), stores=again.output_specs, axes=again.axes)
-        except ValueError:
-            pass
-        else:
-            loop, tile = replace(loop, body=body), again
-    # A contraction that owns no free axis has no row for any tier to tile. Its row is a size-one
-    # output dimension Loop-IR normalization inlined; bound back, the term keeps every per-cell
-    # choice it had and gains the fragment ones beside them.
-    for position in row_candidates(loop, tile, shapes):
-        bound = lift_loop_op(loop, name=name, body=row_bound_body(loop, position, ROW_AXIS, shapes))
-        if binds_the_row(bound, ROW_AXIS):
-            return bound
-    return _store_ordered(tile)
+    and its stored definition are one kernel with one identity. ``launched`` forms it as one step of its states
+    instead, and ``used`` as a schedule reads its states (``_fromloop.peeled_steps``), ``None`` where it has no such form:
+    a realization of the kernel, never a kernel.
+    The kernel keeps ``loop`` as the program it was formed from (``wire.formed_from``). Its own loops bind every
+    coordinate of ``loop``, so a name it reads free is a size the launch binds, whoever asks and with no compile around."""
+    with binding_extents(loop.body.free):
+        given, shapes = loop, io_shapes(loop) if shapes is None else shapes
+        # The kernel is read with its subroutines written out, each computed where it is read. Fusion stands the nests of a
+        # region side by side: every loop they may share they share here, so the grid is the loops around all of them, and
+        # two folds over one range are one fold with two states.
+        # A running sum is a fold by then. A kernel with a recurrence joins its nests once its states are buffers, whose
+        # loads say what waits (``seeded``).
+        loop = loop.written_out()
+        summed, _ = running_sums(loop.body)
+        if shares := not recurrences(summed):
+            loop = replace(loop, body=loops_shared(summed))
+        if (body := canonical_free_axes(loop.body, shapes)) is not None:
+            # A loop over every cell of a matrix is its rows and its columns by now, and a sum of a row leaves the columns.
+            loop = replace(loop, body=loops_shared(body) if shares else body)
+        tile = lift_loop_op(loop, launched=launched, used=used)
+        if tile is None:
+            return None
+        # A contraction that owns no free axis has no row for any tier to tile. Its row is a size-one
+        # output dimension Loop-IR normalization inlined; bound back, the term keeps every per-cell
+        # choice it had and gains the fragment ones beside them.
+        # The row binds where the kernel it forms still stores every output: a store the row reaches in a region whose
+        # term never reads it (a q norm's contraction beside a k norm's that reads flat workspaces) has no loop of the
+        # term binding it, and the term's lowering refuses that store.
+        for position in row_candidates(loop, tile, shapes):
+            bound = lift_loop_op(loop, body=row_bound_body(loop, position, ROW_AXIS, shapes), launched=launched, used=used)
+            if bound is not None and binds_the_row(bound, ROW_AXIS) and (stores := _stores(bound)) is not None and stores == _stores(tile):
+                return _in_scope(replace(bound, loop=given))
+        return _in_scope(replace(_store_ordered(tile), loop=given))
 
 
-def _region_loads(region: Fold) -> tuple[Load, ...]:
-    """Every gmem read of ``region``'s term, in its own nodes and in its slab operands."""
-    return tuple(
-        stmt
-        for site in sites(region)
-        for node in (site.node, *(edge for edge in site.node.operands if edge.as_slab() is not None))
-        for stmt in node.lift.body.iter()
-        if isinstance(stmt, Load)
-    )
-
-
-class FoldingSigma(Sigma):
-    """A substitution that FOLDS as it lands, under a fixed range context: ``((hi * c) + lo) / c`` collapses to
-    ``hi`` and ``((hi * c) + lo) % c`` to ``lo``, so an index reaches the scheduler in the substituted coordinates.
-    ``Sigma.apply`` substitutes and stops, which is right everywhere else: a σ that rewrote its result would hide what
-    it did."""
-
-    def __init__(self, mapping: dict[str, Expression], ctx: SimplifyCtx) -> None:
-        super().__init__(mapping)
-        object.__setattr__(self, "_ctx", ctx)
-
-    def after(self, expression):
-        return expression.simplify(self._ctx)
-
-
-def _paired_by_loads(tile: TileOp) -> TileOp:
-    """``tile`` with one output region re-spelled in the coordinates another region reads a shared input at, where
-    that makes more of their reads of it coincide and breaks none; else ``tile`` itself.
-
-    Loop fusion merges loops of equal extent position by position, so two independent regions can share a grid
-    coordinate that means different things to them: the GDN recurrence output ``o[h, v]`` and the new state
-    ``S'[h, k, v]`` fuse with ``o``'s ``v`` on the store's ``k``, and every cell of the store's sweep over ``v`` folds
-    its own column's correction again. Re-spelled, the store reads ``S[h, ·, v]`` where ``o`` does, in one cell, and
-    sweeps ``k``. Two pieces spliced into one kernel can also share no loop at all (``o`` over ``(h // 3, h % 3, v)``
-    beside the state over ``(h, k, v)``); re-spelled, the state region's ``h`` becomes ``3·g + j`` in ``o``'s
-    coordinates and the two share a grid. A read that already coincides is never split: a QKV projection whose q
-    column and token are both 4096 long reads ``hidden[t, ·]`` alike in every region and stays as it is."""
-    op = tile.op
-    if tile.schedule is not None or len(tile.output_specs) < 2 or not isinstance(op, Fold) or op.axis is not None:
-        return tile
+def _in_scope(tile: TileOp) -> TileOp:
+    """``tile``, whose lowered body binds every name ahead of each statement that reads it, in a scope around it. Loop IR
+    lets a name of one definition be read ahead of it, but the lift writes the order a card runs, so here such a read
+    is a compiler fault. The states of a recurrence are buffers in this body. A term whose lowering refuses a store has
+    no body to check: whoever lowers it takes the refusal."""
     try:
-        regions = output_regions(op, tile.output_specs)
-    except UnbindableProjection:
+        body = tile.stored_body
+    except ValueError:
         return tile
-    if len(regions) < 2 or any(tail or not stores for _, tail, stores in regions):
-        return tile
-    grid = {axis.name for axis in tile.place.free}
-    axes = {axis.name: axis for axis in (*tile.axes, *(axis for spec in tile.output_specs for axis in spec.sweep))}
-    if any(not axis.extent.is_static for axis in axes.values()):
-        return tile
-    ctx = SimplifyCtx(ranges={name: Interval(0, axis.extent.as_static() - 1) for name, axis in axes.items()})
-    outer = [(grid & region.free_axes) | {axis.name for spec in stores for axis in spec.sweep} for region, _, stores in regions]
-    loads = [_region_loads(region) for region, _, _ in regions]
-    best: tuple[int, int, dict[str, Expression]] | None = None
-    for index, (region, _, _) in enumerate(regions):
-        theirs = tuple(load for other, found in enumerate(loads) if other != index for load in found)
-        before = _coinciding(loads[index], theirs, {}, ctx, set().union(*outer) | grid)
-        for other, anchor in enumerate(loads):
-            if other == index:
-                continue
-            for mine in loads[index]:
-                for read in anchor:
-                    mapping = _read_coordinates(mine, read, outer[index], outer[other], axes, ctx)
-                    full = None if mapping is None else _completed(mapping, outer[index], axes)
-                    if full is None or not _renamable(region, outer[index] | {n for e in full.values() for n in e.free_vars()}):
-                        continue
-                    after = _coinciding(loads[index], theirs, full, ctx, set().union(*outer) | grid)
-                    if before <= after and len(after) > (best[1] if best is not None else len(before)):
-                        best = (index, len(after), full)
-    if best is None:
-        return tile
-    index, _, full = best
-    region, _, stores = regions[index]
-    sigma = FoldingSigma(full, ctx)
-    respelled = _recoordinated(region, sigma)
-    # The re-spelled region sweeps every coordinate it now reads that the grid does not bind: the other regions'
-    # sweeps in their order first, so the shared ones nest outermost, then its own.
-    respelled_outer = {name for expression in full.values() for name in expression.free_vars()}
-    own = (*(axis.name for spec in stores for axis in spec.sweep), *(axis.name for axis in tile.place.free))
-    order = (
-        *(axis.name for spec in tile.output_specs if spec not in stores for axis in spec.sweep),
-        *(name for old in own if old in full for name in sorted(full[old].free_vars())),
-    )
-    sweep = tuple(axes[name] for name in dict.fromkeys(order) if name in respelled_outer - grid)
-    specs = tuple(
-        replace(spec, write=spec.write.replace(index=tuple(sigma.apply(expression) for expression in spec.write.index)), sweep=sweep)
-        if spec in stores
-        else spec
-        for spec in tile.output_specs
-    )
-    operands = tuple(respelled if edge is region else edge for edge in op.operands)
-    return replace(tile, op=replace(op, operands=operands), output_specs=specs)
+    # A size of the program is bound by the launch, whether or not a buffer or a loop of this kernel has it.
+    outside = tile.extents | EXTENTS.get()
+    if unbound := [(stmt, name) for stmt, name in body.unbound_reads() if name not in outside]:
+        (stmt, name), *more = unbound
+        # No refusal, which a cut or a restamp that tries one would pass over.
+        raise RuntimeError(
+            f"the lift of the kernel that stores {', '.join(dict.fromkeys(body.buffers[1]))} reads {name!r} where nothing ahead binds it: "
+            f"`{stmt}` ({len(more)} more such reads)"
+        )
+    return tile
 
 
-def _read_coordinates(mine: Load, read: Load, own: set[str], theirs: set[str], axes: dict, ctx: SimplifyCtx) -> dict | None:
-    """Each of ``own``'s coordinates ``mine`` reads at a position where ``read`` reads an expression of ``theirs``
-    covering the same range, mapped to that expression; ``None`` unless the two reads then name one element."""
-    if mine.input != read.input or len(mine.index) != len(read.index):
+def schedule_terms(tile: TileOp, ctx, prefix: str) -> tuple[ClassicProblem, ...]:
+    """The terms the classic schedule offers ``tile`` on, each scheduled (``TileOp.scheduled``) and as the problem of
+    its catalog on ``ctx``'s card: no row, under the widest precision policy. The first is the kernel as
+    it is, each buffer of its own its node's port (``_fromloop.own_ports``, named under ``prefix`` where ``tile`` is
+    bound to no node), its steps run in one launch: direct keeps a buffer in global memory, ``d1/smem`` in each
+    block's shared memory. Where its steps are an outermost loop every launch can read a step back, the second is the
+    kernel launched once a step (:func:`launched`): ``serial`` keeps each state in global memory, read one launch
+    back, and ``d1/reg`` in register fragments, which the lowering reads off the term of one step."""
+    run = _form(tile, used=True)
+    if run is None or set(run.own_buffers) != set(tile.own_buffers):
+        run = tile  # a state every read of which finds its seed is none, and the row spells its storage all the same
+    assert run.own_buffers == tile.own_buffers, "a form of a kernel stores its buffers in the kernel's order"
+    lifted = replace(ported(run, own_ports(tile, prefix)), source=tile)
+    shared = _shared_bytes(lifted, ctx)
+    stages = (Stage.direct(), *((Stage(transport="smem"),) if shared else ()))
+    terms = [(lifted, {"state_stages": stages, "state_bytes": shared})]
+    if (once := launched(tile, prefix)) is not None:
+        tiles = _resident_tiles(once, ctx)
+        stages = (Stage(transport="serial"), *((Stage(transport="reg"),) if tiles else ()))
+        terms.append((once, {"state_stages": stages, "state_tiles": tiles}))
+    return tuple(
+        ClassicProblem(scheduled, ctx, allow_f32_as_bf16=True, **states)
+        for term, states in terms
+        if isinstance((scheduled := term.scheduled()).op, Fold)
+    )
+
+
+def _shared_bytes(tile: TileOp, ctx) -> dict[str, int]:
+    """The buffers of ``tile``'s own a block's shared memory has room for, each beside nothing else, by route, and the
+    bytes each takes: at the cells one block holds (:func:`own_shared_shapes`), a state in the slots one launch needs
+    (:func:`in_fewest_slots`). What only the lowered kernel shows is the kernel lowering's to decline."""
+    if not tile.own_buffers:
+        return {}
+    shapes = own_shared_shapes(in_fewest_slots(tile)[0])
+    sizes = {name: shared_state_bytes(shape, tile.outputs[name].dtype) for name, shape in shapes.items()}
+    routes = zip(tile.own_buffers, tile.state_routes, strict=True)
+    return {route: sizes[name] for name, route in routes if sizes.get(name, ctx.max_dynamic_smem + 1) <= ctx.max_dynamic_smem}
+
+
+def _resident_tiles(tile: TileOp, ctx) -> tuple[Tile, ...]:
+    """The fragment geometries registers may hold ``tile``'s state in on this card: per atom whose operands the
+    state's accumulator fragments can be (a 16-bit one, or a TF32 one, which reads the f32 state as it is), the
+    geometry the state's columns give. Offered on the state's shape alone
+    (:attr:`TileOp.resident_state`); a step the fragments cannot evaluate declines the row where it is lowered."""
+    from emmy.compiler.dtype import BF16, F16, F32  # noqa: PLC0415
+    from emmy.compiler.ir.atom import ATOM_REGISTRY, atoms_for  # noqa: PLC0415
+
+    if tile.resident_state is None:
+        return ()
+    columns = tile.axis_of(tile.resident_state.col).extent.as_static()
+    names = dict.fromkeys(name for dtype in (F16, BF16, F32) for acc in (F32, dtype) for name in atoms_for(dtype, acc=acc, ctx=ctx))
+    return tuple(
+        Tile.parse(f"{atom.name}/f1x{columns // atom.atom_n}/k{period}", Work.parse("w1x1"))
+        for atom in (ATOM_REGISTRY[name] for name in names)
+        if atom.resident_operands and columns % atom.atom_n == 0
+        for period in (2, 4, 8)
+    )
+
+
+def pinned_terms(terms: tuple[ClassicProblem, ...], row: Mapping[str, str]) -> tuple[ClassicProblem, ...]:
+    """The terms of ``terms`` (:func:`schedule_terms`) a ``row`` of knobs can schedule: those whose states may take
+    the storage the row names for them at their keys; every term where the row names none."""
+
+    def takes(term: ClassicProblem) -> bool:
+        named = [row[key] for key in classic_state_keys(term.tile) if key in row]
+        return all(storage in {stage.spell() for stage in term.state_stages} for storage in named)
+
+    return tuple(term for term in terms if takes(term)) or terms
+
+
+def launched(tile: TileOp, prefix: str) -> TileOp | None:
+    """``tile``, a kernel that runs the steps of its states itself, as one launch a step: the kernel it is formed from
+    lifted as one step (:func:`lift_kernel`), each state the port the node keeps it in (``_fromloop.ported``, the
+    ports named under ``prefix`` where ``tile`` is bound to no node). ``None`` where the steps are no outermost loop
+    of the kernel that every launch can read a step back. A realization of ``tile`` the classic schedule offers, its
+    source ``tile``: computed where it is read, never a kernel of its own (``wire.kernel_tile``)."""
+    carrying = one_step(tile, used=True)
+    return None if carrying is None else ported(carrying, own_ports(tile, prefix))
+
+
+def one_step(tile: TileOp, *, used: bool = False) -> TileOp | None:
+    """``tile`` lifted as one step of its states, ``None`` where it is none (:func:`launched`), each state read as a
+    schedule takes it where ``used`` asks for it."""
+    return _form(tile, launched=True, used=used)
+
+
+def _form(tile: TileOp, **form: bool) -> TileOp | None:
+    """The form of ``tile`` that ``form`` names (``_fromloop.peeled_steps``), ``None`` where it runs no states itself. Its
+    exp family is rewritten (``_twist``) as every kernel's is before its schedule (``020_twisted``)."""
+    if tile.op is None or not tile.own_buffers or (loop := formed_from(tile)) is None:
         return None
-    mapping: dict[str, Expression] = {}
-    pairs: dict[str, str] = {}
-    for left, right in zip(mine.index, read.index, strict=True):
-        if isinstance(left, Var) and left.name in own:
-            span = right.range(ctx) if right.free_vars() <= theirs else None
-            if span is None or (span.lo, span.hi) != (0, axes[left.name].extent.as_static() - 1):
-                return None
-            if mapping.setdefault(left.name, right) != right:
-                return None
-        elif isinstance(left, Var) and isinstance(right, Var) and right.name not in theirs:
-            # Two reduce coordinates: any two of equal extent read alike, each paired with one.
-            extents = {getattr(axes.get(name), "extent", None) for name in (left.name, right.name)}
-            if len(extents) != 1 or pairs.setdefault(left.name, right.name) != right.name:
-                return None
-        elif left != right or left.free_vars() & own:
-            return None
-    if all(expression == Var(name) for name, expression in mapping.items()):
+    walk, name = _walk(tile), ("form", *sorted(form.items()))
+    if name not in walk:
+        formed = lift_kernel(loop, shapes=io_shapes(tile), **form)
+        if formed is not None:
+            formed = replace(
+                formed,
+                op=rewrite_twisted(formed.op, formed.axes, formed.output_specs),
+                source=tile,
+                loop=tile.loop,
+                inputs=tile.inputs,
+                outputs=tile.outputs,
+                knobs=tile.knobs,
+                split_consumed=tile.split_consumed,
+                placement_decided=tile.placement_decided,
+                layout_decided=tile.layout_decided,
+            )
+        walk[name] = formed
+    return walk[name]
+
+
+def kernel_offers(tile: TileOp, ctx, node: str = "") -> tuple[tuple[ClassicProblem, dict[str, tuple[str, ...]]], ...]:
+    """Each term the classic schedule offers ``tile`` on (:func:`schedule_terms`), with the values each of its keys
+    offers on ``ctx``'s card: its site's catalog (``site_offers``), joined over the kernel's terms, since a row
+    schedules the kernel on one of them and says which by its states' storage. A key whose site offers one value
+    spells nothing (``unspelled``). Read once per kernel and card, for the schedule fork too, which narrows the
+    term's problem: a site has one catalog. ``node`` names the buffers of the kernel's own where ``tile`` is bound to
+    no node; the same kernel read under two names is two readings."""
+    walk = _walk(tile)
+    prefix = node or tile.name
+    card = ("offers", ctx.hardware_id(), ctx.structural_key(), *own_ports(tile, prefix).values())
+    if card not in walk:
+        terms = schedule_terms(tile, ctx, prefix)
+        offers = [site_offers(term) for term in terms]
+        joined: dict[str, set[str]] = {}
+        for each in offers:
+            for key, values in each.items():
+                joined.setdefault(key, set()).update(values)
+        walk[card] = tuple((term, {key: tuple(sorted(joined[key])) for key in each}) for term, each in zip(terms, offers, strict=True))
+    return walk[card]
+
+
+def _walk(tile: TileOp) -> dict:
+    """What is read once of ``tile``'s kernel: its forms (:func:`_form`) and, per card, its sites' offers
+    (:func:`kernel_offers`). Kept by the kernel's ``id`` beside the kernel itself, so an ``id`` is never read for
+    another object; a kernel is no key (``Op`` holds no hash), and nothing of it is stored on the op. The kernels read
+    last are kept: a walk holds what its problems derived of every site, about a megabyte."""
+    found = _WALKS.pop(id(tile), None)
+    if found is None or found[0] is not tile:
+        found = (tile, {})
+        if len(_WALKS) >= 128:
+            del _WALKS[next(iter(_WALKS))]
+    _WALKS[id(tile)] = found
+    return found[1]
+
+
+_WALKS: dict[int, tuple[TileOp, dict]] = {}
+
+
+def _stores(tile: TileOp) -> set[str] | None:
+    """The buffers ``tile``'s Loop-IR body writes; ``None`` where its term's lowering refuses a store."""
+    try:
+        return {write.output for write in tile.loop_body.iter_of_type(Write)}
+    except ValueError:
         return None
-    return mapping
 
 
-def _completed(mapping: dict[str, Expression], own: set[str], axes: dict) -> dict[str, Expression] | None:
-    """``mapping`` extended to every coordinate in ``own``: one it leaves alone keeps its name, unless the mapped
-    coordinates now use that name, in which case it takes a name they freed, of equal extent; ``None`` when none is
-    free or the re-spelled coordinates cover another number of cells."""
-    used = {name for expression in mapping.values() for name in expression.free_vars()}
-    freed = sorted(name for name in mapping if name not in used)
-    full = dict(mapping)
-    for name in sorted(own - mapping.keys()):
-        if name not in used:
-            full[name] = Var(name)
-            continue
-        taken = next((other for other in freed if axes[other].extent == axes[name].extent), None)
-        if taken is None:
-            return None
-        freed.remove(taken)
-        full[name] = Var(taken)
-    after = {name for expression in full.values() for name in expression.free_vars()}
-    size = prod(axes[name].extent.as_static() for name in own)
-    return full if prod(axes[name].extent.as_static() for name in after) == size else None
+def lift_nest(body: Body, shapes: Mapping) -> TileOp:
+    """The kernel :func:`lift_kernel` forms from a bare loop nest a cut, split or re-form builds. The arms of one
+    kernel-set fork build many of the same pieces, and a nest's kernel depends on its normal form and the buffer
+    ``shapes`` alone, so each one is lifted once."""
+    formed = LoopOp(body=body).body
+    sizes = symbolic_bindings((), (dim for shape in shapes.values() for dim in shape))
+    return _lift_formed((formed.exact_hash, *sorted(sizes.items())), formed, tuple(sorted(shapes.items())))
 
 
-def _coinciding(mine: tuple, theirs: tuple, mapping: dict, ctx: SimplifyCtx, outer: set[str]) -> frozenset:
-    """The pairs of ``mine`` (re-spelled by ``mapping``) and ``theirs`` that read one element."""
-    sigma = FoldingSigma(mapping, ctx)
-    return frozenset(
-        (i, j)
-        for i, load in enumerate(mine)
-        for j, other in enumerate(theirs)
-        if load.input == other.input
-        and len(load.index) == len(other.index)
-        and _equal_modulo_reduce(tuple(sigma.apply(expression) for expression in load.index), other.index, outer)
-    )
-
-
-def _recoordinated(node: Fold, sigma: FoldingSigma) -> Fold:
-    """``node`` with its coordinates substituted per statement. A free coordinate is a lift PARAM, so a σ handed the
-    whole term would be dropped as shadowed exactly where it has work to do: each lift is re-closed instead, the
-    substituted names leaving its params and the names it now reads appended."""
-    operands = tuple(_recoordinated(edge, sigma) for edge in node.operands)
-    body = Body(stmt.rewrite(lambda name: name, sigma) for stmt in node.lift.body)
-    lift = Lambda.closing(tuple(param for param in node.lift.params if param not in sigma.mapping), body, node.lift.results)
-    return replace(node, operands=operands, lift=lift)
-
-
-def _renamable(region: Fold, names: set[str]) -> bool:
-    """Whether ``names`` are only coordinates ``region`` reads: no node binds, defines or observes one."""
-    return not any(
-        site.node.observe is not None
-        or site.node.axis in names
-        or set(site.node.cells) & names
-        or set(site.node.lift.results) & names
-        or {*site.node.lift.body.definitions, *site.node.lift.body.axis_names} & names
-        for site in sites(region)
-    )
-
-
-def _equal_modulo_reduce(left: tuple, right: tuple, outer: set[str]) -> bool:
-    """Equal coordinate by coordinate, a reduce coordinate (one not in ``outer``) on one side matching one reduce
-    coordinate on the other."""
-    pairs: dict[str, str] = {}
-    for a, b in zip(left, right, strict=True):
-        if a == b:
-            continue
-        if not (isinstance(a, Var) and isinstance(b, Var)) or a.name in outer or b.name in outer:
-            return False
-        if pairs.setdefault(a.name, b.name) != b.name:
-            return False
-    return bool(left) and len(set(pairs.values())) == len(pairs)
+@lru_cache(maxsize=512)
+def _lift_formed(sizes: tuple, body: Body, shapes: tuple) -> TileOp:
+    # Equality leaves the expected size of a symbolic axis out, right for identity and wrong for a memo that hands the
+    # axis back, so ``sizes`` keys it beside the two.
+    return lift_kernel(LoopOp(body=body), shapes=dict(shapes))
 
 
 def _store_ordered(tile: TileOp) -> TileOp:
     """A kernel with no contraction opens its grid in the order its first store writes: last coordinate fastest,
     within one coordinate the larger stride slower (``c + 8·s`` writes consecutive addresses along ``c``), and an axis
     the store does not name (a scatter's row, a split's partition) slowest, so consecutive threads write consecutive
-    addresses. The lift peels loops in nest order, which put a RoPE piece's
-    head-dim slowest: uncoalesced, 39 us on the H100 for a 2 MB write. A contraction's grid order is not
-    linearization only: its last two axes are the fragment's rows and columns, and reordering them hands the rows to
-    an axis an operand varies over."""
+    addresses. With a RoPE piece's head-dim slowest a 2 MB write took 39 us on the H100, uncoalesced. A
+    contraction's grid order is not linearization only: its last two axes are the fragment's rows and columns, so an
+    axis that counts groups of a coordinate stays outside them (``_fromloop._storage_order``)."""
     if any(site.node.as_contraction() is not None for site in sites(tile.op)):
         return tile
     written = [name for spec in tile.output_specs[:1] for index in spec.write.index for name in _slowest_first(index)]
@@ -379,139 +401,6 @@ def _orients_by_nest(tile: TileOp) -> bool:
     )
 
 
-def _align_owned_sweeps(piece: TileOp) -> TileOp:
-    """Give independent, equal-domain output sweeps common coordinates before re-forming the piece."""
-    op = piece.op
-    if piece.schedule is not None or len(piece.output_specs) < 2 or not isinstance(op, Fold) or op.axis is not None:
-        return piece
-    try:
-        regions = output_regions(op, piece.output_specs)
-    except UnbindableProjection:
-        return piece
-    if len(regions) < 2 or any(tail or len(stores) != 1 or not stores[0].sweep for _, tail, stores in regions):
-        return piece
-    sweeps = tuple(stores[0].sweep for _, _, stores in regions)
-    anchor = next((sweep for sweep in sweeps if len(sweep) == 1), sweeps[0])
-    axes = tuple(axis for sweep in sweeps for axis in sweep)
-    names = {axis.name for axis in axes}
-    outputs = tuple(stores[0].write.output for _, _, stores in regions)
-    if len(names) != len(axes) or len(set(outputs)) != len(outputs) or names & {axis.name for axis in piece.place.free}:
-        return piece
-    if len(anchor) == 1 and all(len(sweep) == 1 for sweep in sweeps):
-        if any(sweep[0].extent != anchor[0].extent or form(sweep[0].window) != form(anchor[0].window) for sweep in sweeps):
-            return piece
-    elif any(axis.window is not None or not axis.extent.is_static for axis in axes) or any(
-        prod(axis.extent.as_static() for axis in sweep) != prod(axis.extent.as_static() for axis in anchor) for sweep in sweeps
-    ):
-        return piece
-    for (region, _, stores), sweep in zip(regions, sweeps, strict=True):
-        owned = {axis.name for axis in sweep}
-        store_axes = {name for index in stores[0].write.index for name in index.free_vars()}
-        if region.free_axes & names != owned or store_axes & names != owned:
-            return piece
-        bound = set().union(
-            *(
-                {
-                    site.node.axis,
-                    *site.node.lift.params[: (site.node.axis is not None) + len(site.node.bindings)],
-                    *site.node.exposes,
-                    *site.node.lift.body.definitions,
-                    *site.node.lift.body.axis_names,
-                }
-                for site in sites(region)
-            )
-        )
-        if bound & names or any(
-            site.node.observe is not None
-            or set(site.node.cells) & owned
-            or set(site.node.lift.results) & owned
-            or any(set(stmt.deps()) & owned for stmt in site.node.lift.body.iter() if not isinstance(stmt, Load))
-            for site in sites(region)
-        ):
-            return piece
-
-    def sigma(sweep: tuple[Axis, ...], mapping: dict[str, Var]) -> Sigma | None:
-        remaining = tuple(axis for axis in sweep if axis.name not in mapping)
-        available = tuple(axis for axis in anchor if axis.name not in {expression.name for expression in mapping.values()})
-        if prod(axis.extent.as_static() for axis in remaining) != prod(axis.extent.as_static() for axis in available):
-            return None
-        flat = Var(available[0].name) if available else Literal(0, "int")
-        for axis in available[1:]:
-            flat = flat * Literal(axis.extent.as_static(), "int") + Var(axis.name)
-        substitution: dict[str, Expression] = dict(mapping)
-        for i, axis in enumerate(remaining):
-            stride = prod(follower.extent.as_static() for follower in remaining[i + 1 :])
-            expression = flat
-            if stride > 1:
-                expression = BinaryExpression("/", expression, Literal(stride, "int"))
-            if i:
-                expression = BinaryExpression("%", expression, Literal(axis.extent.as_static(), "int"))
-            substitution[axis.name] = expression
-        return Sigma(substitution)
-
-    def loads(region: Fold) -> tuple[Load, ...]:
-        return tuple(
-            stmt
-            for site in sites(region)
-            for node in (site.node, *(edge for edge in site.node.operands if edge.as_slab() is not None))
-            for stmt in node.lift.body.iter()
-            if isinstance(stmt, Load)
-        )
-
-    anchor_region = next(region for (region, _, _), sweep in zip(regions, sweeps, strict=True) if sweep == anchor)
-    anchor_loads = loads(anchor_region)
-    extents = {axis.name: axis.extent for axis in piece.axes}
-    reference = {axis.name for axis in anchor}
-
-    def correspondence(region: Fold, sweep: tuple[Axis, ...]) -> dict[str, Var] | None:
-        if len(anchor) == 1:
-            return {}
-        owned = {axis.name for axis in sweep}
-        for load in loads(region):
-            for other in anchor_loads:
-                if load.input != other.input or len(load.index) != len(other.index):
-                    continue
-                coordinates = tuple(
-                    (left, right)
-                    for left, right in zip(load.index, other.index, strict=True)
-                    if isinstance(left, Var)
-                    and isinstance(right, Var)
-                    and left.name in extents
-                    and right.name in extents
-                    and extents[left.name] == extents[right.name]
-                )
-                shared = {left.name: right for left, right in coordinates if left.name in owned and right.name in reference}
-                reduced = {
-                    left.name: right
-                    for left, right in coordinates
-                    if left.name not in region.free_axes and right.name not in anchor_region.free_axes
-                }
-                # Equal load indices prove the shared coordinates, modulo equal-domain reduce binders.
-                # The rest of the output domain may flatten without mixing those coordinates.
-                if (
-                    shared
-                    and len({expression.name for expression in shared.values()}) == len(shared)
-                    and tuple(expression.substitute({**reduced, **shared}) for expression in load.index) == other.index
-                ):
-                    return shared
-        return None
-
-    substitutions: dict[tuple[Axis, ...], Sigma] = {}
-    for (region, _, _), sweep in zip(regions, sweeps, strict=True):
-        if sweep == anchor or len(sweep) == len(anchor) == 1:
-            substitutions[sweep] = Sigma({sweep[0].name: Var(anchor[0].name)}) if sweep != anchor else Sigma.IDENTITY
-            continue
-        mapping = correspondence(region, sweep)
-        substitution = sigma(sweep, mapping) if mapping is not None else None
-        if substitution is None:
-            return piece
-        substitutions[sweep] = substitution
-    operands = tuple(region.rewrite(lambda name: name, substitutions[sweep]) for (region, _, _), sweep in zip(regions, sweeps, strict=True))
-    specs = tuple(replace(spec, write=spec.write.substitute(substitutions[spec.sweep]), sweep=anchor) for spec in piece.output_specs)
-    aligned = replace(piece, op=replace(op, operands=operands), output_specs=specs)
-    return aligned if all(not spec.sweep for spec in aligned.output_specs) else piece
-
-
 def reformed(piece: TileOp, shapes: Mapping) -> TileOp:
     """``piece`` formed as its own kernel: its tree lowered to the closed loop nest and lifted
     again, the way a kernel fusion had ended at a graph edge is formed.
@@ -524,12 +413,11 @@ def reformed(piece: TileOp, shapes: Mapping) -> TileOp:
     program gets on its own, which is also the kernel the card's rows were recorded on. A nest the
     lift cannot take whole keeps the piece as minted. ``shapes`` names every buffer the piece
     touches, as its own program does."""
-    piece = _align_owned_sweeps(piece)
     body = piece.op.lower(bound=frozenset(), stores=piece.output_specs, axes=piece.axes)
     try:
         # Through the LoopOp's normalization: that is where two reduce loops over one axis become
         # one loop with two accumulators, the twin the lift forms one term from.
-        formed = lift_kernel(LoopOp(body=body), name=piece.name, shapes=shapes)
+        formed = lift_nest(body, shapes)
         if _orients_by_nest(formed):
             # The closed nest's grid order is ``lower``'s choice. Formed once, the piece is lowered
             # again inside its own grid loops: nothing sits ahead of that chain, so normalization
@@ -541,13 +429,18 @@ def reformed(piece: TileOp, shapes: Mapping) -> TileOp:
             for axis in reversed(formed.place.free):
                 again = Body((Loop(axis=axis, body=again),))
             try:
-                reoriented = lift_kernel(LoopOp(body=again), name=piece.name, shapes=shapes)
+                reoriented = lift_nest(again, shapes)
                 reoriented.op.lower(bound=frozenset(), stores=reoriented.output_specs, axes=reoriented.axes)
             except ValueError:
                 pass
             else:
                 body, formed = again, reoriented
     except ValueError:
+        return piece
+    if {spec.write.output for spec in formed.output_specs} != {spec.write.output for spec in piece.output_specs}:
+        # A piece that owns an output beside its workspace, at one row: the closed nest keeps the region that does
+        # not read the row outside the row loop and loses its store, so the formed kernel would declare an output
+        # nothing writes. Such a piece stays as minted.
         return piece
     # The lift peels every outer plain loop into the grid, a store's sweep included when nothing
     # sits ahead of it. The piece takes that grid whatever grid it was minted with: formed alone it
@@ -562,8 +455,13 @@ def reformed(piece: TileOp, shapes: Mapping) -> TileOp:
         grid = (unit, *grid)
     place = replace(formed.place, free=grid)
     # The loop op the piece was formed from rides as its ``source``, as a fused kernel's does: the body a
-    # kernel row stores and a freeze re-lowers is the one the lift was given.
-    loop = LoopOp(body=body, name=piece.name)
+    # kernel row stores and an export lowers again is the one the lift was given.
+    loop = LoopOp(body=body)
     return replace(
-        piece, op=rewrite_twisted(formed.op, formed.axes), place=place, axes=formed.axes, output_specs=formed.output_specs, source=loop
+        piece,
+        op=rewrite_twisted(formed.op, formed.axes, formed.output_specs),
+        place=place,
+        axes=formed.axes,
+        output_specs=formed.output_specs,
+        source=loop,
     )

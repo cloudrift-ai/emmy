@@ -1,0 +1,25 @@
+# Twelve heads walked as two groups of six, each a column block of 4 in rows of four heads, read by one flat index:
+# `(24 * a + 4 * b + c) / 16` and its remainder. The index written out kept that spelling, and the subroutine of the
+# score read the head as one parameter and spelled the same index by the head's quotient and remainder by 4. Written
+# out again that was another kernel, with a subroutine over the two digits, so the form was not final. Shrunk from
+# `_to_copy_3` of rtx5090_sm120 program-437, a decode step's attention. For the simplifier: one index, one spelling.
+# body
+for a in 0..2:
+  for b in 0..6:
+    for t in 0..3:
+      for c in 0..4:
+        f32 q = load Q[(24 * a + 4 * b + c) / 16, (24 * a + 4 * b + c) % 16]
+        f32 k = load K[t, a, c]
+        p = q * k
+        s <- add(s, p) over c
+      m <- maximum(m, s) over t
+    for u in 0..3:
+      for d in 0..4:
+        f32 q2 = load Q[(24 * a + 4 * b + d) / 16, (24 * a + 4 * b + d) % 16]
+        f32 k2 = load K[u, a, d]
+        p2 = q2 * k2
+        s2 <- add(s2, p2) over d
+      w = s2 - m
+      e = exp(w)
+      z <- add(z, e) over u
+    O[a, b] = z

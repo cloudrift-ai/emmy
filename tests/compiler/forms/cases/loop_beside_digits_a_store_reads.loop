@@ -1,0 +1,24 @@
+# A loop of 6 beside loops 2 x 3 over the same cells of X, where U stores at the digits alone: the loops 2 x 3 are
+# the loop of 6, U is stored at its quotient and its remainder, and the one loop loads X once.
+# body, kernels
+for h in 0..6:
+  f32 x = load X[h]
+  t = x * 2
+  T[h] = t
+for a in 0..2:
+  for b in 0..3:
+    f32 x = load X[3 * a + b]
+    u = x + 1
+    U[a, b] = u
+# form
+sub s_b1f6e2669a47(p0 in 0..6) -> v0:
+  f32 in0 = load X[p0]
+  v0 = 2.0 * in0
+sub s_fe0b2011b3be(p0 in 0..6) -> v0:
+  f32 in0 = load X[p0]
+  v0 = in0 + 1.0
+for a0 in 0..6:
+  v0 = call s_b1f6e2669a47[X](a0)
+  v1 = call s_fe0b2011b3be[X](a0)
+  T[a0] = v0
+  U[a0 / 3, a0 % 3] = v1

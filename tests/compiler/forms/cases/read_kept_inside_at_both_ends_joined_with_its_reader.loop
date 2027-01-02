@@ -1,0 +1,25 @@
+# A row read one place to the left and kept inside its buffer at both ends is one loop with the clamp in its index.
+# A kernel that reads the row joined with it is the one kernel that reads `X` so.
+# body
+for j in 0..8:
+  f32 x = load X[min(max(j - 1, 0), 5)]
+  f32 y = load Y[j]
+  v = x * y
+  O[j] = v
+# kernels
+for j in 0..8:
+  f32 x = load X[min(max(j - 1, 0), 5)]
+  T[j] = x
+for j in 0..8:
+  f32 t = load T[j]
+  f32 y = load Y[j]
+  v = t * y
+  O[j] = v
+# form
+sub s_f503af5012da(p0 in 0..8) -> v0:
+  f32 in0 = load X[minimum(5, maximum(0, p0 - 1))]
+  f32 in1 = load Y[p0]
+  v0 = in0 * in1
+for a0 in 0..8:
+  v0 = call s_f503af5012da[X, Y](a0)
+  O[a0] = v0

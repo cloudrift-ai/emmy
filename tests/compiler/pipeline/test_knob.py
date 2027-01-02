@@ -298,6 +298,8 @@ def test_parse_knob_spec_grammar():
     assert parse_knob_spec("") == {}
     with pytest.raises(ValueError, match="missing '='"):
         parse_knob_spec("BK2")
+    with pytest.raises(ValueError, match="whitespace in its value"):
+        parse_knob_spec("WORK=t1024 REDUCE=coop")
 
 
 def test_apply_knobs_env_uppercases_key(monkeypatch):
@@ -369,8 +371,6 @@ def test_knob_features_stage_codec():
     pp = knob_features({"STAGE@map.1/inner": "d3/smem-async/p2"})
     assert pp["D_stage_depth"] == 3.0 and pp["D_stage_reg_depth"] == 2.0
     assert not any(k.startswith("D_stage_") for k in knob_features({"STAGE@map.1/inner": ""}))
-    reg = knob_features({"STAGE": "d1/reg"})
-    assert {k: v for k, v in reg.items() if k.startswith("D_stage_")} == {"D_stage_reg": 1.0}
 
 
 def test_stage_codec_reg_depth_roundtrip():
@@ -475,7 +475,7 @@ def test_values_equal_registry_canonical(monkeypatch):
     ``0x5``/``all`` vs the stamped binary string (width from its length — the
     ``pretty`` storage convention). Unregistered families compare by string only."""
     _pin_registry(monkeypatch)
-    for spelling in ("1", "yes", "on", "TRUE"):  # the grammar 085_fast_exp advertises (EMMY_FAST_EXP=1)
+    for spelling in ("1", "yes", "on", "TRUE"):  # the grammar 130_approximate_math advertises (EMMY_FAST_EXP=1)
         assert values_equal("FAST_EXP", spelling, True)
     assert values_equal("FAST_EXP", "0", False)
     assert not values_equal("FAST_EXP", "1", False)  # genuinely swapped BOOL
@@ -504,11 +504,6 @@ def test_is_off_value(monkeypatch):
     assert not is_off_value("TILE", "w2x1")
     assert not is_off_value("BN", 0)  # BN declares no OFF
     assert not is_off_value("NOSUCH", "")
-
-
-def test_integer_off_values_use_the_registered_parser():
-    assert is_off_value("LOOPIFY", "0x0")
-    assert not is_off_value("LOOPIFY", "0x4")
 
 
 def test_exact_site_featurizes_consistently():
@@ -590,6 +585,21 @@ def test_precision_pin_precedence(monkeypatch):
     assert FAST_MATH.unfeatured, "the umbrella is a meta gate — it must never enter the feature vector"
 
 
+def test_fma_contraction_keeps_its_own_default_under_the_umbrella(monkeypatch):
+    """The standard regime contracts multiply-adds too, so the umbrella never moves ``CONTRACT_FMA``: only
+    its own pin turns it off, and a recorded regime that omits it reads it on."""
+    from emmy.compiler.pipeline.search.space import CONTRACT_FMA, FAST_DIV, precision_pin, precision_pins
+
+    monkeypatch.delenv("EMMY_CONTRACT_FMA", raising=False)
+    for umbrella in ("0", "1"):
+        monkeypatch.setenv("EMMY_FAST_MATH", umbrella)
+        assert precision_pin(CONTRACT_FMA) is True and precision_pin(FAST_DIV) is (umbrella == "1")
+    monkeypatch.setenv("EMMY_CONTRACT_FMA", "0")
+    assert precision_pin(CONTRACT_FMA) is False
+    assert precision_pins({"FAST_MATH": False})["CONTRACT_FMA"] is True
+    assert precision_pins({"FAST_MATH": True})["CONTRACT_FMA"] is True
+
+
 def test_values_equal_requires_exact_classic_spelling():
     from emmy.compiler.pipeline.knob import values_equal
 
@@ -654,21 +664,12 @@ def test_complete_kernel_row_requires_the_emitted_exact_schedule():
     assert out["TILE"] == "mma_m16n8k16_f16_f32/f1x1"
     assert complete_kernel_row(out) == out
 
-    # A kernel with neither a contraction nor a reduction site carries no TILE and no REDUCE key,
-    # so its canonical row IS ``WORK`` and ``RASTER`` alone and records as it stands. A placement
-    # cut mints exactly this shape: the copy-shaped piece it splits off, and the leftover root it
-    # leaves behind once the cut takes the contraction away.
-    site_less = {"WORK": "t256", "RASTER": ""}
-    assert complete_kernel_row(site_less) == site_less
-
-    with pytest.raises(ValueError, match="missing RASTER"):
-        complete_kernel_row({"WORK": "", "REDUCE": ""})
-    with pytest.raises(ValueError, match="not canonical"):
-        complete_kernel_row({"WORK": "", "RASTER": "", "REDUCE@row": ""})
+    # Which keys a row spells is its kernel's sites': a site with one value spells none, and a state's site is
+    # addressed by its content. The row records as it stands.
+    for spelled in ({"WORK": "t256", "RASTER": ""}, {"WORK": "", "REDUCE": ""}, {"STAGE@s_8869636b6b32": "serial"}):
+        assert complete_kernel_row(spelled) == spelled
     with pytest.raises(ValueError, match="must be bare"):
         complete_kernel_row({"WORK@map.1/inner": "", "WORK": "", "RASTER": "", "REDUCE": ""})
-    with pytest.raises(ValueError, match="no node choice"):
-        complete_kernel_row({"WORK": "", "RASTER": "", "STAGE": ""})
 
 
 def test_knob_features_geometry_memo_is_invisible():
@@ -732,57 +733,37 @@ def test_evidence_row_vouches_reads_a_bare_row_key_like_a_bare_pin() -> None:
     assert not evidence_row_vouches({"WORK": "t32", "REDUCE": "r4"}, row)
 
 
-def test_a_kernel_pin_reaches_only_the_piece_it_names(monkeypatch):
-    """``REDUCE@place_<token>`` is the REDUCE pin of the one cut piece named ``…__place_<token>`` and of
-    the partial and finalize its split mints; a piece of another token, or a token that only starts the
-    same way, keeps the bare pin. Site readers never see it as a site key."""
+def test_a_row_naming_a_site_the_candidate_lacks_vouches_for_none() -> None:
+    """A row measured at a site the candidate does not carry is not the schedule the candidate builds: it vouches only
+    where it names OFF there. A later fork's knob the candidate does not carry is still free."""
+    from emmy.compiler.pipeline.knob import evidence_row_vouches
+
+    candidate = {"WORK": "t16x8", "TILE": "f4x4", "REDUCE": "", "RASTER": ""}
+    assert evidence_row_vouches(candidate, {"WORK": "t16x8", "TILE": "f4x4"})
+    assert not evidence_row_vouches(candidate, {"WORK": "t16x8", "TILE@map.9/inner": "f2x2"}), "a site the kernel lacks"
+    assert not evidence_row_vouches(candidate, {"WORK": "t16x8", "TILE": "f4x4", "STAGE": "d2/smem-tma"}), "no STAGE site"
+    assert evidence_row_vouches(candidate, {"WORK": "t16x8", "STAGE": ""}), "OFF names no schedule"
+    assert evidence_row_vouches(candidate, {"WORK": "t16x8", "FAST_EXP": True}), "a later fork's knob"
+
+
+def test_a_kernel_pin_names_one_kernel_by_its_name(monkeypatch):
+    """``REDUCE@k_<hash>`` is the REDUCE pin of every kernel of that name, matched whole: a kernel of another name,
+    or a name it only starts like, keeps the bare pin. Site readers never see it as a site key."""
     from importlib import import_module
 
     pin_row = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").pin_row
     monkeypatch.setenv("EMMY_REDUCE", "coop")
-    monkeypatch.setenv("EMMY_REDUCE@place_ab12", "g16k/coop-t")
-    assert knob_mod.kernel_pin("REDUCE", "k_x__place_ab12") == "g16k/coop-t"
-    assert knob_mod.kernel_pin("REDUCE", "k_x__place_ab12__partial") == "g16k/coop-t"
-    assert knob_mod.kernel_pin("REDUCE", "k_x__place_ab12_1") is None, "a sibling piece of the same seam"
-    assert knob_mod.kernel_pin("REDUCE", "k_x__place_ab12_1__partial") is None
-    assert knob_mod.kernel_pin("REDUCE", "k_x__place_ab123") is None
-    assert knob_mod.kernel_pin("REDUCE", "k_x__place_cd34") is None
+    monkeypatch.setenv("EMMY_REDUCE@K_0123456789AB", "g16k/coop-t")
+    assert knob_mod.kernel_pin("REDUCE", "k_0123456789ab") == "g16k/coop-t"
+    assert knob_mod.kernel_pin("REDUCE", "k_0123456789ac") is None
+    assert knob_mod.kernel_pin("REDUCE", "k_0123456789") is None
+    assert (
+        knob_mod.kernel_scoped("REDUCE@k_0123456789ab")
+        and knob_mod.pinned_kernel("PLACE@k_0123456789ab/s_ba9876543210") == "k_0123456789ab"
+    )
     assert knob_mod.family_pins("REDUCE") == (("REDUCE", "coop"),)
-    assert pin_row("k_x__place_ab12", split_consumed=True) == {"REDUCE": "coop-t"}
-    assert pin_row("k_x__place_cd34", split_consumed=False) == {"REDUCE": "coop"}
-    assert pin_row("k_x__place_ab12__partial", "add_7__place_ab12_0__partial", split_consumed=True) == {"REDUCE": "coop-t"}
-
-
-def test_the_most_specific_kernel_pin_wins(monkeypatch):
-    """A pin naming a split's partial beats the pin naming the piece it was split from, which also
-    reaches the partial: a sweep sets the piece's split factor and the partial's tier together."""
-    from importlib import import_module
-
-    pin_row = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").pin_row
-    monkeypatch.setenv("EMMY_REDUCE@place_ab12", "g8k")
-    monkeypatch.setenv("EMMY_REDUCE@place_ab12__partial", "coop-t")
-    assert knob_mod.kernel_pin("REDUCE", "k_x__place_ab12") == "g8k"
-    assert knob_mod.kernel_pin("REDUCE", "k_x__place_ab12__partial") == "coop-t"
-    assert knob_mod.kernel_pin("REDUCE", "k_x__place_ab12", "add_7__place_ab12_0") == "g8k", "the finalize keeps the piece's pin"
-    assert pin_row("k_x__place_ab12__partial", split_consumed=True) == {"REDUCE": "coop-t"}
-
-
-def test_a_node_pin_reaches_the_uncut_root_and_its_split(monkeypatch):
-    """``REDUCE@node_<id>`` pins the kernel whose graph node is ``<id>`` — the uncut remainder of a route,
-    which has no ``__place_`` token — and its split's partial and finalize, never a cut piece; a pin on
-    the partial beats it there."""
-    from importlib import import_module
-
-    pin_row = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").pin_row
-    monkeypatch.setenv("EMMY_REDUCE@node_add_7", "g16k")
-    monkeypatch.setenv("EMMY_REDUCE@node_add_7__partial", "coop-t/v2")
-    assert knob_mod.kernel_pin("REDUCE", "k_sdpa_x_7e7a8a", "add_7") == "g16k"
-    assert knob_mod.kernel_pin("REDUCE", "", "add_7__partial") == "coop-t/v2"
-    assert knob_mod.kernel_pin("REDUCE", "k_add_7__partial") == "coop-t/v2", "the partial's kernel name"
-    assert knob_mod.kernel_pin("REDUCE", "k_add_7__place_ab12", "add_7__place_ab12_0") is None, "a cut piece"
-    assert knob_mod.kernel_pin("REDUCE", "k_add_70", "add_70") is None
-    assert knob_mod.family_pins("REDUCE") == ()
-    assert pin_row("", "add_7__partial", split_consumed=True) == {"REDUCE": "coop-t/v2"}
+    assert pin_row("k_0123456789ab", split_consumed=True) == {"REDUCE": "coop-t"}
+    assert pin_row("k_ba9876543210", split_consumed=False) == {"REDUCE": "coop"}
 
 
 def test_a_kernel_pin_is_checked_as_its_family():
@@ -790,21 +771,64 @@ def test_a_kernel_pin_is_checked_as_its_family():
     from emmy.compiler.pipeline.search.pins import unreproducible_pin_flag
 
     rows = [{"WORK": "w1x16", "REDUCE": ""}, {"WORK": "t128", "REDUCE": "coop-t"}]
-    assert unreproducible_pin_flag({"WORK@place_ab12": "t128"}, rows) is None
-    assert unreproducible_pin_flag({"WORK@place_ab12": "w4x1"}, rows) is not None
-    # Named, it is asked of the kernels it reaches alone: the piece that ran w1x16 did not realize t128.
-    names = [("k_x__place_ab12__partial",), ("k_x__place_cd34__partial",)]
-    assert "WORK@place_ab12=t128" in unreproducible_pin_flag({"WORK@place_ab12": "t128"}, rows, kernel_names=names)
-    assert unreproducible_pin_flag({"WORK@place_cd34": "t128"}, rows, kernel_names=names) is None
-    # A cut piece's node id carries its ordinal and its kernel name does not; the pin reaches the kernel by either.
-    pieces = [("k_x__place_ab12", "add_7__place_ab12_0"), ("k_x__place_cd34", "add_7__place_cd34_0")]
-    assert unreproducible_pin_flag({"WORK@place_cd34": "t128"}, rows, kernel_names=pieces) is None
+    assert unreproducible_pin_flag({"WORK@k_0000000000ab": "t128"}, rows) is None
+    assert unreproducible_pin_flag({"WORK@k_0000000000ab": "w4x1"}, rows) is not None
+    # Named, it is asked of the kernels of its name alone: the kernel that ran w1x16 did not realize t128.
+    names = ["k_0000000000ab", "k_0000000000cd"]
+    assert "WORK@k_0000000000ab=t128" in unreproducible_pin_flag({"WORK@k_0000000000ab": "t128"}, rows, kernel_names=names)
+    assert unreproducible_pin_flag({"WORK@k_0000000000cd": "t128"}, rows, kernel_names=names) is None
 
 
 def test_a_kernel_scoped_place_pin_is_not_realized_by_a_sibling_seam():
-    """Placement receipts name seams, so ``PLACE@place_<token>`` is never read as a bare PLACE pin."""
+    """Placement receipts name seams, so ``PLACE@k_<hash>`` is never read as a bare PLACE pin."""
     from emmy.compiler.pipeline.search.pins import unreproducible_pin_flag
 
-    receipts = [{"PLACE@map.1/inner": "cut"}]
-    assert unreproducible_pin_flag({"PLACE@map.1/inner": "cut"}, [{}], placement_knobs=receipts) is None
-    assert unreproducible_pin_flag({"PLACE@place_ab12": "cut"}, [{}], placement_knobs=receipts) is not None
+    receipts = [{"PLACE@s_0123456789ab": "cut"}]
+    assert unreproducible_pin_flag({"PLACE@s_0123456789ab": "cut"}, [{}], placement_knobs=receipts) is None
+    assert unreproducible_pin_flag({"PLACE@k_0000000000ab": "cut"}, [{}], placement_knobs=receipts) is not None
+
+
+@pytest.mark.parametrize("pin", [{"PLACE": "cut"}, {"PLACE@k_0000000000ab": "cut"}, {"PLACE@s_0123456789ab": "keep"}])
+def test_a_place_pin_no_seam_can_take_is_refused_where_it_is_read(pin: dict) -> None:
+    """A ``cut`` names its seam, so a bare one, or a kernel pin with no seam after its name, is refused
+    when the pins are read, before any kernel is asked; so is a value no seam takes."""
+    from emmy.compiler.pipeline.knob import family_pins
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    with pinned_knobs(pin), pytest.raises(ValueError, match="'cut' at a seam"):
+        family_pins("PLACE")
+
+
+def test_a_place_pin_at_a_seam_and_a_bare_fuse_are_read() -> None:
+    from emmy.compiler.pipeline.knob import family_pins
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    pins = {"PLACE": "fuse", "PLACE@store.1": "cut", "PLACE@k_0000000000ab/s_0123456789ab": "cut"}
+    with pinned_knobs(pins):
+        assert dict(family_pins("PLACE", kernels=True)) == pins
+
+
+def test_packed_reduce_ctas_and_overwide_coop_bands_featurize_distinctly() -> None:
+    """``packed_works`` (``WORK=t32x4``) stacks 4 cells in a 128-thread CTA and halves ``D_log2_ctas`` by 2 bits
+    relative to ``WORK=t32``, while ``D_coop_excess`` measures cooperative widths past ``S_ext_reduce_prod``."""
+    import math
+
+    base = {"REDUCE": "coop", "S_ext_free_prod": 327680.0, "S_ext_reduce_prod": 64.0, "H_sm_count": 142.0}
+    unpacked = knob_features({**base, "WORK": "t32"})
+    packed = knob_features({**base, "WORK": "t32x4"})
+    exact = knob_features({**base, "WORK": "t64"})
+    overwide = knob_features({**base, "WORK": "t256"})
+
+    assert unpacked["D_cells"] == 1.0 and unpacked["D_threads"] == 32.0
+    assert packed["D_cells"] == 4.0 and packed["D_threads"] == 128.0
+    assert unpacked["D_log2_ctas"] == pytest.approx(math.log2(327680.0))
+    assert packed["D_log2_ctas"] == pytest.approx(math.log2(81920.0))
+    assert tile_signature({**base, "WORK": "t32x4"}) != tile_signature({**base, "WORK": "t32"})
+
+    assert unpacked["D_coop_excess"] == 0.0
+    assert packed["D_coop_excess"] == 0.0
+    assert exact["D_coop_excess"] == 0.0
+    assert overwide["D_coop_excess"] == pytest.approx(2.0)
+
+    long_row = knob_features({"WORK": "t256", "REDUCE": "coop", "S_ext_reduce_prod": 2048.0})
+    assert long_row["D_coop_excess"] == 0.0

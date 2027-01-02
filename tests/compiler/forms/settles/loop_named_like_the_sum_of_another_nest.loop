@@ -1,0 +1,14 @@
+# Two nests side by side: the loop of each has the name of the other's sum. A nest was said to read the names of its own
+# loops, so each nest waited for the sum of the other, and the kernel had no order. Found where the storing nests of a
+# Gated DeltaNet layer's recurrences stand side by side, each named alone. For the order of a scope.
+# body
+for i in 0..4:
+  for k in 0..8:
+    x = load A[i, k]
+    s <- add(s, x) over k
+  O[i] = s
+for i in 0..4:
+  for s in 0..8:
+    y = load B[i, s]
+    k <- add(k, y) over s
+  P[i] = k

@@ -12,6 +12,7 @@ import logging
 import re
 import sys
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -25,8 +26,8 @@ def build_full_model_wrapper(model, seq_len: int, dtype, *, dynamic: bool = Fals
 
     Static mode (``dynamic=False``, default): forward is
     ``forward(input_ids) -> logits`` and the module carries a precomputed
-    ``(1, 1, seq_len, seq_len)`` causal mask + ``(1, seq_len)`` position_ids
-    as buffers. HF's dynamic mask machinery is short-circuited so the
+    ``(1, 1, seq_len, seq_len)`` causal mask as a buffer; its position_ids are
+    the range of the positions. HF's dynamic mask machinery is short-circuited so the
     traced graph is free of mask-construction ops (arange/cumsum/diff/
     eq/le/__and__/new_ones/index/ne).
 
@@ -106,8 +107,6 @@ def build_full_model_wrapper(model, seq_len: int, dtype, *, dynamic: bool = Fals
             mask = torch.zeros((seq_len, seq_len), dtype=dtype)
             mask.masked_fill_(torch.triu(torch.ones_like(mask, dtype=torch.bool), diagonal=1), float("-inf"))
             self.register_buffer("causal_mask", mask[None, None, :, :])
-            # Precompute position_ids so HF doesn't call torch.arange at forward time.
-            self.register_buffer("position_ids", torch.arange(seq_len, dtype=torch.long)[None, :])
             # Short-circuit HF's dynamic mask builder(s). Different transformers
             # releases use different names; patch whichever exists.
             inner = getattr(model, "model", model)
@@ -127,7 +126,7 @@ def build_full_model_wrapper(model, seq_len: int, dtype, *, dynamic: bool = Fals
             if not dynamic and rotary is not None:
                 with torch.no_grad():
                     sample = torch.zeros((1, seq_len, model.config.hidden_size), dtype=dtype)
-                    cos, sin = rotary(sample, self.position_ids)
+                    cos, sin = rotary(sample, torch.arange(seq_len)[None, :])
                 inner.rotary_emb = _PassThroughRotary(cos, sin)
             elif rotary is not None:
                 from emmy.compiler.trace.dynamic import DYNAMIC_DIM_MAX  # noqa: PLC0415
@@ -183,7 +182,7 @@ def build_full_model_wrapper(model, seq_len: int, dtype, *, dynamic: bool = Fals
                 out = self.model(
                     input_ids=input_ids,
                     attention_mask=self.causal_mask,
-                    position_ids=self.position_ids,
+                    position_ids=torch.arange(seq_len, device=input_ids.device)[None, :],
                     use_cache=False,
                     return_dict=False,
                 )
@@ -289,19 +288,91 @@ def build_layer_wrapper(block, rotary_emb, hidden_size: int, dtype, *, layer_typ
             self.register_buffer("sin", sin)
             if ple is not None:
                 self.register_buffer("ple", ple)
-            if wants_positions:
-                self.register_buffer("positions", full_pos)
 
         def forward(self, x):
             s = x.shape[1]
             kwargs = {"position_embeddings": (self.cos[:, :s], self.sin[:, :s])}
             if wants_positions:
-                kwargs["position_ids"] = self.positions[:, :s]
+                kwargs["position_ids"] = torch.arange(s, device=x.device)[None, :]
             if ple_kwarg:
                 kwargs[ple_kwarg] = self.ple[:, :s]
             return self.block(x, **kwargs)
 
     return LayerWrapper()
+
+
+#: The Gated DeltaNet rule's chunk, Transformers' default: a program wider than it scans several chunks.
+CHUNK = 64
+
+
+def _chunk_rule_scan_then_read(
+    scope,
+    query,
+    key,
+    value,
+    g,
+    beta,
+    chunk_size=CHUNK,
+    initial_state=None,
+    output_final_state=False,
+    use_qk_l2norm_in_kernel=False,
+    **kwargs,
+):
+    """Transformers' ``torch_chunk_gated_delta_rule`` (``scope`` is its module) with the outputs read after the scan
+    and every pointwise scale applied to the small side of a product.
+
+    The scan keeps the state each chunk starts from and the chunk's new values; the output of every chunk is then
+    ``query @ state + intra @ new_values`` over the stacked chunks at once. ``beta``, the decay and the query scale
+    multiply the ``chunk x chunk`` matrices and the rows of a product's result, never the queries, keys or values:
+    those stay the operands they were loaded as, which is what a tensor-core tile reads. The sums are the
+    reference's; a scale meets its product on the other side, so the rounding differs in the last place."""
+    import torch
+    import torch.nn.functional as F
+
+    dtype = query.dtype
+    batch, length, _, k_dim = key.shape
+    v_heads, v_dim = value.shape[-2:]
+    query, key, value, beta, g = (
+        x.transpose(1, 2).to(torch.float32, memory_format=torch.contiguous_format) for x in (query, key, value, beta, g)
+    )
+    if use_qk_l2norm_in_kernel:
+        query, key = scope["l2norm"](query, dim=-1, eps=1e-6), scope["l2norm"](key, dim=-1, eps=1e-6)
+    scale = query.shape[-1] ** -0.5
+    pad = (chunk_size - length % chunk_size) % chunk_size
+    query, key, value = (F.pad(x, (0, 0, 0, pad)) for x in (query, key, value))
+    beta, g = (F.pad(x, (0, pad)) for x in (beta, g))
+    query, key, value = (x.reshape(x.shape[0], x.shape[1], -1, chunk_size, x.shape[-1]) for x in (query, key, value))
+    beta, g = (x.reshape(x.shape[0], x.shape[1], -1, chunk_size) for x in (beta, g))
+    chunks = query.shape[2]
+    upper = torch.ones(chunk_size, chunk_size, dtype=torch.bool, device=query.device).triu(1)
+    cum = g.cumsum(dim=3)
+    pairwise = (cum.unsqueeze(4) - cum.unsqueeze(3)).masked_fill(upper, float("-inf")).exp()
+    system = (key @ key.transpose(-1, -2)) * (pairwise * beta.unsqueeze(4))
+    eye = torch.eye(chunk_size, dtype=system.dtype, device=system.device)
+    if not scope["is_torchdynamo_exporting"]():
+        inverse = torch.linalg.solve_triangular(system, eye.expand_as(system), upper=False, unitriangular=True)
+    else:
+        inverse = -system.tril(-1)
+        for i in range(1, chunk_size):
+            row = inverse[..., i, :i].clone()
+            sub = inverse[..., :i, :i].clone()
+            inverse[..., i, :i] = row + (row.unsqueeze(-1) * sub).sum(-2)
+        inverse = inverse + eye
+    new_values = (inverse * beta.unsqueeze(3)) @ value
+    k_cumdecay = (inverse * (beta * cum.exp()).unsqueeze(3)) @ key
+    intra = (query @ key.transpose(-1, -2)) * (pairwise * scale)
+    state = new_values.new_zeros((batch, v_heads, k_dim, v_dim)) if initial_state is None else initial_state.to(new_values)
+    query_row = (cum.exp() * scale).unsqueeze(4)
+    key_row = (cum[..., -1:] - cum).exp().unsqueeze(4)
+    chunk_decay = cum[..., -1].exp()[..., None, None]
+    starts, news = [], []
+    for i in range(chunks):
+        starts.append(state)
+        news.append(new_values[:, :, i] - k_cumdecay[:, :, i] @ state)
+        state = state * chunk_decay[:, :, i] + key[:, :, i].transpose(-1, -2) @ (news[-1] * key_row[:, :, i])
+    out = (query @ torch.stack(starts, dim=2)) * query_row + intra @ torch.stack(news, dim=2)
+    out = out.reshape(batch, v_heads, -1, v_dim)[:, :, :length]
+    return out.transpose(1, 2).to(dtype, memory_format=torch.contiguous_format), state if output_final_state else None
 
 
 def build_gdn_state_wrapper(block, *, float32_residual: bool = False, rows: bool = False) -> nn.Module:
@@ -369,7 +440,23 @@ def build_gdn_state_wrapper(block, *, float32_residual: bool = False, rows: bool
             # One row's state is the final state, so a single row is the plain program.
             if rows and x.shape[1] > 1:
                 return self._rows(x, cache)
+            if x.shape[1] > CHUNK:
+                return self._chunks(x, cache)
             return (*self._block(x, cache), cache.recurrent_states[0], cache.conv_states[0])
+
+        def _chunks(self, x, cache):
+            # Several chunks: the scan over them carries only the state and each chunk's new values, and every
+            # chunk's output is read from the stacked states afterwards, one batched product, the same arithmetic
+            # as the block's own rule. Written inside the scan, each output would trace as one branch per chunk
+            # of a select every output cell evaluates.
+            scope = sys.modules[type(mixer).__module__].__dict__
+            saved = scope["torch_chunk_gated_delta_rule"]
+            scope["torch_chunk_gated_delta_rule"] = partial(_chunk_rule_scan_then_read, scope)
+            try:
+                outs = self._block(x, cache)
+            finally:
+                scope["torch_chunk_gated_delta_rule"] = saved
+            return (*outs, cache.recurrent_states[0], cache.conv_states[0])
 
         def _block(self, x, cache):
             if not routed and not float32_residual:
@@ -1249,8 +1336,9 @@ def place_routed_streams(mixed, routed, mix, out=None):
     upload copies nothing."""
     import torch
 
-    t = routed.shape[0]
-    return torch.add(mixed, (mix.unsqueeze(-1) * routed.unsqueeze(-2)).reshape(t, -1), out=out)
+    streams = (routed.shape[0], mix.shape[1], routed.shape[1])
+    out = None if out is None else out.view(streams)
+    return torch.addcmul(mixed.view(streams), mix.unsqueeze(-1), routed.unsqueeze(-2), out=out).view(mixed.shape)
 
 
 def _build_hyper_connection_split(block):
@@ -1590,6 +1678,20 @@ def build_moe_split_wrapper(block, *, split_gate_up: bool = False, float32_resid
                 hidden = self.act_fn(gate) * up
                 return torch.matmul(_picked(w_down, sel), hidden.unsqueeze(-1)).squeeze(-1) * expert_scaling_factor
 
+            def slots_sum(self, x, sel, scores, shared, w_gate_up, w_down):
+                # Each row's picks weighted by its router scores (in the model dtype) and summed, plus the shared
+                # expert's output: the layer's routed sum, in the program.
+                picks = self.slots(x, sel, w_gate_up, w_down)
+                return torch.matmul(scores.unsqueeze(-2), picks).reshape(shared.shape) + shared
+
+            def blocks(self, x, sel, w_gate_up, w_down):
+                gate, up = torch.matmul(x, _picked(w_gate_up, sel).transpose(-1, -2)).chunk(2, dim=-1)
+                if limit is not None:
+                    gate = gate.clamp(max=limit)
+                    up = up.clamp(min=-limit, max=limit)
+                hidden = self.act_fn(gate) * up
+                return torch.matmul(hidden, _picked(w_down, sel).transpose(-1, -2)) * expert_scaling_factor
+
     else:
         raise NotImplementedError(
             f"build_moe_split_wrapper: unsupported experts layout (transposed={transposed}, "
@@ -1600,7 +1702,7 @@ def build_moe_split_wrapper(block, *, split_gate_up: bool = False, float32_resid
     return pre, hyper[1] if hyper is not None else None if gdn else PostAttn(), ExpertFFN()
 
 
-def build_moe_slots_wrapper(expert):
+def build_moe_slots_wrapper(expert, form="slots"):
     """The fixed-slot program's module: ``slots(x[1, H], sel[k], *stacked) -> [k, H]`` of one expert form
     (:func:`build_moe_split_wrapper`), or a chunk's ``[T, k, H]`` from ``x[T, H]`` and ``sel[T, k]``, traced with the
     E-stacked expert tensors as inputs. It carries the expert's float32-output contract."""
@@ -1613,7 +1715,7 @@ def build_moe_slots_wrapper(expert):
             self._emmy_output_float32 = getattr(expert, "_emmy_output_float32", False)
             # The form's own method is the forward: its parameter names become the plan's input names, the
             # names the layer's stacked tensors and the pager bind under.
-            self.forward = expert.slots
+            self.forward = getattr(expert, form)
 
     return Slots()
 

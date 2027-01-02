@@ -15,8 +15,8 @@ snapshot together. Weights are external too (the HF checkpoint), rebound by
 Validity: a pack loads only when its manifest matches the caller's ``key`` (model identity +
 serving shape — composed by the runner; "identity" has to include whatever the compiled programs
 read off the CHECKPOINT, not just the architecture config — see the serving runners' keys) AND
-the current environment (backend, device arch, nvcc toolkit tag + flags — the same tags the cubin
-cache keys on — the precision pins, and the version kernel identities are computed under) AND every
+the current environment (backend, device arch, ptxas's version — the tags the cubin cache keys
+on — the precision pins, and the version kernel identities are computed under) AND every
 referenced cubin still exists. **Any mismatch or error returns ``None`` and the caller falls back to
 the full compile path** — a stale or damaged pack costs a recompile, never a wrong result. Compiler
 version is deliberately NOT part of validity (a pack keeps serving its frozen snapshot);
@@ -24,10 +24,11 @@ version is deliberately NOT part of validity (a pack keeps serving its frozen sn
 
 The golden rows are part of validity per program, because a re-recorded golden exists precisely to
 change what the compile deploys: each entry keeps the exact identities of the kernels whose evidence
-its compile read (``policy.greedy.evidence_reads``) and a digest of the golden rows in scope those
-reach (``golden.rows_digests``). After a golden edit (the card's scope digest moved) a load computes
-the digests again; an entry whose rows moved maps to no plan and compiles again, and so does every
-twin of its wrapper, which settled its weights' layouts with it. The rest load.
+its compile read (``policy.greedy.evidence_reads``) and a digest of the evidence those reach in the
+tune DB, the golden rows in scope imported among it (``SearchDB.evidence_digest``). After a golden edit
+(the card's scope digest moved) a load computes the digests again; an entry whose rows moved maps to no
+plan and compiles again, and so does every twin of its wrapper, which settled its weights' layouts with
+it. The rest load.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
+from emmy import config
 from emmy.compiler.backend.plan import (
     PLAN_FORMAT_VERSION,
     ExecutionPlan,
@@ -58,7 +60,7 @@ _MANIFEST = "manifest.json"
 
 
 class PackEntry(NamedTuple):
-    """One program of a loaded pack: its plan, or ``None`` when the golden rows its compile read moved since the
+    """One program of a loaded pack: its plan, or ``None`` when the evidence its compile read moved since the
     pack was written, and the exact identities of the kernels whose evidence that compile read."""
 
     plan: ExecutionPlan | None
@@ -66,10 +68,10 @@ class PackEntry(NamedTuple):
 
 
 def _environment() -> dict:
-    """The environment half of the validity key — the same tags the cubin cache keys on
-    (arch / toolkit / flags), so a pack never references cubins the current toolchain
-    wouldn't have produced, PLUS the precision-gate state: the ``FAST_MATH``-family pins
-    change which kernel forks the compile enumerates (not the nvcc flags), so a pack
+    """The environment half of the validity key — the tags the cubin cache keys on (arch /
+    ptxas's version), so a pack never references cubins the current toolchain wouldn't have
+    produced, PLUS every precision decision: the ``FAST_MATH``-family pins change which
+    kernel forks the compile enumerates and which instructions a kernel's code holds, so a pack
     warmed in one precision lane must never serve a boot in the other. Found live
     (2026-07-31 article repro): an ``EMMY_FAST_MATH=1`` boot at the baked serving shape
     pack-hit the std plans and silently served std kernels — the fm lane's numbers were
@@ -79,25 +81,19 @@ def _environment() -> dict:
     decides, and the version of the kernel identities an entry's reads name (the tune DB's
     key version): identities computed under two versions do not compare.
     Probes the live GPU."""
-    from emmy.compiler.backend.cuda import nvcc  # noqa: PLC0415
-    from emmy.compiler.pipeline.search.db import _VERSION  # noqa: PLC0415
+    from emmy.compiler.backend.cuda import ptxas  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.db import VERSION  # noqa: PLC0415
     from emmy.compiler.pipeline.search.golden import live_gpu_key  # noqa: PLC0415
-    from emmy.compiler.pipeline.search.space import (
-        # noqa: PLC0415,
-        F16_MMA_F32_ACC,
-        FAST_EXP,
-        FP8_MMA,
-        precision_pin,
-    )
+    from emmy.compiler.pipeline.search.space import precision_pins  # noqa: PLC0415
+    from emmy.compiler.target import compute_capability  # noqa: PLC0415
 
     return {
         "backend": "cuda",
-        "arch": nvcc.device_arch(False),
-        "toolkit": nvcc._toolkit_tag(),
-        "nvcc_flags": nvcc.effective_flags(),
-        "precision": {k.name: precision_pin(k) for k in (FAST_EXP, F16_MMA_F32_ACC, FP8_MMA)},
+        "arch": "sm_{}{}".format(*compute_capability()),
+        "ptxas": ptxas.version(),
+        "precision": precision_pins(),
         "card": (live_gpu_key() or ("",))[0],
-        "kernel_key": _VERSION,
+        "kernel_key": VERSION,
     }
 
 
@@ -109,12 +105,19 @@ def _scope_digest() -> str:
 
 
 def _rows(reads: dict[str, frozenset[str]]) -> dict[str, str]:
-    """The digest of each program's golden rows in the live card's scope (``golden.rows_digests``, which lifts the
-    files)."""
-    from emmy.compiler.pipeline.search.golden import documents_for_card, live_gpu_key, rows_digests  # noqa: PLC0415
+    """Each program's digest of the evidence its compile picks from, on the live card and in the live regime
+    (``SearchDB.evidence_digest``): the tune DB's rows, the golden rows in scope imported among them — which lifts
+    the files where the DB does not hold the scope yet (``golden.evidence_db``)."""
+    from emmy.compiler.context import Context  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.db import SearchDB  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.golden import evidence_db  # noqa: PLC0415
 
-    card = live_gpu_key()
-    return rows_digests(documents_for_card(*card) if card else [], reads)
+    ctx = Context.probe()
+    db = evidence_db(SearchDB.for_compile(config.tune_db_path()), ctx)
+    try:
+        return {program: db.evidence_digest(ctx, kernels) for program, kernels in reads.items()}
+    finally:
+        db.close()
 
 
 def _bound(plan: ExecutionPlan) -> frozenset[str]:
@@ -161,7 +164,7 @@ def save_pack(
     ``reads`` names, for every program, the kernels whose evidence its compile read (a loaded
     program's :attr:`PackEntry.reads`); ``provenance`` is informational only (compiler rev, tune
     state) and never checked."""
-    from emmy.compiler.backend.cuda import nvcc  # noqa: PLC0415
+    from emmy.compiler.backend.cuda import ptxas  # noqa: PLC0415
 
     root = Path(pack_dir)
     (root / "plan").mkdir(parents=True, exist_ok=True)
@@ -176,14 +179,8 @@ def save_pack(
         for kname, spec in plan.kernels.items():
             if spec.source is None and spec.binary_key is None:
                 raise ValueError(f"pack: kernel {kname!r} of program {program!r} carries no source — cannot resolve a cubin key")
-            binary_key = (
-                spec.binary_key
-                if spec.source is None
-                else nvcc.compile_to_cubin(spec.source, kname, arch=nvcc.device_arch(spec.arch_specific)).stem
-            )
-            kernels[kname] = KernelSpec(
-                source=None, binary_key=binary_key, arch_specific=spec.arch_specific, dependent_launch=spec.dependent_launch
-            )
+            binary_key = spec.binary_key if spec.source is None else ptxas.compile_to_cubin(spec.source, kname).stem
+            kernels[kname] = KernelSpec(source=None, binary_key=binary_key, dependent_launch=spec.dependent_launch)
         stored = dataclasses.replace(plan, kernels=kernels)
         rel = f"plan/{names[program]}.json"
         (root / rel).write_text(json.dumps(plan_to_dict(stored)))
@@ -210,7 +207,6 @@ def load_pack(pack_dir: Path | str, *, key: dict) -> dict[str, PackEntry] | None
     scope moved since the save, an entry whose golden rows moved — or that shares its wrapper
     with one — comes back with no plan, and with none of them moved the manifest takes the new
     scope digest, so the next load skips the comparison."""
-    from emmy import config  # noqa: PLC0415
 
     root = Path(pack_dir)
     try:
@@ -292,7 +288,6 @@ def save_executable(
     plans, reads the resident pages straight onto the device and the rest straight into pinned host
     memory. The destination must not exist; a failed export never publishes a partial artifact.
     """
-    from emmy import config  # noqa: PLC0415
 
     root = Path(pack_dir)
     if root.exists():

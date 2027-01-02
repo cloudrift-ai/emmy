@@ -29,14 +29,6 @@ class Tensor(Wire):
     ``int`` / ``str`` elements to ``Dim`` so existing call sites that
     pass ``(1, 32, 2048)`` keep working.
 
-    ``constant`` marks tensors whose value is fixed at compile time
-    (``ConstantOp.output`` — weights, RoPE tables, scalar literals).
-    ``value`` carries the captured scalar when the constant is a
-    0-D float (``ConstantOp.value is not None``); otherwise ``None``.
-    Together they let downstream consumers (cuda lowering, the load
-    vectorizer) recognize a scalar-literal buffer without re-querying
-    the graph for ``ConstantOp`` predecessors.
-
     ``transient`` marks a buffer that only ever existed inside a rewrite
     fragment — a decomposition's private intermediate, a split's f32
     workspace. It has no storage in the program the trace described, so
@@ -73,8 +65,6 @@ class Tensor(Wire):
     name: str
     shape: tuple[Dim, ...]
     dtype: DataType = F32
-    constant: bool = False
-    value: float | None = None
     transient: bool = False
     # The buffer this one is STORED IN, when it is written in place: the producer stores only the
     # cells it names, and every other cell keeps the alias's value. A scatter's output aliases its

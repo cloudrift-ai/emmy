@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 
 from frozendict import frozendict
 
-from emmy.compiler.ir.expression import Expression, Var
+from emmy.compiler.ir.expression import BinaryExpression, CastExpression, Expression, Literal, Var
 from emmy.compiler.ir.stmt import Assign, Body, Load
 
 
@@ -98,7 +98,6 @@ def k_block_guard(expression, k_name: str) -> tuple[bool, set[int]]:
     ``B``. Any shape this walk does not prove declines the match; the operand then stays
     a generic computed B, never a wrong one.
     """
-    from emmy.compiler.ir.expression import BinaryExpression, CastExpression, Literal, Var  # noqa: PLC0415
 
     def multiple_of(e, b: int) -> bool:
         if isinstance(e, Literal):
@@ -148,15 +147,34 @@ def k_block_guard(expression, k_name: str) -> tuple[bool, set[int]]:
     return walk(expression)
 
 
+def _partition_slice(index: Expression, k_name: str) -> list[tuple[str, int]]:
+    """``[(partition, length)]`` when ``index`` is ``length * partition + k``, the index a cross-CTA split leaves: the
+    fold runs over ``k``, one slice of ``length`` elements, and ``partition`` says which slice. Empty for any other
+    index. Only the spelling is read: nothing here proves that a split made ``partition``."""
+    if not isinstance(index, BinaryExpression) or index.op != "+":
+        return []
+    starts = [e for e in (index.left, index.right) if e != Var(k_name)]
+    if len(starts) != 1 or not isinstance(starts[0], BinaryExpression) or starts[0].op != "*":
+        return []
+    length, partition = starts[0].left, starts[0].right
+    if isinstance(length, Var):
+        length, partition = partition, length
+    if isinstance(length, Literal) and isinstance(length.value, int) and isinstance(partition, Var):
+        return [(partition.name, length.value)]
+    return []
+
+
 def match_packed_kblock_b(cone: list, k_name: str, inputs, *, codes_may_compute: bool = False) -> PackedKBlockB | None:
     """Recognize the byte-slab k-block shape in a computed-B cone.
 
     Two decodes read the same way. A packed pair (the NVFP4 speller's lowered form): the packed
     byte feeds an index copy and a pair-table gather reads it by data-dependent index. An fp8 byte,
     one element each (the block-scaled fp8 form): a stored fp8 load feeds its dtype's decode cast. Either way
-    the final multiply combines the decoded value with a factor whose every ``k`` reference is
-    block-guarded (:func:`k_block_guard`). Everything else returns ``None``, and a k-invariant
-    factor in particular does too: that scale commutes out of the fold onto the epilogue instead.
+    the final multiply combines the decoded value with a factor whose every ``k`` reference is a
+    block-guarded index (:func:`k_block_guard`). An fp8 split whose slice is no longer than a block reads the scale by
+    the partition (``bits[n, length * partition + k]`` beside ``scale[partition]``): one block of the slice's
+    whole length. Everything else returns ``None``, and a factor that moves with neither ``k`` nor the partition
+    in particular does too: that scale commutes out of the fold onto the epilogue instead.
 
     The byte is normally a ``Load`` — a stored weight, or an activation whose codes a fan-out
     forced into memory. ``codes_may_compute`` also admits a packed pair whose quantize loop fusion
@@ -224,6 +242,8 @@ def match_packed_kblock_b(cone: list, k_name: str, inputs, *, codes_may_compute:
     if len(factors) != 1:
         return None  # multiply(x, x): the gathered value on both operands leaves no factor
     factor = factors[0]
+    if any(k_name in e.free_vars() for e in (factor, *(st.value for st in sides[factor] if isinstance(st, Assign)))):
+        return None
     blocks: set[int] = set()
     for st in sides[factor]:
         expressions = st.index if isinstance(st, Load) else ()
@@ -232,6 +252,10 @@ def match_packed_kblock_b(cone: list, k_name: str, inputs, *, codes_may_compute:
             if naked:
                 return None
             blocks |= guards
+    if not blocks and per_byte == 1:
+        # The scale of a split's slice that lies inside one block reads the partition and not ``k``.
+        reads = {v for st in sides[factor] if isinstance(st, Load) for v in _idx_vars(st.index)}
+        blocks = {length for e in bits.index for partition, length in _partition_slice(e, k_name) if partition in reads}
     if len(blocks) != 1:
         return None
     return PackedKBlockB(bits=bits, table=table, factor=factor, root=root.name, block=next(iter(blocks)), per_byte=per_byte, codes=codes)
@@ -244,7 +268,7 @@ class BlockScaledOperand:
     ``scale`` is the RAW block-scale Load the factor decodes (a 1-byte, one-value-per-element
     storage dtype — what the instruction takes as its scale operand), and ``alpha`` the factor's
     k-invariant Loads, whose product the epilogue applies once per output element instead of
-    once per k.
+    once per k. ``table`` is the statement that decodes the codes, as :class:`PackedKBlockB` reads it.
 
     The codes arrive one of two ways, and the operand's slab follows. ``bits`` set: they are
     stored, so the slab COPIES them. ``codes`` set instead: this matmul's own kernel computes
@@ -259,6 +283,7 @@ class BlockScaledOperand:
     """
 
     bits: Load | None
+    table: Load | Assign
     scale: Load
     alpha: tuple[Load, ...]
     codes: str | None = None
@@ -303,7 +328,7 @@ def _split_block_scale(read: PackedKBlockB, cone: list, k_name: str, inputs) -> 
     alpha = tuple(ld for ld in loads if ld is not scale)
     if any(_idx_vars(ld.index) for ld in alpha):
         return None  # the residue must be CELL-UNIFORM: the epilogue applies it once per output element
-    return BlockScaledOperand(bits=read.bits, scale=scale, alpha=alpha, codes=read.codes, cone=codes_cone)
+    return BlockScaledOperand(bits=read.bits, table=read.table, scale=scale, alpha=alpha, codes=read.codes, cone=codes_cone)
 
 
 def block_scaled_atom(atom) -> bool:
@@ -317,6 +342,24 @@ def block_scaled_atom(atom) -> bool:
     """
     dtype_of = getattr(atom, "operand_dtype", None)
     return dtype_of is not None and dtype_of("a").logical_elems == 2
+
+
+def copied_reading(readings, atom, stage) -> tuple[PackedKBlockB | None, BlockScaledPair | None]:
+    """The one of a node's two packed ``readings`` a ``stage`` lowers it by, the other ``None``: under a copy transport
+    the pair for the cell that multiplies packed pairs, the single side for any other atom. Both ``None`` under any
+    other transport, which evaluates the decode as the kernel writes it."""
+    single, pair = readings
+    if stage is None or not stage.is_async:
+        return None, None
+    return (None, pair) if pair is not None and block_scaled_atom(atom) else (single, None)
+
+
+def pair_tables(single: PackedKBlockB | None, pair: BlockScaledPair | None) -> frozenset[str]:
+    """The buffers a packed reading never reads: the lookups it replaces by the format's own decode of the byte, which
+    holds only where each is the format's table (``loader.binder.is_f4_pair_table``). The kernel cannot say so, since
+    it knows an input's type and shape alone."""
+    sides = (*(single.channels if single is not None else ()), *((pair.a, *pair.b) if pair is not None else ()))
+    return frozenset(side.table.input for side in sides if isinstance(side.table, Load))
 
 
 def operand_statements(edge, result: str | None = None) -> list | None:
@@ -381,16 +424,21 @@ def match_packed_pair_node(node, inputs) -> BlockScaledPair | None:
     ``None`` here and keeps the single-sided reading (:func:`match_packed_b_node`), whose drain
     decodes into 16-bit fragments.
 
-    ANY channel arity reads: A (``operands[0]``) is matched once and each channel's B in turn, so
+    ANY channel arity reads: A (``operands[0]``) is matched once and then the value each channel multiplies, so
     a fused gate⊗up MLP edge is the two-channel case of the same shape rather than a form the cell
-    declines.
+    declines. Two channels may multiply one value, or two values of one edge: the sides are the channels', never the
+    edges'.
     """
     if inputs is None or node.as_contraction() is None:
         return None
     k_name = node.axis
+    (row, *_), channels = node.operands, node.channel_operands()
+    # The cell reads what the channels multiply and nothing else: one row value, and the edges of the channels.
+    if len(row.exposes) != 1 or {id(edge) for edge in node.operands[1:]} != {id(edge) for _, edge, _ in channels}:
+        return None
     sides = []
-    for edge in node.operands:
-        cone = operand_statements(edge)
+    for edge, value in ((row, row.exposes[0]), *((edge, value) for _, edge, value in channels)):
+        cone = operand_statements(edge, value)
         read = match_packed_kblock_b(cone, k_name, inputs, codes_may_compute=True) if cone is not None else None
         split = _split_block_scale(read, cone, k_name, inputs) if read is not None else None
         if split is None:
@@ -417,9 +465,11 @@ __all__ = [
     "block_scaled_atom",
     "BlockScaledPair",
     "PackedKBlockB",
+    "copied_reading",
     "match_packed_b_node",
     "match_packed_kblock_b",
     "match_packed_pair_node",
     "operand_statements",
     "packed_readings",
+    "pair_tables",
 ]

@@ -4,7 +4,7 @@ import json
 import pickle
 import random
 from dataclasses import FrozenInstanceError, replace
-from itertools import permutations
+from itertools import islice, permutations
 
 import pytest
 
@@ -122,7 +122,7 @@ def test_contraction_tiles_the_contiguous_output_axis_across_grid_orders(free_or
         output_specs=(_store("out[head, row, channel] = acc"),),
         outputs={"out": Tensor("out", (4, 64, 256))},
     )
-    assert {axis.name for axis in sched_of(tile)._mn_for(tile.op)} == {"row", "channel"}
+    assert {axis.name for axis in sched_of(tile).mn_of(tile.op)} == {"row", "channel"}
     target = Context.from_target((7, 0))
     context = ClassicScheduleContext(tile, target)
     direct = _direct(context)
@@ -132,9 +132,7 @@ def test_contraction_tiles_the_contiguous_output_axis_across_grid_orders(free_or
         {**direct.nodes, site: ReductionSchedule(Tile(units=(8, 8)), Reduce())},
         direct.edges,
     )
-    result = materialize_classic(
-        tile, name="layout", knobs=ClassicScheduleCodec(context).encode(schedule), target=target, schedule=schedule
-    )
+    result = materialize_classic(tile, knobs=ClassicScheduleCodec(context).encode(schedule), target=target, schedule=schedule)
     assert result.outputs == tile.outputs
     assert {axis.name for axis in result.materialization.tiles[site].axes} == {"row", "channel"}
     graph = Graph()
@@ -163,7 +161,7 @@ def test_contraction_tiles_the_weight_column_a_direct_read_reaches_across_grid_o
         inputs={"a": Tensor("a", (64, 8)), "b": Tensor("b", (8, 1024))},
         outputs={"out": Tensor("out", (64, 256, 4))},
     )
-    assert [axis.name for axis in sched_of(tile)._mn_for(tile.op)] == ["row", "channel"]
+    assert [axis.name for axis in sched_of(tile).mn_of(tile.op)] == ["row", "channel"]
 
 
 @pytest.mark.parametrize("free_order", list(permutations(range(3))))
@@ -187,8 +185,8 @@ def test_attention_score_tiles_its_consumers_row_across_grid_orders(free_order, 
     carrier = next(site.node for site in tile.sites if site.node.chunked())
     score = carrier.operands[0]
     geometry = sched_of(tile)
-    assert geometry._mn_for(carrier) == (row, channel)
-    assert geometry._mn_for(score) == (row, tile.axis_of(carrier.axis))
+    assert geometry.mn_of(carrier) == (row, channel)
+    assert geometry.mn_of(score) == (row, tile.axis_of(carrier.axis))
 
     target = Context.from_target((12, 0))
     context = ClassicScheduleContext(tile, target)
@@ -196,13 +194,14 @@ def test_attention_score_tiles_its_consumers_row_across_grid_orders(free_order, 
     codec = ClassicScheduleCodec(context)
     knobs = codec.encode(_direct(context))
     knobs["WORK"] = "w4x1"
-    # The chunk tier stages the score's operands through the carrier's transport: the score takes none.
-    for node, fragment, stage in ((carrier, "f1x16", "d2/smem-async"), (score, "f1x8", "")):
+    # The chunk tier stages the score's operands through the carrier's transport: the score takes none, and its chunk
+    # covers the score's whole contraction, which therefore spells no K chunk of its own.
+    for node, tile_value, stage in ((carrier, "f1x16/k4", "d2/smem-async"), (score, "f1x8", "")):
         path = geometry.site_of(node).path
-        knobs[f"TILE@{path}"] = f"mma_m16n8k16_f16_f32/{fragment}/k4"
+        knobs[f"TILE@{path}"] = f"mma_m16n8k16_f16_f32/{tile_value}"
         knobs[f"STAGE@{path}"] = stage
     schedule = codec.decode(knobs)
-    scheduled = materialize_classic(tile, name=tile.name, knobs=knobs, target=target, schedule=schedule)
+    scheduled = materialize_classic(tile, knobs=knobs, target=target, schedule=schedule)
     body = Body((factorize(scheduled, None),))
     assert list(body.iter_of_type(MmaSyncPtx))
 
@@ -398,6 +397,24 @@ def test_a_draw_derives_the_supports_it_touches_and_never_a_site() -> None:
     assert all("supports" in choice.__dict__ for choice in site.compatible(context._site_relation(site.id)))
 
 
+def test_a_narrowed_problem_resolves_no_support_its_root_resolved(monkeypatch) -> None:
+    """A support reads the tile and the card, never the row, so a problem narrowed to a row reads the supports its
+    root resolved: a draw narrows one root to every golden row of the card and resolves each support once."""
+    from emmy.compiler.ir.schedule.classic import sites  # noqa: PLC0415
+
+    calls = []
+    resolve = sites.local_support
+    monkeypatch.setattr(sites, "local_support", lambda *args, **kwargs: calls.append(args) or resolve(*args, **kwargs))
+    root = ClassicProblem(*_problem(_contraction()))
+    supports = [choice.supports for site in root.node_sites for choice in site.choices]
+    resolved = len(calls)
+
+    narrowed = root.with_row({"RASTER": ""})
+
+    assert resolved and [choice.supports for site in narrowed.node_sites for choice in site.choices] == supports
+    assert len(calls) == resolved
+
+
 def test_a_composed_draw_is_the_extended_pick() -> None:
     """``random_step`` composes a drawn node support without ``extend``'s re-check, so every step it takes must be
     one ``extend`` accepts and composes to the same context, down to a complete schedule."""
@@ -559,6 +576,35 @@ def test_a_hand_pinned_tile_bypasses_the_precision_policy_and_a_followed_row_doe
 
     assert policy_only.with_row(row, strict=True).node_site(site).nodes == ()
     assert all(choice.tile != tile for choice in policy_only.with_row(row).node_site(site).nodes)
+
+
+def test_a_tile_pin_naming_a_site_the_site_does_not_offer_is_an_error() -> None:
+    """A pin naming a site (``TILE@<route>``) and a tile the site does not offer raises at once with the site's reason,
+    instead of emptying the site and leaving the walk to find no schedule after every prefix of the others. A bare
+    ``TILE`` names no site: it reaches every kernel, and one that cannot take it empties its site. A row the compile
+    follows keeps the quiet reading too."""
+    from emmy.compiler.ir.tile.ops import sched_of
+
+    target = Context.from_target((12, 0))
+    tf32 = Tile(atom=ATOM_REGISTRY["mma_m16n8k8_tf32_f32"], units=(1, 4), regs=(2, 2)).spell()
+
+    attention = case_target_tile("attention/sdpa-hd128-softmax-v-mma.json")
+    carrier = next(site.node for site in attention.sites if site.node.chunked())
+    row = {"WORK": "w1x4", f"TILE@{sched_of(attention).site_of(carrier).path}": tf32}
+    with pytest.raises(ValueError, match="TILE pin TILE@.* is not offered at this site: atom mma_m16n8k8_tf32_f32 is not offered"):
+        next(iter(_enumerate_context(ClassicScheduleContext(attention, target, ClassicProblem(attention, target, row=row)))))
+    assert ClassicProblem(attention, target).with_row(row, strict=True).node_site(attention.node_id(carrier)).nodes == ()
+
+    m, n = Axis("m", 8), Axis("n", 8)
+    source = TileOp(
+        op=_contraction(),
+        place=Placement(free=(m, n)),
+        axes=(m, n, Axis("k", 16)),
+        inputs={"a": Tensor("a", (8, 16), "f16"), "b": Tensor("b", (16, 8), "f16")},
+        outputs={"out": Tensor("out", (8, 8), "f16")},
+    )
+    bare = {"WORK": "w1x4", "TILE": tf32}
+    assert not list(_enumerate_context(ClassicScheduleContext(source, target, ClassicProblem(source, target, row=bare))))
 
 
 def test_a_row_narrows_within_a_pin_and_never_lifts_it() -> None:
@@ -917,7 +963,6 @@ def test_tile_graph_round_trip_uses_the_strict_schedule_codec() -> None:
     )
     tile = TileOp(
         op=root,
-        name="classic",
         place=Placement(free=(m, n), grid=(m, n), mapped=True),
         axes=(m, n, _K),
         schedule=schedule,
@@ -944,3 +989,27 @@ def test_tile_graph_round_trip_uses_the_strict_schedule_codec() -> None:
     del missing["nodes"]["out"]["op_fields"]["materialization"]["stages"]
     with pytest.raises(ValueError, match="missing stages"):
         Graph.from_dict(missing)
+
+
+def test_sites_with_no_choice_are_decided_in_one_step_and_a_seed_draws_the_rows_it_drew(monkeypatch) -> None:
+    """A draw and a walk pay for the sites that have a choice. The sites between two of those are one step, and what a
+    seed draws and what the walk yields are what they were with a step for each site."""
+    tile = case_target_tile("fused/gdn-recurrence-join-shared-key.json")
+    target = Context.from_target((12, 0))
+
+    def read() -> tuple[list, list, int]:
+        offers = ClassicProblem(tile, target)
+        root = ClassicScheduleContext(tile, target, offers)
+        drawn, steps = [], 0
+        for seed in range(40):
+            context, rng = root, random.Random(seed)
+            while context is not None and context.schedule.kernel is None:
+                context, steps = context.random_step(rng), steps + 1
+            drawn.append(None if context is None else _schedule_signature(context.schedule))
+        return drawn, [_schedule_signature(each) for each in islice(advance_schedule(root), 200)], steps
+
+    drawn, walked, steps = read()
+    monkeypatch.setattr(ClassicProblem, "settled_run", lambda self, order, position: None)
+    alone, each, every = read()
+    assert (drawn, walked) == (alone, each)
+    assert steps < every

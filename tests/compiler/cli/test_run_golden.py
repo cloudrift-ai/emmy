@@ -9,8 +9,21 @@ from unittest import mock
 import pytest
 
 from emmy.commands import run as run_mod
+from emmy.commands.compile import CommandError, GoldenSelection, PinnedRow
+from emmy.compiler.backend import correctness as correctness_mod
+from emmy.compiler.backend.base import BenchmarkResult
 from emmy.compiler.pipeline.search.db import RoutingRow
 from emmy.compiler.pipeline.search.golden import GoldenFile, Kernel, Row
+
+
+def _walked(calls):
+    """A stand-in for ``_handle_run_once`` that keeps each target's args, with what the walk told it under ``walk``."""
+
+    def run_once(args, **walk):
+        args.walk = walk
+        calls.append(args)
+
+    return run_once
 
 
 def _parser():
@@ -52,8 +65,8 @@ def _hex(tag: str) -> str:
 
 
 def _kernel(tag: str, *, piece: bool = False) -> Kernel:
-    """A fake kernel the file calls ``k_<tag>``, its identity handed in: nothing here lowers its (empty) wire."""
-    kernel = Kernel(loop_ir={"inputs": [], "outputs": [], "nodes": []}, name=f"k_{tag}", formed=True, traced=None if piece else 0)
+    """A fake kernel keyed by the digest of ``tag``, its identity handed in: nothing here lowers its (empty) wire."""
+    kernel = Kernel(loop_ir={"inputs": [], "outputs": [], "nodes": []}, formed=True, traced=None if piece else 0)
     return kernel.keyed(_hex(tag))
 
 
@@ -61,13 +74,14 @@ def _document(rows, routing=()) -> GoldenFile:
     """A golden of fake kernels: ``rows`` as ``(name, kernel tag, pins)``, ``routing`` as ``(parent tag, child tags)``
     — a child is a piece, with no program of its own."""
     children = {child for _, kids in routing for child in kids}
-    tags = {tag for _, tag, _ in rows} | {parent for parent, _ in routing} | children
+    tags = sorted({tag for _, tag, _ in rows} | {parent for parent, _ in routing} | children)
+    at = {tag: position for position, tag in enumerate(tags)}
     return GoldenFile(
         compute_cap=(8, 9),
         programs=[{"inputs": [], "outputs": [], "nodes": []}],
-        kernels=[_kernel(tag, piece=tag in children) for tag in sorted(tags)],
-        routing=[RoutingRow(f"k_{parent}", {"PLACE": "cut"}, tuple(f"k_{child}" for child in kids)) for parent, kids in routing],
-        rows=[Row(name=name, kernel=f"k_{tag}", pins=dict(pins)) for name, tag, pins in rows],
+        kernels=[_kernel(tag, piece=tag in children) for tag in tags],
+        routing=[RoutingRow(at[parent], {"PLACE": "cut"}, tuple(at[child] for child in kids)) for parent, kids in routing],
+        rows=[Row(name=name, kernel=at[tag], pins=dict(pins)) for name, tag, pins in rows],
     )
 
 
@@ -84,12 +98,12 @@ def _patch_document(monkeypatch, document: GoldenFile) -> None:
 def test_golden_runs_every_distinct_target_in_process(monkeypatch, tmp_path):
     _patch_document(monkeypatch, _document([("linear.layer0", "a", {}), ("linear.layer0", "a", {}), ("linear.layer1", "b", {})]))
     calls = []
-    monkeypatch.setattr(run_mod, "_handle_run_once", calls.append)
+    monkeypatch.setattr(run_mod, "_handle_run_once", _walked(calls))
 
     run_mod._run_golden_targets(_args(tmp_path))
 
     assert [args.realization for args in calls] == ["linear.layer0", "linear.layer1"]
-    assert all(args.golden.endswith("working.json") and args._explicit_realization is False for args in calls)
+    assert all(args.golden.endswith("working.json") and args.walk["explicit"] is False for args in calls)
 
 
 def test_golden_walk_benches_each_target_once_not_its_pieces(monkeypatch, tmp_path):
@@ -105,7 +119,7 @@ def test_golden_walk_benches_each_target_once_not_its_pieces(monkeypatch, tmp_pa
     ]
     _patch_document(monkeypatch, _document(rows, routing=[("mean", ("mean_piece",)), ("lin", ("lin_a", "lin_b"))]))
     calls = []
-    monkeypatch.setattr(run_mod, "_handle_run_once", calls.append)
+    monkeypatch.setattr(run_mod, "_handle_run_once", _walked(calls))
 
     run_mod._run_golden_targets(_args(tmp_path))
 
@@ -118,7 +132,7 @@ def test_golden_walk_names_a_target_by_its_own_row_before_a_shorter_piece_row(mo
     rows = [("k_layer_seed_long_name", "layer", {}), ("qk.t32", "layer_piece", {})]
     _patch_document(monkeypatch, _document(rows, routing=[("layer", ("layer_piece",))]))
     calls = []
-    monkeypatch.setattr(run_mod, "_handle_run_once", calls.append)
+    monkeypatch.setattr(run_mod, "_handle_run_once", _walked(calls))
 
     run_mod._run_golden_targets(_args(tmp_path))
 
@@ -136,7 +150,7 @@ def test_golden_walk_without_seeds_names_a_target_by_its_shortest_row(monkeypatc
     ]
     _patch_document(monkeypatch, _document(rows, routing=[("a", ("a_piece_a", "a_piece_b"))]))
     calls = []
-    monkeypatch.setattr(run_mod, "_handle_run_once", calls.append)
+    monkeypatch.setattr(run_mod, "_handle_run_once", _walked(calls))
 
     run_mod._run_golden_targets(_args(tmp_path))
 
@@ -156,7 +170,7 @@ def test_golden_walk_keeps_dotted_names_sizes_and_pin_regimes(monkeypatch, tmp_p
     ]
     _patch_document(monkeypatch, _document(rows))
     calls = []
-    monkeypatch.setattr(run_mod, "_handle_run_once", calls.append)
+    monkeypatch.setattr(run_mod, "_handle_run_once", _walked(calls))
 
     run_mod._run_golden_targets(_args(tmp_path))
 
@@ -168,16 +182,17 @@ def test_golden_walk_reports_every_target_before_failing(monkeypatch, tmp_path):
     _patch_document(monkeypatch, _document([(f"linear.layer{i}", f"k{i}", {}) for i in range(3)]))
     calls = []
 
-    def run_once(args):
+    def run_once(args, **_walk):
         calls.append(args.realization)
         if args.realization == "linear.layer0":
-            raise SystemExit(1)
+            return 1
         if args.realization == "linear.layer1":
             raise ValueError("Tile.aux_threads requires a cooperative block_threads")
+        return 0
 
     monkeypatch.setattr(run_mod, "_handle_run_once", run_once)
 
-    with pytest.raises(SystemExit) as exc:
+    with pytest.raises(CommandError) as exc:
         run_mod._run_golden_targets(_args(tmp_path))
 
     assert exc.value.code == 1
@@ -196,7 +211,7 @@ def test_a_traced_program_skips_the_walk_and_is_never_recorded(monkeypatch, run_
     """``--program N`` benches the file's whole traced program as one run, not the walk over its target kernels; it
     names no row, so the record flags that write one are refused."""
     calls = []
-    monkeypatch.setattr(run_mod, "_handle_run_once", calls.append)
+    monkeypatch.setattr(run_mod, "_handle_run_once", _walked(calls))
     monkeypatch.setattr(run_mod, "_run_golden_targets", lambda _args: pytest.fail("walked the file's targets"))
 
     run_mod.handle_run(_parser().parse_args(["run", "--golden", "working.json", "--program", "3", "--bench"]))
@@ -210,7 +225,7 @@ def test_a_traced_program_skips_the_walk_and_is_never_recorded(monkeypatch, run_
 def test_multi_target_json_uses_one_readable_file_per_target(monkeypatch, tmp_path):
     _patch_document(monkeypatch, _document([("linear/layer0", "k0", {}), ("linear/layer1", "k1", {})]))
     calls = []
-    monkeypatch.setattr(run_mod, "_handle_run_once", calls.append)
+    monkeypatch.setattr(run_mod, "_handle_run_once", _walked(calls))
     output = tmp_path / "results"
 
     run_mod._run_golden_targets(_args(tmp_path, json=str(output)))
@@ -224,12 +239,12 @@ def test_strict_result_requires_backends_capture_and_correctness():
         "status": "pass",
         "reference": "eager",
         "rtol": 1e-3,
-        "atol": 1e-3,
+        "atol": {"o": 1e-3},
         "max_abs_error": 0.0,
         "mean_abs_error": 0.0,
         "max_rel_error": 0.0,
     }
-    bench = SimpleNamespace(captured=True, num_launches=1, per_launch=[], e2e_min_ms=None)
+    bench = BenchmarkResult(time_ms=1.0, captured=True, num_launches=1, per_launch=[])
     args = SimpleNamespace(bench_backends="eager,tcompile,emmy", ab=None)
     results = {"Eager PyTorch": 20.0, "torch.compile": 15.0, "Emmy": 10.0}
 
@@ -244,7 +259,7 @@ def test_strict_result_requires_every_requested_exact_row():
         "status": "pass",
         "reference": "eager",
         "rtol": 1e-3,
-        "atol": 1e-3,
+        "atol": {"o": 1e-3},
         "max_abs_error": 0.0,
         "mean_abs_error": 0.0,
         "max_rel_error": 0.0,
@@ -262,12 +277,12 @@ def test_strict_result_accepts_same_input_greedy_only_for_reference_free_loop():
         "status": "pass",
         "reference": "same-input-greedy",
         "rtol": 1e-3,
-        "atol": 1e-3,
+        "atol": {"o": 1e-3},
         "max_abs_error": 0.0,
         "mean_abs_error": 0.0,
         "max_rel_error": 0.0,
     }
-    bench = SimpleNamespace(captured=True, num_launches=1, per_launch=[], e2e_min_ms=None)
+    bench = BenchmarkResult(time_ms=1.0, captured=True, num_launches=1, per_launch=[])
     results = {"Emmy": 10.0}
 
     runnable_errors = run_mod._strict_benchmark_errors(args, results, bench, True, proof, [])
@@ -299,6 +314,11 @@ def test_strict_result_accepts_same_input_greedy_only_for_reference_free_loop():
         )
         == []
     )
+    # The pick beside itself checks no value: a run that says so has no failure, where eager could not be asked.
+    unchecked = {"status": "unchecked", "reason": "no PyTorch reference: values not checked"}
+    alone = dict(frontend_runnable=False, same_input_reference=True)
+    assert run_mod._strict_benchmark_errors(args, results, bench, True, unchecked, [], **alone) == []
+    assert "strict eager correctness" in " ".join(run_mod._strict_benchmark_errors(args, results, bench, True, unchecked, []))
 
 
 def test_golden_walk_resolves_one_name_in_two_regimes_to_each_regimes_rows(monkeypatch, tmp_path):
@@ -311,15 +331,15 @@ def test_golden_walk_resolves_one_name_in_two_regimes_to_each_regimes_rows(monke
     monkeypatch.setattr(GoldenFile, "executable", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(GoldenFile, "reference_program", lambda *_args, **_kwargs: None)
     calls = []
-    monkeypatch.setattr(run_mod, "_handle_run_once", calls.append)
+    monkeypatch.setattr(run_mod, "_handle_run_once", _walked(calls))
 
     run_mod._run_golden_targets(_args(tmp_path))
 
-    assert [(args.realization, args._golden_pins) for args in calls] == [("matmul", {"FAST_MATH": False}), ("matmul", {"FAST_MATH": True})]
+    assert [(args.realization, args.walk["pins"]) for args in calls] == [("matmul", {"FAST_MATH": False}), ("matmul", {"FAST_MATH": True})]
     for args in calls:
         vars(args).update(input=None, code=None, ir=None, dynamic=None)
-        compile_mod.resolve_golden_arg(args)
-        assert [row.pins for row in args._golden_rows] == [args._golden_pins]
+        selection = compile_mod.resolve_golden_arg(args, pins=args.walk["pins"], explicit=False, document=args.walk["document"])
+        assert [row.pins for row in selection.rows] == [args.walk["pins"]]
 
 
 def test_golden_document_is_parsed_once_for_every_target(monkeypatch, tmp_path):
@@ -330,12 +350,12 @@ def test_golden_document_is_parsed_once_for_every_target(monkeypatch, tmp_path):
     document = _document([(name, name, {}) for name in ("a", "b", "c")])
     monkeypatch.setattr(golden.GoldenFile, "load", classmethod(lambda _cls, _path, **_: loads.append(_path) or document))
     calls = []
-    monkeypatch.setattr(run_mod, "_handle_run_once", calls.append)
+    monkeypatch.setattr(run_mod, "_handle_run_once", _walked(calls))
 
     run_mod._run_golden_targets(_args(tmp_path))
 
     assert len(loads) == 1
-    assert [args._golden_document for args in calls] == [document] * 3
+    assert [args.walk["document"] for args in calls] == [document] * 3
 
 
 def test_resolve_golden_arg_prefers_the_document_the_caller_loaded(monkeypatch, tmp_path):
@@ -351,16 +371,15 @@ def test_resolve_golden_arg_prefers_the_document_the_caller_loaded(monkeypatch, 
     args = SimpleNamespace(
         realization="missing",
         golden=str(tmp_path / "absent.json"),
-        _golden_document=_EMPTY,
         input=None,
         code=None,
         ir=None,
         dynamic=None,
     )
-    # No record matches "missing", so resolution exits 2 — reaching that exit proves it
+    # No record matches "missing", so resolution is refused — reaching that refusal proves it
     # resolved against the supplied document instead of reading the absent file.
-    with pytest.raises(SystemExit) as excinfo:
-        compile_mod.resolve_golden_arg(args)
+    with pytest.raises(CommandError) as excinfo:
+        compile_mod.resolve_golden_arg(args, document=_EMPTY)
     assert excinfo.value.code == 2
 
 
@@ -373,32 +392,105 @@ def test_record_latency_ignores_a_child_receipt_of_the_same_target():
     seen = {}
     receipt = SimpleNamespace(
         status="ok",
-        bench=object(),
-        sample=SimpleNamespace(name="linear.layer0.abcdef123456", knobs={"WORK": "w1x1"}, pins={"FAST_MATH": True}),
+        bench=SimpleNamespace(capture_error=None),
+        sample=PinnedRow(name="linear.layer0.abcdef123456", knobs={"WORK": "w1x1"}, pins={"FAST_MATH": True}),
     )
     args = SimpleNamespace(golden="working.json", realization="linear.layer0")
-    with mock.patch.object(run_mod, "_bench_total_us", side_effect=AssertionError("a receipt's timing is not the program's")):
-        with mock.patch("emmy.compiler.pipeline.search.golden.record_latency", lambda *a, **kw: seen.update(kw)):
-            run_mod._record_golden_latency(args, {"Emmy": 12.5, "Eager PyTorch": 30.0}, [receipt])
+    # The receipt's bench holds no time: reading one off it would raise.
+    with mock.patch("emmy.compiler.pipeline.search.golden.record_latency", lambda *a, **kw: seen.update(kw)):
+        run_mod._record_golden_latency(args, None, {"Emmy": 12.5, "Eager PyTorch": 30.0}, [receipt])
 
-    assert seen["emmy_us"] == 12.5
+    assert seen["latency"].emmy_us == 12.5
     assert seen["knobs"] is None and seen["pins"] is None
 
 
-def test_record_latency_of_two_measured_schedules_lands_on_the_faster():
+def test_record_latency_of_a_named_piece_row_is_the_greedy_picks(monkeypatch):
+    """A piece's row benches under the decisions that mint its kernel, its schedule replayed on every kernel of the
+    target: no deploy builds that kernel set, so its time is not the target's. The greedy pick's whole time is."""
+    seen = {}
+    _live_lane(monkeypatch, False)
+    piece = SimpleNamespace(
+        status="ok",
+        bench=BenchmarkResult(time_ms=2.5928),
+        flags=[],
+        sample=PinnedRow(
+            name="mm.k_feb4e08efa86", knobs={"WORK": "t64"}, pins={"FAST_MATH": False}, route={"PLACE@k_171ea40cee11/s_0123456789ab": "cut"}
+        ),
+    )
+    args = SimpleNamespace(golden="working.json", realization="mm.k_feb4e08efa86")
+    with mock.patch("emmy.compiler.pipeline.search.golden.record_latency", lambda *a, **kw: seen.update(kw)):
+        run_mod._record_golden_latency(args, None, {"Emmy": 309.6, "torch.compile": 328.5}, [piece])
+
+    assert seen["latency"].emmy_us == pytest.approx(309.6) and seen["latency"].tcompile_us == 328.5
+    assert seen["knobs"] is None
+
+
+def _timed_row(knobs, us, fast_math=False):
+    bench = BenchmarkResult(time_ms=us / 1000)
+    return SimpleNamespace(status="ok", bench=bench, flags=[], sample=PinnedRow(name="mm", knobs=knobs, pins={"FAST_MATH": fast_math}))
+
+
+def _live_lane(monkeypatch, fast_math: bool) -> None:
+    from emmy.compiler.pipeline.search.space import precision_pins
+
+    for key in precision_pins({}):
+        monkeypatch.delenv(f"EMMY_{key}", raising=False)
+    monkeypatch.setenv("EMMY_FAST_MATH", "1" if fast_math else "0")
+
+
+def test_record_latency_of_two_measured_schedules_lands_on_the_faster(monkeypatch):
     """Two measured schedules of one target in one regime: the evidence pick deploys the faster, so its row takes
     the target's latency."""
     seen = {}
-
-    def row(knobs, us):
-        return SimpleNamespace(status="ok", bench=us, flags=[], sample=SimpleNamespace(name="mm", knobs=knobs, pins={"FAST_MATH": False}))
-
+    _live_lane(monkeypatch, False)
     args = SimpleNamespace(golden="working.json", realization="mm")
-    with mock.patch.object(run_mod, "_bench_total_us", lambda us: (us, "e2e")):
-        with mock.patch("emmy.compiler.pipeline.search.golden.record_latency", lambda *a, **kw: seen.update(kw)):
-            run_mod._record_golden_latency(args, {"torch.compile": 9.0}, [row({"WORK": "w4x4"}, 12.0), row({"WORK": "w4x2"}, 10.0)])
+    with mock.patch("emmy.compiler.pipeline.search.golden.record_latency", lambda *a, **kw: seen.update(kw)):
+        rows = [_timed_row({"WORK": "w4x4"}, 12.0), _timed_row({"WORK": "w4x2"}, 10.0)]
+        run_mod._record_golden_latency(args, None, {"torch.compile": 9.0}, rows)
 
-    assert seen["emmy_us"] == 10.0 and seen["knobs"] == {"WORK": "w4x2"} and seen["tcompile_us"] == 9.0
+    assert seen["latency"].emmy_us == pytest.approx(10.0) and seen["knobs"] == {"WORK": "w4x2"} and seen["latency"].tcompile_us == 9.0
+
+
+def test_record_latency_refuses_the_own_time_of_a_row_that_fails_strict(monkeypatch):
+    """A mark belongs to the pick, whose exact version the run checked. A row with other code that is beyond the strict
+    check as well has no such proof, so its own time is not the target's."""
+    _live_lane(monkeypatch, False)
+    args = SimpleNamespace(golden="working.json", realization="mm")
+    row = _timed_row({"WORK": "w4x2"}, 10.0)
+    row.flags.append("strict eager correctness failed: too wrong")
+    with pytest.raises(CommandError, match="its row's own time: strict eager correctness failed"):
+        run_mod._record_golden_latency(args, None, {"torch.compile": 9.0}, [row], {"codes": 0.004})
+
+
+def test_record_latency_of_a_row_the_compile_picked_is_the_time_taken_in_turn_with_torch(monkeypatch):
+    """A pinned row is timed after the comparison, alone, and reads another time than the same code in turn with torch.
+    The row whose code the compile picked takes the time of the comparison, faster rows beside it or not. Where the
+    pick is no row's code, the fastest row keeps its own time: the file names that schedule."""
+    _live_lane(monkeypatch, False)
+    monkeypatch.setattr(run_mod, "_cuda_sources", lambda graph: [graph])
+    args = SimpleNamespace(golden="working.json", realization="mm")
+    rows = [_timed_row({"WORK": "w4x4"}, 2655.0), _timed_row({"WORK": "w4x2"}, 2640.0)]
+    rows[0].graph, rows[1].graph = "one", "other"
+    for pick, us, knobs in (("one", 2966.0, "w4x4"), ("other", 2966.0, "w4x2"), ("a third", 2640.0, "w4x2")):
+        seen = {}
+        with mock.patch("emmy.compiler.pipeline.search.golden.record_latency", lambda *a, seen=seen, **kw: seen.update(kw)):
+            run_mod._record_golden_latency(args, pick, {"Emmy": 2966.0, "torch.compile": 2592.0}, rows)
+        assert (seen["latency"].emmy_us, seen["knobs"]) == (pytest.approx(us), {"WORK": knobs}), pick
+
+
+@pytest.mark.parametrize("fast_math", [False, True])
+def test_record_latency_lands_on_the_live_regimes_row(monkeypatch, fast_math):
+    """A name recorded in both precision lanes benches a row of each, but the run deploys the live lane: its row takes
+    the latency even where the other lane's row ran faster, and a run in the other lane records that one."""
+    seen = {}
+    _live_lane(monkeypatch, fast_math)
+    args = SimpleNamespace(golden="working.json", realization="mm")
+    rows = [_timed_row({"WORK": "w4x4"}, 12.0, fast_math=False), _timed_row({"WORK": "w4x2"}, 8.0, fast_math=True)]
+    with mock.patch("emmy.compiler.pipeline.search.golden.record_latency", lambda *a, **kw: seen.update(kw)):
+        run_mod._record_golden_latency(args, None, {"torch.compile": 9.0}, rows)
+
+    assert seen["pins"] == {"FAST_MATH": fast_math}
+    assert seen["latency"].emmy_us == pytest.approx(8.0 if fast_math else 12.0)
 
 
 def test_record_greedy_is_a_golden_bench_flag(run_cli):
@@ -473,13 +565,14 @@ def test_record_requires_every_benched_row_to_be_unflagged(monkeypatch, caplog, 
     from emmy.compiler.graph import Graph
 
     args = _parser().parse_args(["run", "--golden", "working.json", "--realization", "target", "--bench", record])
-    args._golden_graph = Graph()
-    pinned = SimpleNamespace(status="ok", flags=flags if flagged_side == "pinned" else [])
-    isolated = SimpleNamespace(status="ok", flags=flags if flagged_side == "isolated" else [])
+    selection = GoldenSelection(graph=Graph())
+    timed = BenchmarkResult(time_ms=1.0)
+    pinned = SimpleNamespace(status="ok", bench=timed, flags=flags if flagged_side == "pinned" else [])
+    isolated = SimpleNamespace(status="ok", bench=timed, flags=flags if flagged_side == "isolated" else [])
 
     def session(coro):
         coro.close()
-        return None, {}, None, False, False, None, None, [pinned], isolated, None, {}, None, False
+        return run_mod._Session(results={}, rows=[pinned], isolated=isolated, sym_env={})
 
     monkeypatch.setattr(run_mod.asyncio, "run", session)
     monkeypatch.setattr(run_mod, "_replay_stage_and_passes", lambda *_args, **_kwargs: ("cuda", []))
@@ -491,14 +584,14 @@ def test_record_requires_every_benched_row_to_be_unflagged(monkeypatch, caplog, 
     dump = SimpleNamespace(resolve=lambda _path: None)
 
     if flags:
-        with pytest.raises(SystemExit) as exc:
-            run_mod._handle_run_ir(args, backend, dump)
+        with pytest.raises(CommandError) as exc:
+            run_mod._handle_run_ir(args, backend, dump, selection)
         assert exc.value.code != 0
-        assert all(flag in caplog.text for flag in flags)
+        assert all(flag in str(exc.value) for flag in flags)
         for writer in writes.values():
             writer.assert_not_called()
     else:
-        run_mod._handle_run_ir(args, backend, dump)
+        run_mod._handle_run_ir(args, backend, dump, selection)
         writes["_record_greedy_pick" if record == "--record-greedy" else "_record_golden_latency"].assert_called_once()
 
 
@@ -531,18 +624,18 @@ def test_an_env_pin_that_did_not_realize_is_flagged_like_an_ab_pin(monkeypatch):
 
     # A scheduled pin against the unscheduled per-cell tier: absent, not contradicted.
     monkeypatch.setenv("EMMY_TILE", "mma_m8n8k4_f16_f32/f4x4/k8")
-    flag = run_mod.env_pin_refusal([{"LOOPIFY": "0"}])
+    flag = run_mod.env_pin_refusal([{"UNROLL": 0}])
     assert flag is not None
     assert "TILE" in flag
     monkeypatch.delenv("EMMY_TILE")
 
     # Placement is consumed before CUDA emission, so its realized side comes from the
     # greedy resolution trace rather than a kernel knob stamp.
-    monkeypatch.setenv("EMMY_PLACE@MAP.1/INNER.2/MAP", "cut")
+    monkeypatch.setenv("EMMY_PLACE@S_0123456789AB", "cut")
     flag = run_mod.env_pin_refusal(realized, [{"PLACE": "fuse"}])
     assert flag is not None
-    assert "PLACE@map.1/inner.2/map=cut" in flag
-    assert run_mod.env_pin_refusal(realized, [{"PLACE@map.1/inner.2/map": "cut"}]) is None
+    assert "PLACE@s_0123456789ab=cut" in flag
+    assert run_mod.env_pin_refusal(realized, [{"PLACE@s_0123456789ab": "cut"}]) is None
 
 
 def test_a_greedy_pick_whose_env_pin_did_not_realize_is_never_recorded(monkeypatch):
@@ -552,11 +645,10 @@ def test_a_greedy_pick_whose_env_pin_did_not_realize_is_never_recorded(monkeypat
     the recording still filed an f32-accumulate schedule under ``FAST_MATH: true``."""
     realized = [{"WORK": "w4x2", "TILE": "mma_m16n8k16_f16_f32/f2x4/k2", "STAGE": "d2/smem-tma"}]
 
-    assert run_mod.record_refusal(realized, accuracy_error=None) is None
-    assert "accuracy" in run_mod.record_refusal(realized, accuracy_error="max error 0.3")
+    assert run_mod.record_refusal(realized) is None
 
     monkeypatch.setenv("EMMY_TILE", "mma_m16n8k16_f16_f16/f4x8/k4")
-    refusal = run_mod.record_refusal(realized, accuracy_error=None)
+    refusal = run_mod.record_refusal(realized)
     assert refusal is not None
     assert "f16_f16/f4x8/k4" in refusal and "f16_f32/f2x4/k2" in refusal
 
@@ -577,31 +669,31 @@ def test_a_reference_that_disagrees_with_itself_is_reported_unusable_not_per_row
 
     # The reference reproduces: a row that differs from it is genuinely suspect, and says so.
     verdict = "wrong-answer: rel err 2.177 vs greedy output"
-    assert run_mod.resolve_reference_disagreement([(other, verdict), (ref, None)], ref) == [verdict, None]
+    assert correctness_mod.resolve_reference_disagreement([(other, verdict), (ref, None)], ref) == [verdict, None]
 
     # The reference disagrees with a row that IS the reference: one statement, and nothing per row.
-    resolved = run_mod.resolve_reference_disagreement(
+    resolved = correctness_mod.resolve_reference_disagreement(
         [(ref, "wrong-answer: rel err 15.992 vs greedy output"), (other, "wrong-answer: rel err 15.859 vs greedy output")],
         ref,
     )
-    assert resolved == [run_mod.REFERENCE_SELF_DISAGREES, None]
-    assert "unusable" in run_mod.REFERENCE_SELF_DISAGREES
+    assert resolved == [correctness_mod.REFERENCE_SELF_DISAGREES, None]
+    assert "unusable" in correctness_mod.REFERENCE_SELF_DISAGREES
     # It is stated once, not once per row.
-    assert resolved.count(run_mod.REFERENCE_SELF_DISAGREES) == 1
+    assert resolved.count(correctness_mod.REFERENCE_SELF_DISAGREES) == 1
 
     # Order does not matter: the witness may be any row, and the others still lose their verdicts.
-    resolved = run_mod.resolve_reference_disagreement(
+    resolved = correctness_mod.resolve_reference_disagreement(
         [(other, "wrong-answer: rel err 15.859 vs greedy output"), (ref, "wrong-answer: rel err 15.992 vs greedy output")],
         ref,
     )
-    assert resolved == [None, run_mod.REFERENCE_SELF_DISAGREES]
+    assert resolved == [None, correctness_mod.REFERENCE_SELF_DISAGREES]
 
     # A reference row that AGREES is no witness -- the others keep their verdicts.
-    assert run_mod.resolve_reference_disagreement([(ref, None), (other, verdict)], ref) == [None, verdict]
+    assert correctness_mod.resolve_reference_disagreement([(ref, None), (other, verdict)], ref) == [None, verdict]
 
     # Without the greedy's realized knobs there is nothing to compare, so verdicts pass through.
-    assert run_mod.resolve_reference_disagreement([(other, verdict)], None) == [verdict]
-    assert run_mod.resolve_reference_disagreement([(other, verdict)], []) == [verdict]
+    assert correctness_mod.resolve_reference_disagreement([(other, verdict)], None) == [verdict]
+    assert correctness_mod.resolve_reference_disagreement([(other, verdict)], []) == [verdict]
 
 
 def test_the_correctness_oracle_runs_torch_gemms_at_full_precision_and_restores_the_defaults():
@@ -613,7 +705,7 @@ def test_the_correctness_oracle_runs_torch_gemms_at_full_precision_and_restores_
 
     matmul = torch.backends.cuda.matmul
     before = (matmul.allow_fp16_reduced_precision_reduction, matmul.allow_bf16_reduced_precision_reduction)
-    with run_mod.correctness_oracle():
+    with correctness_mod.reference_precision():
         assert not matmul.allow_fp16_reduced_precision_reduction
         assert not matmul.allow_bf16_reduced_precision_reduction
     assert (matmul.allow_fp16_reduced_precision_reduction, matmul.allow_bf16_reduced_precision_reduction) == before
@@ -625,7 +717,7 @@ def test_golden_walk_skips_the_targets_a_hand_pin_contradicts(monkeypatch, tmp_p
     rows = [("exact", "p", {"FAST_MATH": False}), ("fast", "p", {"FAST_MATH": True}), ("plain", "q", {})]
     _patch_document(monkeypatch, _document(rows))
     calls = []
-    monkeypatch.setattr(run_mod, "_handle_run_once", calls.append)
+    monkeypatch.setattr(run_mod, "_handle_run_once", _walked(calls))
     monkeypatch.setenv("EMMY_FAST_MATH", "0")
 
     run_mod._run_golden_targets(_args(tmp_path))

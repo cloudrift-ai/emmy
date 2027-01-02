@@ -53,6 +53,11 @@ def test_native_dry_run(caplog):
         "fp8",
         "--speculative-config",
         '{"method": "mtp", "num_speculative_tokens": 2}',
+        "--bench",
+        "--random-range-ratio",
+        "0.5",
+        "--temperature",
+        "1",
     )
     with caplog.at_level("INFO"):
         launch(args, forwarded)
@@ -65,6 +70,7 @@ def test_native_dry_run(caplog):
     assert "context=the checkpoint's window" in caplog.text
     assert "emmy-server" in caplog.text and "--max-model-len" not in caplog.text
     assert "--port 8123" in caplog.text
+    assert "--random-range-ratio 0.5" in caplog.text and "--temperature 1.0" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -86,6 +92,11 @@ def test_native_rejects_forwarded_engine_options(flags):
 def test_native_command_and_capacity():
     opts = options(["--native-pack", "/tmp/prepared", "--max-model-len", "128"])
     assert command("model", opts, opts.native_pack)[-2:] == ["--max-model-len", "128"]
+    assert "--max-num-seqs" not in command("model", opts, opts.native_pack)
+    opts = options(["--native-pack", "/tmp/prepared", "--max-num-seqs", "32", "--kv-cache-memory-bytes", "4096"])
+    assert command("model", opts, opts.native_pack)[-4:] == ["--max-num-seqs", "32", "--kv-cache-memory-bytes", "4096"]
+    with pytest.raises(ValueError):
+        options(["--max-num-seqs", "0"])
     assert options(["--max-model-len", str(MAX_CONTEXT)]).max_model_len == MAX_CONTEXT
     with pytest.raises(ValueError):
         options(["--max-model-len", str(MAX_CONTEXT + 1)])
@@ -147,6 +158,15 @@ def test_native_export_prepares_the_bundle_and_serves_nothing(monkeypatch, tmp_p
     assert positional[2] == tmp_path / "pack"
     assert positional[5] is True
     assert keywords["kv_cache_dtype"] == "fp8"
+    assert keywords["batch_widths"] == ()
+    # Above one request the pack holds the batched steps, verify steps when it drafts.
+    prepared.clear()
+    launch(*arguments("--native", "--export", str(tmp_path / "wide"), "--max-num-seqs", "8"))
+    assert prepared[0][1]["batch_widths"] == (8, 16)
+    prepared.clear()
+    drafted = ("--speculative-config", '{"method": "mtp", "num_speculative_tokens": 2}')
+    launch(*arguments("--native", "--export", str(tmp_path / "drafted"), "--max-num-seqs", "8", *drafted))
+    assert prepared[0][1]["batch_widths"] == (8, 16)
 
 
 def test_native_export_and_an_existing_pack_are_exclusive():

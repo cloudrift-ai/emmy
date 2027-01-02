@@ -1,18 +1,17 @@
 # GitHub Actions architecture
 
 GitHub Actions owns pull-request checks, package publication, and automated model discovery and onboarding.
-Pull-request lint and packaging use GitHub-hosted runners, while the compiler-heavy test job uses the organization-level
-`ubuntu-runners` builder group. Package publication remains GitHub-hosted. Agent-driven model work uses the separate
-`agent-runners` group with the `agents` label because it can exceed ordinary hosted-runner limits and needs the tracked
-skills and CloudRift inference endpoint.
+Pull-request checks use GitHub-hosted runners, which cost a public repository nothing, while the compiler-heavy test job
+uses the organization-level `ubuntu-runners` builder group. Package publication remains GitHub-hosted. Agent-driven
+model work uses the separate `agent-runners` group with the `agents` label because it can exceed ordinary hosted-runner
+limits and needs the tracked skills and CloudRift inference endpoint.
 
 ## Workflow overview
 
 | Workflow | Trigger | Runner | Result |
 | --- | --- | --- | --- |
-| **Tests** | Pull request to `main` | GitHub-hosted + `ubuntu-runners` | Runs Ruff, the complete test suite, and a PyPI package dry run. |
-| **Nightly refresh** | Nightly schedule or manual dispatch | `ubuntu-runners` + `agent-runners` / `agents` | Refreshes CPU test durations and qualified schedule or placement priors directly on `main`, refreshes recipe lifecycle tags and onboarding shells on `main`, lists the compiler gaps, fills one hardware golden's missing measurements on a rented CloudRift card, and posts one summary to #emmy-robots. |
-| **Review pull requests** | Ready PR or new commit | GitHub-hosted | Posts a PR Agent review using the nightly CloudRift model. |
+| **Tests** | Pull request to `main` | GitHub-hosted + `ubuntu-runners` | Runs Ruff, the Rust checks, the complete test suite, a PyPI package dry run and the Lean proofs, each only where the pull request changes something it reads. |
+| **Nightly refresh** | Nightly schedule or manual dispatch | `ubuntu-runners` + `agent-runners` / `agents` | Refreshes CPU test durations directly on `main`, refreshes recipe lifecycle tags and onboarding shells on `main`, lists the compiler gaps, fills one hardware golden's missing measurements on a rented CloudRift card, drops the candidate rows the compiler no longer realizes, and posts one summary to #emmy-robots. |
 | **Publish to PyPI** | Manual dispatch or published GitHub release | GitHub-hosted | Verifies the source and distribution, publishes to PyPI, and optionally creates the release. |
 | **Verify or onboard model** | Nightly schedule or manual dispatch | `agent-runners` / `agents` | Qualifies one available exact model/GPU deployment and updates the rolling lifecycle PR. |
 | **Corpus timings** | Weekly schedule or manual dispatch | `agent-runners` / `agents` | Rents one CloudRift card and records its realization corpus timings on a rolling PR. |
@@ -38,50 +37,54 @@ outside the repository, post that body to GitHub, and leave the tracked template
 
 ## Pull-request checks
 
-**Tests** runs four parallel jobs and installs the CI dependency set on Python 3.13. A newer commit cancels the
-previous run for the same pull request. The GitHub-hosted lint job runs Ruff check and format verification. The
-compiler-heavy job uses `ubuntu-runners` for `make test`, including `tests/github/` coverage for helpers under
-`.github/scripts/` and `.github/workflows/scripts/`. Hugging Face downloads used by tests are cached because anonymous
-shared-runner traffic is rate-limited. A separate GitHub-hosted bare-Python job runs `make pypi-dist`, the exact
-non-publishing build path used by the release workflow, then the release gate's own smoke test
+**Tests** runs five parallel jobs. A newer commit cancels the previous run for the same pull request. A short job ahead
+of them reads the diff and decides which run. A path filter on the workflow would report no check at all, and a required
+check that is never reported blocks a merge for good. All but the proofs job are skipped where the pull request changes
+only `proofs/` and `plans/`, which no test reads. The lint job installs Ruff alone and runs its check and format
+verification. The compiler-heavy job uses `ubuntu-runners` for `make test`, including `tests/github/` coverage for
+helpers under `.github/scripts/` and `.github/workflows/scripts/`. Hugging Face downloads used by tests are cached
+because anonymous shared-runner traffic is rate-limited. A separate GitHub-hosted bare-Python job runs `make pypi-dist`,
+the exact non-publishing build path used by the release workflow, then the release gate's own smoke test
 (`.github/actions/smoke-wheel`): one wheel and one source distribution, the wheel installed into a clean environment,
 its runtime extension imported, its recipe catalog read and its goldens discovered. This workflow has no write
-permission and does not use deployment credentials. The test step has a 60-minute execution cap
-and reuses the environment installed before that step; the outer 70-minute job allowance also covers dependency
-installation and cache setup.
+permission and does not use deployment credentials. The test step has a 60-minute execution cap and reuses the
+environment installed before that step; the outer 70-minute job allowance also covers dependency installation and cache
+setup.
 
-The native-runtime job runs Rustfmt, Clippy with warnings denied, and locked Cargo tests on a GitHub-hosted runner.
+The native-runtime job runs Rustfmt, Clippy with warnings denied, and locked Cargo tests on a GitHub-hosted runner,
+where the pull request changes the crates, the Cargo files or the case files under `tests/` that the crate tests read.
+A crate test that reads another folder adds it to that list. A change to Rust alone still runs the Python suite.
 These checks require no GPU. Native GPU parity and failure recovery run through `make test-native` on supplied hardware.
 
-**Nightly refresh** holds the nightly jobs: the duration, prior, gap and fill jobs on `ubuntu-runners`, and the
-discovery job on the agent runners (see Model discovery and onboarding). Only the fill job rents a GPU. Every job has
-three hours, and each long step a shorter limit of its own, so the summary steps after it still run and the message
-carries what a timed-out job finished. The jobs on `ubuntu-runners` set up through `.github/actions/setup-emmy`
-(Python, the Rust toolchain, `make setup-ci`) and commit through `.github/actions/push-to-main`. Every job runs the
+The proofs job runs `make proofs`, which fails on an unfinished proof and on a new axiom under a theorem (see the
+proofs [ARCHITECTURE.md](../proofs/ARCHITECTURE.md)), where the proofs, the `Makefile` or the workflow changed.
+
+A pull request into another branch runs none of these jobs, and GitHub starts none when its base becomes `main`: the
+next push does.
+
+**Nightly refresh** holds the nightly jobs: the durations, gaps, goldens, fill and candidates jobs on
+`ubuntu-runners`, and the discovery job on the agent runners (see Model discovery and onboarding). Only the fill job
+rents a GPU. Every job has three hours, and each long step a shorter limit of its own, so the summary steps after it
+still run and the message carries what a timed-out job finished. The jobs on `ubuntu-runners` set up through
+`.github/actions/setup-emmy` (Python, the Rust toolchain, `make setup-ci`) and commit through
+`.github/actions/push-to-main`. Every job runs the
 commit the run started from, so a manual dispatch from a branch tests the workflow on that branch; only a run on
 `main` commits anything to `main`. The durations job
-runs the CPU test lane with one xdist worker per available core. It rewrites only the CPU duration file, leaving GPU
-timings intact, records tests of 5 s or more, and keeps a recorded row while measurements stay within 50% of it. A
+runs the CPU test lane with one xdist worker per available core. It rewrites the CPU duration file, records tests
+without a group of 5 s or more, and keeps a recorded row while measurements stay within 50% of it. A
 successful run with changed timings commits and pushes directly to `main` with the repository's GitHub App token,
 through the `push_to_main` helper in `.github/workflows/scripts/bot_git.sh`, with the GitHub CLI as git's credential
 helper. The repository's pull-request ruleset grants that App a bypass; the separate rule still rejects force pushes.
 
-The prior job runs beside durations, with schedule and placement one at a time. Each run imports the repository
-goldens into its own DB, exports that space's dataset, and fits a CatBoost candidate without cross-validation. The
-comparison mode of `eval prior` scores both weights on the same dataset and skips the CLI's separate greedy
-reproduction walk. A candidate needs at least one GPU/tier/pool-size cell with 5% lower median golden rank, no cell
-with higher median rank, and unchanged scored-pool coverage. The matching space's reproduction tests run before a
-qualified candidate is committed. The shared push helper rebases and retries a push when `main` moved only in the
-other job's file, named by `TOLERATED_PATHS`; any other move of `main` stops the push, so stale measurements or weights
-cannot overwrite newer work. A job whose result depends on only part of the tree names that part in `GUARDED_PATHS`
-instead: discovery guards `recipes`, so a compiler change merged during its run is rebased over. Each prior leg
-writes its comparison line to the job output named after its space, which GitHub combines across the matrix for the
-notification job. Each leg also runs `eval prior --json` on the weights it leaves on `main` and appends how many pools
-the prior re-decides as their golden did and the regret of the picks a golden row measured (`prior_picks.jq`); the
-schedule leg adds the regret over the measured pools (`measured_regret.jq`). The schedule leg then folds the files
-tunes wrote beside each card's file into the measurement freeze: the directory alone, imported into a freeze-only DB
-and frozen back, with LFS installed locally so the push uploads the payload; it commits the directory when the bytes
-changed, and every other job tolerates that move.
+No nightly job refits a prior. The PR that changes the goldens or the compiler refits both priors and commits the
+weights (AGENTS.md finalization step 22). Over the hardware goldens the schedule prior's export, fit and evaluation
+also need more time and memory than one runner has.
+
+The shared push helper rebases and retries a push when `main` moved only in another job's file, named by
+`TOLERATED_PATHS`; any other move of `main` stops the push, so stale measurements cannot overwrite newer work. A job
+whose result depends on only part of the tree names that part in `GUARDED_PATHS` instead: discovery guards `recipes`,
+so a compiler change merged during its run is rebased over, and the durations job guards only its own file, since a
+timing that went stale during the run costs only the order of the tests.
 
 The gap job runs `emmy golden list` over the repository goldens and the realization corpus and lists the corpus's
 expected-failure cases; `compiler_gaps.jq` turns them into one line: the rows behind `torch.compile` and the slowest
@@ -95,24 +98,24 @@ hardware golden, which `tests/github/test_golden_fill_recipe.py` keeps whole —
 `run --record-greedy` (a proposal) or `run --record` (a `torch.compile` time) until its two-hour budget is spent. The
 job copies the returned file over the golden, holds it to `emmy golden check`, and pushes it to `main`, after a
 timed-out fill too, so a large file fills over several nights. The other jobs tolerate the hardware goldens moving on
-`main` while they run.
+`main` while they run. A hardware golden's candidate file copies the golden's tables (GLOSSARY, "Candidate file"), so
+where the filled golden has one the job copies them again with `emmy candidates build`, from no tune DB, and pushes
+the two files together. The job is paused (`if: false`) while `tests/stale_goldens.py` lists the tests of the stored
+goldens: the restamp they wait for drops what it would measure.
+
+The candidates job, after the fill job, compiles every row of the candidate files under its own schedule, drops the
+rows the compiler no longer realizes (`emmy candidates realize --drop`) and pushes the files. It rents nothing.
+
+`.github/candidates-fill/recipe.yaml` is the fill recipe's twin for the candidate files: one row per hardware golden
+on its card, a tune of every kernel `emmy candidates build --json` lists as under its target, then the candidate file
+built again from the tune DB those tunes wrote, returned with that tune DB. No workflow runs it; the
+`refresh-candidates` skill does, on a rented card or a box handed to it.
 
 The workflow ends with one GitHub-hosted notification job that waits for every other job and posts a single summary to
-#emmy-robots: each job's result, whether the durations changed, each prior's comparison and picks, the compiler gaps,
-the golden fill, and the discovery outcome described below; a discovery agent that stopped short reports how many tool
-calls and notes it finished (`discovery_partial.jq`). Because that job is independent of the self-hosted ones, it still
+#emmy-robots: each job's result, whether the durations changed, the compiler gaps, the golden fill, the candidate
+rows that realize, and the discovery outcome described below; a
+discovery agent that stopped short reports how many tool calls and notes it finished (`discovery_partial.jq`). Because that job is independent of the self-hosted ones, it still
 reports a failure, cancellation, or timeout.
-
-**Review pull requests** runs the pinned PR Agent image when a PR is opened, reopened, marked ready, or updated. It
-reviews ready PRs from both repository branches and forks, including bot-authored PRs. The action reads the diff through
-the GitHub API without checking out PR code, and its token can read contents and write PR comments but cannot push.
-Only `/review` runs; PR descriptions and code suggestions are left to the author. New commits replace an in-progress
-review for the same PR. The model, endpoint, and credential are shared with the nightly agent workflows. PR Agent can
-use up to 128,000 tokens of model context. Recorded golden JSON is excluded from the review input; the repository's
-golden checks validate those files. A failed review gets one fresh attempt, and a second failure fails the job. A
-review with no actionable finding posts no empty review card. The check is advisory: completion does not establish
-that the model found every issue, and no comment is the expected result when it reports none. The patch includes ten
-unchanged lines before each change, the maximum PR Agent accepts, so it can check nearby imports and definitions.
 
 ## Package publication
 
@@ -171,7 +174,7 @@ it could not read back, which cost a run its recipe IDs. The workflow removes th
 changed no repository file except recipe-local `DISCOVERY.md` notes.
 
 The workflow checks the agent's edit boundary, then validates and applies its lifecycle manifest. It commits recipes
-and any new or changed research notes to `main` through the shared push helper, as the duration and prior jobs do and
+and any new or changed research notes to `main` through the shared push helper, as the durations and fill jobs do and
 under the same gate: only a run on `main` commits. A note-only change also causes a commit, and the other nightly jobs
 tolerate it while retrying their pushes. The checkout is the commit the run started from, so the catalog, workflow
 scripts, OpenCode agent and plugin directory, attached discovery skill, prompt files and the recipes they edit are
@@ -334,7 +337,7 @@ checkout, whose copy is as old as the branch.
 ### Discovery lifecycle update
 
 Discovery is the `discover` job of **Nightly refresh**, so it runs nightly or by manual dispatch of that workflow, and
-its validated lifecycle changes land on `main` as one commit per night, the way the duration and prior jobs land
+its validated lifecycle changes land on `main` as one commit per night, the way the durations and fill jobs land
 theirs. Qualification keeps the rolling draft PR: a qualification run holds a rented GPU for up to a day and brings
 artifacts a person reviews before they merge, while a lifecycle update is tags, heat and rationale the validator
 already bounds. The onboarding workflow rebases its rolling branch onto `main` before each run, so it picks up

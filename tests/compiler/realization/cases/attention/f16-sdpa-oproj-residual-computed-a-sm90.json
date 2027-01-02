@@ -1,11 +1,81 @@
 {"compute_cap": [9, 0],
  "note": "Causal SDPA over two 64-wide heads, the o_proj over the merged heads, and the residual add, as one kernel: the o_proj's A operand is the attention output normalized by its own row sum, a computed cone that reads the softmax fold through two edges. With a tensor-core o_proj on the `d2/smem` compute fill, the fill replicated both lowerings of that fold per cell and nvcc refused the kernel (`acc3__c3 has already been declared`) on every card; the prefill SDPA + o_proj + residual target of the golden-bench corpus had no realizable row for that reason (plans/h100-memo-2026-09-10.md, item 5). The seam now lowers the fold once.",
  "programs": [
-  {"inputs":["x0","x1","x2","x3","x4"],"outputs":["add"],"nodes":[{"id":"scaled_dot_product_attention_c3","op":"constant","attrs":{"name":"scaled_dot_product_attention_c3","value":0.0},"outputs":[["scaled_dot_product_attention_c3","f16",[1]]]},{"id":"transpose_c1","op":"constant","attrs":{"name":"transpose_c1","value":1.0},"outputs":[["transpose_c1","f16",[1]]]},{"id":"transpose_c2","op":"constant","attrs":{"name":"transpose_c2","value":2.0},"outputs":[["transpose_c2","f16",[1]]]},{"id":"x0","op":"input","outputs":[["x0","f16",[1,2,64,64]]]},{"id":"x1","op":"input","outputs":[["x1","f16",[1,2,64,64]]]},{"id":"x2","op":"input","outputs":[["x2","f16",[1,2,64,64]]]},{"id":"scaled_dot_product_attention","op":"torch.sdpa","attrs":{"is_causal":true},"inputs":["x0","x1","x2"],"outputs":[["scaled_dot_product_attention","f16",[1,2,64,64]]]},{"id":"transpose","op":"torch.transpose","attrs":{"axes":[1,2]},"inputs":["scaled_dot_product_attention"],"outputs":[["transpose","f16",[1,64,2,64]]]},{"id":"reshape","op":"torch.reshape","attrs":{"shape":[1,64,128]},"inputs":["transpose"],"outputs":[["reshape","f16",[1,64,128]]]},{"id":"x3","op":"input","outputs":[["x3","f16",[128,128]]]},{"id":"linear","op":"torch.linear","inputs":["reshape","x3"],"outputs":[["linear","f16",[1,64,128]]]},{"id":"x4","op":"input","outputs":[["x4","f16",[1,64,128]]]},{"id":"add","op":"tensor.elementwise","attrs":{"op":"add"},"inputs":["linear","x4"],"outputs":[["add","f16",[1,64,128]]]}]}
+  {"inputs":["x0","x1","x2","x3","x4"],"outputs":["add"],"nodes":[
+   {"id":"scaled_dot_product_attention_c3","op":"constant","attrs":{"name":"scaled_dot_product_attention_c3","value":0.0},"outputs":[["scaled_dot_product_attention_c3","f16",[1]]]},
+   {"id":"transpose_c1","op":"constant","attrs":{"name":"transpose_c1","value":1.0},"outputs":[["transpose_c1","f16",[1]]]},
+   {"id":"transpose_c2","op":"constant","attrs":{"name":"transpose_c2","value":2.0},"outputs":[["transpose_c2","f16",[1]]]},
+   {"id":"x0","op":"input","outputs":[["x0","f16",[1,2,64,64]]]},
+   {"id":"x1","op":"input","outputs":[["x1","f16",[1,2,64,64]]]},
+   {"id":"x2","op":"input","outputs":[["x2","f16",[1,2,64,64]]]},
+   {"id":"scaled_dot_product_attention","op":"torch.sdpa","attrs":{"is_causal":true},"inputs":["x0","x1","x2"],"outputs":[["scaled_dot_product_attention","f16",[1,2,64,64]]]},
+   {"id":"transpose","op":"torch.transpose","attrs":{"axes":[1,2]},"inputs":["scaled_dot_product_attention"],"outputs":[["transpose","f16",[1,64,2,64]]]},
+   {"id":"reshape","op":"torch.reshape","attrs":{"shape":[1,64,128]},"inputs":["transpose"],"outputs":[["reshape","f16",[1,64,128]]]},
+   {"id":"x3","op":"input","outputs":[["x3","f16",[128,128]]]},
+   {"id":"linear","op":"torch.linear","inputs":["reshape","x3"],"outputs":[["linear","f16",[1,64,128]]]},
+   {"id":"x4","op":"input","outputs":[["x4","f16",[1,64,128]]]},
+   {"id":"add","op":"tensor.elementwise","attrs":{"op":"add"},"inputs":["linear","x4"],"outputs":[["add","f16",[1,64,128]]]}
+  ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["scaled_dot_product_attention_mask_fill_c","scaled_dot_product_attention_mask_zero_c","x1","x0","x2","x3","x4"],"outputs":["add"],"nodes":[{"id":"scaled_dot_product_attention_mask_fill_c","op":"input","outputs":[["scaled_dot_product_attention_mask_fill_c","f16",[1]]]},{"id":"scaled_dot_product_attention_mask_zero_c","op":"input","outputs":[["scaled_dot_product_attention_mask_zero_c","f16",[1]]]},{"id":"x0","op":"input","outputs":[["x0","f16",[1,2,64,64]]]},{"id":"x1","op":"input","outputs":[["x1","f16",[1,2,64,64]]]},{"id":"x2","op":"input","outputs":[["x2","f16",[1,2,64,64]]]},{"id":"x3","op":"input","outputs":[["x3","f16",[128,128]]]},{"id":"x4","op":"input","outputs":[["x4","f16",[1,64,128]]]},{"id":"add","op":"loop","attrs":{"body":"in0 = load scaled_dot_product_attention_mask_fill_c[0]\nin1 = load scaled_dot_product_attention_mask_zero_c[0]\nfor a0 in 0..64:\n    for a1 in 0..128:\n        for a2 in 0..128:\n            for a3 in 0..64:\n                for a4 in 0..64:\n                    in2 = load x0[0, a2 / 64, a0, a4]\n                    in3 = load x1[0, a2 / 64, a3, a4]\n                    f32 v0 = in2 * in3\n                    acc2 <- add(acc2, v0) over a4\n                v1 = select:\n                    in1 when a3 <= a0\n                    in0 when a0 < a3\n                acc1 <- maximum(acc1, 0.125 * acc2 + v1) over a3\n            for a3 in 0..64:\n                for a6 in 0..64:\n                    in4 = load x0[0, a2 / 64, a0, a6]\n                    in5 = load x1[0, a2 / 64, a3, a6]\n                    f32 v2 = in4 * in5\n                    acc4 <- add(acc4, v2) over a6\n                v3 = select:\n                    in1 when a3 <= a0\n                    in0 when a0 < a3\n                acc3 <- add(acc3, exp(0.125 * acc4 - acc1 + v3)) over a3\n            for a3 in 0..64:\n                for a8 in 0..64:\n                    in6 = load x0[0, a2 / 64, a0, a8]\n                    in7 = load x1[0, a2 / 64, a3, a8]\n                    f32 v4 = in6 * in7\n                    acc6 <- add(acc6, v4) over a8\n                in8 = load x2[0, a2 / 64, a3, a2 % 64]\n                v5 = select:\n                    in1 when a3 <= a0\n                    in0 when a0 < a3\n                acc5 <- add(acc5, exp(0.125 * acc6 - acc1 + v5) / acc3 * in8) over a3\n            f16 v6 = acc5\n            in9 = load x3[a1, a2]\n            f32 v7 = in9 * v6\n            acc0 <- add(acc0, v7) over a2\n        f16 v8 = acc0\n        in10 = load x4[0, a0, a1]\n        v9 = in10 + v8\n        add[0, a0, a1] = v9","name":"k_sdpa_linear_reduce_fdce56"},"inputs":["scaled_dot_product_attention_mask_fill_c","scaled_dot_product_attention_mask_zero_c","x1","x0","x2","x3","x4"],"outputs":[["add","f16",[1,64,128]]]}]},"name":"k_sdpa_linear_reduce_fdce56","formed":true,"traced":0,"origins":["add","linear","reshape","scaled_dot_product_attention","transpose"]}
+  {"loop_ir":{"inputs":["x0","x1","x2","x3","x4"],"outputs":["add"],"nodes":[
+   {"id":"x0","op":"input","outputs":[["x0","f16",[1,2,64,64]]]},
+   {"id":"x1","op":"input","outputs":[["x1","f16",[1,2,64,64]]]},
+   {"id":"x2","op":"input","outputs":[["x2","f16",[1,2,64,64]]]},
+   {"id":"x3","op":"input","outputs":[["x3","f16",[128,128]]]},
+   {"id":"x4","op":"input","outputs":[["x4","f16",[1,64,128]]]},
+   {"id":"add","op":"loop","attrs":{"body":[
+    "for a1 in 0..64:",
+    "  for a2 in 0..128:",
+    "    for a2__c3 in 0..128:",
+    "      for a3__c8 in 0..a1 + 1 of 64:",
+    "        for a3__c19 in 0..64:",
+    "          f16 in0__3__c20 = load x0[0, a2__c3 / 64, a1, a3__c19]",
+    "          f16 in1__3__c21 = load x1[0, a2__c3 / 64, a3__c8, a3__c19]",
+    "          f32 in0__4__c18 = in0__3__c20 * in1__3__c21",
+    "          in0__6__c16 <- add(in0__6__c16, in0__4__c18) over a3__c19",
+    "        let f32 in1__6__c17 = 0.125",
+    "        in0__9__c14 = in0__6__c16 * in1__6__c17",
+    "        for a3__c23 in 0..a1 + 1 of 64:",
+    "          for a3__c27 in 0..64:",
+    "            f16 in0__3__c28 = load x0[0, a2__c3 / 64, a1, a3__c27]",
+    "            f16 in1__3__c29 = load x1[0, a2__c3 / 64, a3__c23, a3__c27]",
+    "            f32 in0__4__c26 = in0__3__c28 * in1__3__c29",
+    "            in0__6__c24 <- add(in0__6__c24, in0__4__c26) over a3__c27",
+    "          let f32 in1__6__c25 = 0.125",
+    "          in0__7__c22 = in0__6__c24 * in1__6__c25",
+    "          in1__9__c15 <- maximum(in1__9__c15, in0__7__c22) over a3__c23",
+    "        in0__10__c13 = in0__9__c14 - in1__9__c15",
+    "        in0__13__c11 = exp(in0__10__c13)",
+    "        for a3__c31 in 0..a1 + 1 of 64:",
+    "          for a3__c38 in 0..64:",
+    "            f16 in0__3__c39 = load x0[0, a2__c3 / 64, a1, a3__c38]",
+    "            f16 in1__3__c40 = load x1[0, a2__c3 / 64, a3__c31, a3__c38]",
+    "            f32 in0__4__c37 = in0__3__c39 * in1__3__c40",
+    "            in0__6__c35 <- add(in0__6__c35, in0__4__c37) over a3__c38",
+    "          let f32 in1__6__c36 = 0.125",
+    "          in0__9__c33 = in0__6__c35 * in1__6__c36",
+    "          in0__10__c32 = in0__9__c33 - in1__9__c15",
+    "          in0__11__c30 = exp(in0__10__c32)",
+    "          in1__13__c12 <- add(in1__13__c12, in0__11__c30) over a3__c31",
+    "        in0__16__c9 = in0__13__c11 / in1__13__c12",
+    "        f16 in1__16__c10 = load x2[0, a2__c3 / 64, a3__c8, a2__c3 % 64]",
+    "        in0__17__c6 = in0__16__c9 * in1__16__c10",
+    "        acc__17__c7 <- add(acc__17__c7, in0__17__c6) over a3__c8",
+    "      f16 in0__20__c4 = acc__17__c7",
+    "      f16 in1__20__c5 = load x3[a2, a2__c3]",
+    "      f32 in0__21__c2 = in0__20__c4 * in1__20__c5",
+    "      in0__22__c1 <- add(in0__22__c1, in0__21__c2) over a2__c3",
+    "    f16 in0__23 = in0__22__c1",
+    "    f16 in1__23 = load x4[0, a1, a2]",
+    "    v__23 = in0__23 + in1__23",
+    "    add[0, a1, a2] = v__23"
+   ]},"inputs":["x0","x1","x2","x3","x4"],"outputs":[["add","f16",[1,64,128]]]}
+  ]},"formed":true,"traced":0,"origins":["add","linear","reshape","scaled_dot_product_attention","transpose"]}
  ],
  "rows": [
-  {"name":"k_sdpa_linear_reduce_c532cd","kernel":"k_sdpa_linear_reduce_fdce56","pins":{"FAST_MATH":false},"knobs":{"TILE@map.1/inner":"mma_m16n8k16_f16_f32/f8x1","TILE@map.1/inner.1/map.1/map.1/twist.1/inner":"","STAGE@map.1/inner":"d2/smem","WORK":"w1x2","RASTER":""}}
+  {"name":"k_sdpa_linear_reduce_c532cd",
+   "kernel":0,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"TILE@map.1/inner":"mma_m16n8k16_f16_f32/f8x1","STAGE@map.1/inner":"d2/smem","WORK":"w1x2","RASTER":""}}
  ]}

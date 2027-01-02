@@ -7,6 +7,8 @@ numeric correctness through ``NumpyBackend``. ``LoopOp.forward`` executes
 multi-output fused kernels without a GPU.
 """
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -19,6 +21,7 @@ from emmy.compiler.ir.loop import Accum, Assign, Load, LoopOp, Select, Write
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, GatherOp, IndexMapOp, IndexSource, ReduceOp, ScanOp
 from emmy.compiler.pipeline import Pipeline
+from tests.compiler.helpers import reduce_axis_names, same_computation
 
 rng = np.random.default_rng(0)
 _backend = NumpyBackend()
@@ -56,7 +59,8 @@ def _assert_correctness(make_graph, inputs):
 
 
 def _kernel_nodes(graph: Graph) -> list:
-    return [n for n in graph.nodes.values() if isinstance(n.op, LoopOp)]
+    """The fused kernels of ``graph``, each with its subroutines written out: the statements these tests count."""
+    return [replace(n, op=n.op.written_out()) for n in graph.nodes.values() if isinstance(n.op, LoopOp)]
 
 
 def _is_copy(stmt) -> bool:
@@ -233,13 +237,25 @@ def _make_pointwise_diamond():
     return g
 
 
+#: The diamond's one output, the shared value given its name once: ``(shared + a) + shared * b``.
+_DIAMOND = """
+for i in 0..8:
+  x = load x[i]
+  shared = negative(x)
+  a = load a[i]
+  left = shared + a
+  b = load b[i]
+  right = shared * b
+  y = left + right
+  out[i] = y
+"""
+
+
 def test_reconvergent_dag_fuses_as_one_ssa_region():
     result = _fuse(_make_pointwise_diamond())
     kernels = _kernel_nodes(result)
     assert len(kernels) == 1
-    assert _assign_fns(kernels[0].op.body).count("multiply") == 1
-    # The shared negation is read twice and stays; ``(shared + a) + right`` folds into one sum.
-    assert _affine_shapes(kernels[0].op.body) == [((-1.0,), 0.0), ((1.0, 1.0, 1.0), 0.0)]
+    assert same_computation(kernels[0].op.body, parse_body(_DIAMOND))
 
 
 def test_reconvergent_dag_fusion_is_numerically_exact():
@@ -256,7 +272,7 @@ def test_non_reconvergent_fanout_becomes_one_mimo_kernel():
     result = _fuse(graph)
     (kernel,) = _kernel_nodes(result)
     assert len(kernel.outputs) == 2
-    assert _affine_shapes(kernel.op.body).count(((-1.0,), 0.0)) == 1
+    assert same_computation(kernel.op.body, parse_body(f"{_DIAMOND}  e = exp(shared)\n  escape[i] = e"))
     assert len(result.outputs) == 2
 
 
@@ -268,12 +284,13 @@ def test_non_reconvergent_mimo_fusion_is_numerically_exact():
     _assert_close(_run(graph, inputs), _run(_fuse(graph), inputs))
 
 
-def _make_indexmap_diamond(*, scalar_dtype="f32"):
+def _make_indexmap_diamond():
     from emmy.compiler.pipeline.passes.frontend.decomposition._helpers import const_bc
 
     g = Graph()
     g.add_node(InputOp(), [], Tensor("x", (2, 4)), node_id="x")
-    shared = const_bc(g, name="one", value=1.0, target_shape=(2, 4), dtype=scalar_dtype)
+    # A scalar bound from outside stays a buffer, where a static one is a literal before fusion.
+    shared = const_bc(g, name="one", target_shape=(2, 4), dtype="f32")
     g.add_node(ElementwiseOp("add"), ["x", shared], Tensor("left", (2, 4)), node_id="left")
     g.add_node(ElementwiseOp("multiply"), ["x", shared], Tensor("right", (2, 4)), node_id="right")
     g.add_node(ElementwiseOp("add"), ["left", "right"], Tensor("out", (2, 4)), node_id="out")
@@ -282,8 +299,7 @@ def _make_indexmap_diamond(*, scalar_dtype="f32"):
 
 
 def test_reconvergent_indexmap_is_owned_by_shared_region_merge():
-    # FP16 retains a device buffer, so this still checks shared-load ownership.
-    result = _fuse(_make_indexmap_diamond(scalar_dtype="f16"))
+    result = _fuse(_make_indexmap_diamond())
     (kernel,) = _kernel_nodes(result)
     assert sum(isinstance(stmt, Load) and stmt.input == "one" for stmt in kernel.op.body.iter()) == 1
 
@@ -329,13 +345,14 @@ def test_transcendental_is_not_duplicated_across_contraction_columns():
     """The exp-once-per-(M,K) decomposition lives at the CUT fork, not in fusion.
 
     Loop fusion is maximal and schedule-blind, so it inlines exp N-wide into the contraction —
-    one kernel, by design. The materialization decision belongs to ``030_cut``: the contraction's
-    A-operand cone is a cuttable seam, and choosing it materializes exp once per (M,K) into its
-    own kernel while the contraction reads the workspace back as an ordinary load."""
+    one kernel, by design. The materialization decision belongs to ``030_cut``: the activated
+    operand is a subroutine of the kernel's body, so a seam, and choosing it materializes exp once
+    per (M,K) into its own kernel while the contraction reads the workspace back as an ordinary load."""
     from emmy.compiler.context import Context
     from emmy.compiler.ir.pure.fold import Fold
     from emmy.compiler.ir.tile import TileOp
-    from emmy.compiler.pipeline import TILE_PASSES
+    from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     fused = _decompose_and_fuse(_make_activation_linear("exp"))
@@ -349,8 +366,13 @@ def test_transcendental_is_not_duplicated_across_contraction_columns():
             acc.extend(sub.operation.name for sub in node.value.subterms() if sub.operation is not None)
         return acc
 
-    with pinned_knobs({"PLACE@inner.1/map": "cut"}):
-        result = Pipeline.build(TILE_PASSES).run(_make_activation_linear("exp"), ctx=Context.from_target((12, 0)))
+    ctx = Context.from_target((12, 0))
+    lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(_make_activation_linear("exp"), ctx=ctx, db=None)
+    (root,) = [node for node in lifted.nodes.values() if isinstance(node.op, TileOp)]
+    (activated,) = [seam for seam in cuttable_seams(root.op.with_io(lifted, root)) if set(seam.target.buffers) == {"x"}]
+
+    with pinned_knobs({activated.spelling: "cut"}):
+        result = Pipeline.build(TILE_PASSES).run(_make_activation_linear("exp"), ctx=ctx)
     kernels = [node for node in result.nodes.values() if isinstance(node.op, TileOp)]
     assert len(kernels) == 2
     exp_kernels = [node for node in kernels if "exp" in fold_ops(node.op.op, [])]
@@ -443,14 +465,11 @@ def test_rms_norm_like_correctness():
     _assert_correctness(_make_rms_norm_like, {"x": x, "w": w})
 
 
-def test_rms_norm_like_ssa_names_are_canonical():
-    """After rename pass, every SSA name in the body is v0, v1, v2, ... in order."""
-    from emmy.compiler.ir.loop import Select
-
+def test_rms_norm_like_is_one_sum_of_squares_squared():
     result = _fuse(_make_rms_norm_like())
     kernel = _kernel_nodes(result)[0]
-    ssa_names = [s.name for s in kernel.op if isinstance(s, (Assign, Select))]
-    assert ssa_names == [f"v{i}" for i in range(len(ssa_names))], f"unexpected SSA names: {ssa_names}"
+    meant = "for i in 0..4:\n  for k in 0..8:\n    x = load x[i, k]\n    q = x * x\n    s <- add(s, q) over k\n  y = s * s\n  sqr[i, 0] = y"
+    assert same_computation(kernel.op.body, parse_body(meant))
 
 
 # ===================================================================
@@ -514,7 +533,7 @@ def test_contraction_epilogue_body_has_add():
 
 
 # ===================================================================
-# A scan downstream: the ordered loop leaves, the region keeps fusing
+# A scan downstream: the running sum joins the region
 # ===================================================================
 
 
@@ -530,15 +549,31 @@ def _make_contraction_then_scan():
     return g
 
 
-def test_scan_leaves_the_region_it_cannot_join():
-    """A scan writes its running accumulator, so no merged body preserves its order and the
-    splicer refuses it. The refusal names that one loop: everything upstream still fuses, and
-    only the scan stands alone. Abandoning the whole region instead shatters every op before it
-    into its own kernel — a contraction then materializes its broadcast operands to memory."""
-    kernels = _kernel_nodes(_fuse(_make_contraction_then_scan()))
-    assert len(kernels) == 2, [n.id for n in kernels]
-    contraction = next(k for k in kernels if _has_update(k.op.body) and "multiply" in _assign_fns(k.op.body))
-    assert "exp" in _assign_fns(contraction.op.body)
+def test_a_scan_joins_the_region_that_feeds_it():
+    """A scan is a recurrence over its axis: each step adds its input to the step before. A recurrence is a value
+    like any other, so the contraction and the pointwise op upstream are the value its step adds, and the whole
+    chain is one kernel."""
+    from emmy.compiler.ir.loop.assembly import recurrences
+
+    (kernel,) = _kernel_nodes(_fuse(_make_contraction_then_scan()))
+    assert len(recurrences(kernel.op.body)) == 1
+    meant = """
+sub start(j in 0..1) -> z:
+  z = 0.0
+sub running(t in 0..4, j in 0..1) -> total seed start[]:
+  before = recur(t - 1, j)
+  for k in 0..8:
+    a = load a[t, k]
+    b = load b[t, k]
+    p = a * b
+    s <- add(s, p) over k
+  e = exp(s)
+  total = before + e
+for i in 0..4:
+  v = call running[a, b](i, 0)
+  y[i, 0] = v
+"""
+    assert same_computation(kernel.op.body, parse_body(meant))
 
 
 def test_contraction_then_scan_correctness():
@@ -689,11 +724,19 @@ def test_sibling_reductions_fuse_to_one_kernel():
     assert len(kernels) == 1, f"expected 1 kernel, got {len(kernels)}"
 
 
-def test_sibling_reductions_share_reduce_axis():
+def test_sibling_reductions_are_the_two_folds_of_one_loop():
     result = _fuse(_make_sibling_reductions())
     kernel = _kernel_nodes(result)[0]
-    reduce_axes = [a for a in kernel.op.axes if a.name in kernel.op.reduce_axis_names]
-    assert len(reduce_axes) == 1, f"expected 1 reduce axis, got {[a.name for a in reduce_axes]}"
+    meant = """
+for i in 0..4:
+  for k in 0..8:
+    x = load x[i, k]
+    s <- add(s, x) over k
+    m <- maximum(m, x) over k
+  y = s + m
+  out[i, 0] = y
+"""
+    assert same_computation(kernel.op.body, parse_body(meant))
 
 
 def test_sibling_reductions_have_both_accumulators():
@@ -721,11 +764,12 @@ def test_softmax_fuses_to_one_kernel():
     assert len(kernels) == 1, f"expected 1 kernel, got {len(kernels)}"
 
 
-def test_softmax_single_reduce_axis():
+def test_softmax_walks_its_row_twice():
+    """The sum reads the maximum, so the two loops over the row stay two, each with an axis of its own."""
     result = _fuse(_make_softmax())
     kernel = _kernel_nodes(result)[0]
-    reduce_axes = [a for a in kernel.op.axes if a.name in kernel.op.reduce_axis_names]
-    assert len(reduce_axes) == 1
+    reduce_axes = [a for a in kernel.op.axes if a.name in reduce_axis_names(kernel.op.body)]
+    assert [a.extent.as_static() for a in reduce_axes] == [8, 8]
 
 
 def test_softmax_has_both_accumulators():
@@ -755,7 +799,7 @@ def _loads_from(op: LoopOp) -> set[str]:
     return {ld.input for ld in op.body.loads}
 
 
-def _make_shared_const_broadcast(*, scalar_dtype="f32"):
+def _make_shared_const_broadcast(*, scalar_dtype="f32", value=1.0):
     """A scalar ``const_bc(1.0)`` broadcast feeding two elementwise consumers —
     the headline case: torch.export folds attention-mask / RoPE scaffolding to
     scalar broadcasts that fan out (Qwen3 GQA query + key paths)."""
@@ -764,7 +808,7 @@ def _make_shared_const_broadcast(*, scalar_dtype="f32"):
     g = Graph()
     g.add_node(InputOp(), [], Tensor("x", (4, 8)), node_id="x")
     g.add_node(InputOp(), [], Tensor("y", (4, 8)), node_id="y")
-    bc = const_bc(g, name="one", value=1.0, target_shape=(4, 8), dtype=scalar_dtype)
+    bc = const_bc(g, name="one", value=value, target_shape=(4, 8), dtype=scalar_dtype)
     g.add_node(ElementwiseOp("multiply"), ["x", bc.id], Tensor("c1", (4, 8)), node_id="c1")
     g.add_node(ElementwiseOp("add"), ["y", bc.id], Tensor("c2", (4, 8)), node_id="c2")
     g.inputs, g.outputs = ["x", "y"], ["c1", "c2"]
@@ -779,8 +823,8 @@ def test_shared_const_broadcast_no_pure_indexmap_remains():
 
 def test_shared_const_broadcast_consumers_load_constant_directly():
     """The MIMO kernel loads the constant directly and shares the broadcast."""
-    # FP16 retains a device buffer; a fixed FP32 scalar is bound before fusion.
-    result = _fuse(_make_shared_const_broadcast(scalar_dtype="f16"))
+    # A scalar bound from outside stays a buffer; a static one is a literal before fusion.
+    result = _fuse(_make_shared_const_broadcast(value=None))
     (kernel,) = _kernel_nodes(result)
     assert len(kernel.outputs) == 2
     assert "one" in _loads_from(kernel.op)
@@ -795,13 +839,16 @@ def test_shared_const_broadcast_correctness(scalar_dtype):
 
 def test_shared_const_broadcast_lowers_as_one_mimo_cuda_kernel():
     from emmy.compiler.ir.cuda import CudaOp
-    from emmy.compiler.pipeline import CUDA_PASSES
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+    from tests.compiler.helpers import compile_with_kernels
 
-    result = Pipeline.build(CUDA_PASSES).run(_make_shared_const_broadcast())
+    # Kept whole: with no evidence the placement prior decides whether to cut the two outputs apart.
+    with pinned_knobs({"PLACE": "fuse"}):
+        result, kernels = compile_with_kernels(_make_shared_const_broadcast())
     (kernel,) = [node for node in result.nodes.values() if isinstance(node.op, CudaOp)]
     assert kernel.buffer_names() == ("c1", "c2")
-    assert kernel.op.arg_order[-2:] == ("c1", "c2")
-    assert "float* __restrict__ c1" in kernel.op.kernel_source and "float* __restrict__ c2" in kernel.op.kernel_source
+    assert sorted(kernel.op.arg_order[-2:]) == ["c1", "c2"]  # the launcher binds by name
+    assert {name: tensor.dtype.name for name, tensor in kernels[kernel.id].outputs.items()} == {"c1": "f32", "c2": "f32"}
 
 
 def _make_shared_transpose():
@@ -1184,3 +1231,21 @@ def test_product_reduction_fuses_before_upstream_activation():
         "r": rng.standard_normal((4, 6)).astype(np.float32),
     }
     _assert_close(_run(before, inputs), _run(fused, inputs))
+
+
+def test_a_load_that_says_another_type_than_its_buffer_is_refused():
+    """A load says the type of the buffer it reads, and the buffer's tensor says it too: the two are one fact. A load
+    that says f16 of an f32 buffer is an error, not a conversion, and the rule that types the loads says so."""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (4,)), node_id="x")
+    body = parse_body(
+        """
+        for a0 in 0..4:
+            f16 xv = load x[a0]
+            out[a0] = xv
+        """
+    )
+    graph.add_node(LoopOp(body=body), ["x"], Tensor("out", (4,)), node_id="out")
+    graph.inputs, graph.outputs = ["x"], ["out"]
+    with pytest.raises(ValueError, match="the load of 'x' says f16, and its buffer is f32"):
+        Pipeline.build(["loop/fusion"]).run(graph)

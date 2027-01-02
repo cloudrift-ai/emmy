@@ -10,17 +10,18 @@ each 128-wide K group, which a staged chunk inside that group evaluates once per
 
 from __future__ import annotations
 
-import re
+import math
 
 import numpy as np
 import pytest
 
-from emmy.compiler.dtype import F8E4M3, F32
+from emmy.compiler.dtype import BF16, F8E4M3, F32
 from emmy.compiler.graph import Tensor
+from emmy.compiler.ir.kernel.ir import FragmentLoad, Smem, WarpShuffle
 from emmy.compiler.ir.schedule.packing import match_packed_kblock_b
 from emmy.compiler.ir.schedule.views import cone_seam
-from emmy.compiler.ir.stmt import parse_body
-from tests.compiler.helpers import requires_cuda, requires_sm
+from emmy.compiler.ir.stmt import Assign, Body, Let, Load, Loop, Write, parse_body
+from tests.compiler.helpers import compile_with_kernels, requires_cuda, requires_sm, rootmost_cuts, statements
 
 pytest.importorskip("torch")
 
@@ -41,12 +42,12 @@ def _linear(tmp_path, *, m=16, k=256, n=256, dtype="bfloat16"):
     return graph, bundle, ckpt
 
 
-def _pins(place: str, stage: str, *, atom: str = K16_BF16, chunk: str = "k8") -> dict:
-    # The reduction is pinned unsplit: a split is the kernel-set pick's call, which a prior refit moves. The cut is
-    # the one at the frontier, numbered: a bare cut would go on to cut the remainder's statistic seam too.
+def _pins(place: str, stage: str, *, graph=None, atom: str = K16_BF16, chunk: str = "k8", reduce: str = "") -> dict:
+    # The reduction is pinned, unsplit by default: a split is the kernel-set pick's call, which a prior refit moves.
+    # The cut cuts ``graph``'s kernel at its root-most seam, the one at the frontier.
     return {
-        "PLACE@step.0" if place == "cut" else "PLACE": place,
-        "REDUCE": "",
+        **({"PLACE": "fuse"} if place == "fuse" else rootmost_cuts(graph)),
+        "REDUCE": reduce,
         "WORK": "w1x4",
         "TILE": f"{atom}/f1x1/{chunk}",
         "STAGE": stage,
@@ -55,27 +56,33 @@ def _pins(place: str, stage: str, *, atom: str = K16_BF16, chunk: str = "k8") ->
 
 def _lower(graph, pins):
     from emmy.compiler.context import Context
-    from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     with pinned_knobs(pins):
-        lowered = Pipeline.build(CUDA_PASSES).run(graph, ctx=Context.from_target((12, 0)))
-    return [s for node in lowered.nodes.values() if (s := getattr(node.op, "kernel_source", None))]
+        return compile_with_kernels(graph, ctx=Context.from_target((12, 0)))[1]
 
 
 @pytest.mark.parametrize(
-    ("scale_index", "block"),
-    [("n", None), ("n / 128, k / 128", 128)],
+    ("scale_index", "position", "block"),
+    [
+        ("n", "k", None),
+        ("n / 128, k / 128", "k", 128),
+        ("n", "128 * partition + k", None),
+        ("n / 128, partition", "128 * partition + k", 128),
+        ("n / 128, partition", "partition * 128 + k", 128),
+        ("n / 128, partition / 2", "64 * partition + k", 64),
+    ],
 )
-def test_an_fp8_weight_reads_as_one_value_bytes_only_under_a_k_block_scale(scale_index, block):
+def test_an_fp8_weight_reads_as_one_value_bytes_only_under_a_k_block_scale(scale_index, position, block):
     """The decode cast of a stored fp8 byte times its scale: a scale that changes along K is a
     128-block reading one byte per element; one constant along K is not — it moves onto the
-    epilogue instead."""
+    epilogue instead. The slice of a split that lies inside one block reads the scale by the
+    partition: that is one block of the slice's length."""
     cone = list(
         parse_body(
             f"""
             in0 = load w_scale[{scale_index}]
-            in1 = load w_bits[n, k]
+            in1 = load w_bits[n, {position}]
             v0 = from_f8e4m3(in1)
             v1 = multiply(in0, v0)
             """
@@ -86,28 +93,65 @@ def test_an_fp8_weight_reads_as_one_value_bytes_only_under_a_k_block_scale(scale
     if block is None:
         assert read is None
     else:
-        assert (read.per_byte, read.block, read.bits.input, str(read.factor)) == (1, 128, "w_bits", "in0")
+        assert (read.per_byte, read.block, read.bits.input, str(read.factor)) == (1, block, "w_bits", "in0")
+
+
+@pytest.mark.parametrize(("scale_index", "position"), [("n, k / 128", "k"), ("n, partition", "128 * partition + k")])
+@pytest.mark.parametrize("factor", ["k", "in0"])
+def test_a_factor_that_computes_with_k_is_no_block_scale(scale_index, position, factor):
+    """The scale slab holds the factor once per block, so ``k`` in its arithmetic declines as ``k`` in an index does."""
+    cone = list(
+        parse_body(
+            f"""
+            in0 = load w_scale[{scale_index}]
+            in1 = load w_bits[n, {position}]
+            v0 = from_f8e4m3(in1)
+            v1 = multiply(in0, {factor})
+            v2 = multiply(v1, v0)
+            """
+        )
+    )
+    inputs = {"w_bits": Tensor("w_bits", (256, 256), F8E4M3), "w_scale": Tensor("w_scale", (256, 2), F32)}
+    assert (match_packed_kblock_b(cone, "k", inputs) is None) == (factor == "k")
 
 
 def test_the_cut_linear_lowers_to_the_fp8_byte_slab(tmp_path):
     """Under a copy stage the weight stages as raw e4m3 bytes in padded rows beside an f32 scale
     slab, and one drain reads both; no 16-bit weight tile and no packed-pair table appear."""
     graph, _, _ = _linear(tmp_path)
-    src = "\n".join(_lower(graph, _pins("cut", "d2/smem-async")))
-    assert "emmy_mma_load_b_smem_trans_f8s_bf16" in src
+    kernels = _lower(graph, _pins("cut", "d2/smem-async", graph=graph))
+    b_loads = [load for load in statements(kernels, FragmentLoad) if load.role == "b"]
+    assert b_loads and all(
+        load.staged and load.b_trans and (load.src_dtype, load.dtype) == (F8E4M3, BF16) and load.scale_buffer == "_bs_smem"
+        for load in b_loads
+    ), "one drain reads the e4m3 bytes and their scale"
     # tile_n = 32 rows of (128 bytes + the 16 B pad), two ring slots; one f32 scale per row.
-    assert "__nv_fp8_e4m3 _b_smem[9216]" in src and "float _bs_smem[32]" in src
-    assert "EMMY_F4_LUT" not in src
+    slabs = {smem.name: (smem.dtype.name, math.prod(smem.extents)) for smem in statements(kernels, Smem)}
+    assert slabs["_b_smem"] == ("f8e4m3", 9216) and slabs["_bs_smem"] == ("f32", 32)
+    assert not [load for load in statements(kernels, FragmentLoad) if load.src_dtype.name.startswith("f4")], "no packed-pair table"
+
+
+def test_a_split_slice_one_block_long_lowers_to_the_fp8_byte_slab(tmp_path):
+    """Each slice of a split of K into the scale blocks reads one scale per row: the same byte slab and scale slab
+    as the unsplit matmul's, whose chunk is one block long too. A slice is one chunk, so its ring is one slot."""
+    graph, _, _ = _linear(tmp_path)
+    kernels = _lower(graph, _pins("cut", "d1/smem-async", graph=graph, reduce="g2k"))
+    b_loads = [load for load in statements(kernels, FragmentLoad) if load.role == "b"]
+    assert b_loads and all((load.src_dtype, load.scale_buffer) == (F8E4M3, "_bs_smem") for load in b_loads)
+    assert {smem.name: math.prod(smem.extents) for smem in statements(kernels, Smem)}["_bs_smem"] == 32
 
 
 def test_the_fused_quantize_refills_its_group_statistic_every_chunk(tmp_path):
     """Fused into the matmul, the activation's group maximum is a warp reduce at the head of each
     chunk's fill rather than a 128-element scan per slab cell."""
     graph, _, _ = _linear(tmp_path)
-    (src,) = _lower(graph, _pins("fuse", "d2/smem-async"))
-    loop = src.index("for (int _ks")
-    (state,) = re.findall(r"__shared__ float _a_stat_(acc\d+)\[16\];", src[:loop])
-    assert "__shfl_xor_sync" in src[loop:] and f"_a_stat_{state}[_sr] = {state}" in src[loop:]
+    ((grid,),) = [kernel.body for kernel in _lower(graph, _pins("fuse", "d2/smem-async")).values()]
+    loop = next(i for i, stmt in enumerate(grid.body) if isinstance(stmt, Loop) and stmt.axis.name == "_ks")
+    head, chunk = list(Body(grid.body[:loop]).iter()), list(Body((grid.body[loop],)).iter())
+    ((state, extents),) = [(smem.name, smem.extents) for smem in head if isinstance(smem, Smem) and smem.name.startswith("_a_stat_")]
+    assert extents == (16,)
+    assert any(isinstance(stmt, WarpShuffle) for stmt in chunk), "a warp reduce at the head of each chunk's fill"
+    assert any(isinstance(stmt, Write) and stmt.output == state for stmt in chunk), "the chunk refills the statistic"
 
 
 def test_the_seam_reads_the_group_maximum_as_a_per_chunk_statistic(tmp_path):
@@ -137,7 +181,6 @@ def test_a_chunk_body_that_computes_a_row_statistic_does_not_reload_it(tmp_path)
     from emmy.commands.trace import graph_from_code
     from emmy.compiler.context import Context
     from emmy.compiler.loader.synthesize import quantize_and_spell
-    from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     code = (
@@ -152,12 +195,15 @@ def test_a_chunk_body_that_computes_a_row_statistic_does_not_reload_it(tmp_path)
     # nested in the fill take no transport of their own.
     staged = {"STAGE@inner": "d1/smem", "STAGE@inner.1/map.1/inner": "", "STAGE@inner.1/map.2/reduce.1/inner": ""}
     with pinned_knobs({"PLACE": "fuse", "REDUCE": "", **staged}):
-        lowered = Pipeline.build(CUDA_PASSES).run(graph, ctx=Context.from_target((7, 0)))
-    (src,) = [s for node in lowered.nodes.values() if (s := getattr(node.op, "kernel_source", None))]
-    chunk = src[src.index("for (int _ks") :]
-    chunk = chunk[: chunk.index("for (int a")]
-    declared = re.findall(r"^\s*(?:float|__half|int) (\w+) = ", chunk, flags=re.M)
-    assert "_a_stat_" in src and len(declared) == len(set(declared))
+        _, kernels = compile_with_kernels(graph, ctx=Context.from_target((7, 0)))
+    (kernel,) = kernels.values()
+    assert any(smem.name.startswith("_a_stat_") for smem in statements(kernel, Smem))
+    (chunk,) = [loop for loop in statements(kernel, Loop) if loop.axis.name == "_ks"]
+    # Every scope of the chunk binds each value once (a fragment is a register set its loads refill, not a binding).
+    for stmt in (chunk, *Body((chunk,)).iter()):
+        for scope in stmt.nested():
+            declared = [name for inner in scope if isinstance(inner, (Assign, Load, Let)) for name in inner.defines()]
+            assert len(declared) == len(set(declared)), sorted(name for name in declared if declared.count(name) > 1)
 
 
 def _run(graph, bundle, ckpt, pins):
@@ -178,6 +224,7 @@ def _run(graph, bundle, ckpt, pins):
 
 
 @requires_cuda
+@pytest.mark.parametrize("reduce", ["", "g4k", "g8k"])
 @pytest.mark.parametrize(
     ("dtype", "atom", "stage"),
     [
@@ -188,12 +235,15 @@ def _run(graph, bundle, ckpt, pins):
 )
 @pytest.mark.xdist_group("cuda")
 @requires_sm(8)
-def test_the_byte_slab_matches_the_compute_fill_bit_for_bit(tmp_path, dtype, atom, stage):
+def test_the_byte_slab_matches_the_compute_fill_bit_for_bit(tmp_path, dtype, atom, stage, reduce):
     """The staged fp8 drain and the compute fill hand the tensor cores the same 16-bit values, so
-    the matmul agrees to the bit on either copy transport and either fragment dtype."""
+    the matmul agrees to the bit on either copy transport and either fragment dtype, whole or split
+    into slices of one scale block or half of one."""
     graph, bundle, ckpt = _linear(tmp_path, k=512, n=512, dtype=dtype)
-    staged = _run(graph.copy(), bundle, ckpt, _pins("cut", stage, atom=atom))
-    filled = _run(graph.copy(), bundle, ckpt, _pins("cut", "d1/smem", atom=atom))
+    # Each slice streams two chunks, so a two-slot ring is one: a stream of one chunk holds one slot whatever the pin.
+    pins = dict(atom=atom, reduce=reduce, chunk={"": "k8", "g4k": "k4", "g8k": "k2"}[reduce])
+    staged = _run(graph.copy(), bundle, ckpt, _pins("cut", stage, graph=graph, **pins))
+    filled = _run(graph.copy(), bundle, ckpt, _pins("cut", "d1/smem", graph=graph, **pins))
     assert np.array_equal(staged, filled)
 
 
@@ -205,7 +255,7 @@ def test_the_fused_quantize_matches_the_cut_one_bit_for_bit(tmp_path):
     value, so fusing it into the matmul's fill changes nothing the tensor cores see."""
     graph, bundle, ckpt = _linear(tmp_path, k=512, n=512)
     fused = _run(graph.copy(), bundle, ckpt, _pins("fuse", "d2/smem-async"))
-    cut = _run(graph.copy(), bundle, ckpt, _pins("cut", "d2/smem-async"))
+    cut = _run(graph.copy(), bundle, ckpt, _pins("cut", "d2/smem-async", graph=graph))
     assert np.array_equal(fused, cut)
 
 

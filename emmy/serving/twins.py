@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING
 
 from emmy.compiler.loader.exl3 import coded_tensor_storage
 from emmy.serving.coded_head import Nvfp4HeadSpec, head_graph, nvfp4_head_stored
-from emmy.serving.release import EXPERT_PREFILL_M
+from emmy.serving.release import EXPERT_GROUP, EXPERT_PREFILL_M, SUMMED_SLOT_ROWS, slot_widths
 
 if TYPE_CHECKING:
     from emmy.compiler.graph import Graph
@@ -66,8 +66,15 @@ def twin_width(name: str) -> int | None:
 
 
 def _bound_tensors(graph) -> frozenset:
-    """The checkpoint tensors a traced program binds."""
-    return frozenset(path for _, op in graph.loadable_constants() for path in (op.source_path, *(p for p, _ in op.source_parts)) if path)
+    """The checkpoint tensors a traced program binds, each with the shape it is read at. A path alone names a tensor
+    inside one checkpoint only: a hardware golden holds programs of many models, whose ``weight`` or
+    ``input_layernorm.weight`` are different tensors, and the shape keeps them apart where it differs."""
+    return frozenset(
+        (path, tuple(shape or ()))
+        for _, op in graph.loadable_constants()
+        for path, shape in ((op.source_path, op.source_shape), *op.source_parts)
+        if path
+    )
 
 
 def _width(graph) -> float:
@@ -89,7 +96,7 @@ def fork_less_weights(graph, ctx) -> set[str]:
     return fork_less_reads(Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph.copy(), ctx=ctx, db=None))
 
 
-def twins_in_build_order(graphs, fork_less):
+def twins_in_build_order(graphs, fork_less, *, of=None):
     """``(key, scope)`` for each traced program of ``graphs`` (key -> program), in the order the serving runner builds a
     wrapper's twins (it orders its builds explicitly; the serving audit, the golden target walk and a run of one named
     realization order through this).
@@ -99,13 +106,20 @@ def twins_in_build_order(graphs, fork_less):
     costs most, decide it. Before any of them decides, the scope settles folded every weight ``fork_less`` (graph ->
     names; :func:`fork_less_weights`) finds a fork-less reader of in any of them. A program that binds no checkpoint
     tensor has a scope of its own, and so does each of native generation's twins (``-native``): native preparation
-    compiles every program alone, under no settled layout. The grouping needs the exact same set: two twins of one
-    wrapper that differed by one bound tensor would get separate scopes here, though serving shares one per wrapper."""
+    compiles every program alone, under no settled layout, but a batched step's Gated DeltaNet layer (``gdn8-batch``,
+    and a batched verify step's ``gdn24-verify``),
+    which it compiles in the layouts of the plugin's, so the pack binds its weights once. The grouping needs the exact
+    same set: two twins of one wrapper that differed by one bound tensor would get separate scopes here, though serving
+    shares one per wrapper.
+    With ``of``, only the family of program ``of`` is built: no other program is lowered for ``fork_less``."""
     families: dict[frozenset, list] = {}
     for key, graph in graphs.items():
-        alone = "-native" in str(key) or not _bound_tensors(graph)
+        native = "-native" in str(key) and not (str(key).startswith("gdn") and ("-batch" in str(key) or "-verify" in str(key)))
+        alone = native or not _bound_tensors(graph)
         families.setdefault(frozenset({("own", key)}) if alone else _bound_tensors(graph), []).append(key)
     for keys in families.values():
+        if of is not None and of not in keys:
+            continue
         scope = LayoutScope()
         for key in keys:
             scope.fix(str(key), fork_less(graphs[key]))
@@ -214,6 +228,7 @@ def capture_serving_twins(model: str, serving: ServingConfig) -> dict[str, Graph
     common = {
         "dtype": serving.dtype or PLUGIN_DTYPE,
         "expert_slices": serving.tensor_parallel_size,
+        "slot_width": serving.decode_bucket,
         "verify_width": serving.verify_width,
         "embed_gpu": serving.embed_gpu,
     }
@@ -234,10 +249,11 @@ def native_twins(model: str, serving: ServingConfig) -> dict[str, Graph]:
     """Native generation's own programs for ``model`` (``<repo>@<revision>`` or a local checkpoint), traced as its
     preparation compiles them at any context (``prepare.trace_programs``): in the config's dtype, the checkpoint's
     when it names none, as ``emmy serve --native`` does; at the config's decode and prefill widths, where native's
-    trunk is the plugin's twins; with its cache data type; with its expert and embedding budgets on the device; for a
-    config that answers images, with the image path (``native/vision.py``), whose tower pieces are the plugin's tower
-    twins; and under speculative decoding with the checkpoint's multi-token-prediction head drafting the config's
-    draft tokens. Unlike the other twins they read the checkpoint: native preparation traces the loaded model."""
+    trunk is the plugin's twins, and at native's own wider chunk when the config names one; with its cache data type;
+    with its expert and embedding budgets on the device; for a config that answers images, with the image path
+    (``native/vision.py``), whose tower pieces are the plugin's tower twins; under speculative decoding with the
+    checkpoint's multi-token-prediction head drafting the config's draft tokens; and with its batched steps. Unlike
+    the other twins they read the checkpoint: native preparation traces the loaded model."""
     from emmy import config  # noqa: PLC0415
     from emmy.compiler.loader.safetensors import split_revision  # noqa: PLC0415
     from emmy.serving.native.prepare import PREFILL_SIZE, load_drafter, load_model, trace_programs  # noqa: PLC0415
@@ -251,10 +267,12 @@ def native_twins(model: str, serving: ServingConfig) -> dict[str, Graph]:
             lm,
             ckpt=ckpt,
             decode_width=serving.decode_width,
-            prefill_size=serving.prefill_width or PREFILL_SIZE,
+            prefill_size=serving.native_prefill or serving.prefill_width or PREFILL_SIZE,
+            prefill_bucket=serving.prefill_width,
             kv_cache_dtype=serving.kv_cache_dtype,
             drafter=drafter,
             vision=model if serving.images else None,
+            batch_widths=serving.native_batch,
         )
 
 
@@ -268,6 +286,7 @@ def capture_twin_graphs(
     dtype: str = "float16",
     static_only: bool = False,
     expert_slices: int = 1,
+    slot_width: int = 1,
     lora_rank: int | None = None,
     verify_width: int = 0,
     embed_gpu: int | None = None,
@@ -294,9 +313,11 @@ def capture_twin_graphs(
     only the proven decode-1/prefill-0 envelope and emits M=1 without any standard or symbolic twins.
     ``expert_slices`` is the serving tensor-parallel width: each rank holds that slice of every routed expert and
     of a Qwen4Exp shared expert (:func:`~emmy.compiler.trace.huggingface.slice_routed_experts`), so the expert and
-    post twins are the sliced programs serving compiles. ``verify_width`` is a speculative verify step's widest request: a GDN layer
-    then also traces the programs that keep each row's state (``gdn3rows``) at widths 1 to it, and a checkpoint with
-    a multi-token-prediction head traces its prologue (``mtp-prologue-sym``); the head's layer is a full-attention
+    post twins are the sliced programs serving compiles, and the fixed-slot program is also traced at ``slot_width``
+    rows (the decode bucket), which a decode step of sliced experts rides. ``verify_width`` is a speculative verify
+    step's widest request: a GDN layer then also traces the programs that keep each row's state (``gdn3rows``) at
+    widths 1 to it, and a checkpoint with a multi-token-prediction head traces its prologue (``mtp-prologue-sym``);
+    the head's layer is a full-attention
     layer of the trunk's shape, whose twins the trunk's carry, unless a coded checkpoint stores the head dense: its
     layer then has twins of its own (``pre16-mtp``). A checkpoint whose output head serving keeps coded
     (NVFP4, untied, one rank) adds the head program (``head-sym``), and an untied table ``embed_gpu`` pages (fewer
@@ -327,7 +348,7 @@ def capture_twin_graphs(
         retarget_constants_to_model,
         slice_routed_experts,
     )
-    from emmy.serving.gen_runner import EMBED_PAGE_ROWS, embed_gather_graph, trace_split  # noqa: PLC0415
+    from emmy.serving.gen_runner import EMBED_PAGE_ROWS, embed_gather_graph, query_key_graph, trace_split  # noqa: PLC0415
 
     model, revision = split_revision(model)
     cfg = AutoConfig.from_pretrained(model, revision=revision)
@@ -397,7 +418,25 @@ def capture_twin_graphs(
 
     def emit_experts(parts, expert_w, suffix, members):
         """The expert twins of one MoE profile: one per serving width, the M=1 and prefill ones every MoE boot
-        builds, and the fixed-slot decode program."""
+        builds, the fixed-slot decode program and, on sliced experts, the grouped prefill programs."""
+        transposed = moe_expert_layout(parts[1])[0]
+
+        def spell(name, graph, lead=()):
+            """Record one expert program, its weights spelled in the checkpoint's coding (``lead``: a stacked expert
+            axis)."""
+            if storage:
+                graphs.update(_spell_expert_twins(name, graph, storage, lead=lead))
+            elif mxfp4 is not None:
+                # BEFORE fp8: a checkpoint can declare an fp8 trunk beside natively MXFP4
+                # routed experts (DeepSeek V4), and the experts are what this twin records.
+                graphs.update(_spell_mxfp4_expert_twins(name, graph, mxfp4, members, transposed))
+            elif nvfp4 is not None:
+                graphs.update(_spell_nvfp4_expert_twins(name, graph, nvfp4, members, transposed))
+            elif fp8 is not None:
+                graphs.update(_spell_fp8_expert_twins(name, graph, fp8, members))
+            else:
+                graphs[name] = graph
+
         # Every MoE boot compiles the M=1 expert program — the fixed-slot tier runs it — whatever
         # widths the trunk serves, so the expert twins carry width 1 too. A boot with an any-width
         # program also compiles the static M=256 expert prefill twin.
@@ -407,39 +446,43 @@ def capture_twin_graphs(
             rows = 8 if m is None else m
             examples = _expert_examples(parts[1], rows, hidden, td, split_gate_up=bool(storage))
             argnames = ["x"] if m is None else None
-            graph = trace_split(expert_w, examples, argnames)
-            expert_name = f"expert{name}{suffix}"
-            if storage:
-                graphs.update(_spell_expert_twins(expert_name, graph, storage))
-            elif mxfp4 is not None:
-                # BEFORE fp8: a checkpoint can declare an fp8 trunk beside natively MXFP4
-                # routed experts (DeepSeek V4), and the experts are what this twin records.
-                graphs.update(_spell_mxfp4_expert_twins(expert_name, graph, mxfp4, members, moe_expert_layout(parts[1])[0]))
-            elif nvfp4 is not None:
-                graphs.update(_spell_nvfp4_expert_twins(expert_name, graph, nvfp4, members, moe_expert_layout(parts[1])[0]))
-            elif fp8 is not None:
-                graphs.update(_spell_fp8_expert_twins(expert_name, graph, fp8, members))
-            else:
-                graphs[expert_name] = graph
+            spell(f"expert{name}{suffix}", trace_split(expert_w, examples, argnames))
         # The fixed-slot decode program: the row's k picks gathered from the E-stacked expert tensors
-        # (``build_moe_slots_wrapper``), spelled like the per-expert twins with the expert axis leading.
+        # (``build_moe_slots_wrapper``), spelled like the per-expert twins with the expert axis leading. On sliced
+        # experts a decode step up to the slot width rides the slots too, every row against its own picks at once, in
+        # the narrowest of the slot widths that holds it (``expert-slots2``, ``-slots4``, ``-slots8``); the one-row
+        # program stays the one-token step's.
         top_k = int(getattr(text, "num_experts_per_tok", 0) or 0)
-        if top_k:
+        chunk = slot_width if expert_slices > 1 and slot_width > 1 and not transposed else 1
+        # A Qwen4Exp program of up to ``SUMMED_SLOT_ROWS`` rows also weights its picks by the router's scores, sums
+        # them and adds the shared expert's output: the layer's routed sum (``ExpertFFN.slots_sum``).
+        qwen4_exp = getattr(text, "model_type", None) == "qwen4_exp_text"
+        for rows in (1, *slot_widths(chunk)) if top_k else ():
+            summed = qwen4_exp and rows <= SUMMED_SLOT_ROWS
             count = int(parts[1].gate_up_proj.shape[0])
-            one = _expert_examples(parts[1], 1, hidden, td, split_gate_up=bool(storage))
-            stacked = [one[0], torch.zeros(top_k, dtype=torch.int64), *(torch.zeros((count, *a.shape), dtype=a.dtype) for a in one[1:])]
-            graph = trace_split(build_moe_slots_wrapper(expert_w), stacked, None)
-            slots_name = f"expert-slots{suffix}"
-            if storage:
-                graphs.update(_spell_expert_twins(slots_name, graph, storage, lead=(count,)))
-            elif mxfp4 is not None:
-                graphs.update(_spell_mxfp4_expert_twins(slots_name, graph, mxfp4, members, moe_expert_layout(parts[1])[0]))
-            elif nvfp4 is not None:
-                graphs.update(_spell_nvfp4_expert_twins(slots_name, graph, nvfp4, members, moe_expert_layout(parts[1])[0]))
-            elif fp8 is not None:
-                graphs.update(_spell_fp8_expert_twins(slots_name, graph, fp8, members))
-            else:
-                graphs[slots_name] = graph
+            one = _expert_examples(parts[1], rows, hidden, td, split_gate_up=bool(storage))
+            picks = (top_k,) if rows == 1 else (rows, top_k)
+            sums = [torch.zeros(picks, dtype=td), torch.zeros(rows, hidden, dtype=td)] if summed else []
+            stacked = [
+                one[0],
+                torch.zeros(picks, dtype=torch.int64),
+                *sums,
+                *(torch.zeros((count, *a.shape), dtype=a.dtype) for a in one[1:]),
+            ]
+            graph = trace_split(build_moe_slots_wrapper(expert_w, "slots_sum" if summed else "slots"), stacked, None)
+            spell(f"expert-slots{rows if rows > 1 else ''}{suffix}", graph, (count,))
+        # The grouped prefill programs on sliced experts, for a boot with an any-width program: one launch over
+        # ``EXPERT_GROUP`` experts, each against a block of its routed rows (``x[G, R, H]``, ``sel[G]``), gathered from
+        # the same E-stacked tensors. Blocks of ``EXPERT_PREFILL_M`` rows carry the experts routed more rows than the
+        # slot width, blocks of the slot width the rest.
+        if top_k and expert_slices > 1 and not transposed and None in widths and hasattr(expert_w, "blocks"):
+            count = int(parts[1].gate_up_proj.shape[0])
+            for rows in sorted({chunk, EXPERT_PREFILL_M} - {1}):
+                one = _expert_examples(parts[1], rows, hidden, td, split_gate_up=bool(storage))
+                stacked = [torch.zeros((EXPERT_GROUP, *one[0].shape), dtype=td), torch.zeros(EXPERT_GROUP, dtype=torch.int64)]
+                stacked += [torch.zeros((count, *a.shape), dtype=a.dtype) for a in one[1:]]
+                graph = trace_split(build_moe_slots_wrapper(expert_w, "blocks"), stacked, None)
+                spell(f"expert-group{EXPERT_GROUP}x{rows}{suffix}", graph, (count,))
 
     def emit_halves(block, pre_w, post_w, suffix, members):
         """The ``pre`` and ``post`` twins of one attention layer at every serving width, scoped to ``members`` (the
@@ -563,6 +606,14 @@ def capture_twin_graphs(
     # The gather of a token-embedding table serving pages (``EMMY_GEN_EMBED_GPU`` below its page count).
     if embed_gpu is not None and embed_gpu < -(-vocab // EMBED_PAGE_ROWS) and not tied:
         graphs["embed-sym"] = embed_gather_graph(vocab, hidden, td)
+    # The query and key norms and rope of the sparse attention the 1Cat fork hosts (Qwen3.8-Flash-Next), one program
+    # for every such layer, whose weights are its inputs, at a rank's heads.
+    if getattr(text, "model_type", None) == "qwen4_exp_text":
+        heads, kv_heads, head_dim = text.num_attention_heads, text.num_key_value_heads, text.head_dim
+        rotary = int(head_dim * text.rope_parameters.get("partial_rotary_factor", 1.0))
+        graphs["qk-norm-rope-sym"] = query_key_graph(
+            heads // expert_slices, max(1, kv_heads // expert_slices), head_dim, rotary, text.max_position_embeddings, text.rms_norm_eps, td
+        )[0]
     if images:
         from emmy.serving.vision_tower import tower_twins  # noqa: PLC0415
 

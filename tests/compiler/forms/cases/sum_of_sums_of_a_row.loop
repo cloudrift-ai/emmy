@@ -1,0 +1,42 @@
+# A sum of sums leaves with the sums it folds. The loop over the groups holds two sums of the same inner loop, and the
+# one that reads the row alone is a subroutine over the rows with its own copy of what it folds.
+# body
+for i in 0..4:
+  for j in 0..8:
+    for c in 0..6:
+      for k in 0..16:
+        x = load X[i, c, k]
+        w = load W[j, c, k]
+        a <- add(a, x) over k
+        b <- add(b, w) over k
+      p = a * a
+      q = a * b
+      s <- add(s, p) over c
+      t <- add(t, q) over c
+    v = s * t
+    O[i, j] = v
+# form
+sub s_ca2ebf08a036(p0 in 0..4, p1 in 0..6) -> acc0:
+  for a0 in 0..16:
+    in0 = load X[p0, p1, a0]
+    acc0 <- add(acc0, in0) over a0
+sub s_9e931de0108f(p0 in 0..8, p1 in 0..6) -> acc0:
+  for a0 in 0..16:
+    in0 = load W[p0, p1, a0]
+    acc0 <- add(acc0, in0) over a0
+sub s_633e885dda70(p0 in 0..4) -> acc0:
+  for a0 in 0..6:
+    v0 = call s_ca2ebf08a036[X](p0, a0)
+    v1 = v0 * v0
+    acc0 <- add(acc0, v1) over a0
+sub s_28900334cf3c(p0 in 0..4, p1 in 0..8) -> v4:
+  for a0 in 0..6:
+    v0 = call s_ca2ebf08a036[X](p0, a0)
+    v1 = call s_9e931de0108f[W](p1, a0)
+    v2 = v0 * v1
+    acc0 <- add(acc0, v2) over a0
+  v3 = call s_633e885dda70[X](p0)
+  v4 = acc0 * v3
+for a0 in 0..32:
+  v0 = call s_28900334cf3c[X, W](a0 / 8, a0 % 8)
+  O[a0 / 8, a0 % 8] = v0

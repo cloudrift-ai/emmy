@@ -35,7 +35,7 @@ from emmy.provisioning.cloudrift import (
     validate_team_id_access,
     wait_for_status,
 )
-from emmy.provisioning.errors import CapacityExhausted, TerminalProvisionError
+from emmy.provisioning.errors import CapacityExhausted, InstanceTypeNotOffered, TerminalProvisionError
 
 API_KEY = "test-api-key"
 API_URL = "https://api.test.cloudrift.ai"
@@ -257,6 +257,7 @@ async def test_terminate_instances_by_tags_terminates_every_active_match(mock_ap
         [
             {"id": "inst-1", "status": "Active"},
             {"id": "inst-2", "status": "Initializing"},
+            {"id": "inst-3", "status": "Unknown"},
             {"id": "inst-old", "status": "Terminated"},
         ],
         [{"id": "inst-1", "status": "Deactivating"}],
@@ -264,11 +265,11 @@ async def test_terminate_instances_by_tags_terminates_every_active_match(mock_ap
 
     result = await terminate_instances_by_tags(API_KEY, ["emmy", "gh-job:7"], API_URL, audit_delay=0)
 
-    assert result == ["inst-1", "inst-2"]
+    assert result == ["inst-1", "inst-2", "inst-3"]
     mock_api.assert_awaited_once_with(
         "POST",
         "/api/v1/instances/terminate",
-        {"selector": {"ById": ["inst-1", "inst-2"]}},
+        {"selector": {"ById": ["inst-1", "inst-2", "inst-3"]}},
         API_KEY,
         API_URL,
     )
@@ -293,6 +294,7 @@ async def test_terminate_instances_by_tags_fails_when_audit_stays_active(mock_ap
     [
         ("Active", True),
         ("Initializing", True),
+        ("Unknown", True),
         ("Deactivating", False),
         ("Inactive", False),
         ("Terminated", False),
@@ -910,16 +912,29 @@ async def test_wait_for_status_returns_none_on_fail_status(mock_get, mock_sleep)
 @patch("emmy.provisioning.cloudrift.asyncio.sleep", new_callable=AsyncMock)
 @patch("emmy.provisioning.cloudrift._get_instance_info", new_callable=AsyncMock)
 async def test_wait_for_status_returns_none_on_failed_status(mock_get, mock_sleep, caplog):
-    """The v059 'Failed' status short-circuits without the caller listing it, and logs the reason."""
+    """The 'Failed' status short-circuits without the caller listing it, and logs the reason."""
     mock_get.return_value = {
         "id": "inst-123",
         "status": "Failed",
-        "failure": {"cause": "DockerImagePullFailed", "user_message": "image pull failed: unauthorized"},
+        "error_alert": {"Failed": {"cause": "VmBootFailed", "user_message": "VM failed to boot: bad image"}},
     }
     with caplog.at_level("ERROR"):
         info = await wait_for_status(API_KEY, "inst-123", "Active", timeout=120)
     assert info is None
-    assert "image pull failed: unauthorized" in caplog.text
+    assert "VM failed to boot: bad image" in caplog.text
+
+
+@patch("emmy.provisioning.cloudrift.asyncio.sleep", new_callable=AsyncMock)
+@patch("emmy.provisioning.cloudrift._get_instance_info", new_callable=AsyncMock)
+async def test_wait_for_status_keeps_polling_while_node_is_not_reporting(mock_get, mock_sleep):
+    """'Unknown' means the node isn't reporting; the rental may still become Active."""
+    mock_get.side_effect = [
+        {"id": "inst-123", "status": "Unknown", "error_alert": {"Warning": {"NodeNotResponding": {}}}},
+        _active_response(ready=True),
+    ]
+    info = await wait_for_status(API_KEY, "inst-123", "Active", timeout=120, fail_statuses={"Inactive"})
+    assert info is not None
+    assert mock_get.await_count == 2
 
 
 @patch("emmy.provisioning.cloudrift.asyncio.sleep", new_callable=AsyncMock)
@@ -1098,6 +1113,19 @@ async def test_create_instance_429_raises_capacity_exhausted(mock_rent, tmp_path
 
 
 @patch("emmy.provisioning.cloudrift._rent_instance", new_callable=AsyncMock)
+async def test_create_instance_503_node_of_another_type_is_not_a_full_node(mock_rent, tmp_path):
+    """A pinned node that carries another instance type answers 503 with that reason, not 400."""
+    key_file = tmp_path / "id_ed25519.pub"
+    key_file.write_text("ssh-ed25519 AAAA test@host\n")
+    node = "f8c403e6-7101-11ee-b00d-63f746883a19"
+    body = f"Can't find node to allocate instance {node}, reason: node is not of instance type h200-8-generic"
+    mock_rent.side_effect = _http_status_error(503, body=body)
+
+    with pytest.raises(InstanceTypeNotOffered):
+        await create_instance(API_KEY, "h200-8-generic.1", str(key_file), api_url=API_URL, node=node)
+
+
+@patch("emmy.provisioning.cloudrift._rent_instance", new_callable=AsyncMock)
 async def test_create_instance_400_instance_not_found_raises_capacity(mock_rent, tmp_path):
     """400 'Instance X not found' is a per-datacenter availability signal; advance candidates."""
     import pytest
@@ -1107,7 +1135,7 @@ async def test_create_instance_400_instance_not_found_raises_capacity(mock_rent,
 
     mock_rent.side_effect = _http_status_error(400, body="Instance h200-8-generic.1 not found")
 
-    with pytest.raises(CapacityExhausted):
+    with pytest.raises(InstanceTypeNotOffered):
         await create_instance(API_KEY, "h200-8-generic.1", str(key_file), api_url=API_URL)
 
 

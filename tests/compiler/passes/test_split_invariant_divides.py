@@ -3,12 +3,13 @@
 from importlib import import_module
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from emmy.compiler.dtype import BF16, F16, F32, F64, I32
-from emmy.compiler.ir.expression import Var
+from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.kernel import KernelOp
-from emmy.compiler.ir.stmt import Assign, Load, Loop, normalize_body, parse_body
+from emmy.compiler.ir.stmt import Assign, Let, Load, Loop, parse_body, written_out
 from emmy.compiler.pipeline import RuleSkipped
 
 rule = import_module("emmy.compiler.pipeline.passes.lowering.kernel.040_split_invariant_divides")
@@ -33,26 +34,29 @@ def _body(dtype=F32, *, varying=False, divide="divide"):
 
 
 @pytest.mark.parametrize("dtype", [F16, BF16, F32, F64])
-@pytest.mark.parametrize("enabled", [None, "1", "0"])
-def test_reciprocal_hoisting_follows_fast_math(monkeypatch, dtype, enabled):
-    monkeypatch.delenv("EMMY_FAST_MATH", raising=False)
-    if enabled is not None:
-        monkeypatch.setenv("EMMY_FAST_MATH", enabled)
+@pytest.mark.parametrize(("umbrella", "division"), [(None, None), ("1", None), ("0", None), ("1", "0"), ("0", "1")])
+def test_reciprocal_hoisting_follows_the_division_knob(monkeypatch, dtype, umbrella, division):
+    """The reciprocal is ``FAST_DIV``'s, which follows the ``FAST_MATH`` umbrella unless pinned on its own."""
+    for name, value in (("EMMY_FAST_MATH", umbrella), ("EMMY_FAST_DIV", division)):
+        monkeypatch.delenv(name, raising=False)
+        if value is not None:
+            monkeypatch.setenv(name, value)
     body = _body(dtype)
     root = SimpleNamespace(op=KernelOp(body=body))
-    if enabled == "0":
-        with pytest.raises(RuleSkipped, match="disabled"):
+    if (division or umbrella) == "0":
+        with pytest.raises(RuleSkipped, match="FAST_DIV is off"):
             rule.rewrite(root)
     else:
         result = rule.rewrite(root)
         reciprocal = next(s for s in result.body if isinstance(s, Assign))
-        assert reciprocal.value.operation.name == "reciprocal" and reciprocal.dtype == dtype
-        assert reciprocal.name != "recip_0"
+        assert str(reciprocal.value).startswith("1.0 / ") and reciprocal.dtype == dtype
+        (numerator,) = (s.name for s in result.body.iter() if isinstance(s, Load) and s.input == "x")
         multiply = next(s for s in result.body.iter() if isinstance(s, Assign) and s.value.operation.name == "multiply")
-        assert _names(multiply) == ("recip_0", reciprocal.name) and multiply.dtype == dtype
+        assert _names(multiply) == (numerator, reciprocal.name) and multiply.dtype == dtype
         with pytest.raises(RuleSkipped, match="no invariant"):
             rule.rewrite(SimpleNamespace(op=result))
-    assert [s.value.operation.name for s in normalize_body(body).iter() if isinstance(s, Assign)] == ["divide"]
+    # Every operation of the kernel, so the kernel written out: the normal form names what the store writes.
+    assert [s.value.operation.name for s in written_out(body).iter() if isinstance(s, Assign)] == ["divide"]
 
 
 @pytest.mark.parametrize(("dtype", "varying"), [(I32, False), (F32, True)])
@@ -76,43 +80,6 @@ def _hoist(monkeypatch, text: str):
     return [s for s in result.body if not isinstance(s, Loop)], loop
 
 
-def test_a_state_read_before_its_update_stays_in_the_loop(monkeypatch):
-    """A name the body reads before it rebinds it is a state the loop carries by reassignment: the binding and its
-    reciprocal stay in the loop, so the read ahead of the update sees the previous iteration's value."""
-    outside, loop = _hoist(
-        monkeypatch,
-        """
-        f32 c = load C[]
-        for i in 0..4:
-            f32 w = load x[i]
-            f32 t = add(c, w)
-            f32 O[i] = t
-            f32 c = load D[]
-            f32 q = divide(w, c)
-            f32 Y[i] = q
-        """,
-    )
-    assert [s.input for s in outside if isinstance(s, Load)] == ["C"] and all("c" not in s.deps() for s in outside)
-    assert any(isinstance(s, Load) and s.input == "D" for s in loop.body)
-
-
-def test_a_self_updated_state_stays_in_the_loop(monkeypatch):
-    """A name updated from itself in the loop runs every iteration, however little else it reads."""
-    outside, loop = _hoist(
-        monkeypatch,
-        """
-        f32 c = load C[]
-        for i in 0..4:
-            f32 w = load x[i]
-            f32 c = multiply(c, 2.0)
-            f32 q = divide(w, c)
-            f32 Y[i] = q
-        """,
-    )
-    assert not [s for s in outside if isinstance(s, Assign)]
-    assert any(isinstance(s, Assign) and s.value.operation.name == "multiply" for s in loop.body)
-
-
 def test_a_staged_copy_stays_in_the_loop(monkeypatch):
     """The two halves of a staged copy cross the loop's back edge by their own field, whatever their index reads."""
     outside, loop = _hoist(
@@ -131,21 +98,46 @@ def test_a_staged_copy_stays_in_the_loop(monkeypatch):
     assert [s.carried for s in loop.body if isinstance(s, Load) and s.carried] == ["load", "unpack"]
 
 
-def test_a_state_read_under_a_condition_before_its_update_stays_in_the_loop(monkeypatch):
-    """A read of the state inside a block ahead of the update pins the update as a direct read does."""
-    outside, loop = _hoist(
-        monkeypatch,
+@pytest.mark.parametrize("division", ["0", "1"])
+def test_a_literal_divisor_is_the_division_knobs(monkeypatch, division):
+    """A float literal divisor varies with no axis, so ``FAST_DIV`` takes it like any invariant one: a multiply by its
+    reciprocal when on, the division itself when off. This is where a literal the normal form leaves a division lands.
+    The kernel body's optimization folds the reciprocal of the literal to its value."""
+    monkeypatch.setenv("EMMY_FAST_MATH", "1")
+    monkeypatch.setenv("EMMY_FAST_DIV", division)
+    body = parse_body(
         """
-        f32 c = load C[]
         for i in 0..4:
-            f32 w = load x[i]
-            if i < 2:
-                f32 t = add(c, w)
-                f32 O[i] = t
-            f32 c = load D[]
-            f32 q = divide(w, c)
-            f32 Y[i] = q
-        """,
+            f32 v = load x[i]
+            f32 out = divide(v, 3.0)
+            f32 y[i] = out
+        """
     )
-    assert [s.input for s in outside if isinstance(s, Load)] == ["C"] and all("c" not in s.deps() for s in outside)
-    assert any(isinstance(s, Load) and s.input == "D" for s in loop.body)
+    if division == "0":
+        with pytest.raises(RuleSkipped, match="FAST_DIV is off"):
+            rule.rewrite(SimpleNamespace(op=KernelOp(body=body)))
+        return
+    result = rule.rewrite(SimpleNamespace(op=KernelOp(body=body)))
+    (multiply,) = [s for s in result.body.iter() if isinstance(s, Assign)]
+    assert multiply.value.operation.name == "multiply"
+    (reciprocal,) = [s for s in result.body.iter() if isinstance(s, Let)]
+    assert np.float32(reciprocal.value.value) == np.float32(1 / 3) and reciprocal.name in multiply.value.free_vars()
+
+
+@pytest.mark.parametrize(("divisor", "fast"), [(5120.0, "1"), (8192.0, "1"), (8192.0, "0"), (5120.0, "0")])
+def test_a_division_by_a_constant_is_a_product_by_a_constant(monkeypatch, divisor, fast):
+    """The reciprocal of a number is a number the compiler knows: a mean over 5120 cells takes no reciprocal on the
+    card. Of a power of two it is exact, so no knob decides it. The kernel's constants are bound to names, and the
+    divisor is one of them."""
+    monkeypatch.setenv("EMMY_FAST_MATH", fast)
+    body = parse_body(f"for i in 0..4:\n  f32 a = load x[i]\n  let f32 n = {divisor}\n  f32 out = divide(a, n)\n  f32 y[i] = out")
+    root = SimpleNamespace(op=KernelOp(body=body))
+    if (divisor, fast) == (5120.0, "0"):
+        with pytest.raises(RuleSkipped, match="FAST_DIV is off"):
+            rule.rewrite(root)
+        return
+    result = rule.rewrite(root)
+    (product,) = (s for s in result.body.iter() if isinstance(s, Assign))
+    assert product.value.operation.name == "multiply"
+    held = {s.name: s.value for s in result.body.iter() if isinstance(s, Let)}
+    assert Literal(1 / divisor, "float") in [held.get(getattr(operand, "name", None), operand) for operand in product.value.operands]

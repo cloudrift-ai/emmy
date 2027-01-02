@@ -1,0 +1,63 @@
+import NormalForm.OnRange
+
+/-!
+# Integer expressions of one loop variable
+
+`x` is the loop variable, and no example gives the loop a size. Each is
+decided by the first values of the two sides, in Lean's own kernel.
+-/
+
+namespace NormalForm.Examples
+
+def x : Formula := .var
+instance (n : ℕ) : OfNat Formula n := ⟨.lit n⟩
+instance : Add Formula := ⟨.add⟩
+instance : Sub Formula := ⟨.sub⟩
+instance : HMul ℤ Formula Formula := ⟨.mul⟩
+instance : HDiv Formula ℕ+ Formula := ⟨.div⟩
+instance : HMod Formula ℕ+ Formula := ⟨.mod⟩
+
+/-- `a == b` -/
+def is (a b : Formula) : Test := .and (.le a b) (.le b a)
+
+/-- `x / 2` is less than half by `x % 2`, and the choice in it does nothing: `2 * ((1 <= x ? x : 0) / 2) + x % 2` -/
+def halves : Formula := (2 : ℤ) * (Formula.choose (.le 1 x) x 0 / (2 : ℕ+)) + x % (2 : ℕ+)
+
+example : halves.Same x := by decide
+
+-- `1 == x % 2 || 1 != x` holds at every trip. `x + 1 <= x` holds at none, and `x == 3` at some.
+example : (Test.or (is 1 (x % (2 : ℕ+))) (.not (is 1 x))).Always := by decide
+example : (Test.not (.le (x + 1) x)).Always ∧ ¬ (Test.not (is x 3)).Always ∧ ¬ (is x 3).Always := by decide
+
+example : (x / (2 : ℕ+) / (3 : ℕ+)).Same (x / (6 : ℕ+)) := by decide
+example : ((x + 4) / (2 : ℕ+)).Same (x / (2 : ℕ+) + 2) := by decide
+example : (x % (4 : ℕ+) / (2 : ℕ+)).Same (x / (2 : ℕ+) % (2 : ℕ+)) := by decide
+example : (x.min 5).Same (x - (x - 5).max 0) := by decide
+example : ¬ (x / (2 : ℕ+)).Same ((x + 1) / (2 : ℕ+)) := by decide
+
+/-- `x % 2 == 0 ? x : 0` -/
+def evenOnly : Formula := .choose (is (x % (2 : ℕ+)) 0) x 0
+
+-- Its period is 2. From 0 to 2 the even numbers rise by 2, and from 1 to 3 the odd ones by nothing: two slopes.
+#guard evenOnly.form = ⟨0, 2, [0, 0, 2, 0]⟩
+-- No threshold makes 1 a period.
+example : ¬ ∃ past, Straight evenOnly.eval past 1 := fun ⟨_, h⟩ =>
+  absurd ((form_shapes _ _ (form_computed evenOnly) _ _).1 h).2.2 (by decide)
+
+-- The forms of expressions that are equal are the same, also where the shapes computed from them are not.
+#guard halves.form = x.form ∧ halves.shape ≠ x.shape
+#guard (x.min 5).form = ⟨5, 1, [0, 1, 2, 3, 4, 5, 5]⟩ ∧ (x - (x - 5).max 0).form = (x.min 5).form
+#guard ((x - 3).max 0).form = ⟨3, 1, [0, 0, 0, 0, 1]⟩
+#guard (x / (2 : ℕ+)).form = ⟨0, 2, [0, 0, 1, 1]⟩ ∧ (x % (2 : ℕ+)).form = ⟨0, 2, [0, 1, 0, 1]⟩
+
+-- A form gives every value of its function, far past the stored ones.
+#guard (x.min 5).form.at_ 1000 = 5 ∧ evenOnly.form.at_ 1000 = 1000 ∧ evenOnly.form.at_ 1001 = 0
+
+-- `min(x, 5)` and `x` are equal on `0..6` and not on `0..7`. Their forms differ, and 7 values are enough for any range.
+example : (∀ n < 6, (x.min 5).eval n = x.eval n) ∧ (x.min 5).eval 6 ≠ x.eval 6 := by decide
+#guard (x.min 5).form ≠ x.form ∧ Shape.enough ⟨5, 1⟩ ⟨0, 1⟩ = 7
+
+-- The stored values grow with the threshold: a clamp at 100 stores 102.
+#guard ((x - 100).max 0).form.values.length = 102
+
+end NormalForm.Examples

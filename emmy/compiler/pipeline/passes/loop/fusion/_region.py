@@ -7,11 +7,7 @@ from dataclasses import replace
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp, splice_graph
-
-
-def carries_state(op: LoopOp) -> bool:
-    """Whether ``op`` holds a carried state — a recurrence rolled into one kernel."""
-    return bool(op.body.carries)
+from emmy.compiler.ir.loop.assembly import typed
 
 
 def writes_in_place(node: Node) -> bool:
@@ -22,19 +18,18 @@ def writes_in_place(node: Node) -> bool:
 
 def live_outputs_of(graph: Graph, region: set[str]) -> tuple[str, ...]:
     """The region's buffers read outside it or exported by the graph, in topological order."""
-    graph_outputs = set(graph.outputs)
     live: list[str] = []
     for nid in graph.topological_order():
         if nid not in region:
             continue
         for buf in graph.nodes[nid].buffer_names():
-            if buf in graph_outputs or graph.buffer_users(buf) - region:
+            if buf in graph.outputs or graph.buffer_users(buf) - region:
                 live.append(buf)
     return tuple(live)
 
 
 def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str, ...]) -> LoopOp | None:
-    """Splice one maximal region, sharing equal upstream demands across roots."""
+    """Join one maximal region into a kernel (``assembly.joined``)."""
     order = [nid for nid in graph.topological_order() if nid in region]
     sub = Graph()
     external: list[str] = []
@@ -44,13 +39,20 @@ def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str,
             assert producer is not None
             if producer.id not in region and inp not in external:
                 external.append(inp)
+    types = {}
     for ext_id in external:
         ext_t = graph.buffer(ext_id)
         assert ext_t is not None
         sub.add_node(InputOp(), [], ext_t, node_id=ext_id)
+        types[ext_id] = ext_t.dtype
     for nid in order:
         node = graph.nodes[nid]
-        sub.add_node(node.op, list(node.inputs), outputs=node.outputs, node_id=nid)
+        # A load of what the region does not compute says its buffer's type before the region is joined: the kernel
+        # is formed once, from the whole computation.
+        op = node.op
+        if isinstance(op, LoopOp) and (body := typed(op.body, types)) != op.body:
+            op = replace(op, body=body)
+        sub.add_node(op, list(node.inputs), outputs=node.outputs, node_id=nid)
     sub.outputs = list(live_outputs)
 
     result = splice_graph(sub)
@@ -74,8 +76,10 @@ def wrap_multi_output_fragment(graph: Graph, merged: LoopOp, live_outputs: tuple
     # Root insertion may reorder sibling loop nests. Kernel ABI order follows
     # graph liveness, not incidental body order.
     merged = replace(merged, outputs=dict(zip(new_buffers, tensors, strict=True)))
-    # A buffer an output is stored over is an edge the body never loads; it stays an input.
-    inputs = [*merged.inputs, *(t.alias for t in tensors if t.alias is not None and t.alias not in merged.inputs)]
+    # A buffer an output is stored over is an edge the body never loads; it stays an input where the graph holds it.
+    # A constant the kernel states in its body is no buffer any more, and an output stored over one names it still.
+    stored_over = [t.alias for t in tensors if t.alias is not None and graph.buffer(t.alias) is not None]
+    inputs = [*merged.inputs, *(alias for alias in stored_over if alias not in merged.inputs)]
     frag = Graph()
     for inp_id in inputs:
         ext_t = graph.buffer(inp_id)

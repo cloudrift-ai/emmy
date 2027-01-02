@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 import torch
 
-from emmy.compiler.backend.paging import DECISIONS, MOVES, PageCopy, PagingProgram, PagingUpdate
+from emmy.compiler.backend.paging import DECISIONS, MOVES, STATE, PageCopy, PageTableUpdate, PagingProgram, PagingUpdate
 from tests.compiler.helpers import requires_cuda
 
 PAGES, SLOTS, ELEMS, MOVED = 12, 3, 4, 4
@@ -20,16 +20,19 @@ NAMES = ("marks", "table", "slot_page", "page_slot", "age", "host", "slot_addres
 
 
 class _Step(torch.nn.Module):
-    """One pager step as one module — the decisions, the table update, the copy — which the plan splices in turn."""
+    """One pager step as one module — the decisions, the state update, the page table's update, the copy — which the
+    plan splices in turn."""
 
     def __init__(self):
         super().__init__()
-        self.decide, self.update, self.copy = PagingProgram(), PagingUpdate(), PageCopy()
+        self.decide, self.update, self.table, self.copy = PagingProgram(), PagingUpdate(), PageTableUpdate(), PageCopy()
 
     def forward(self, marks, table, slot_page, page_slot, age, host, slot_address, clock, pages, slots):
         moves = torch.zeros(MOVED, dtype=torch.int64)
-        *decisions, moved_page, moved_slot = self.decide(marks, slot_page, page_slot, age, clock, moves, moves.clone())
-        table, slot_page, page_slot, age, clock = self.update(table, slot_page, page_slot, age, host, slot_address, clock, *decisions)
+        decided = self.decide(marks, slot_page, page_slot, age, clock, moves, moves.clone())
+        hit_slot, miss_slot, evicted_page, moved_page, moved_slot = decided
+        slot_page, page_slot, age, clock = self.update(slot_page, page_slot, age, clock, hit_slot, miss_slot, evicted_page)
+        table = self.table(table, host, slot_address, miss_slot, evicted_page)
         return table, slot_page, page_slot, age, self.copy(moved_page, moved_slot, pages, slots), clock
 
 
@@ -71,7 +74,7 @@ def _check(got: dict, expected: tuple):
 
 @pytest.mark.parametrize("resident", [0, 3])
 def test_the_paging_programs_match_their_eager_reference_over_a_sequence_of_steps(resident):
-    """The three programs compiled one by one and run in turn, as the plan splices them, against the eager step. A
+    """The four programs compiled one by one and run in turn, as the plan splices them, against the eager step. A
     resident page is a hit in no slot: it never takes a slot or leaves its home."""
     from emmy.compiler.backend.loop.backend import LoopBackend
     from emmy.compiler.trace.torch import trace_module
@@ -80,21 +83,11 @@ def test_the_paging_programs_match_their_eager_reference_over_a_sequence_of_step
     state = _state(resident)
     feed = _inputs(state, _marks(rng, 0), 0, pages)
     decide_args = ("marks", "slot_page", "page_slot", "age", "clock", *MOVES)
-    update_args = (
-        "table",
-        "slot_page",
-        "page_slot",
-        "age",
-        "host",
-        "slot_address",
-        "clock",
-        "hit_slot",
-        "miss_slot",
-        "evicted_page",
-    )
-    produced = {"decide": (*DECISIONS, *MOVES), "update": ("table", "slot_page", "page_slot", "age", "clock"), "copy": ("slots",)}
+    update_args = (*STATE, *DECISIONS)
+    table_args = ("table", "host", "slot_address", "miss_slot", "evicted_page")
+    produced = {"decide": (*DECISIONS, *MOVES), "update": STATE, "table": ("table",), "copy": ("slots",)}
     decisions = dict(zip(produced["decide"], step.decide(*(feed[n] for n in decide_args)), strict=True))
-    parts = (("decide", decide_args), ("update", update_args), ("copy", (*MOVES, "pages", "slots")))
+    parts = (("decide", decide_args), ("update", update_args), ("table", table_args), ("copy", (*MOVES, "pages", "slots")))
     programs = [
         (part, backend.compile(trace_module(getattr(step, part), tuple({**feed, **decisions}[n] for n in names))), names)
         for part, names in parts
@@ -180,6 +173,50 @@ def test_a_paged_buffer_with_slots_takes_its_inspector_and_the_paging_program_ah
     assert plan.paged == {"w": (0, 1, PAGE_SLOTS), "w__view": (0, 1, PAGE_SLOTS)}
     view = next(b for b in plan.buffers if b.name == "w__view")
     assert view.alias is None and view.resolve_shape({}) == (ROWS, COLS * 4 // 8)
+
+
+def test_a_kernel_that_reads_a_paged_buffer_twice_takes_one_inspector_per_read():
+    """Two reads of ``w`` in one kernel may mark one page, and a kernel stores each cell once (the normal form refuses
+    two stores of one buffer it cannot keep apart): each read takes an inspector of its own, the first clearing the
+    page list and the second adding to it, ahead of one paging run."""
+    import torch.nn as nn
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.backend.plan import plan_from_graph
+    from emmy.compiler.trace.torch import trace_module
+
+    class Toy(nn.Module):
+        def forward(self, w, sel, other, x):
+            return w[sel] * x + w[other]
+
+    w = torch.arange(ROWS * COLS, dtype=torch.float32).reshape(ROWS, COLS)
+    graph = trace_module(Toy(), (w, torch.tensor([5, 1]), torch.tensor([2, 3]), torch.full((2, COLS), 2.0)))
+    graph.hints.set("cuda.paged_buffers", (("w", 0, 1, PAGE_SLOTS),))
+    plan = plan_from_graph(CudaBackend().compile(graph))
+    inspectors = [lc for lc in plan.launches if ".inspect." in lc.node_id]
+    assert sorted(lc.arg_names for lc in inspectors) == [("other", "add__w__marks"), ("sel", "add__w__marks")]
+    assert [lc.zero_outputs for lc in inspectors] == [("add__w__marks",), ()]
+    assert plan.launches[:2] == inspectors and plan.launches[-1].node_id == "add"
+
+
+def test_a_paged_buffer_indexed_by_a_value_read_from_it_is_refused():
+    """``w[w[sel, 0]]``: the inspector of the outer read would need the page the inner one reads, which only the run it
+    plans would move in, so the compile refuses it by name."""
+    import torch.nn as nn
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.backend.plan import plan_from_graph
+    from emmy.compiler.trace.torch import trace_module
+
+    class Toy(nn.Module):
+        def forward(self, w, sel, x):
+            return w[w[sel, 0].long()] * x
+
+    w = torch.arange(ROWS * COLS, dtype=torch.float32).reshape(ROWS, COLS) % ROWS
+    graph = trace_module(Toy(), (w, torch.tensor([5, 1]), torch.full((2, COLS), 2.0)))
+    graph.hints.set("cuda.paged_buffers", (("w", 0, 1, PAGE_SLOTS),))
+    with pytest.raises(ValueError, match="indexes the paged buffer 'w' by a value read from it"):
+        plan_from_graph(CudaBackend().compile(graph))
 
 
 def test_a_paged_buffer_with_no_slots_takes_no_paging_program():
@@ -280,7 +317,7 @@ def test_the_symbolic_decision_kernels_keep_independent_sweeps_apart():
     from emmy.compiler.backend.paging import _paging_plan
     from emmy.compiler.dtype import I64
 
-    decide, _, _ = _paging_plan(I64)
+    decide, *_ = _paging_plan(I64)
     for kernel, spec in decide.kernels.items():
         stack: list[tuple[int, str]] = []
         for line in spec.source.splitlines():
@@ -290,6 +327,73 @@ def test_the_symbolic_decision_kernels_keep_independent_sweeps_apart():
                 outer = {extent for depth, extent in stack if depth < indent} - {match.group(1)}
                 assert not outer, f"{kernel}: a loop over {match.group(1)} nests in one over {outer}"
                 stack.append((indent, match.group(1)))
+
+
+@pytest.mark.parametrize("word", ["i64", "i32", "i16", "u8"])
+def test_the_paging_plans_hold_no_constant(word):
+    """The paging programs compute with integers alone, and the compiler states an integer scalar in the kernel body.
+    Their plans therefore hold no constant buffer, so a step that splices them (the native vision tower's) has none
+    of theirs to bind."""
+    from emmy.compiler.backend.paging import _paging_plan
+    from emmy.compiler.dtype import get
+
+    for plan in _paging_plan(get(word)):
+        assert not plan.constants
+        assert not [buffer.name for buffer in plan.buffers if buffer.role == "constant"]
+
+
+@requires_cuda
+def test_buffers_of_one_page_list_take_one_paging_run_and_move_in_step():
+    """Two stacks of eight rows, three slots each, read at one selector by one launch: they share one page list, so
+    the launch takes one inspector and one decision over the first by name's state, then each stack's own page table
+    update and copy. Every step's result is the eager program's, and each stack's page table points the same pages at
+    its own slots, which hold its own rows."""
+    import torch.nn as nn
+
+    from emmy import emmy_runtime
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.backend.cuda.device import device
+    from emmy.compiler.backend.cuda.program import CompiledProgram
+    from emmy.compiler.backend.gpu_lock import gpu_lock
+    from emmy.compiler.backend.plan import plan_from_graph
+    from emmy.compiler.trace.torch import trace_module
+
+    class Toy(nn.Module):
+        def forward(self, w, v, sel, x):
+            return w[sel] * x + v[sel][:, :1]
+
+    toy, w, v = Toy(), torch.arange(ROWS * COLS, dtype=torch.float32).reshape(ROWS, COLS), -torch.arange(ROWS * 2.0).reshape(ROWS, 2)
+    x = torch.full((2, COLS), 2.0)
+    graph = trace_module(toy, (w, v, torch.tensor([5, 1]), x))
+    graph.hints.set("cuda.paged_buffers", (("w", 0, 1, PAGE_SLOTS), ("v", 0, 1, PAGE_SLOTS)))
+    plan = plan_from_graph(CudaBackend().compile(graph))
+    *paging, launch = plan.launches
+    parts = {".".join(lc.node_id.split(".")[1:3]) for lc in paging}
+    assert sum(".inspect." in lc.node_id for lc in paging) == 1
+    assert parts == {"v.inspect", "v.page", "v.copy", "w.page", "w.copy"}, parts
+    assert {lc.node_id.split(".")[1] for lc in paging if ".page." in lc.node_id and ".page.table." not in lc.node_id} == {"v"}
+    with gpu_lock():
+        hosts = {"w": w.pin_memory(), "v": v.pin_memory()}
+        pager = emmy_runtime.Pager()
+        program = CompiledProgram.build_from_plan(plan, {"sel": np.array([5, 1]), "x": x.numpy()})
+        for name, host in hosts.items():
+            pager.declare(device(), name, (0, host.data_ptr()), (ROWS, host[0].nbytes, PAGE_SLOTS, 0))
+            pager.bind(program.executor, name)
+        for picks in ([5, 1], [5, 7], [2, 7], [0, 3], [4, 0]):
+            sel = torch.tensor(picks)
+            program.upload_prefix({"sel": sel.numpy()})
+            program.run_once()
+            np.testing.assert_array_equal(program.outputs()[plan.outputs[0]].reshape(2, COLS), toy(w, v, sel, x).numpy())
+            held = []
+            for name, host in hosts.items():
+                table = np.frombuffer(program.executor.read(f"{name}__table"), dtype=np.int64)[:ROWS]
+                address = list(np.frombuffer(program.executor.read(f"{name}__slot_address"), dtype=np.int64))
+                slots = np.frombuffer(program.executor.read(f"{name}__slots"), dtype=np.float32).reshape(PAGE_SLOTS + 1, -1)
+                in_slots = {page: address.index(at) for page, at in enumerate(table) if at in address}
+                for page, slot in in_slots.items():
+                    np.testing.assert_array_equal(slots[slot], host[page].numpy())
+                held.append(in_slots)
+            assert held[0] == held[1] and set(picks) <= set(held[0]), held
 
 
 @requires_cuda
@@ -326,3 +430,113 @@ def test_a_listed_step_moves_the_page_its_host_lists_into_the_one_slot():
             got = np.frombuffer(program.executor.read("w__slots"), dtype=np.float32)[:elements]
             np.testing.assert_array_equal(got, home[page].numpy())
         assert program.executor.buffer("w__table")[0] == table_ptr
+
+
+def test_launches_of_one_page_list_take_one_run_while_their_selection_stands():
+    """Two launches reading both stacks at one selector take one run, ahead of the first; a launch between them that
+    writes the selector gives the second its own run."""
+    from dataclasses import replace
+
+    import torch.nn as nn
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.backend.paging import with_paging
+    from emmy.compiler.backend.plan import plan_from_graph
+    from emmy.compiler.trace.torch import trace_module
+
+    class Toy(nn.Module):
+        def forward(self, w, v, sel, x):
+            return w[sel] * x + v[sel][:, :1]
+
+    w, v = torch.arange(ROWS * COLS, dtype=torch.float32).reshape(ROWS, COLS), -torch.arange(ROWS * 2.0).reshape(ROWS, 2)
+    graph = trace_module(Toy(), (w, v, torch.tensor([5, 1]), torch.full((2, COLS), 2.0)))
+    graph.hints.set("cuda.paged_buffers", (("w", 0, 1, 0), ("v", 0, 1, 0)))
+    compiled = CudaBackend().compile(graph)
+    plan = plan_from_graph(compiled)
+    (launch,) = plan.launches
+    paged = {name: (axis, page, PAGE_SLOTS) for name, (axis, page, _) in plan.paged.items()}
+
+    def runs(*launches):
+        spliced = with_paging(replace(plan, launches=list(launches), paged=paged), compiled)
+        # A run is one pass of the decision program: its first kernel, whatever fusion named it, once per run.
+        decision = [lc.node_id for lc in spliced.launches if ".page." in lc.node_id]
+        return [name.split(".")[0] for name in decision if name == decision[0]]
+
+    assert runs(launch, launch) == [launch.node_id]
+    assert runs(launch, replace(launch, writes=("sel",)), launch) == [launch.node_id] * 2
+    # A write stored over the selector in place is a write of the selector.
+    sel = next(b for b in plan.buffers if b.name == "sel")
+    plan = replace(plan, buffers=[*plan.buffers, replace(sel, name="sel_out", role="scratch", alias="sel")])
+    assert runs(launch, replace(launch, writes=("sel_out",)), launch) == [launch.node_id] * 2
+
+
+def test_every_page_list_of_a_launch_takes_its_inspector_after_a_launch_that_writes_the_selector():
+    """Two stacks of different page counts are two page lists. A launch reading both, after one that writes their
+    selector, takes an inspector and a run for each list, between the two launches."""
+    from dataclasses import replace
+
+    import torch.nn as nn
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.backend.paging import with_paging
+    from emmy.compiler.backend.plan import plan_from_graph
+    from emmy.compiler.trace.torch import trace_module
+
+    class Toy(nn.Module):
+        def forward(self, w, v, sel, x):
+            return w[sel] * x + v[sel][:, :1]
+
+    w, v = torch.arange(ROWS * COLS, dtype=torch.float32).reshape(ROWS, COLS), -torch.arange(ROWS + 0.0).reshape(ROWS // 2, 2)
+    graph = trace_module(Toy(), (w, v, torch.tensor([3, 1]), torch.full((2, COLS), 2.0)))
+    graph.hints.set("cuda.paged_buffers", (("w", 0, 1, 0), ("v", 0, 1, 0)))
+    compiled = CudaBackend().compile(graph)
+    plan = plan_from_graph(compiled)
+    (launch,) = plan.launches
+    paged = {name: (axis, page, PAGE_SLOTS) for name, (axis, page, _) in plan.paged.items()}
+    writer = replace(launch, arg_names=("sel",), writes=("sel",))
+    spliced = with_paging(replace(plan, launches=[writer, launch], paged=paged), compiled)
+    ids = [lc.node_id for lc in spliced.launches]
+    assert ids[0] == launch.node_id and ids[-1] == launch.node_id
+    assert {lc.node_id.split(".")[1] for lc in spliced.launches[1:-1] if ".inspect." in lc.node_id} == {"w", "v"}
+
+
+def _late_step(clock: int) -> tuple[dict, dict]:
+    """A step of four slots over eight pages with the clock at ``clock``: pages 0-3 sit in slots 0-3, last used 1, 3,
+    2 and 4 steps ago; page 1 is marked again and pages 5 and 6 are new. The decisions' inputs, and the state update's
+    beyond the decisions."""
+    pages, slots = 8, 4
+    decide = {
+        "marks": np.array([0, 1, 0, 0, 0, 1, 1, 0, 0], dtype=np.int32),
+        "slot_page": np.array([0, 1, 2, 3, pages]),
+        "page_slot": np.array([0, 1, 2, 3, slots, slots, slots, slots, slots]),
+        "age": np.array([clock - 1, clock - 3, clock - 2, clock - 4, 0]),
+        "clock": np.array([clock]),
+        "moved_page": np.zeros(4, dtype=np.int64),
+        "moved_slot": np.zeros(4, dtype=np.int64),
+    }
+    return decide, {name: decide[name] for name in STATE}
+
+
+@requires_cuda
+def test_the_decisions_and_the_update_past_what_an_f32_holds_are_the_eager_programs():
+    """With the clock past 2**24, ages a step apart are keys an f32 does not tell apart. The compiled decision and
+    update programs compute them as integers: every slot, page, age and the next clock are the eager program's at
+    i64. The two least recently used free slots (3, then 2) take the two misses (5 and 6)."""
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.trace.torch import trace_module
+
+    def compiled(module, data):
+        graph = trace_module(module, tuple(torch.from_numpy(v) for v in data.values()))
+        backend = CudaBackend()
+        result, _ = backend.run(backend.compile(graph), input_data=data)
+        return [np.asarray(result.outputs[name]).reshape(-1) for name in graph.outputs]
+
+    decide, state = _late_step(2**24 + 5)
+    eager = [t.numpy() for t in PagingProgram()(*(torch.from_numpy(v) for v in decide.values()))]
+    for got, want in zip(compiled(PagingProgram(), decide), eager, strict=True):
+        np.testing.assert_array_equal(got, want)
+    assert list(eager[1][5:7]) == [3, 2]
+    update = {**state, **dict(zip(DECISIONS, eager, strict=False))}
+    want = [t.numpy() for t in PagingUpdate()(*(torch.from_numpy(v) for v in update.values()))]
+    for got, expected in zip(compiled(PagingUpdate(), update), want, strict=True):
+        np.testing.assert_array_equal(got, expected)

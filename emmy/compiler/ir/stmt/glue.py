@@ -14,6 +14,8 @@ from emmy.compiler.ir.expression import Expression
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.wire import register
 
+Subroutine = _ir.Subroutine
+
 Statement = _ir.Statement
 Body = _ir.Body
 register(Body)
@@ -38,17 +40,15 @@ class Identity:
     roles: tuple[object, ...]
 
 
-def canonicalize_identity(
-    stmts: Body | Iterable[Statement], *, cluster: bool = False, types: Mapping[str, object] | None = None
-) -> Identity:
-    """Key the normal form of ``stmts``, optionally with operations collapsed to compute-unit clusters.
+def canonicalize_identity(stmts: Body | Iterable[Statement], *, types: Mapping[str, object] | None = None) -> Identity:
+    """The exact key of ``stmts``: its text with every name by the order it is first met in.
 
     ``types`` colors each external buffer, so differently typed roles never share a rank and the order the buffers
     were declared in never reaches the key. A color enters the key as its ``repr``.
     """
     body = Body.coerce(stmts)
     colors = None if types is None else {name: repr(value) for name, value in types.items()}
-    key, arguments = body._identity(cluster, colors)
+    key, arguments = body._identity(colors)
     return Identity(key, arguments, tuple(None if types is None else types.get(name) for name in arguments))
 
 
@@ -73,6 +73,10 @@ class OutputSpec:
     # The store's guard: it runs only where ``when`` holds. A scatter pointed past the end of its
     # buffer stores nothing (``045_lower_scatter``); the guard reads the same values the index does.
     when: Expression | None = None
+    # Where the store is a recurrence's state, written at the step and the cell: the recurrence's seed, a
+    # subroutine over the cell that a read of the state before the first step finds. The term reads the state one
+    # step back as it reads any buffer.
+    seed: Subroutine | None = None
 
     def stmt(self) -> Statement:
         """The store as it stands in a statement stream: the write, under its guard when it has one."""
@@ -120,7 +124,7 @@ def _rewrite(self: Statement, rename_ssa, sigma: Sigma = Sigma.IDENTITY, axis_fn
         bound = [axis for stmt in Body((self,)).iter() for axis in stmt.bound_axes()]
         axes = [(axis, axis_fn(axis)) for axis in bound]
     rewritten = self._rewrite(names, mapping, axes)
-    if isinstance(sigma, Sigma) and type(sigma) is not Sigma:
+    if isinstance(sigma, Sigma) and not sigma.lands_only:
         rewritten = _apply_sigma(rewritten, sigma)
     return rewritten
 
@@ -156,19 +160,18 @@ def _fold[T](self: Body, fn: Callable[[Statement, tuple[T | None, ...], frozense
     return memo
 
 
-def _identity(self: Body, *, structural: bool = True, types: Mapping[str, object] | None = None) -> Identity:
+def _identity(self: Body, *, types: Mapping[str, object] | None = None) -> Identity:
     """This body's identity material: the canonical body over ``b0, b1, …``, which external buffer fills each role,
     and the role's type. Cached with the body in Rust, so an op rebuilt over this body reads the identity its
     predecessor computed."""
-    return canonicalize_identity(self, cluster=structural, types=types)
+    return canonicalize_identity(self, types=types)
 
 
-def _structural_key(self: Body, *, structural: bool = True, types: Mapping[str, object] | None = None) -> str:
-    """The canonical digest for structural-equivalence queries: two bodies that differ only by SSA / axis names,
-    commutative-arg order or external-buffer names produce the same key; with ``structural=True`` the op within a
-    compute-unit cluster normalizes away too (the schedule-equivalent reading), ``structural=False`` keeps the exact
-    ops. ``types`` colors the buffers, so bodies reading one structure through differently typed roles key apart."""
-    return canonicalize_identity(self, cluster=structural, types=types).key
+def _structural_key(self: Body, *, types: Mapping[str, object] | None = None) -> str:
+    """The exact key of this body: two bodies that differ only by SSA / axis names or external-buffer names
+    produce the same key. ``types`` colors the buffers, so bodies reading one structure through differently typed
+    roles key apart."""
+    return canonicalize_identity(self, types=types).key
 
 
 def _repr(self: Statement) -> str:

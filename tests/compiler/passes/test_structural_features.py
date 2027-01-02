@@ -10,7 +10,9 @@ the fused kernels (``search/features.stamps``).
 
 from __future__ import annotations
 
+from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph
+from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.stmt import Body, parse_body
@@ -81,8 +83,8 @@ def test_reduce_multiset_distinguishes_one_vs_two_reduce():
     two = structure_features(_softmax_body())
     assert one["S_n_reduce_loop"] == 1.0
     assert two["S_n_reduce_loop"] == 2.0
-    assert two["S_reduce_max"] == 1.0 and two["S_reduce_add"] == 1.0
-    assert "S_reduce_max" not in one
+    assert two["S_reduce_maximum"] == 1.0 and two["S_reduce_add"] == 1.0
+    assert "S_reduce_maximum" not in one
     assert one != two
 
 
@@ -127,22 +129,61 @@ def test_extent_products_saturate_without_building_unbounded_integers():
     assert feats["S_ext_reduce_prod"] == 2.0**124
 
 
-def test_symbolic_axis_counted_and_excluded_from_prod():
-    body = parse_body(
+def test_a_symbolic_axis_counts_at_the_size_the_kernel_is_compiled_for():
+    """Every extent feature of a symbolic kernel is its static twin's at the same size, and only the count of symbolic
+    axes tells the two apart: one kernel at two token counts is two rows."""
+
+    def body(tokens: int, extent: str) -> Body:
+        written = parse_body(
+            f"""
+            for s in 0..{extent}:
+                for k in 0..64:
+                    x = load a[s, k]
+                    acc <- add(acc, x)
+                o[s] = acc
+            """
+        )
+        return Body(stmt.rewrite(lambda name: name, axis_fn=lambda axis: _sized(axis, tokens)) for stmt in written)
+
+    def _sized(axis: Axis, tokens: int) -> Axis:
+        return axis if axis.extent.is_static else Axis(axis.name, Dim(axis.extent, hint=tokens))
+
+    for tokens in (512, 131072):
+        symbolic, static = structure_features(body(tokens, "seq_len")), structure_features(body(tokens, str(tokens)))
+        assert (symbolic.pop("S_ext_n_symbolic_axis"), static.pop("S_ext_n_symbolic_axis")) == (1.0, 0.0)
+        assert symbolic == static
+        assert symbolic["S_ext_free_prod"] == tokens
+
+
+def test_a_loop_over_a_range_counts_the_steps_it_takes():
+    """A split's partial walks its share of the sum in each block, so it does the work of the whole sum once and not once
+    per block; a causal row folds the keys up to its own, half of them on average."""
+    split = structure_features(
+        parse_body(
+            """
+            for block in 0..8:
+                for i in 0..4:
+                    for k in block * 16..block * 16 + 16 of 128:
+                        x = load a[i, k]
+                        acc <- add(acc, x) over k
+                    o[block, i] = acc
+            """
+        )
+    )
+    whole = structure_features(_rms_body(ext_i=4, ext_k=128))
+    assert (split["S_ext_reduce_max"], split["S_ext_serial_cell_work"], split["S_ext_free_prod"]) == (16.0, 16.0, 32.0)
+    assert split["S_ext_free_prod"] * split["S_ext_reduce_prod"] == whole["S_ext_free_prod"] * whole["S_ext_reduce_prod"]
+    assert split["S_ext_trips"] == 8 * 4 * (16 * 2 + 1)
+    causal = parse_body(
         """
-        for s in 0..seq_len:
-            for k in 0..64:
-                x = load a[s, k]
-                acc <- add(acc, x)
-            o[s] = acc
+        for row in 0..64:
+            for k in 0..row + 1 of 64:
+                x = load a[row, k]
+                acc <- add(acc, x) over k
+            o[row] = acc
         """
     )
-    feats = structure_features(body)
-    assert feats["S_ext_n_symbolic_axis"] == 1.0
-    # The symbolic free axis is excluded from the product → empty free → 1.0.
-    assert feats["S_ext_free_prod"] == 1.0
-    assert feats["S_ext_n_free_axis"] == 0.0
-    assert feats["S_ext_reduce_prod"] == 64.0
+    assert structure_features(causal)["S_ext_trips"] == 64 * (32.5 * 2 + 1)
 
 
 def _nested_reduce_body(ext_k1: int = 16, ext_k2: int = 32) -> Body:
@@ -178,7 +219,7 @@ def test_serial_cell_work_takes_the_max_path_over_sibling_reduces():
     assert feats["S_ext_reduce_prod"] == 64.0 * 64.0
 
 
-def test_serial_cell_work_saturates_and_skips_symbolic_extents():
+def test_serial_cell_work_saturates():
     # A reduce loop is one that accumulates: the nested pair folds a load through ``acc``.
     huge = parse_body(
         f"""
@@ -190,16 +231,6 @@ def test_serial_cell_work_saturates_and_skips_symbolic_extents():
         """
     )
     assert structure_features(huge)["S_ext_serial_cell_work"] == 2.0**124
-    symbolic = parse_body(
-        """
-        for s in 0..seq_len:
-            for k in 0..64:
-                x = load a[s, k]
-                acc <- add(acc, x)
-        """
-    )
-    # The symbolic reduce extent contributes no factor; the static nested reduce still counts.
-    assert structure_features(symbolic)["S_ext_serial_cell_work"] == 64.0
 
 
 def test_trips_count_every_statement_once_per_enclosing_trip():
@@ -211,7 +242,7 @@ def test_trips_count_every_statement_once_per_enclosing_trip():
     assert feats["S_ext_trips"] == 8 * (16 * (32 * 2 + 2) + 1)
 
 
-def test_trips_saturate_and_count_a_symbolic_extent_once():
+def test_trips_saturate():
     huge = parse_body(
         f"""
         for outer in 0..{2**62}:
@@ -220,14 +251,6 @@ def test_trips_saturate_and_count_a_symbolic_extent_once():
         """
     )
     assert structure_features(huge)["S_ext_trips"] == 2.0**124
-    symbolic = parse_body(
-        """
-        for s in 0..seq_len:
-            for k in 0..64:
-                o[] = x
-        """
-    )
-    assert structure_features(symbolic)["S_ext_trips"] == 64.0
 
 
 def test_dtype_multiset_needs_the_kernels_buffers():
@@ -276,12 +299,42 @@ def test_triple_matmul_features_include_both_nested_reductions():
     fused, loops = _fused_loops(g)
     assert len(loops) == 1
     struct = stamps(loops[0])
-    assert struct == structure_features(loops[0].body, loops[0].inputs), "a loop kernel's S_* row is its own body's"
+    written = loops[0].written_out().body
+    assert struct == structure_features(written, loops[0].inputs), "a loop kernel's S_* row is its own body's, written out"
     assert not loops[0].knobs, "and nothing writes it onto the op"
     assert struct["S_n_reduce_loop"] == 2.0
     assert struct["S_ext_n_reduce_axis"] == 2.0
     assert struct["S_ext_reduce_prod"] == 128.0 * 48.0
     assert struct["S_ext_reduce_max"] == 128.0
+
+
+def test_a_recurrence_is_stamped_where_its_kernel_runs_it():
+    """A kernel's identity holds a state's step in a subroutine. Its stamps read the step where the kernel calls it,
+    once per step and cell: the loads, the reduction and the work of a step are the kernel's own."""
+    carrying = LoopOp(
+        body=parse_body(
+            """
+            sub zero(p0 in 0..8) -> v0:
+              let f32 v0 = 0.0
+            sub state(p0 in 0..4, p1 in 0..8) -> v2 seed zero[]:
+              for a0 in 0..16:
+                in0 = load w[p1, a0]
+                in1 = load x[p0, a0]
+                v0 = in0 * in1
+                acc0 <- add(acc0, v0) over a0
+              v1 = recur(p0 - 1, p1)
+              v2 = acc0 + v1
+            for a0 in 0..4:
+              for a1 in 0..8:
+                v0 = call state[w, x](a0, a1)
+                out[a0, a1] = v0
+            """
+        )
+    )
+    struct = stamps(carrying)
+    assert struct["S_n_load"] == 3.0, "the step's two operands and the state one step back"
+    assert struct["S_n_reduce_loop"] == 1.0 and struct["S_ext_reduce_prod"] == 16.0
+    assert struct["S_ext_trips"] > 4 * 8 * 16, "a step's product is counted per step and cell"
 
 
 def test_uncommon_shape_extents_land_in_features():

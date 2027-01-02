@@ -1,4 +1,6 @@
-"""Kernel-set decisions to a fixpoint: every stored Fold-edge cut, then every cross-CTA split."""
+"""Kernel-set decisions to a fixpoint: the kernel cache replay, then the cut pass, which places the kernel's seams
+(a subroutine cut or kept, an output region), then lays out each transposed constant, then offers every cross-CTA
+split."""
 
 from __future__ import annotations
 

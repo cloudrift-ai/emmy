@@ -11,7 +11,7 @@ from emmy.compiler.dtype import F8E4M3, decode_f4x2
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.frontend.ir import LinearOp, ReshapeOp
-from emmy.compiler.ir.tensor.ir import ElementwiseOp, ReduceOp
+from emmy.compiler.ir.tensor.ir import ElementwiseOp, RangeOp, ReduceOp
 from emmy.compiler.loader.quant import (
     _AWQ4,
     _GPTQ4,
@@ -353,15 +353,14 @@ def test_spell_nvfp4_inputs_refuses_storage_that_does_not_pack_the_logical_weigh
         spell_nvfp4_inputs(graph, {"w": ((8, 32), (8, 2))})
 
 
-def test_spell_mxfp4_inputs_keeps_the_nibble_shift_at_the_lane_extent():
-    """The shift that picks a byte's low or high nibble depends on the lane alone. Built at the
-    weight extent instead, it is a constant cone as wide as the weights, which folds into a device
-    table read once per decoded nibble inside the K-loop — four bytes of traffic per half-byte of
-    weight. The awq4 unpack builds it small and broadcasts at the use site; so does this one."""
+def test_spell_mxfp4_inputs_states_the_nibble_shift_as_a_range_over_the_lanes():
+    """The shift that picks a byte's low or high nibble depends on the lane alone, so it is a range over the two
+    lanes: the kernel computes it from its coordinate. A product at the weight extent instead is a constant cone
+    as wide as the weights, which folds into a device table read once per decoded nibble inside the K-loop."""
     graph = _input_graph((8, 64))
     spell_mxfp4_inputs(graph, {"w": ((8, 2, 16), (8, 2))}, transposed=False)
     graph.validate()
-    assert tuple(d.as_static() for d in graph.nodes["w_shifts"].output.shape) == (1, 1, 1, 2)
+    assert graph.nodes["w_shifts"].op == RangeOp(start=0, stop=8, step=4, dtype="i32")
 
 
 def test_spell_mxfp4_inputs_decodes_in_place_for_the_f_linear_orientation():
@@ -409,7 +408,6 @@ def test_spell_mxfp4_inputs_takes_a_stacked_expert_tensor():
         assert spell_mxfp4_inputs(graph, {"w": (blocks.shape, scales.shape)}, transposed=transposed) == {"w": "w_scale"}
         graph.validate()
         assert tuple(d.as_static() for d in graph.nodes["w"].output.shape) == blocks.shape
-        assert tuple(d.as_static() for d in graph.nodes["w_shifts"].output.shape) == (1, 1, 1, 1, 2)
         x = np.linspace(-1, 1, np.prod(shape), dtype=np.float32).reshape(shape)
         backend = NumpyBackend()
         compiled = backend.compile(graph)
@@ -593,7 +591,7 @@ def test_spell_dynamic_activations_reuses_one_shared_w8a8_value(tmp_path):
     assert spell_dynamic_fp8_activations(g, str(tmp_path)) == 0
 
 
-def test_spell_static_activations_share_one_round_trip_per_scale(tmp_path):
+def test_spell_static_activations_share_one_encode_per_scale(tmp_path):
     bits = _finite_bits((8, 16))
     weight_scale = torch.ones((1,), dtype=torch.float32)
     tensors = {}
@@ -619,14 +617,106 @@ def test_spell_static_activations_share_one_round_trip_per_scale(tmp_path):
     assert spell_dynamic_fp8_activations(g, str(tmp_path)) == 0
     assert spell_static_fp8_activations(g, str(tmp_path)) == 3
 
-    # q and k were calibrated to one scale and read one round trip; o has its own.
-    assert g.nodes["y_q"].inputs[0] == g.nodes["y_k"].inputs[0] != g.nodes["y_o"].inputs[0]
+    # q and k were calibrated to one scale and decode one encode's codes, each for itself; o has its own encode.
+    values = {name: g.nodes[f"y_{name}"].inputs[0] for name in ("q", "k", "o")}
+    assert len(set(values.values())) == 3
+    codes = {name: g.nodes[g.nodes[value].inputs[0]].inputs[0] for name, value in values.items()}
+    assert codes["q"] == codes["k"] != codes["o"] and g.buffer(codes["q"]).dtype == F8E4M3
     assert len([n for n in _ops_by_type(g, ElementwiseOp) if n.op.op.name == "to_f8e4m3"]) == 2
     assert not [n for n in _ops_by_type(g, ReduceOp) if n.op.op.name == "maximum"]
     assert not any(node.hints.get("trace.materialize") for node in g.nodes.values())
     scale_paths = {op.source_path for op in _constants(g).values() if op.source_path and op.source_path.endswith("activation_scale")}
     assert scale_paths == {"layer.q.activation_scale", "layer.o.activation_scale"}
     assert spell_static_fp8_activations(g, str(tmp_path)) == 0
+
+
+def test_a_static_fp8_activation_read_from_two_kernels_reaches_both_products_as_fp8_bytes(tmp_path):
+    """Two FP8 linears calibrated to one scale read one activation, and a running sum stands between them (a Gated
+    DeltaNet layer's ``in_proj_qkv`` before its recurrence and ``in_proj_z`` after it). The lift holds the sum and both
+    products in one kernel that carries the sum from launch to launch, and the kernel encodes the activation each
+    product reads. The codes are a seam: cut, they cross as bytes, and the product reads FP8 bytes, not a 16-bit
+    decoded value."""
+    from emmy.compiler.context import Context
+    from emmy.compiler.ir.schedule.classic.refusals import _warp_atoms
+    from emmy.compiler.ir.tensor.ir import ScanOp
+    from emmy.compiler.ir.tile.ir import TileOp
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, realize, reduction
+
+    m, k, n = 32, 512, 256
+    tensors = {}
+    for name in ("q", "z"):
+        tensors[f"layer.{name}.weight"] = _fp8_tensor(_finite_bits((n, k)))
+        tensors[f"layer.{name}.weight_scale_inv"] = torch.ones((1,), dtype=torch.float32)
+        tensors[f"layer.{name}.activation_scale"] = torch.tensor(0.5, dtype=torch.float32)
+    _write_checkpoint(tmp_path, tensors, {**_FP8_QC, "activation_scheme": "static"})
+
+    def program() -> Graph:
+        g = Graph()
+        g.add_node(InputOp(), [], Tensor("x", (m, k), "bf16"), node_id="x")
+        for name in ("z", "q"):
+            weight = ConstantOp(name=f"p_{name}", source_path=f"layer.{name}.weight", source_shape=(n, k), source_dtype="bf16")
+            g.add_node(weight, [], Tensor(f"p_{name}", (n, k), "bf16"), node_id=f"p_{name}")
+            g.add_node(LinearOp(), ["x", f"p_{name}"], Tensor(f"y_{name}", (m, n), "bf16"), node_id=f"y_{name}")
+        g.add_node(ScanOp("sum", 0), ["y_q"], Tensor("running", (m, n), "bf16"), node_id="running")
+        g.add_node(ElementwiseOp(op="multiply"), ["running", "y_z"], Tensor("out", (m, n), "bf16"), node_id="out")
+        g.inputs, g.outputs = ["x"], ["out"]
+        assert spell_quantized_constants(g, str(tmp_path)) == 2
+        assert spell_static_fp8_activations(g, str(tmp_path)) == 2
+        return g
+
+    tiled = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(program())
+    (last,) = (node for node in tiled.nodes.values() if isinstance(node.op, TileOp))
+    assert last.op.own_buffers, "one kernel: the running sum's steps, a row of each product a step"
+    # Cut at the codes and at each product, the codes cross as bytes and each product is a kernel of its own, over
+    # all its rows.
+    seams = cuttable_seams(last.op)
+    products = tuple(seam for seam in seams if seam.target is not None and reduction(seam.target) is not None)
+    # The activation's codes: over its rows and its columns, where a weight's decode is over the weight's.
+    (codes_seam,) = [
+        seam
+        for seam in seams
+        if seam.target is not None
+        and [axis.extent.as_static() for axis in seam.target.axes] == [m, k]
+        and seam.target.body.definitions[seam.target.result].dtype == F8E4M3
+    ]
+    cut = realize(last, (codes_seam, *products))
+    codes = {tensor.name for node in cut.nodes.values() for tensor in node.outputs if tensor.dtype.name == "f8e4m3"}
+    readers = [node for node in cut.nodes.values() if isinstance(node.op, TileOp) and node.op.contractions and codes & set(node.inputs)]
+    assert readers, "a product reads the activation's codes"
+    for reader in readers:
+        for product in reader.op.contractions:
+            assert _warp_atoms(reader.op, Context.from_target((12, 0)), reader.op.sites[product].node) == ("mma_m16n8k32_e4m3_f32",)
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_modelopts_mixed_scheme_declares_static_fp8_activations_in_its_group(tmp_path, dynamic):
+    """NVIDIA's mixed modelopt checkpoints (Qwen3.8-27B-NVFP4) declare their FP8 leaves in a ``config_groups``
+    entry, the activations static 8-bit float with an ``input_scale`` per linear: each FP8 linear reads its input
+    through one round trip at that scale, as vLLM's FP8 linear computes. A dynamic group declares no static scale."""
+    bits = _finite_bits((8, 16))
+    tensors = {
+        "layer.q.weight": _fp8_tensor(bits),
+        "layer.q.weight_scale": torch.ones((1,), dtype=torch.float32),
+        "layer.q.input_scale": torch.tensor(0.5, dtype=torch.float32),
+    }
+    eight = {"num_bits": 8, "type": "float", "dynamic": False}
+    qc = {
+        "quant_method": "modelopt",
+        "quant_algo": "MIXED_PRECISION",
+        "config_groups": {"group_0": {"weights": eight, "input_activations": {**eight, "dynamic": dynamic}, "targets": ["layer.q"]}},
+    }
+    _write_checkpoint(tmp_path, tensors, qc)
+    g = Graph()
+    g.add_node(InputOp(), [], Tensor("x", (4, 16), "bf16"), node_id="x")
+    weight = ConstantOp(name="p_q", source_path="layer.q.weight", source_shape=(8, 16), source_dtype="bf16")
+    g.add_node(weight, [], Tensor("p_q", (8, 16), "bf16"), node_id="p_q")
+    g.add_node(LinearOp(), ["x", "p_q"], Tensor("y", (4, 8), "bf16"), node_id="y")
+    g.inputs, g.outputs = ["x"], ["y"]
+
+    assert spell_quantized_constants(g, str(tmp_path)) == 1
+    assert spell_static_fp8_activations(g, str(tmp_path)) == (0 if dynamic else 1)
+    assert len([n for n in _ops_by_type(g, ElementwiseOp) if n.op.op.name == "to_f8e4m3"]) == (0 if dynamic else 1)
 
 
 def test_spell_dynamic_activations_requires_checkpoint_declaration(tmp_path):

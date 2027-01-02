@@ -75,7 +75,10 @@ def _tiny_deepseek(path, transformers, torch):
         # expert 0); randomize it so serving actually exercises the routing.
         if getattr(layer.mlp, "is_hash", False):
             layer.mlp.gate.tid2eid.copy_(torch.randint(0, config.n_routed_experts, layer.mlp.gate.tid2eid.shape))
-    model.save_pretrained(path)
+    # The module names the docstring promises: by default Transformers 5 writes the checkpoint's own
+    # names back, which for this architecture are neither the module names nor the published ones
+    # (``model.layers.0.attn.norm`` for ``layers.0.attn.kv_norm``).
+    model.save_pretrained(path, save_original_format=False)
     # ``save_pretrained`` writes back the DERIVED per-layer lists, which the published checkpoint
     # does not carry; loading a config that has them marks those attributes ambiguous, and
     # transformers' own router can then no longer read ``num_local_experts`` at all. Save it the way

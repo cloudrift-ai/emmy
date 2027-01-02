@@ -20,7 +20,8 @@ from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, ReduceOp
 from emmy.compiler.pipeline import Pipeline
-from tests.compiler.helpers import qwen3_embedding_config, qwen3_embedding_model, requires_cuda
+from emmy.compiler.pipeline.search.pins import pinned_knobs
+from tests.compiler.helpers import F32_PRODUCTS, qwen3_embedding_config, qwen3_embedding_model, requires_cuda
 
 
 def _seq_len_dim(*, min: int = 5, max: int = 4096):
@@ -72,7 +73,8 @@ def test_lower_reduce_allows_symbolic_free_axis_static_reduce():
     lowered = Pipeline.build(["loop/lowering"]).run(graph)
     loop_nodes = [n for n in lowered.nodes.values() if isinstance(n.op, LoopOp)]
     assert loop_nodes, "expected at least one LoopOp after lowering"
-    extents = {ax.name: ax.extent for n in loop_nodes for ax in n.op.axes}
+    # The reduce loop stands in the subroutine of what the kernel stores: the axes are read off the kernel written out.
+    extents = {ax.name: ax.extent for n in loop_nodes for ax in n.op.written_out().axes}
     assert Dim("seq_len") in extents.values(), f"free symbolic axis lost: {extents}"
     assert Dim(2048) in extents.values(), f"static reduce axis missing: {extents}"
 
@@ -115,7 +117,8 @@ def test_cuda_symbolic_elementwise_one_kernel_multiple_seq_lens():
     assert len(cuda_ops) == 1, f"expected one CudaOp, got {len(cuda_ops)}"
     op = cuda_ops[0]
     assert "seq_len" in op.runtime_args, f"runtime_args missing 'seq_len': {op.runtime_args}"
-    assert "int seq_len" in op.kernel_source, f"kernel signature missing int seq_len param:\n{op.kernel_source}"
+    # The launch-time argument is a 32-bit parameter of the kernel.
+    assert ".param .u32" in op.kernel_source, f"kernel signature missing the seq_len param:\n{op.kernel_source}"
 
     cached_source = op.kernel_source
     for s in (5, 13):
@@ -267,7 +270,8 @@ def test_reshape_negative_one_infers_through_symbolic_dim():
     loops = [n for n in out.nodes.values() if isinstance(n.op, LoopOp)]
     assert loops, "expected at least one LoopOp after lowering"
     # The reshape's inferred -1 is the static 32 (128 / 4); seq_len threads through unchanged.
-    extents = {(ax.name, ax.extent) for n in loops for ax in n.op.axes}
+    # The kernel's nest is one loop, so the axes are read off the kernel written out, its loop in its digits.
+    extents = {(ax.name, ax.extent) for n in loops for ax in n.op.written_out().axes}
     assert any(e == Dim("seq_len") for _, e in extents), f"seq_len axis dropped: {extents}"
     assert any(e == Dim(32) for _, e in extents), f"reshape -1 didn't infer to static 32: {extents}"
 
@@ -318,7 +322,6 @@ def test_cuda_symbolic_linear_traced_and_run():
 
 
 @requires_cuda
-@pytest.mark.skip(reason="Qwen dynamic accuracy is blocked by eager interface-group products in Tile scheduling")
 def test_qwen_whole_model_dynamic_compiles_and_matches_eager():
     """1-layer random-weight Qwen3 trunk, dynamic seq_len: compile once, run at
     the trace size AND two other seq_lens (via ``CompiledProgram.rebind``),
@@ -350,7 +353,8 @@ def test_qwen_whole_model_dynamic_compiles_and_matches_eager():
         (torch.zeros((1, hint), dtype=torch.long), build_causal_mask(hint, dtype), torch.arange(hint).unsqueeze(0)),
         dynamic_shapes={"input_ids": {1: seq_dim}, "attention_mask": {2: seq_dim, 3: seq_dim}, "position_ids": {1: seq_dim}},
     )
-    compiled = CudaBackend().compile(graph)
+    with pinned_knobs(F32_PRODUCTS):  # the numbers below are held to f32
+        compiled = CudaBackend().compile(graph)
 
     sources: dict[str, np.ndarray] = {}
     for path, t in wrapper.named_parameters(remove_duplicate=False):
@@ -449,6 +453,49 @@ def _batched_dynamic_case(batch: int, run_seqs: tuple[int, ...]):
                 np.testing.assert_allclose(out[b], ref[b], rtol=1e-3, atol=1e-3, err_msg=f"batch row {b} at seq_len {s}")
 
 
+def test_a_small_trunk_of_two_requests_matches_eager_at_a_symbolic_length():
+    """A layer of two requests reshapes across the axis above the symbolic length, so its indexes cut flat coordinates
+    by multiples of that length. Each is read as the digit it is, and the layer is one Loop kernel that gives each
+    request its own values at any length."""
+    import torch
+
+    from emmy.compiler.ir.base import ConstantOp
+    from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
+    from emmy.compiler.loader.binder import bind_constants
+    from emmy.compiler.pipeline import LOOP_PASSES
+    from emmy.compiler.specialize import specialize_program
+    from emmy.compiler.trace.dynamic import build_torch_dynamic_shapes, parse_position_specs
+    from emmy.compiler.trace.huggingface import build_causal_mask, build_full_model_wrapper
+    from emmy.compiler.trace.torch import trace_module
+
+    config = qwen3_embedding_config()
+    config.hidden_size = config.intermediate_size = 8
+    config.num_attention_heads, config.num_key_value_heads, config.head_dim = 2, 1, 4
+    config.vocab_size = 32
+    hint, dtype = 32, torch.float32
+    wrapper = build_full_model_wrapper(qwen3_embedding_model(config), hint, dtype, dynamic=True)
+    specs = parse_position_specs(["seq_len@input_ids:1", "seq_len@attention_mask:2", "seq_len@attention_mask:3", "seq_len@position_ids:1"])
+    example = (torch.zeros((2, hint), dtype=torch.long), build_causal_mask(hint, dtype), torch.arange(hint).expand(2, hint).contiguous())
+    fused = Pipeline.build(LOOP_PASSES).run(trace_module(wrapper, example, dynamic_shapes=build_torch_dynamic_shapes(specs)))
+
+    tensors = [*wrapper.named_parameters(remove_duplicate=False), *wrapper.named_buffers(remove_duplicate=False)]
+    sources = {path: tensor.detach().numpy().astype(np.float32) for path, tensor in tensors}
+    for length in (1, 5):
+        bound = specialize_program(fused, {"seq_len": length})
+        (kernel,) = (node.op for node in bound.nodes.values() if isinstance(node.op, LoopOp))
+        ids = np.stack([(np.arange(length, dtype=np.int64) * 7 + first) % config.vocab_size for first in (1, 14)])
+        positions = np.tile(np.arange(length, dtype=np.int64), (2, 1))
+        mask = build_causal_mask(length, dtype)
+        arrays = {**bind_constants(bound, sources), **dict(zip(bound.inputs, (ids, mask.numpy(), positions), strict=True))}
+        for node in bound.nodes.values():
+            if isinstance(node.op, ConstantOp) and node.op.value is not None:
+                arrays[node.output.name] = np.full([dim.as_static() for dim in node.output.shape], node.op.value, dtype=np.float32)
+        with torch.no_grad():
+            want = wrapper(torch.from_numpy(ids), mask, torch.from_numpy(positions)).numpy()
+        got = execute_loop_op_cpp(kernel, arrays, {bound.outputs[0]: want.shape})
+        np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want, rtol=1e-4, atol=1e-5)
+
+
 @requires_cuda
 @pytest.mark.skip(reason="Qwen dynamic accuracy is blocked by eager interface-group products in Tile scheduling")
 def test_qwen_batched_dynamic_matches_eager_b2():
@@ -474,7 +521,6 @@ def test_qwen_batched_dynamic_matches_eager_b32():
 
 
 @requires_cuda
-@pytest.mark.skip(reason="Qwen dynamic accuracy is blocked by eager interface-group products in Tile scheduling")
 def test_qwen_layer_dynamic_compiles_and_matches_eager():
     """Single decoder layer (random-weight Qwen3 trunk) traced through
     ``build_layer_wrapper`` with dynamic seq_len — the per-layer
@@ -866,7 +912,6 @@ def test_run_each_lets_a_queued_run_read_its_own_runtime_constant():
 
 
 @requires_cuda
-@pytest.mark.skip(reason="Qwen dynamic accuracy is blocked by eager interface-group products in Tile scheduling")
 def test_qwen_whole_model_capture_replay_cache_matches_eager():
     """1-layer random-weight Qwen3 trunk through the captured-graph serving path:
     build once at capacity, serve several seq_lens via the per-S graph cache
@@ -893,7 +938,8 @@ def test_qwen_whole_model_capture_replay_cache_matches_eager():
         (torch.zeros((1, hint), dtype=torch.long), build_causal_mask(hint, dtype), torch.arange(hint).unsqueeze(0)),
         dynamic_shapes={"input_ids": {1: seq_dim}, "attention_mask": {2: seq_dim, 3: seq_dim}, "position_ids": {1: seq_dim}},
     )
-    compiled = CudaBackend().compile(graph)
+    with pinned_knobs(F32_PRODUCTS):  # the numbers below are held to f32
+        compiled = CudaBackend().compile(graph)
 
     sources: dict[str, np.ndarray] = {}
     for path, t in wrapper.named_parameters(remove_duplicate=False):

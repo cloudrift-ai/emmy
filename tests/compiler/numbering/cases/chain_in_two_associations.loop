@@ -1,0 +1,13 @@
+# One sum of three values in two associations: one value, which passes the same row of each buffer. From the
+# numbering's own test that a chain of one associative operation numbers alike under every association.
+# body
+x = load p[0]
+y = load q[0]
+z = load r[0]
+v = (x + y) + z
+w = x + (y + z)
+out[0] = v
+out[1] = w
+# same
+v()
+w()

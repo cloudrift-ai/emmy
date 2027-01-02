@@ -33,14 +33,14 @@ def _index_names(rank: int) -> list[str]:
 # Elementwise names torch or numpy already means. Everything else in
 # ``elementwise.py``'s table is one of emmy's own scalar functions, printed under
 # ``emmy::scalar::``, so a new entry there needs no edit here.
-_BORROWED_ELEMENTWISE = frozenset({"copy", "where", "arange", "rsqrt", "relu", "sigmoid", "silu", "softplus", "erf", "gelu"})
+_BORROWED_ELEMENTWISE = frozenset({"copy", "where", "rsqrt", "relu", "sigmoid", "silu", "softplus", "erf", "gelu"})
 # Attribution metadata every op carries; never part of what an op computes.
 _SKIP_FIELDS = frozenset({"source", "knobs", "inputs", "outputs"})
 _WRAP = 118
 # Class names whose lowercased form is not the torch spelling.
 _OP_SPELLING = {"RmsNormOp": "rms_norm", "LayerNormOp": "layer_norm"}
-# Reduce combines whose library name differs from the elementwise one.
-_REDUCE_SPELLING = {"maximum": "amax", "minimum": "amin"}
+# What the libraries call the reduction by each combine.
+_REDUCE_SPELLING = {"add": "sum", "multiply": "prod", "maximum": "amax", "minimum": "amin"}
 
 
 def fmt_type(shape: tuple, dtype, syms: dict[str, Var] | None = None) -> str:
@@ -122,7 +122,8 @@ def fmt_expression(node, graph, names: dict[str, str], syms: dict[str, Var]) -> 
         # keeps the name off the elementwise `maximum(a, b)`.
         name = _REDUCE_SPELLING.get(op.name, op.name)
         name = name if isinstance(op, ReduceOp) else f"scan_{name}"
-        return f"{name}({', '.join(args)}, axis={op.axis})"
+        walked = "" if getattr(op, "range", None) is None else f", range={op.range[0]}..{op.range[1]}"
+        return f"{name}({', '.join(args)}, axis={op.axis}{walked})"
     if isinstance(op, TransposeOp) and len(op.axes) != 2:
         # Two axes are torch's `transpose`; a full permutation is its `permute`.
         return f"permute({args[0]}, axes={op.axes})"

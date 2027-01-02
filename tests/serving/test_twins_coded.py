@@ -462,6 +462,7 @@ def test_qwen4_exp_serving_twins_capture_the_gated_residual_seam_weight_free(tmp
         "expert1",
         "expert256",
         "expert-slots",
+        "qk-norm-rope-sym",
     }
     pre, post, expert = (graphs[f"{half}4"] for half in ("pre", "post", "expert"))
     assert [tuple(pre.nodes[i].output.shape) for i in pre.inputs] == [(4, 64)]
@@ -473,8 +474,9 @@ def test_qwen4_exp_serving_twins_capture_the_gated_residual_seam_weight_free(tmp
     assert not token_dim.is_static and token_dim.as_atom_name() == "num_tokens"
 
 
-def _qwen4_exp_nvfp4_twins(tmp_path, monkeypatch):
-    """The twins of a tiny Qwen3.8-Flash-Next coded as RadixArk's NVFP4 is, from its config and weight index alone."""
+def _qwen4_exp_nvfp4_twins(tmp_path, monkeypatch, text=None, **capture):
+    """The twins of a tiny Qwen3.8-Flash-Next coded as RadixArk's NVFP4 is, from its config and weight index alone
+    (``text``: overrides of the tiny text config)."""
     pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
     pytest.importorskip("transformers.models.qwen4_exp")
@@ -488,7 +490,7 @@ def _qwen4_exp_nvfp4_twins(tmp_path, monkeypatch):
     group = {"weights": {"dynamic": False, "num_bits": 4, "type": "float", "group_size": 16}, "targets": ["Linear"]}
     qc = {"quant_method": "modelopt", "quant_algo": "NVFP4", "config_groups": {"group_0": group}, "ignore": ignore}
     vision = dict(depth=1, hidden_size=16, intermediate_size=32, num_heads=2, out_hidden_size=32)
-    config = transformers.Qwen4ExpConfig(text_config=QWEN4_EXP_TINY, vision_config=vision, quantization_config=qc)
+    config = transformers.Qwen4ExpConfig(text_config={**QWEN4_EXP_TINY, **(text or {})}, vision_config=vision, quantization_config=qc)
     config.save_pretrained(tmp_path)
     head = "model.language_model.layers"
     keys = [f"{head}.{i}.{m}_hyper_connection.hc_norm.weight" for i in range(4) for m in ("attn", "mlp")]
@@ -500,7 +502,7 @@ def _qwen4_exp_nvfp4_twins(tmp_path, monkeypatch):
         raise AssertionError("capture fetched the checkpoint")
 
     monkeypatch.setattr(safetensors, "_resolve_model_dir", no_fetch)
-    return capture_twin_graphs(str(tmp_path), decode_bucket=4, prefill_bucket=0)
+    return capture_twin_graphs(str(tmp_path), decode_bucket=4, prefill_bucket=0, **capture)
 
 
 def test_qwen4_exp_nvfp4_expert_twins_bind_packed_trios_without_fetching_the_checkpoint(tmp_path, monkeypatch):
@@ -510,7 +512,7 @@ def test_qwen4_exp_nvfp4_expert_twins_bind_packed_trios_without_fetching_the_che
     graphs = _qwen4_exp_nvfp4_twins(tmp_path, monkeypatch)
     assert set(graphs) == {f"pre{w}" for w in ("4", "-sym")} | {f"post{w}" for w in ("4", "-sym")} | {
         f"expert{w}@nvfp4" for w in ("4", "-sym", "1", "256", "-slots")
-    }
+    } | {"qk-norm-rope-sym"}
     expert = graphs["expert4@nvfp4"]
     shapes = {i: (tuple(expert.nodes[i].output.shape), expert.nodes[i].output.dtype.name) for i in expert.inputs[1:]}
     assert shapes == {
@@ -518,6 +520,53 @@ def test_qwen4_exp_nvfp4_expert_twins_bind_packed_trios_without_fetching_the_che
         "w_gate_up_scale": ((32, 2), "f8e4m3"), "w_gate_up_scale_2": ((32, 1), "f32"),
         "w_down_scale": ((32, 1), "f8e4m3"), "w_down_scale_2": ((32, 1), "f32"),
     }  # fmt: skip
+
+
+def test_qwen4_exp_query_key_twin_takes_a_ranks_heads(tmp_path, monkeypatch):
+    """The sparse attention's query and key norms and rope trace at a rank's heads: six of the 24 query heads, each
+    beside its gate, and one key and one value head of the two, which every rank of four holds. The program takes the
+    two norm weights and the rotary cache, half of each head wide here, as inputs, and returns the query, the key and
+    the gate."""
+    import torch
+
+    from emmy.compiler.pipeline.search.golden.format import program_text
+    from emmy.serving.gen_runner import query_key_graph
+
+    heads = {"num_attention_heads": 24, "num_key_value_heads": 2, "moe_intermediate_size": 64}
+    graph = _qwen4_exp_nvfp4_twins(tmp_path, monkeypatch, heads, expert_slices=4)["qk-norm-rope-sym"]
+    shapes = {i: tuple(str(d) for d in graph.nodes[i].output.shape) for i in graph.inputs}
+    assert shapes == {
+        "qkv": ("num_tokens", str(14 * 16)), "positions": ("num_tokens",), "q_weight": ("16",), "k_weight": ("16",),
+        "cos_sin": ("64", "8"),
+    }  # fmt: skip
+    assert [tuple(str(d) for d in graph.nodes[o].output.shape)[1:] for o in graph.outputs] == [("96",), ("16",), ("96",)]
+    assert program_text(graph) == program_text(query_key_graph(6, 1, 16, 8, 64, 1e-6, torch.float16)[0])
+
+
+@pytest.mark.parametrize("rows", [4, 256])
+def test_qwen4_exp_nvfp4_sliced_experts_add_the_grouped_prefill_twins(tmp_path, monkeypatch, rows):
+    """Sliced across ranks, the experts also take the grouped prefill programs: ``EXPERT_GROUP`` experts per launch,
+    each against a block of the slot width's rows or of ``EXPERT_PREFILL_M`` rows, over the layer's E-stacked packed
+    experts. Each rank's slice of an expert keeps whole NVFP4 blocks: 64 intermediate channels over four ranks."""
+    from emmy.serving.release import EXPERT_GROUP
+
+    graphs = _qwen4_exp_nvfp4_twins(tmp_path, monkeypatch, {"moe_intermediate_size": 64}, expert_slices=4, slot_width=4)
+    name = f"expert-group{EXPERT_GROUP}x{rows}@nvfp4"
+    assert {name, "expert-slots2@nvfp4", "expert-slots4@nvfp4"} <= set(graphs)
+    group, slots = graphs[name], graphs["expert-slots4@nvfp4"]
+    shapes = {i: (tuple(group.nodes[i].output.shape), group.nodes[i].output.dtype.name) for i in group.inputs}
+    stacked = {i: (tuple(slots.nodes[i].output.shape), slots.nodes[i].output.dtype.name) for i in slots.inputs}
+    assert shapes.pop("x") == ((EXPERT_GROUP, rows, 32), "f16")
+    assert shapes.pop("sel") == ((EXPERT_GROUP,), "i64")
+    assert shapes == {i: stacked[i] for i in shapes} and next(iter(shapes.values()))[0][0] == 4
+    assert tuple(group.nodes[group.outputs[0]].output.shape) == (EXPERT_GROUP, rows, 32)
+    # A slot program of up to two rows takes each row's router scores, in the model dtype, and the shared expert's
+    # output, and returns the routed sum; a wider one returns every pick's partial.
+    summed = graphs["expert-slots2@nvfp4"]
+    ins = {i: (tuple(summed.nodes[i].output.shape), summed.nodes[i].output.dtype.name) for i in summed.inputs}
+    assert ins["scores"] == (ins["sel"][0], "f16") and ins["shared"] == ins["x"] == ((2, 32), "f16")
+    assert tuple(summed.nodes[summed.outputs[0]].output.shape) == (2, 32)
+    assert "scores" not in stacked and len(slots.nodes[slots.outputs[0]].output.shape) == 3
 
 
 def test_qwen4_exp_nvfp4_twins_trace_into_the_inventory(tmp_path, monkeypatch):
@@ -563,6 +612,40 @@ def test_qwen4_exp_nvfp4_twins_trace_into_the_inventory(tmp_path, monkeypatch):
         np.testing.assert_array_equal(actual, expected)
 
 
+def test_qwen4_exp_nvfp4_slots_kernel_cuts_place_the_gathered_scale_under_its_expert(tmp_path, monkeypatch):
+    """Every cut the cut pass offers the fixed-slot kernel builds pieces that lower. A piece holding the gate/up
+    product reads each selected expert's global scale outside its reduce loop, indexed by the expert a sibling term
+    loads per slot: the lowering places that read under the slot loop, not above it, where it would read the expert
+    before any slot loaded one and the piece's identity could not order its body."""
+    from importlib import import_module
+
+    from emmy.compiler.context import Context
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline import Match, Rule
+    from emmy.compiler.pipeline.search.golden.restamp import lift_targets
+    from emmy.compiler.wire import kernel_identity
+
+    cut = import_module("emmy.compiler.pipeline.passes.tile.cut.030_cut")
+    graphs = _qwen4_exp_nvfp4_twins(tmp_path / "model", monkeypatch)
+    (tile,) = lift_targets(graphs["expert-slots@nvfp4"], Context.from_target((7, 0))).values()
+    graph = Graph()
+    for name, tensor in tile.inputs.items():
+        graph.add_node(InputOp(), [], tensor, node_id=name)
+    ((stored, tensor),) = tile.outputs.items()
+    graph.add_node(tile, list(tile.inputs), tensor, node_id=stored)
+    match = Match(graph=graph, root_node_id=stored, rule=Rule(name="test", pattern=[]))
+    arms = [option for option in cut.rewrite(match, graph.nodes[stored]) if "cut" in option.knobs.values()]
+    pieces = [
+        node.op.with_io(fragment, node)
+        for fragment in (arm.expand()[0] for arm in arms)
+        for node in fragment.nodes.values()
+        if isinstance(node.op, TileOp)
+    ]
+    assert pieces
+    for piece in pieces:
+        assert kernel_identity(piece) is not None
+
+
 @pytest.mark.parametrize(("inter", "slices"), [(32, 1), (64, 2)])
 def test_deepseek_expert_twin_records_the_native_mxfp4_program_serving_binds(tmp_path, inter, slices):
     """The pinned checkpoint declares an fp8 TRUNK while storing its routed experts as native MXFP4
@@ -571,7 +654,8 @@ def test_deepseek_expert_twin_records_the_native_mxfp4_program_serving_binds(tmp
     runs. ``w_down``'s packed shape also pins the layout the caller passes down: these experts are
     ``F.linear`` parameters, so the blocks lead with ``out``; the ``x @ W`` reading would produce
     (16, 2, 16) here instead. Served across tensor-parallel ranks, each rank holds a slice of every
-    expert, so the twin is the sliced program: intermediate 64 over two ranks records the 32 one."""
+    expert, so the twin is the sliced program: intermediate 64 over two ranks records the 32 one, and the
+    sliced experts also take the grouped prefill program."""
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
     from safetensors.torch import save_file
@@ -625,7 +709,7 @@ def test_deepseek_expert_twin_records_the_native_mxfp4_program_serving_binds(tmp
         "expert4@mxfp4",
         "expert256@mxfp4",
         "expert-sym@mxfp4",
-    } | {"expert-slots@mxfp4"}
+    } | {"expert-slots@mxfp4"} | ({"expert-group32x256@mxfp4"} if slices > 1 else set())
     expert = graphs["expert4@mxfp4"]
     assert set(expert.inputs) >= {"w_gate_up", "w_gate_up_scale", "w_down", "w_down_scale"}
     by_id = {i: expert.nodes[i].output for i in expert.inputs}
@@ -635,7 +719,6 @@ def test_deepseek_expert_twin_records_the_native_mxfp4_program_serving_binds(tmp
     assert tuple(d.as_static() for d in by_id["w_gate_up"].shape) == (64, 2, 16)
 
 
-@pytest.mark.skip(reason="global greedy ranking still traverses the full coded-expert schedule space")
 def test_laguna_coded_expert_inputs_are_spelled_per_allocation_profile():
     torch = pytest.importorskip("torch")
     import torch.nn as nn
@@ -684,7 +767,8 @@ def test_laguna_coded_expert_inputs_are_spelled_per_allocation_profile():
     assert all(weight.generated is not None and weight.load_ops == () for weight in plan.weights.values())
     for weight in ("w_gate", "w_up", "w_down"):
         assert not {f"{weight}_decoded_{table}" for table in ("bit_start", "word_idx", "next_word")} & set(plan.weights)
-        assert {f"{weight}_decoded_shift_step", f"{weight}_decoded_tile_step"} <= set(plan.weights)
+        # The tile order is a bound table; the shift is stated from the step and binds nothing.
+        assert f"{weight}_decoded_tile_step" in plan.weights and f"{weight}_decoded_shift_start" not in plan.weights
     factors = [spec.generated for spec in plan.weights.values() if spec.generated is not None and spec.generated[1] == (128, 128)]
     assert len(factors) == 3 and {factor[0] for factor in factors} == {"<f4"}
     from emmy.serving.gen_runner import _bind_plan_constants

@@ -1,0 +1,24 @@
+# One accumulator, folded by two loops over other ranges and read under a loop it does not move with. The value after
+# the first loop is part of the accumulation, which stays whole in the kernel: no subroutine.
+# body
+for i in 0..4:
+  for j in 0..3:
+    x = load X[i, j]
+    s <- add(s, x) over j
+  for k in 0..5:
+    y = load Y[i, k]
+    s <- add(s, y) over k
+  for c in 0..8:
+    w = load W[c]
+    v = w * s
+    out[i, c] = v
+# form
+sub s_cae4f2556df6(p0 in 0..8, p1 in 0..4) -> v0:
+  for a0 in 0..5:
+    in0 = load Y[p1, a0]
+    acc0 <- add(acc0, in0) over a0
+  in1 = load W[p0]
+  v0 = acc0 * in1
+for a0 in 0..32:
+  v0 = call s_cae4f2556df6[Y, W](a0 % 8, a0 / 8)
+  out[a0 / 8, a0 % 8] = v0

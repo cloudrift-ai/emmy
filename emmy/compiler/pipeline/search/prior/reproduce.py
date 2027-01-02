@@ -12,23 +12,23 @@ an exported pool is a screen; this asks the question the way a deploy asks it. T
 - **placement** — the kernel walked through the lift and the cut pass with the placement prior deciding every
   kernel-set fork (``ranking.walk_placement``), the arm it takes at each fork of the kernel itself — where the
   golden's decision on this kernel lives; a nested decision is a pool of its own — against the arms the golden
-  took. Exact when the pick is one of them.
+  took and those measured within noise of the best (``ranking.POSITIVE_WITHIN``). Exact when the pick is one of them.
 
 Both run GPU-free, under the pool's own card. ``emmy eval prior`` prints the verdicts; the reproduction test holds
-every repository golden to one tolerance and names what fell short. Report failures in the PR; routine refits
-belong to nightly refresh (README, "Fit the priors").
+every repository golden to one tolerance and names what fell short. The PR that changes the goldens or the compiler
+refits both priors when the gate falls short (README, "Fit the priors"); no nightly job refits them.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from multiprocessing import get_context
 
 from emmy import config
 from emmy.compiler.pipeline.search.dataset import GoldenPool
+from emmy.compiler.pipeline.search.progress import timed_map
 
 logger = logging.getLogger(__name__)
 
@@ -111,46 +111,76 @@ def reproduce_schedule(pools: Sequence[GoldenPool], *, kernel: str | None = None
     """The schedule verdicts of every matmul pool (the kernels whose schedule the greedy ranks), one per pool, in
     the pools' order. ``jobs`` compiles that many pools side by side, one pool per spawned worker process, each
     drawing its cold pools in-process so the workers do not multiply."""
+    from emmy.compiler.pipeline.search.ranking import describe_pool  # noqa: PLC0415
+
     tasks = [pool for pool in pools if pool.kernel.formed and not (kernel and kernel not in pool.kernel.name)]
-    if jobs == 1:
-        verdicts = map(_schedule_verdict, tasks)
-    else:
-        context = get_context("spawn")
-        with ProcessPoolExecutor(jobs, mp_context=context, initializer=config.set_workers, initargs=(1,)) as workers:
-            verdicts = list(workers.map(_schedule_verdict, tasks, chunksize=1))
+    verdicts = timed_map(
+        _schedule_verdict,
+        tasks,
+        name="schedule reproduction",
+        jobs=jobs,
+        mp_context=get_context("spawn"),
+        initializer=config.set_workers,
+        initargs=(1,),
+        describe=lambda pool, _verdict: describe_pool(pool),
+        card=lambda pool: pool.gpu,
+    )
     return [verdict for verdict in verdicts if verdict is not None]
 
 
+def _placement_verdicts(task: tuple) -> list[Verdict]:
+    """One pool's share of :func:`reproduce_placement` — the work one worker process does: walk the pool with the
+    prior deciding every fork. ``task`` is the pool, the recorded decisions and the priced arms in scope and the
+    prior."""
+    from emmy.compiler.pipeline.search.ranking import pool_context, walk_placement  # noqa: PLC0415
+
+    pool, decisions, priced, prior = task
+    try:
+        forks, _unmatched = walk_placement(pool, pool_context(pool), decisions, prior, own=True, priced=priced)
+    except Exception as exc:  # noqa: BLE001
+        return [Verdict(pool, error=" ".join(f"{type(exc).__name__}: {exc}".split())[:100])]
+    out = []
+    for fork in forks:
+        golden = " | ".join(fork.labels[i] for i in fork.positives)
+        out.append(Verdict(pool, f"{fork.tier}: {fork.labels[fork.pick]}", golden, int(fork.pick in fork.positives), 1))
+    return out
+
+
 def reproduce_placement(
-    pools: Sequence[GoldenPool], prior, *, kernel: str | None = None, among: Sequence[GoldenPool] | None = None
+    pools: Sequence[GoldenPool], prior, *, kernel: str | None = None, among: Sequence[GoldenPool] | None = None, jobs: int = 1
 ) -> list[Verdict]:
     """The placement verdicts of every pool with a kernel-set fork, one per fork of its own kernel — a placement
-    cut, then a split or a layout where the kernel stays whole — and, where the golden cut it, of each remainder
-    on the way to the recorded kernel set: at every fork of the golden's path, whether the placement ``prior``
-    ranks a recorded arm first, as a deploy would take it there. The recorded decisions in scope are those of
-    ``among`` — every placement pool of the golden, where ``pools`` is a slice of them — or of ``pools`` itself."""
-    from emmy.compiler.pipeline.search.ranking import placement_decisions, pool_context, walk_placement  # noqa: PLC0415
+    cut, then a split or a layout where the kernel stays whole — and, where the golden cut it, of each kernel its
+    cuts leave on the way to the recorded kernel set: at every fork of the golden's path, whether the placement ``prior``
+    ranks a recorded arm first, or one measured within noise of the best, as a deploy would take it there. The
+    recorded decisions in scope are those of
+    ``among`` — every placement pool of the golden, where ``pools`` is a slice of them — or of ``pools`` itself.
+    ``jobs`` walks that many pools side by side, one pool per spawned worker process, in the pools' order."""
+    from emmy.compiler.pipeline.search.ranking import describe_pool, placement_decisions, priced_arms  # noqa: PLC0415
 
     among = pools if among is None else among
-    out: list[Verdict] = []
-    for pool in pools:
-        if not pool.kernel.formed or (kernel and kernel not in pool.kernel.name):
-            continue
-        try:
-            forks, _unmatched = walk_placement(pool, pool_context(pool), placement_decisions(among, pool), prior, own=True)
-        except Exception as exc:  # noqa: BLE001
-            out.append(Verdict(pool, error=" ".join(f"{type(exc).__name__}: {exc}".split())[:100]))
-            continue
-        for fork in forks:
-            golden = " | ".join(fork.labels[i] for i in fork.positives)
-            out.append(Verdict(pool, f"{fork.tier}: {fork.labels[fork.pick]}", golden, int(fork.pick in fork.positives), 1))
-    return out
+    tasks = [
+        (pool, placement_decisions(among, pool), priced_arms(among, pool), prior)
+        for pool in pools
+        if pool.kernel.formed and not (kernel and kernel not in pool.kernel.name)
+    ]
+    verdicts = timed_map(
+        _placement_verdicts,
+        tasks,
+        name="placement reproduction",
+        jobs=jobs,
+        mp_context=get_context("spawn"),
+        describe=lambda task, found: {**describe_pool(task[0]), "forks": len(found)},
+        card=lambda task: task[0].gpu,
+    )
+    return [verdict for found in verdicts for verdict in found]
 
 
 def schedule_ranks(pools: Sequence[GoldenPool], prior, *, sample: int, kernel: str | None = None) -> list[Verdict]:
     """The schedule verdicts of every golden pool: the golden row's rank in the pool as ``prior`` orders it — the
     pool enumerated as the dataset builds it (``ranking.build_golden_groups``, ``sample`` rows drawn, the golden
-    kept), tie-pessimistic like a greedy argmin — reproduced when within the top :data:`SCHEDULE_TOP` of the rows."""
+    kept), tie-pessimistic like a greedy argmin — reproduced when within the top :data:`SCHEDULE_TOP` of the rows. Any row
+    measured within noise of the fastest golden one (``ranking.POSITIVE_WITHIN``) stands for it."""
     from emmy.compiler.pipeline.search.metrics import best_dual_rank  # noqa: PLC0415
     from emmy.compiler.pipeline.search.ranking import build_golden_groups  # noqa: PLC0415
 
@@ -158,7 +188,7 @@ def schedule_ranks(pools: Sequence[GoldenPool], prior, *, sample: int, kernel: s
     out: list[Verdict] = []
     for group in groups:
         quality = prior.score_rows(group)
-        rank, _optimistic = best_dual_rank(quality, group.golden_ids)
+        rank, _optimistic = best_dual_rank(quality, tuple(sorted(set(group.measured_ids) - set(group.negative_ids))))
         rows = len(group.feats)
         out.append(Verdict(group.pools[0], f"rank {rank} of {rows}", f"top {SCHEDULE_TOP:.0%}", int(rank <= SCHEDULE_TOP * rows), 1))
     return out

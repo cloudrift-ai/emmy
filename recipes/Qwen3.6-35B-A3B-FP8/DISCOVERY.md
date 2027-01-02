@@ -1,5 +1,285 @@
 # Qwen3.6-35B-A3B-FP8 discovery
 
+## The gate of milestone 16, on the milestone 15 commit (2026-12-14)
+
+One RTX 5090 rented for six hours (EPYC 9654, 46 CPUs, pinned copies 56.7 GB/s, a 500 W power limit), one session,
+the protocol of the sections below. The commit is `da2046011`, milestone 15's, not main: main's golden had lost the
+measured rows a strict export needs (the section below), and `da2046011` is the last commit whose pack exported
+strictly and whose audit deployed 102 of 102 twins (2026-11-30). The export passed again here, in 69 minutes. The
+audit was not repeated: the compiler and the golden are the ones it passed on. Medians, one request at a time,
+256 tokens out.
+
+| | native | stock vLLM 0.32.0 | native / stock | bar | plugin |
+| --- | --- | --- | --- | --- | --- |
+| first token, 256 tokens (10 requests) | 0.351 s | 0.262 s | 1.34x | 2x | 3.81 s |
+| first token, 7,680 tokens (4) | 3.15 s | 2.35 s | 1.34x | 2x | 123 s |
+| first token, 261,632 tokens (1) | 121.7 s | 127.9 s | 0.95x | 2x | 4,146 s |
+| TPOT, 256 tokens | 10.66 ms | 11.47 ms | 0.93x | 1.2x | 79.3 ms |
+| TPOT, 7,680 tokens | 11.38 ms | 11.70 ms | 0.97x | 1.2x | 81.4 ms |
+| TPOT, 261,632 tokens | 13.80 ms | 11.99 ms | 1.15x | 1.5x | 77.3 ms |
+| device memory at rest | 31,440 MiB | 30,528 / 31,470 / 31,468 / 31,468 MiB | | not above stock | 30,592 MiB |
+| GSM8K, 200 questions, 5-shot | 0.455 | 0.345 | | one standard error below the plugin | 0.360 |
+
+Every speed cell and GSM8K meet the bar. A second boot of each server repeated the 7,680-token cell within 2% (native
+3.15 s and 11.47 ms, stock 2.34 s and 11.99 ms). The full window serves on both, and native's first token there is
+faster than stock's; each is one request.
+
+**Memory at rest is a tie, not a pass.** Native held 31,440 MiB on both boots. Stock held 30,528 MiB on its first boot
+and 31,468 to 31,470 on three more (two were added after the gate to read this): native is 28 MiB under three of them
+and 912 MiB over the first. Stock fills the card while it loads and keeps a different amount afterwards. Native is 848
+MiB over the plugin, so "matches or beats the plugin in every cell" holds for speed and GSM8K and not for memory. Each
+expert a layer taken off the card frees about 127 MiB, at a cost in speed and another export; that is the owner's call.
+The owner accepted the tie on 2026-12-17.
+
+**Probes.** Six greedy 64-token probes (three at 256 tokens, three at 7,680) part from stock in all six. In five the
+token native takes is stock's second choice, 0 to 0.375 below its first in log probability. In one it is not in
+stock's top two: there stock's own first choice has a probability of 0.14.
+
+The plugin runs as the recipe ships it, in 64-row chunks against native's 1,024. Not measured: the concurrency cells,
+any profile, and main. Main needs this golden recorded again after its re-keying changes land, then a short run to
+confirm these numbers.
+
+## The strict audit refuses 13 twins (2026-12-09)
+
+Two RTX 5090 rentals on CloudRift ($0.65/h, about 11 and 16 hours), main at ca6687dcc for the second. Nothing was
+timed: the strict export of the pack refuses, and the serving audit deploys 89 of 102 twins from the golden rows
+alone. The bar cells of milestone 16 stay unmeasured. The second host copies pinned memory to the card at 22.3 GB/s
+and reads in place at 7.8 GB/s in order, 1.6 GB/s random, about 40% of the one-node host's rates below.
+
+The 13 twins that do not deploy, each stopped at a cut fork no golden row decides:
+
+| twins | kernel's node at the open fork |
+| --- | --- |
+| router 1, 3, 4, 64, 256, 1,024 rows | `full_c0_bc` |
+| group 64, 256, 1,024 rows | `view_1` |
+| Gated DeltaNet 256, 1,024 rows | `exp_1` |
+| carry 1, 3 rows | `index_copy_1` |
+
+The golden holds no traced program for the carry twins. For the router and wide Gated DeltaNet twins, the rows that
+would decide the fork refused in the record, at a fork of a piece their own record mints (for Gated DeltaNet, the
+schedule of the recurrence piece `add_69__steps0`). The group rows recorded, yet their fork stays open; why was not
+looked into.
+
+Main had fixed the first rental's blockers (the 4-row Gated DeltaNet twin's 10^13-iteration kernel set and the
+four-dim index on a scalar buffer). The second rental recorded with every cut fork cut (`EMMY_KNOBS=PLACE=cut`) for
+the first bench of each program, then one record pass; the second was stopped because it would only repeat refusals.
+Across both rentals the unmeasured rows went from 142 to 56. The golden is current at ca6687dcc; main's #1531 and
+#1533 re-key 21 of its programs again, and the last PR of that stack restamps and records every golden.
+
+Traps that cost card time:
+
+- **A bench below the tune standard records nothing.** `--warmup 2 --iters 5` keeps a multi-millisecond program
+  under the GPU-time cap, but its kernel-set arms never reach the tune DB, and every row that needs them refuses 17
+  minutes later. Raise the cap instead (`EMMY_BENCH_RUN_TIMEOUT_S=120`) and bench at warmup 5, iters 20.
+- **A strict record compiles every narrower width of its family first.** A wide Gated DeltaNet row takes 12 to 17
+  minutes on 7 vCPUs before it can refuse on a narrower twin's fork; bench every width before recording any.
+- **The torch reference of a 64-row Gated DeltaNet program hangs in CUDA graph replay** at 34 GB of host memory.
+  `--bench-backends emmy` benches the compiler's side alone.
+
+## The first token follows the host's in-place read rate (2026-11-29)
+
+Two RTX 5090s rented for about three hours. The strict 1,024-row pack of #1484's tree on two hosts; the same protocol
+as the section below.
+
+| | EPYC 9555, one NUMA node | EPYC 9J14, pages on the card's node | EPYC 9J14, pages on the other socket | bar |
+| --- | --- | --- | --- | --- |
+| first token, 256 tokens | 0.42 s | 0.62 s | 0.72 s | 0.58 s |
+| first token, 7,680 tokens | 7.21 s | 10.3 s | 12.1 s | 4.4 s |
+| TPOT, 256 / 7,680 tokens | 9.14 / 8.11 ms | 9.01 / 8.06 ms | 9.02 / 8.55 ms | 13.2 ms (256) |
+| 1,024-row chunk | 755 ms | 1,105 ms | 1,292 ms | |
+| in-place read, in order | 18.9 GB/s | 12.5 GB/s | 10.4 GB/s | |
+| pinned copy to the card | 57.0 GB/s | 56.8 GB/s | 56.8 GB/s | |
+
+Main at c19443d06, with two rows re-recorded for #1479, exports strictly, passes the audit on 102 of 102 twins and
+measures 0.42 / 7.27 s on the one-node host. The first-token bars are met at 256 tokens there and missed at 7,680.
+
+Only the expert programs differ between the columns. They read the experts off the device in place over the link, at a
+rate the pinned copy rate does not show. The 64-row pack on the 9J14 host took 1.84 s and 56.5 s. Real-text prompts of
+300 to 7,424 tokens part between the 64-row and 1,024-row packs on 4 of 7; at the first such token eager float32
+separates the two by 0.03 to 0.09 logits, where each pack's logits and eager BF16's are 0.12 to 0.24 rms from eager
+float32, so the parting is arithmetic order on near-ties.
+
+## Native prefill in 1,024-row chunks, strictly (2026-11-27)
+
+Milestone 14 of the native parity plan. One RTX 5090 rented for about four hours, on a host whose pinned-memory-to-card
+link copies 56.8 GB/s. Main at 544e899df was exported strictly at native's 64-row chunk, the branch of #1484 strictly
+at 1,024 rows (tails 256, 64 and 4), drafter on, with the recipe's flags and fast math off. The strict audit deploys
+all 102 twins from the golden alone.
+
+The 1,024-row short-window attention stores its scores between the cut's two pieces. Scratch was sized at the whole
+context, 16 GB for that buffer, and the pack ran out of card memory at startup. Scratch that only ranged launches use
+is now sized at the last window they run at, 16,383 cached tokens.
+
+Each pack served random prompts with 256 new tokens, one at a time, greedy, through vLLM 0.25.1's client: 10 prompts
+of 256 tokens, 5 of 7,680. Medians:
+
+| | main, 64 rows | branch, 1,024 rows | bar |
+| --- | --- | --- | --- |
+| first token, 256 tokens | 1.84 s | 0.72 s | 0.58 s |
+| first token, 7,680 tokens | 52.9 s | 12.8 s | 4.4 s |
+| TPOT, 256 tokens | 8.42 ms | 9.04 ms | 13.2 ms |
+| TPOT, 7,680 tokens | 7.86 ms | 8.56 ms | |
+| card memory at rest | 23.0 GiB | 30.7 GiB | 31.8 GiB on the card |
+
+Host memory is 19 GB for both. The first-token bars are missed. The next section names the host as the cause of the
+difference to #1480's numbers, and the token differences below as near-ties.
+
+## The expert slots hold a verify step's picks (2026-11-25)
+
+Milestone 12 of the native parity plan. One RTX 5090 rented for about an hour, on a host whose pinned-memory-to-card
+link copies 48.3 GB/s. Main at b968a0ce9 and the branch of #1478 were both exported strictly on the card, drafter on,
+with the recipe's flags and fast math off. Neither export needed a new row: the slot count sizes only the plan's
+paging, so no kernel and no twin changed.
+
+With a drafter, a decode launch lists 3 rows x 8 picks. Main's pager kept 8 of the 128 device pages a layer as slots,
+so a verify step's picks past the 8th were read in place over the link. The branch keeps 24 slots and 104 resident:
+the same device memory, and every page list a verify launch names fits.
+
+Each pack served random 256-token prompts with 256 new tokens, one at a time, greedy, through vLLM 0.25.1's client:
+10 prompts for the cells, then 3 under nsys per step kind. The step splits are nsys medians, in ms; tracing makes
+the steps slower than they run in the cells.
+
+| | main, verify | branch, verify | main, one row | branch, one row |
+| --- | --- | --- | --- | --- |
+| Gated DeltaNet programs | 5.28 | 5.28 | 2.83 | 2.79 |
+| attention and rotary | 0.20 | 0.20 | 0.14 | 0.13 |
+| routers | 1.82 | 1.82 | 0.48 | 0.47 |
+| expert programs | 19.20 | 3.00 | 1.15 | 1.14 |
+| paging programs | 1.41 | 1.51 | 1.40 | 1.50 |
+| page copies | 11.50 | 7.04 | 6.66 | 3.20 |
+| the rest | 3.57 | 3.57 | 1.72 | 1.71 |
+| the step, start to end | 42.63 | 22.67 | 14.61 | 11.15 |
+
+The one-row columns are the same packs booted with the drafter off. The trace cannot tell an in-place read from
+compute inside an expert program. On the branch, the verify step's expert programs take 3.00 ms, 2.6 times the
+one-row step's 1.14 ms for three rows' picks, so no in-place read is left; on main they took 19.2 ms. The gate,
+paging programs and in-place expert reads together at most 2 ms of the verify step, is met: 1.51 ms. The one-row
+step gains as well, since 24 slots evict less often across steps: its page copies halve.
+
+| 256-token prompt, 10 requests | main | branch |
+| --- | --- | --- |
+| time per output token | 16.17 ms | 8.99 ms |
+| first token | 5.34 s | 2.94 s |
+| one row a step (drafter off), time per output token | 14.80 ms | 12.16 ms |
+
+The tokens of all 10 prompts are the same on both trees. The first token moves too because the prefill programs
+take the same slot count. The bar's time per output token is 13.2 ms; milestone 16 decides that cell. Not run: `emmy
+eval golden`, which needs the 5090. This change leaves the golden and the twins unchanged, and the strict export
+passed on the card.
+
+## Every serving twin recorded, and the pack exports strictly (2026-11-25)
+
+One rented RTX 5090 (2 h 39 min), on main at f0be9d75b, with fast math off as the recipe serves. Before the run, on
+the dev box with the 5090 as the target, the strict serving audit refused 12 twins, not the 4 the paging card found:
+
+- the four cut roots with no row: `gdn4-sparse-linear@fp8` (the 4-row layer tail), `gdn64-sparse-linear@fp8` (its
+  conv1d root), `post64-sparse-full@fp8` and `prologue4-native`;
+- the 1-, 4- and 64-row attention twins at both windows, whose rows #1467 demoted when it re-keyed the products;
+- the 3-row attention at both windows: #1451 changed how the verify step's mask is built, so serving traces a kernel
+  the golden did not hold. `emmy golden check` passed anyway, since it lowers the stored programs and never traces
+  again; a fresh `emmy trace --serving-twins` differs from the golden in this one program only.
+
+The record, in order: the demoted rows re-measured on their own kernels (two pairs share a name, so each is picked
+by the schedule knobs that tell it from its twin); the fresh 3-row program merged in and recorded; each cut root
+benched with no pin (the prior's route lands in the tune DB), recorded, its pieces over 4 us tuned, and recorded
+again; the attention seeds re-timed last, once their split pieces had rows. Seeds timed before that fall back to the
+unsplit kernel (418 us for the 1-row at 4,096 cached tokens, against 10.4 us split).
+
+| program | before | after |
+| --- | --- | --- |
+| 4-row layer tail (one launch of one block, the hang) | hours | 72 us, about 20 pieces |
+| 3-row attention at 4,096 / 131,072 cached tokens | 168 us / 5.26 ms, unsplit | 16.8 / 180 us, 16- / 64-part split |
+| 1-row attention at 4,096 / 131,072 | 9.6 / 98.8 us (rows demoted) | 10.4 / 106 us |
+| 4-row prologue | no row | 7.9 us |
+
+On the card: `emmy golden check` current (433 kernels), `emmy eval golden` deploys all 71 twins from the golden rows
+alone, and the strict export (drafter on, the recipe's flags) writes the pack in 45 minutes. Served from that pack,
+two random 256-token prompts with 256 new tokens each, one at a time: first token 9.87 s, 25.5 ms per output token.
+The bar is 0.58 s and 13.2 ms; this run only shows the pack serves and nothing hangs.
+
+Left open: one demoted row of the 64-row recurrence kernel (`WORK=t256`, `REDUCE=coop-t/v2`) is no longer offered
+after #1469 and stays unmeasured; its twin row under the same name is measured.
+
+## The paging programs in one run per launch, dev box only (2026-11-20)
+
+Milestone 11 of the native parity plan. The one-row step spent 7.45 ms in the pager's table programs: 160 paging runs
+(40 layers, four paged buffers each: gate-up and down codes and their scales), each 14 launches, and in each run a
+decision kernel on one thread block that counted every miss's rank by comparing all pairs of pages. At 256 pages that
+kernel was about 34 us of the run's 46.5 us on the RTX 5090; the 5090 golden's row for it reads 7.1 us at the
+65-page size the programs are compiled at.
+
+The change (#1454): the four buffers of one expert launch share one page list, so the launch takes one inspector,
+one decision and one state update, then a page table update and a copy per buffer; and a miss's rank is a running
+count (a scan) instead of the pairwise count. Measured on the RTX 4080 (sm_89) with a surrogate at Qwen3.6's
+geometry (256 pages, 8 slots, 120 resident, 8 random picks a step, 200 steps, kernel times from nsys):
+
+| one launch reading four paged stacks | paging kernels a step | launches |
+| --- | --- | --- |
+| before: four runs | about 122 us | 4 x 14 |
+| after: one run | about 33 us | 13 + 4 x 2 |
+
+The page copies are unchanged (about 2.5 us each here). At 40 layers the estimate is about 1.3 ms of paging a
+one-row step on this card, against the gate's 2 ms. The 5090 number is not measured: the old run cost 1.5x the 4080's
+there, mostly the pairwise kernel that is gone, so the estimate there is 1.3-2.0 ms.
+
+What did not work, from the plan's first lever: no schedule the compiler offers makes the pairwise count parallel.
+Its kernel holds sweeps over pages and over slots, so it has no grid axis; the one cut offered splits off the
+per-page miss flag and leaves the rank loop in place (16.0 us against 15.0 on the 4080), and the 512-thread leaf
+lowers to 948 us. The scan is offered parallel schedules: the 32-thread one takes 3.3 us at 256 pages against 7.0 us
+for the serial one the prior picks. Only a measured row on the card would pick it; the estimates above use the
+serial one.
+
+On the RTX 5090 (2026-11-21, one rented card): the hardware golden's old decision and update programs are replaced by
+the current three, and all 14 kernels are tuned and recorded at the programs' hint sizes (65 pages, 33 slots). The scan
+takes the parallel schedule there: 1.24 us against 4.7 us serial. The largest decision kernel left is the victim
+ranking over slots, 5.6 us at 33 slots. A kernel of the decision program reads the page count only through its
+output's size, which a stored kernel could not lift alone; the lift now binds output sizes too, and every repository
+golden stays current.
+
+The gate is still not measured. What the card showed:
+
+- **No strict pack, on main either.** A strict export refuses at `k_1be59c38438d` (a `type_as` in the 64-row chunk's
+  Gated DeltaNet program): its cut decision has no routing row. Main's tree refuses at the same kernel. The serving
+  audit says 67 twins deploy from the golden rows alone and 4 do not: `gdn4-sparse-linear@fp8`,
+  `gdn64-sparse-linear@fp8`, `post64-sparse-full@fp8` and `prologue4-native`, each a cut decision with no row.
+- **A drafter-off pack stalled the card.** Both trees exported a drafter-off pack without strict evidence (18 minutes
+  each). The first `emmy generate` on this branch's pack never returned a token, and the GPU stayed at 100% use and
+  112 W with no process and 2 MiB allocated, through a container restart. Main's pack, run after it, stalled the same
+  way, but behind a card that was already wedged, so which tree hangs is not known. The card was given back.
+- **Main's pack hangs the same way, and the cause is the 4-row chunk** (a second card, the same day). Main's
+  drafter-off pack, served first under nsys, ran 16 launches of its first step and never finished the 17th: the
+  4-row chunk's `gdn0.add_70`, the first Gated DeltaNet layer's whole tail (state update, output projection, norm and
+  the shared expert) in one launch of one block of 256 threads. That is the uncovered `gdn4-sparse-linear` twin:
+  with no row for its cut, the export falls back to the unsplit kernel, once in each of the 30 such layers. It does
+  not deadlock; it runs for hours, and the GPU stays busy after the process is gone until it ends. Both trees' packs
+  hold it, and neither the one-row step nor the 64-row chunk holds a launch like it. A prompt of exactly 64 tokens
+  is one 64-row chunk (with carried state a chunk holds prompt tokens only), so it never reaches the 4-row chunk.
+- **The gate, measured (a third card, the same day).** Each tree's drafter-off pack served three greedy prompts of
+  exactly 64 tokens and 128 new tokens under `nsys --cuda-graph-trace=node`; the tokens are the same on all three.
+  Kernel time per one-row step, the median of 381 steps:
+
+  | | main | this branch |
+  |---|---|---|
+  | decisions | 4.81 ms | 1.04 ms |
+  | state update | 1.48 ms | 0.55 ms |
+  | page table updates | (in the update) | 1.01 ms |
+  | paging programs | 6.29 ms | 2.60 ms |
+  | page copies | 6.10 ms | 6.44 ms |
+  | the step, first launch to last | 19.3 ms | 15.5 ms |
+
+  2.60 ms misses the 2 ms gate. Each layer runs the paging chain twice, once ahead of each expert launch: the
+  gate-up launch's run moves the layer's experts for all four stacks, and the down launch's run, from the same
+  selection, finds them in place and moves nothing. The second run is half the paging programs and 0.36 ms of copies
+  that move nothing. The page copies are the expert reads themselves, about 6 ms a step in both trees.
+- **One run a layer.** A group's run now marks the pages of every later launch of the group whose inspectors read
+  nothing written since, and those launches take no run. A fourth card (2026-11-22) measured it with the same chain:
+  tokens the same as main's on all three prompts, and per one-row step (median of 381) decisions 0.55 ms, state
+  update 0.27 ms, page table updates 0.54 ms: **1.36 ms of paging programs, under the 2 ms gate.** The other compute
+  matches the third card (6.45 ms against 6.36). The page copies took 10.9 ms against 6.25: this host moves 25.6 GB/s
+  from pinned host memory to the card (an i9-13900KF desktop board), and the same tokens move the same pages, so the
+  copies follow the link, not the change. The third host's bandwidth was not recorded.
+- On the RTX 4080 the parallel scan alone is correct and fast at 65, 257 and 1,000 entries.
+
 ## The FP8 cache staged into shared memory (2026-11-07)
 
 Native attention's FP8 key-value cache now copies into shared memory before the tensor-core fold reads it (#1366, on

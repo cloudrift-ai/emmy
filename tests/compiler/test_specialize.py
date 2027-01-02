@@ -5,6 +5,8 @@ from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.expression import Literal, placeholder
 from emmy.compiler.ir.frontend.ir import ReshapeOp, SliceOp
+from emmy.compiler.ir.loop.ir import LoopOp
+from emmy.compiler.ir.stmt import Body, Call, parse_body
 from emmy.compiler.ir.tensor.ir import IndexMapOp, IndexSource
 from emmy.compiler.specialize import rehint_program, specialize_program
 
@@ -64,6 +66,67 @@ def test_rehint_program_keeps_the_hint_of_a_dim_over_no_measured_name():
 
     assert rehint_program(graph, {}).nodes["x"].outputs[0].shape[0].hint == 2
     assert rehint_program(graph, {"keys": 100}).nodes["x"].outputs[0].shape[0].hint == 4
+
+
+def test_rehint_program_rehints_the_loops_of_a_loop_ir_body():
+    """A stored kernel's loops take the sizes too, not only its buffers: a loop keeping the hint its program was
+    stored at gives a cut's intermediate that hint, and a piece's row is filed at sizes it never ran at."""
+    keys = Dim("keys", hint=64)
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (keys,)), node_id="x")
+    body = Body(parse_body("for a0 in 0..keys~64:\n  in0 = load x[a0]\n  y[a0] = in0"))
+    graph.add_node(LoopOp(body=body), ["x"], Tensor("y", (keys,)), node_id="y")
+    graph.inputs, graph.outputs = ["x"], ["y"]
+
+    rehinted = rehint_program(graph, {"keys": 100})
+
+    assert [loop.axis.extent.hint for loop in rehinted.nodes["y"].op.body.loops] == [100]
+
+
+def test_rehint_program_rehints_the_parent_of_a_loop_window():
+    """A window's parent takes the sizes too: a loop whose own extent and hint stay put still changes when only its
+    window's parent is rehinted."""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (8,)), node_id="x")
+    body = Body(parse_body("for i in 0..8 window(parent=j in 0..keys~64):\n  v = load x[i]\n  y[i] = v"))
+    graph.add_node(LoopOp(body=body), ["x"], Tensor("y", (8,)), node_id="y")
+    graph.inputs, graph.outputs = ["x"], ["y"]
+
+    rehinted = rehint_program(graph, {"keys": 100})
+
+    assert [loop.axis.window.parent.extent.hint for loop in rehinted.nodes["y"].op.body.loops] == [100]
+
+
+def test_rehint_program_keeps_a_kernel_its_sizes_change_nothing_in():
+    """Sizes that name no dim of a kernel leave its op the object it was, so the kernel is not formed again. A call
+    names its subroutine by the object: a subroutine built again equal makes the body another one, which misses
+    every memo of the normal form. A kernel's identity rehints its stored program at no sizes."""
+    body = parse_body(
+        """
+sub zero(row in 0..3, col in 0..8) -> start:
+    let f32 start = 0.0
+sub walk(step in 0..16, row in 0..3, col in 0..8) -> state seed zero[]:
+    back = recur(step - 1, row, (col + 4) % 8)
+    xv = load x[row, step]
+    wv = load weight[col, step]
+    state = back * xv + wv
+
+for r in 0..3:
+    for c in 0..8:
+        value = call walk[x, weight](15, r, c)
+        out[r, c] = value
+"""
+    )
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (3, 16)), node_id="x")
+    graph.add_node(InputOp(), [], Tensor("weight", (8, 16)), node_id="weight")
+    graph.add_node(LoopOp(body=body), ["x", "weight"], Tensor("out", (3, 8)), node_id="out")
+    graph.inputs, graph.outputs = ["x", "weight"], ["out"]
+    op = graph.nodes["out"].op
+    assert tuple(op.body.iter_of_type(Call)), "the kernel keeps its recurrence"
+
+    assert rehint_program(graph, {}).nodes["out"].op is op
+    assert rehint_program(graph, {"keys": 100}).nodes["out"].op is op
 
 
 def test_specialize_program_rejects_invalid_binding_values():

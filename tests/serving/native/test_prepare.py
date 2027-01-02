@@ -233,6 +233,61 @@ def test_a_chunk_runs_every_rows_experts_in_one_program():
     torch.testing.assert_close(combined, torch.stack([residual[r] + scores[r] @ expected[r] for r in range(3)]))
 
 
+def test_a_wide_native_chunk_keeps_its_quarters_above_the_plugins_chunk():
+    """Each quarter of native's chunk that stays wider than the plugin's is a tail width; without a plugin chunk
+    (zero, or the runner's -1 default) the chunk stands alone."""
+    from emmy.serving.release import native_prefill_widths
+
+    assert native_prefill_widths(1024, 64) == (1024, 256)
+    assert native_prefill_widths(256, 64) == (256,)
+    assert native_prefill_widths(2, -1) == native_prefill_widths(2, 0) == (2,)
+
+
+def test_a_wide_chunk_runs_its_experts_in_blocks_of_one_expert():
+    """A chunk whose picks outnumber the blocks they fill runs its experts in blocks, each reading one expert's
+    weights once, and gives each pick the fixed-slot program's partial, eager and through the traced graphs: picks
+    crowded onto one expert past a block, and every other expert picked once or not at all. A narrow chunk keeps the
+    fixed-slot form, which reads fewer weights there."""
+    import torch
+
+    from emmy.compiler.backend.numpy import NumpyBackend
+    from emmy.compiler.trace.huggingface import build_moe_slots_wrapper, build_moe_split_wrapper, moe_block_parts
+    from emmy.compiler.trace.torch import trace_module_with_constants
+    from emmy.serving.native.prepare import combine_module, expert_blocks, group_module, grouped_module
+
+    layer = qwen3_5_moe_model().model.layers[1]
+    gate, stacked = moe_block_parts(layer.mlp)
+    expert = build_moe_split_wrapper(layer, float32_residual=True)[2]
+    weights = (stacked.gate_up_proj.detach(), stacked.down_proj.detach())
+    experts, k, rows = gate.num_experts, gate.top_k, 16
+    assert expert_blocks(experts, 2, k) is None
+    block, blocks = expert_blocks(experts, rows, k)
+    sel = torch.stack([torch.tensor([3, r % experts]) if r % experts != 3 else torch.tensor([3, 5]) for r in range(rows)])
+    assert (sel == 3).sum() > block
+    x = torch.randn(rows, 64)
+    with torch.no_grad():
+        expected = build_moe_slots_wrapper(expert)(x, sel, *weights)
+    owner, place = (torch.from_numpy(t) for t in _eager_and_traced(group_module(experts, rows, k, block, blocks), (sel,)))
+    grouped = grouped_module(expert, rows, k, block, blocks)
+    examples = (x, place, owner, *weights)
+    with torch.no_grad():
+        outputs = grouped(*examples)
+        torch.testing.assert_close(outputs.index_select(0, place.reshape(-1)).view(rows, k, -1), expected)
+    graph = trace_module_with_constants(grouped, examples)[0]
+    feed = dict(zip(graph.inputs, (t.numpy() for t in examples), strict=True))
+    result, _ = NumpyBackend().run(graph, input_data=feed)
+    np.testing.assert_allclose(result.outputs[graph.outputs[0]], outputs.numpy(), rtol=1e-4, atol=1e-5)
+    # The combine reads each pick's partial from its place, as the fixed-slot combine reads it from the pick.
+    residual, scores = torch.randn(rows, 64), torch.rand(rows, k)
+    combine, examples = combine_module(grouped=True), (residual, scores, outputs, place)
+    graph = trace_module_with_constants(combine, examples)[0]
+    feed = dict(zip(graph.inputs, (t.numpy() for t in examples), strict=True))
+    combined = NumpyBackend().run(graph, input_data=feed)[0].outputs[graph.outputs[0]]
+    with torch.no_grad():
+        np.testing.assert_allclose(combined, combine(*examples).numpy(), rtol=1e-5, atol=1e-6)
+        np.testing.assert_allclose(combined, combine_module()(residual, scores, expected).numpy(), rtol=1e-5, atol=1e-5)
+
+
 @pytest.mark.parametrize("model", [qwen3_5_model, qwen3_5_moe_model])
 def test_native_trunk_programs_are_the_plugins_serving_twins(model, tmp_path):
     """Native's trunk is the plugin's programs, so the recipe golden's rows are its rows: every program an export
@@ -286,11 +341,11 @@ def test_a_verify_step_takes_the_drafts_the_targets_picks_confirm():
     """The accept program counts the leading drafts the target's pick at the row before confirms: a draft after a
     miss stands for nothing, and one that matches by chance stands, since it is the greedy token all the same. It
     gives the drafter's later steps their positions, one past the last accepted row each; the pick takes that row of
-    the drafter's first step, with M-RoPE positions also the later steps' on every axis, and the carry the state after
-    it. Eager and through the traced graph alike."""
+    the drafter's first step, with M-RoPE positions also the later steps' on every axis. Eager and through the traced
+    graph alike."""
     import torch
 
-    from emmy.serving.native.prepare import accept_module, carry_module, pick_module
+    from emmy.serving.native.prepare import accept_module, pick_module
 
     run = _eager_and_traced
     # Three drafts after token 9; the target's picks at each of the four rows.
@@ -304,11 +359,179 @@ def test_a_verify_step_takes_the_drafts_the_targets_picks_confirm():
     mrope = torch.tensor([[20, 20, 20], [21, 21, 21], [22, 22, 22]])
     picked, *later = run(pick_module(3), (rows, torch.tensor([1]), mrope))
     assert [m.tolist() for m in later] == [[[22, 22, 22]], [[23, 23, 23]]]
-    states, histories = torch.randn(3, 2, 3, 3), torch.randn(3, 4, 2).half()
-    examples = (states, histories, torch.tensor([1]), torch.zeros(1, 2, 3, 3), torch.zeros(1, 4, 2).half())
-    state, history = run(carry_module(select=True), examples)
-    np.testing.assert_array_equal(state, states[1:2].numpy())
-    np.testing.assert_array_equal(history, histories[1:2].numpy())
+
+
+def test_a_batched_step_stores_and_attends_each_row_over_its_own_cache():
+    """Each row of a batched step is a request of its own: the rotary program stores its key and value at the row's
+    own position in the row's page of the cache, and attention reads each row's keys up to that position alone, its
+    key index clamped there, so a NaN past it, where a shorter row's region ends inside the step's window, changes
+    nothing. Each row computes what the one-row step computes over its own cache, eager and through the traced
+    graph."""
+    import torch
+
+    from emmy.serving.native.prepare import attend_module, rope_module
+
+    heads, kv, d, rows, context, window = 4, 2, 8, 3, 16, 12
+    torch.manual_seed(0)
+    positions = torch.tensor([5, 0, 11])
+    q, k, v = (torch.randn(rows, n * d) for n in (heads, kv, kv))
+    cosine, sine = torch.randn(context, d), torch.randn(context, d)
+    keys, values = torch.randn(rows, context, kv, d), torch.randn(rows, context, kv, d)
+    batched = rope_module(heads, kv, d, d, rows, torch.float32, grouped=True, batched=True)
+    rotated, stored_keys, stored_values = _eager_and_traced(batched, (q, k, v, positions, cosine, sine, keys, values))
+    one = rope_module(heads, kv, d, d, 1, torch.float32, grouped=True)
+    for row in range(rows):
+        with torch.no_grad():
+            expected = one(
+                q[row : row + 1], k[row : row + 1], v[row : row + 1], positions[row : row + 1], cosine, sine, keys[row], values[row]
+            )
+        for actual, value in zip((rotated[row : row + 1], stored_keys[row], stored_values[row]), expected, strict=True):
+            np.testing.assert_array_equal(actual, value.numpy())
+    cached = [torch.from_numpy(t[:, :window].copy()) for t in (stored_keys, stored_values)]
+    poisoned = [t.clone() for t in cached]
+    for row, position in enumerate(positions.tolist()):
+        for t in poisoned:
+            t[row, position + 1 :] = float("nan")
+    from emmy.compiler.backend.numpy import NumpyBackend
+    from emmy.compiler.trace.torch import trace_module
+
+    attend = attend_module(heads, kv, d, rows, grouped=True, batched=True)
+    examples = (torch.from_numpy(rotated), *poisoned, positions)
+    graph = trace_module(attend, examples)
+    result, _ = NumpyBackend().run(graph, input_data=dict(zip(graph.inputs, (e.numpy() for e in examples), strict=True)))
+    with torch.no_grad():
+        eager = attend(*examples).numpy()
+    one = attend_module(heads, kv, d, 1, grouped=True)
+    for attended in (result.outputs[graph.outputs[0]], eager):
+        assert np.isfinite(attended).all()
+        for row in range(rows):
+            with torch.no_grad():
+                expected = one(examples[0][row : row + 1], cached[0][row], cached[1][row], positions[row : row + 1])
+            np.testing.assert_allclose(attended[row : row + 1], expected.numpy(), rtol=1e-5, atol=1e-6)
+
+
+def test_a_batched_verify_step_computes_each_requests_verify_step_over_its_own_cache():
+    """A batched verify step's rows are each request's rows from its own position: the rotary program stores them in
+    the request's page of the cache and hands the query out per request as the one-request verify step does; attention
+    folds each request's rows with their groups over its own page alone, its keys clamped to its last row, so a NaN
+    past it changes nothing; the accept and pick programs decide per request; and the router gives the rows of every
+    request past the step's count the first row's experts. Each request's part equals its one-request verify step's,
+    eager and through the traced graph."""
+    import torch
+
+    from emmy.serving.native.prepare import accept_module, attend_module, pick_module, rope_module, router_module, unfold_module
+
+    heads, kv, d, requests, per, context, window = 4, 2, 8, 3, 3, 16, 12
+    rows = requests * per
+    torch.manual_seed(0)
+    positions = torch.tensor([5, 0, 8])
+    q, k, v = (torch.randn(rows, n * d) for n in (heads, kv, kv))
+    cosine, sine = torch.randn(context, d), torch.randn(context, d)
+    keys, values = torch.randn(requests, context, kv, d), torch.randn(requests, context, kv, d)
+    batched = rope_module(heads, kv, d, d, rows, torch.float32, grouped=True, batched=True, requests=requests)
+    rotated, stored_keys, stored_values = _eager_and_traced(batched, (q, k, v, positions, cosine, sine, keys, values))
+    one = rope_module(heads, kv, d, d, per, torch.float32, grouped=True)
+    for b in range(requests):
+        mine = slice(b * per, (b + 1) * per)
+        with torch.no_grad():
+            expected = one(q[mine], k[mine], v[mine], positions[b : b + 1], cosine, sine, keys[b], values[b])
+        for actual, value in zip((rotated[mine], stored_keys[b], stored_values[b]), expected, strict=True):
+            np.testing.assert_array_equal(actual, value.numpy())
+    cached = [torch.from_numpy(t[:, :window].copy()) for t in (stored_keys, stored_values)]
+    poisoned = [t.clone() for t in cached]
+    for b, position in enumerate(positions.tolist()):
+        for t in poisoned:
+            t[b, position + per :] = float("nan")
+    from emmy.compiler.backend.numpy import NumpyBackend
+    from emmy.compiler.trace.torch import trace_module
+
+    attend = attend_module(heads, kv, d, rows, grouped=True, batched=True, requests=requests)
+    examples = (torch.from_numpy(rotated), *poisoned, positions)
+    graph = trace_module(attend, examples)
+    result, _ = NumpyBackend().run(graph, input_data=dict(zip(graph.inputs, (e.numpy() for e in examples), strict=True)))
+    with torch.no_grad():
+        eager = attend(*examples).numpy()
+    single, unfold = attend_module(heads, kv, d, per, grouped=True), unfold_module(kv, per)
+    for folded in (result.outputs[graph.outputs[0]], eager):
+        assert np.isfinite(folded).all()
+        unfolded = _eager_and_traced(unfold_module(kv, rows, requests), (torch.from_numpy(folded),))[0]
+        for b in range(requests):
+            with torch.no_grad():
+                expected = single(torch.from_numpy(rotated[b * per : (b + 1) * per]), cached[0][b], cached[1][b], positions[b : b + 1])
+            np.testing.assert_allclose(folded[b], expected.numpy(), rtol=1e-5, atol=1e-6)
+            np.testing.assert_allclose(unfolded[b], unfold(expected).numpy(), rtol=1e-5, atol=1e-6)
+    # Each request's picks and tokens: all drafts stand, none, one.
+    picks = torch.tensor([4, 5, 6, 3, 5, 6, 4, 3, 6])
+    tokens = torch.tensor([9, 4, 5, 9, 4, 5, 9, 4, 5])
+    count, later = _eager_and_traced(accept_module(2, requests), (picks, tokens, positions))
+    assert count.tolist() == [2, 0, 1] and later.tolist() == [8, 1, 10]
+    out = torch.randn(rows, 4)
+    mrope = torch.arange(rows).unsqueeze(1).expand(rows, 3).contiguous()
+    picked, after = _eager_and_traced(pick_module(2, requests), (out, torch.from_numpy(count), mrope))
+    np.testing.assert_array_equal(picked, out[[2, 3, 7]].numpy())
+    assert after.tolist() == [[3] * 3, [4] * 3, [8] * 3]
+    model = qwen3_5_moe_model()
+    gate = model.model.layers[1].mlp.gate
+    with torch.no_grad():
+        xn = torch.randn(rows, 64)
+        _, expected = router_module(gate, rows)(xn)
+        _, sel = router_module(gate, rows, counted=True, per=per)(xn, torch.tensor([2]))
+    assert sel.tolist() == expected[:6].tolist() + [expected[0].tolist()] * 3
+
+
+def test_a_batched_router_gives_its_padded_rows_the_first_rows_experts():
+    """A batched step's router picks each request's experts as the chunk's router does, and gives every row past the
+    step's count of requests the first row's experts, a request's, so its padded rows add no copies."""
+    import torch
+
+    from emmy.serving.native.prepare import router_module
+
+    model = qwen3_5_moe_model()
+    gate, rows = model.model.layers[1].mlp.gate, 4
+    xn = torch.randn(rows, 64)
+    with torch.no_grad():
+        scores, picks = router_module(gate, rows)(xn)
+    from emmy.compiler.backend.numpy import NumpyBackend
+    from emmy.compiler.trace.torch import trace_module_with_constants
+
+    module = router_module(gate, rows, counted=True)
+    graph, targets = trace_module_with_constants(module, (xn, torch.tensor([rows])))
+    weights = {name: dict(module.named_parameters())[path].detach().numpy() for name, path in targets.items()}
+    for count in (rows, 2):
+        with torch.no_grad():
+            eager = module(xn, torch.tensor([count]))
+        inputs = {graph.inputs[0]: xn.numpy(), graph.inputs[1]: np.array([count]), **weights}
+        result, _ = NumpyBackend().run(graph, input_data=inputs)
+        expected = [row if r < count else picks[0].tolist() for r, row in enumerate(picks.tolist())]
+        torch.testing.assert_close(eager[0], scores, rtol=0, atol=0)
+        assert eager[1].tolist() == result.outputs[graph.outputs[1]].tolist() == expected
+
+
+def test_a_batched_export_traces_its_own_programs_at_each_width(monkeypatch):
+    """Each batch width adds its own programs (the Gated DeltaNet layer over a batch, rotary and attention, and the
+    row-wise ones), named after the width and ``-batch``, over the trunk's attention halves at the narrowest width the
+    pack already runs them at, which add none. A width that stages its experts declares no slots for them, as a grouped
+    chunk does; the other pages them through decode's. A width no trunk width holds, or one staging that is not
+    batched, is refused."""
+    import torch
+
+    from emmy.serving.native.prepare import trace_programs
+
+    model = qwen3_5_model().to(torch.float16)
+    batched = {n for n in trace_programs(model, prefill_size=1, decode_width=16, batch_widths=(8, 16)) if "-batch" in n}
+    kinds = ("gdn", "rope", "attend", "norm", "head", "greedy")
+    assert batched == {f"{k}{n}-batch-native" for k in kinds for n in (8, 16)}
+    monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", "16")
+    model = qwen3_5_moe_model(num_hidden_layers=3, layer_types=["full_attention"] * 3, num_experts=32).to(torch.bfloat16)
+    traced = trace_programs(model, prefill_size=1, decode_width=16, batch_widths=(8, 16), staged_widths=(16,))
+    assert {n for n in traced if "-batch" in n} == {
+        f"{k}{n}-batch-native" for k in ("router", "experts", "combine", *kinds[1:]) for n in (8, 16)
+    }
+    assert traced["experts8-batch-native"].hints.get("cuda.paged_buffers") == (("w_gate_up", 0, 1, 2), ("w_down", 0, 1, 2))
+    assert traced["experts16-batch-native"].hints.get("cuda.paged_buffers") == (("w_gate_up", 0, 1, 0), ("w_down", 0, 1, 0))
+    for widths in ({"batch_widths": (32,)}, {"batch_widths": (8,), "staged_widths": (16,)}):
+        with pytest.raises(ValueError):
+            trace_programs(model, prefill_size=1, decode_width=16, **widths)
 
 
 def test_a_chunk_reads_its_last_row_and_its_drafter_takes_its_pick_past_the_prompt():
@@ -324,26 +547,6 @@ def test_a_chunk_reads_its_last_row_and_its_drafter_takes_its_pick_past_the_prom
     assert tokens.tolist() == [6, 7, 8, 9]
 
 
-def test_a_carry_writes_the_next_state_over_the_carried_one():
-    """The Gated DeltaNet program writes the next state apart from the one it reads; the carry stores it over the
-    carried buffer, eager and through the traced graph, each output spelled over the input it replaces."""
-    import torch
-
-    from emmy.compiler.backend.numpy import NumpyBackend
-    from emmy.compiler.trace.torch import trace_module
-    from emmy.serving.native.prepare import carry_module
-
-    examples = (torch.randn(1, 2, 3, 3), torch.randn(1, 4, 2).half(), torch.zeros(1, 2, 3, 3), torch.zeros(1, 4, 2).half())
-    module = carry_module()
-    with torch.no_grad():
-        for actual, expected in zip(module(*examples), examples[:2], strict=True):
-            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-    graph = trace_module(module, examples)
-    result, _ = NumpyBackend().run(graph, input_data=dict(zip(graph.inputs, (e.numpy() for e in examples), strict=True)))
-    for name, expected in zip(graph.outputs, examples[:2], strict=True):
-        np.testing.assert_array_equal(result.outputs[name], expected.numpy())
-
-
 @pytest.mark.parametrize("backend", ["loop", pytest.param("cuda", marks=requires_cuda)])
 @pytest.mark.parametrize("value", [0.0, np.inf, -np.inf, np.nan], ids=["finite", "inf", "-inf", "nan"])
 def test_greedy_token_is_the_lowest_peak_and_no_token_on_a_nonfinite_logit(backend, value):
@@ -352,8 +555,6 @@ def test_greedy_token_is_the_lowest_peak_and_no_token_on_a_nonfinite_logit(backe
     compiled maximum skips NaN (``fmaxf``), so a NaN must not leave a finite peak behind."""
     import torch
 
-    from emmy.compiler.ir.base import ConstantOp
-    from emmy.compiler.loader.binder import evaluate_source_graph
     from emmy.compiler.trace.torch import trace_module
     from emmy.serving.native.prepare import greedy_module
 
@@ -369,12 +570,7 @@ def test_greedy_token_is_the_lowest_peak_and_no_token_on_a_nonfinite_logit(backe
     else:
         from emmy.compiler.backend.cuda.backend import CudaBackend as Backend
     compiled = Backend().compile(graph)
-    # The folded token IDs are a generated constant the plain interpreter does not evaluate itself.
-    data = {"logits": logits}
-    for nid, node in compiled.nodes.items():
-        if isinstance(node.op, ConstantOp) and node.op.source_graph is not None:
-            data[nid] = evaluate_source_graph(node.op.source_graph, {})
-    (token,) = Backend().run(compiled, input_data=data)[0].outputs.values()
+    (token,) = Backend().run(compiled, input_data={"logits": logits})[0].outputs.values()
     assert token.tolist() == [expected]
 
 
@@ -392,6 +588,78 @@ def test_the_expert_budget_pages_a_layer_only_below_its_expert_count(monkeypatch
         config.gen_expert_slots(8, 2)
 
 
+def test_wide_chunks_staging_memory_comes_out_of_the_resident_experts(monkeypatch):
+    """The layers' resident experts, their slots and one layer's staged experts together fit the budget of every layer,
+    and one more resident expert a layer would not; without the room nothing is staged."""
+    from emmy import config
+
+    monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", "128")
+    assert config.gen_expert_stage(256, 24, 40) == 100
+    for resident, fits in ((100, True), (101, False)):
+        assert (40 * (resident + 24) + (256 - resident) <= 40 * 128) is fits
+    for budget, resident in (("5", None), ("6", 0), ("7", 2), ("8", None)):
+        monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", budget)
+        assert config.gen_expert_stage(8, 2, 2) == resident
+    monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", "7")
+    assert config.gen_expert_stage(8, 2, 1) is None
+
+
+def test_a_grouped_chunk_stages_the_experts_decode_holds_in_slots(monkeypatch):
+    """An eight-row chunk groups its experts, so its program declares no slots for them, where the budget has
+    room for the staging memory; below that it reads them through decode's slots."""
+    import torch
+
+    from emmy.serving.native.prepare import trace_programs
+
+    monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", "7")
+    traced = trace_programs(qwen3_5_moe_model().to(torch.bfloat16), prefill_size=8, decode_width=1)
+    assert traced["experts8-native"].hints.get("cuda.paged_buffers") == (("w_gate_up", 0, 1, 0), ("w_down", 0, 1, 0))
+    monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", "4")
+    traced = trace_programs(qwen3_5_moe_model().to(torch.bfloat16), prefill_size=8, decode_width=1)
+    assert traced["experts8-native"].hints.get("cuda.paged_buffers") == (("w_gate_up", 0, 1, 2), ("w_down", 0, 1, 2))
+
+
+def test_a_drafted_export_batches_the_verify_steps_its_trunk_widths_hold(tmp_path):
+    """A pack that drafts two tokens batches verify steps of three rows a request: at a 32-row trunk, 8 requests' 24
+    rows and not 16's 48; at the default 16-row trunk none, nor with a paged cache, and it serves each request's verify
+    step on its own, as a pack with no batched steps does, rather than refusing the export."""
+    import torch
+
+    from emmy.serving.native.prepare import _steps, load_drafter, trace_programs
+
+    model = qwen3_5_model(layer_types=["full_attention"] * 2).to(torch.bfloat16)
+    model.save_pretrained(tmp_path / "mtp")
+    add_mtp_head(tmp_path / "mtp")
+    drafter, _ = load_drafter(str(tmp_path / "mtp"), None, model, 2)
+    for decode_width, widths in ((32, {8}), (16, set())):
+        traced = trace_programs(model, prefill_size=1, decode_width=decode_width, drafter=drafter, batch_widths=(8, 16))
+        assert {int(n.removeprefix("accept").split("-")[0]) // 3 for n in traced if n.startswith("accept") and "-verify" in n} == widths
+    # A paged cache holds no batched step: the pack verifies each request on its own, as on a 16-row trunk.
+    traced = {}
+    _steps(model, 64, 16, 1, None, traced=traced, decode_width=32, drafter=drafter, batch_widths=(8, 16))
+    assert not any("-verify" in n or "-batch" in n for n in traced)
+
+
+def test_a_drafted_export_slots_every_pick_of_its_verify_step(tmp_path, monkeypatch):
+    """The slots hold every page one decode launch lists, so no verify step reads an expert in place over the link: one
+    row's two picks without a drafter, the three verify rows' six with one, from the same budget of seven. The
+    drafter's own experts stay on the device."""
+    import torch
+
+    from emmy.serving.native.prepare import load_drafter, trace_programs
+
+    monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", "7")
+    model = qwen3_5_moe_model().to(torch.bfloat16)
+    model.save_pretrained(tmp_path / "mtp")
+    add_mtp_head(tmp_path / "mtp")
+    drafter, _ = load_drafter(str(tmp_path / "mtp"), None, model, 2)
+    for draft, slots in ((None, 2), (drafter, 6)):
+        traced = trace_programs(model, prefill_size=3, decode_width=4, drafter=draft)
+        paged = {name: graph.hints.get("cuda.paged_buffers", ()) for name, graph in traced.items() if name.startswith("experts")}
+        assert paged.pop("experts3-native1", ()) == ()
+        assert paged and all(hint == (("w_gate_up", 0, 1, slots), ("w_down", 0, 1, slots)) for hint in paged.values()), paged
+
+
 def test_native_programs_are_the_twins_a_native_serving_config_adds(tmp_path):
     """The programs an export compiles, traced and not compiled, one per kind, width and shape, in the model dtype:
     the twins ``SERVE_NATIVE`` adds to a serving config, each reached in the config's lane at its own width."""
@@ -407,7 +675,7 @@ def test_native_programs_are_the_twins_a_native_serving_config_adds(tmp_path):
     # The trunk is the plugin's: its attention halves, Gated DeltaNet layers and one-row fixed-slot experts are none of
     # native's twins. A chunk runs every layer whole and the final norm, then the head and greedy selection over its
     # last row, which the decode step's programs run; the gather is one any-width program.
-    decode = ["carry", "router", "combine", "rope", "attend", "norm", "head", "greedy"]
+    decode = ["router", "combine", "rope", "attend", "norm", "head", "greedy"]
     prefill = ["router", "experts", "combine", "rope", "attend", "norm", "pick"]
     assert sorted(twins) == sorted([f"{k}1-native" for k in decode] + [f"{k}3-native" for k in prefill] + ["embed-sym-native"])
     # A drafter adds the verify step's programs at its three rows, its decision and its pick, and a chunk's drafter pass
@@ -419,11 +687,16 @@ def test_native_programs_are_the_twins_a_native_serving_config_adds(tmp_path):
     add_mtp_head(tmp_path / "mtp")
     drafter, _ = load_drafter(str(tmp_path / "mtp"), None, model, 2)
     drafted = trace_programs(model, prefill_size=8, decode_width=4, drafter=drafter)
-    verify = ["router", "experts", "combine", "rope", "attend", "norm", "head", "greedy", "carry", "accept", "pick", "prologue"]
+    # A verify step attends per key-value head over all its rows at once, and puts the rows back in order (``unfold``).
+    verify = ["router", "experts", "combine", "rope", "attend", "unfold", "norm", "head", "greedy", "accept", "pick", "prologue"]
     chunk = ["router", "experts", "combine", "rope", "attend", "norm", "pick", "next", "prologue"]
     expected = [f"{k}1-native" for k in (*decode, "prologue")] + [f"{k}3-native" for k in verify]
-    expected += [f"{k}{rows}-native" for rows in (8, 4) for k in chunk]
-    assert sorted(drafted) == sorted([*expected, "embed-sym-native"])
+    # A chunk whose picks outnumber its expert blocks sorts them first (``group``): 8 rows here, not 4.
+    grouped = [f"group{rows}-native" for rows in (16, 8)]
+    assert sorted(drafted) == sorted([*expected, *(f"{k}{rows}-native" for rows in (8, 4) for k in chunk), grouped[1], "embed-sym-native"])
+    # A chunk wider than the plugin's keeps the plugin's chunk too, between it and the decode width.
+    wide = trace_programs(model, prefill_size=16, prefill_bucket=8, decode_width=4, drafter=drafter)
+    assert sorted(wide) == sorted([*expected, *(f"{k}{rows}-native" for rows in (16, 8, 4) for k in chunk), *grouped, "embed-sym-native"])
     router = twins["router1-native"]
     assert router.buffer(router.inputs[0]).dtype == BF16
     # Tracing binds no weights: a traced step never calls for a buffer's host values.
@@ -501,11 +774,30 @@ def test_a_native_serving_config_traces_native_twins_as_its_export_would(tmp_pat
         "embed": (0, 0),
         "decode_width": 4,
         "prefill_size": 64,
+        "prefill_bucket": 64,
         "kv_cache_dtype": "auto",
         "vision": None,
         "drafter": None,
+        "batch_widths": (),
     }
+    # Native's own wider chunk: its programs trace at it, the plugin's chunk stays a width, and the trunk's twins at
+    # it are rows of the config's matrix, with no any-width row of their own.
+    env.write_text(env.read_text() + "SERVE_NATIVE_PREFILL=256\n")
+    wide = load_serving_config(env)
+    twins.capture_serving_twins("org/model", wide)
+    assert (seen["prefill_size"], seen["prefill_bucket"], wide.static_widths) == (256, 64, (4, 64, 256))
+    assert [row.name for row in wide.realizations if not row.bindings] == [row.name for row in serving.realizations if not row.bindings]
+    # A chunk four times wider than the plugin's takes its quarter as a tail width too, for the trunk and native alike.
+    env.write_text(env.read_text().replace("SERVE_NATIVE_PREFILL=256", "SERVE_NATIVE_PREFILL=1024"))
+    assert load_serving_config(env).static_widths == (4, 64, 256, 1024)
     assert config.gen_experts_gpu() == 7 and config.gen_embed_slots(1000) is None, "the budgets are the config's for the trace alone"
+    # Batched steps' widths trace their programs; each twin takes its own width's row.
+    env.write_text(env.read_text() + 'SERVE_NATIVE_BATCH="16 8"\n')
+    twins.capture_serving_twins("org/model", load_serving_config(env))
+    assert seen["batch_widths"] == (8, 16)
+    env.write_text(env.read_text().replace('"16 8"', '"1 8"'))
+    with pytest.raises(ValueError, match="SERVE_NATIVE_BATCH"):
+        load_serving_config(env)
 
 
 def _standard_lane_golden(path):

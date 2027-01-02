@@ -402,6 +402,23 @@ impl PyExpression {
         Ok(Some(op_to_py(py, op)?.unbind()))
     }
 
+    /// The operands of the chain of the operation `name` this node heads, in order (`Expression::chain`): the
+    /// starts of a range's `maximum` chain, the ends of its `minimum` chain, the node itself where it is no such chain.
+    fn chain<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyTuple>> {
+        let op = Operation::ALL
+            .iter()
+            .copied()
+            .find(|op| op.text() == name)
+            .ok_or_else(|| PyValueError::new_err(format!("no operation named {name:?}")))?;
+        let items: PyResult<Vec<Bound<'py, PyAny>>> = self
+            .expr
+            .chain(op)
+            .iter()
+            .map(|e| PyExpression::wrap(py, e))
+            .collect();
+        PyTuple::new(py, items?)
+    }
+
     /// The operands of an operation node, in order; empty for any other node.
     #[getter]
     fn operands<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
@@ -458,16 +475,6 @@ impl PyExpression {
         Ok(self
             .expr
             .range(&ctx_from_py(ctx)?)
-            .map(|interval| PyInterval { interval }))
-    }
-
-    /// The exact integer range over the context's ranges, every point of the domain evaluated; `None` when a free
-    /// name has no range or the domain holds more than `cap` points.
-    fn exact_range(&self, ctx: &Bound<'_, PyAny>, cap: u128) -> PyResult<Option<PyInterval>> {
-        Ok(self
-            .expr
-            .exact_range(&ctx_from_py(ctx)?, cap)
-            .py()?
             .map(|interval| PyInterval { interval }))
     }
 
@@ -903,7 +910,7 @@ pub fn affine_sum<'py>(
     };
     PyExpression::wrap(
         py,
-        &emmy_ir::normalize::affine_sum(form, &|_| emmy_ir::normalize::ties::unranked()),
+        &emmy_ir::normalize::affine_sum(form, &|_| emmy_ir::normalize::canonical::unranked()),
     )
 }
 
@@ -917,14 +924,215 @@ pub fn affine_node(expression: &Bound<'_, PyAny>) -> PyResult<bool> {
         .is_some_and(|(op, args)| emmy_ir::normalize::affine_node(op, args, ExprClass::Value)))
 }
 
+/// The dtype a value expression computes at (`emmy_ir::types::promoted`), `dtype_of` the dtype of a name by its text.
+#[pyfunction]
+pub fn promoted_dtype(value: &Bound<'_, PyAny>, dtype_of: &Bound<'_, PyAny>) -> PyResult<String> {
+    let dtype = emmy_ir::types::promoted(&expression_from_py(value)?, &mut |name| {
+        let held: Option<String> = dtype_of.call1((name.as_ref(),))?.extract()?;
+        held.map(|held| held.parse().py()).transpose()
+    })?;
+    Ok(dtype.text().to_string())
+}
+
+/// The dtype an assignment that says none computes at (`emmy_ir::types::assigned`), `dtype_of` the dtype of a name by
+/// its text.
+#[pyfunction]
+pub fn assigned_dtype(value: &Bound<'_, PyAny>, dtype_of: &Bound<'_, PyAny>) -> PyResult<String> {
+    let dtype = emmy_ir::types::assigned(&expression_from_py(value)?, &mut |name| {
+        let held: Option<String> = dtype_of.call1((name.as_ref(),))?.extract()?;
+        held.map(|held| held.parse().py()).transpose()
+    })?;
+    Ok(dtype.text().to_string())
+}
+
+/// The dtype a fold by the combine `op` of values of `value` holds (`emmy_ir::types::folded`).
+#[pyfunction]
+pub fn folded_dtype(op: &str, value: &str) -> PyResult<String> {
+    let selecting = ElementwiseOp::new(op)
+        .info()
+        .is_some_and(|info| info.selecting);
+    Ok(emmy_ir::types::folded(selecting, value.parse().py()?)
+        .text()
+        .to_string())
+}
+
 /// The placeholder variable for output coordinate axis `d`.
 #[pyfunction]
 pub fn placeholder(py: Python<'_>, d: usize) -> PyResult<Py<PyAny>> {
     Ok(PyExpression::wrap(py, &Expression::placeholder(d))?.unbind())
 }
 
+/// A sum taken some whole times with what it divides and the divisor: a quotient, or a remainder.
+type Divided = (i64, PyQuasiAffine, i64);
+
+/// A quasi-affine sum as it is written: its names, its quotients, its remainders and what it does not read into,
+/// each with how often it is taken, and its number.
+type Written<'py> = (
+    Vec<(i64, String)>,
+    Vec<Divided>,
+    Vec<Divided>,
+    Vec<(i64, Bound<'py, PyAny>)>,
+    i64,
+);
+
+/// An integer expression read as whole multiples of names and of quotients by a number
+/// (`emmy_ir::expr::QuasiAffine`): what a reader asks of an index, whatever way its quotients and remainders are
+/// spelled.
+#[pyclass(frozen, module = "emmy.compiler.ir.expression", name = "QuasiAffine")]
+pub struct PyQuasiAffine {
+    held: emmy_ir::expr::QuasiAffine,
+}
+
+#[pymethods]
+impl PyQuasiAffine {
+    /// The sum of `expression`, whose names the reader says are integers, a quotient the ranges of `ctx` hold in
+    /// one block a number. What is no sum is a term of its own. `None` where a coefficient leaves 64 bits.
+    #[staticmethod]
+    #[pyo3(signature = (expression, ctx = None))]
+    fn of(expression: &Bound<'_, PyAny>, ctx: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Self>> {
+        let ctx = ctx.map(ctx_from_py).transpose()?.unwrap_or_default();
+        let held = emmy_ir::expr::QuasiAffine::with_others(&expression_from_py(expression)?, &ctx);
+        Ok(held.map(|held| PyQuasiAffine { held }))
+    }
+
+    /// The sum as it is written (`QuasiAffine::written`): `(names, quotients, remainders, others, number)`. A name
+    /// and what the sum does not read into come with how often each is taken; a quotient and a remainder with that,
+    /// the sum divided and the divisor.
+    fn written<'py>(&self, py: Python<'py>) -> PyResult<Written<'py>> {
+        let (left, remainders) = self.held.written();
+        let (mut names, mut quotients, mut others) = (Vec::new(), Vec::new(), Vec::new());
+        for (term, taken) in &left.terms {
+            match term {
+                emmy_ir::expr::Term::Name(name) => names.push((*taken, name.to_string())),
+                emmy_ir::expr::Term::Quotient(of, by) => {
+                    let held = (**of).clone();
+                    quotients.push((*taken, PyQuasiAffine { held }, *by));
+                }
+                emmy_ir::expr::Term::Other(_) => {
+                    others.push((*taken, PyExpression::wrap(py, &term.expression())?));
+                }
+            }
+        }
+        let remainders = remainders
+            .into_iter()
+            .map(|(taken, held, by)| (taken, PyQuasiAffine { held }, by))
+            .collect();
+        Ok((names, quotients, remainders, others, left.constant))
+    }
+
+    /// The sum as an expression, as it is written.
+    fn expression<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        PyExpression::wrap(py, &self.held.expression())
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+        (other.cast::<PyQuasiAffine>()).is_ok_and(|other| other.get().held == self.held)
+    }
+
+    fn __repr__(&self) -> String {
+        format!("QuasiAffine({})", self.held.expression())
+    }
+}
+
+/// The two sides of a coordinate's range, each an expression or `None`.
+type Sides<'py> = (Option<Bound<'py, PyAny>>, Option<Bound<'py, PyAny>>);
+
+/// The integer points a conjunction of affine comparisons over coordinates holds at
+/// (`emmy_ir::expr::IntegerPolyhedron`): what a reader asks of a condition, whatever way it is spelled.
+#[pyclass(
+    frozen,
+    module = "emmy.compiler.ir.expression",
+    name = "IntegerPolyhedron"
+)]
+pub struct PyIntegerPolyhedron {
+    held: emmy_ir::expr::IntegerPolyhedron,
+    coordinates: Vec<Name>,
+}
+
+#[pymethods]
+impl PyIntegerPolyhedron {
+    /// The polyhedron of the comparisons of `coordinates` (the names of the axes in scope) that `condition` joins
+    /// with `&&`, and the conjuncts that are no constraint on them, in the order they stand. A comparison that reads
+    /// any other name is no constraint: a loaded value may be a float.
+    #[staticmethod]
+    fn of<'py>(
+        py: Python<'py>,
+        condition: &Bound<'py, PyAny>,
+        coordinates: &Bound<'py, PyAny>,
+    ) -> PyResult<(Self, Vec<Bound<'py, PyAny>>)> {
+        let coordinates: Vec<Name> = coordinates
+            .try_iter()?
+            .map(|item| name_from_py(&item?))
+            .collect::<PyResult<_>>()?;
+        let (held, rest) =
+            emmy_ir::expr::IntegerPolyhedron::of(&expression_from_py(condition)?, &|name| {
+                coordinates.contains(&name)
+            });
+        let rest = rest
+            .iter()
+            .map(|conjunct| PyExpression::wrap(py, conjunct))
+            .collect::<PyResult<_>>()?;
+        Ok((PyIntegerPolyhedron { held, coordinates }, rest))
+    }
+
+    /// Whether no point is left.
+    #[getter]
+    fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    /// `(low, high)` with `low <= name < high`, from the constraints that name `name` beside `over` names alone,
+    /// each `None` where none bounds that side.
+    fn range_of<'py>(
+        &self,
+        py: Python<'py>,
+        name: &Bound<'py, PyAny>,
+        over: &Bound<'py, PyAny>,
+    ) -> PyResult<Sides<'py>> {
+        let names: Vec<Name> = over
+            .try_iter()?
+            .map(|item| name_from_py(&item?))
+            .collect::<PyResult<_>>()?;
+        let (low, high) = self
+            .held
+            .range_of(name_from_py(name)?, &|other| names.contains(&other));
+        let wrap = |side: Option<emmy_ir::expr::Affine>| {
+            side.map(|sum| PyExpression::wrap(py, &sum.expression()))
+                .transpose()
+        };
+        Ok((wrap(low)?, wrap(high)?))
+    }
+
+    /// Every coordinate pinned a constant away from `anchor`, as `(coordinate, coordinate - anchor)`.
+    fn pinned_to(&self, anchor: &Bound<'_, PyAny>) -> PyResult<Vec<(String, i64)>> {
+        let pinned = self.held.pinned_to(name_from_py(anchor)?);
+        Ok(pinned
+            .into_iter()
+            .map(|(name, gap)| (name.to_string(), gap))
+            .collect())
+    }
+
+    /// Whether `comparison` holds at every point, as far as the polyhedron sees: `False` for one it cannot read.
+    fn implies(&self, comparison: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let constraint = emmy_ir::expr::Constraint::of(&expression_from_py(comparison)?, &|name| {
+            self.coordinates.contains(&name)
+        });
+        Ok(constraint.is_some_and(|constraint| self.held.implies(&constraint)))
+    }
+
+    /// Whether `comparison` holds at no point; `false` where this does not see it.
+    fn refutes(&self, comparison: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let constraint = emmy_ir::expr::Constraint::of(&expression_from_py(comparison)?, &|name| {
+            self.coordinates.contains(&name)
+        });
+        Ok(constraint.is_some_and(|constraint| self.held.refutes(&constraint)))
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyExpression>()?;
+    m.add_class::<PyIntegerPolyhedron>()?;
+    m.add_class::<PyQuasiAffine>()?;
     register_classes(m)?;
     m.add_class::<PyInterval>()?;
     m.add_class::<PySimplifyCtx>()?;
@@ -935,6 +1143,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(affine_sum, m)?)?;
     m.add_function(wrap_pyfunction!(affine_node, m)?)?;
     m.add_function(wrap_pyfunction!(placeholder, m)?)?;
+    m.add_function(wrap_pyfunction!(promoted_dtype, m)?)?;
+    m.add_function(wrap_pyfunction!(assigned_dtype, m)?)?;
+    m.add_function(wrap_pyfunction!(folded_dtype, m)?)?;
     m.add("PLACEHOLDER_PREFIX", emmy_ir::expr::PLACEHOLDER_PREFIX)?;
     Ok(())
 }

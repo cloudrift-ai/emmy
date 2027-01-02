@@ -23,10 +23,9 @@ error.
 | --- | --- |
 | `axis` | reduction axis; `None` for the root pointwise projection |
 | `lift` | pure per-element `Lambda`; nested reductions occupy their original structural position here |
-| `init` / `combine` | componentwise monoid read mechanically from the loop's `Accum` statements; for a carried state the seed (a constant or a buffer name) and the action `next` |
+| `init` / `combine` | componentwise monoid read mechanically from the loop's `Accum` statements |
 | `operands` | explicit materialized or computed inputs used by later transforms |
 | `observe` | optional per-step observer — the scan spelling: a pure `λ(k, state…)` evaluated after each combine |
-| `cells` | a carried state's cell axes in the order every carrier read indexes them — the Loop IR `Carry` index |
 
 `Fold.defines()` exposes the fold results to its containing lambda. This is what lets later statements in an SDPA
 cell read the maximum, denominator, or nested QK result without extracting or relocating any subtree.
@@ -41,84 +40,167 @@ A fold with an `observe` is a **scan**: the observer binds `(axis, *state)` posi
 only kernel-boundary `OutputSpec` writes consume, and the streamed store reconstitutes inside the reduce loop after
 the observer stmts (`observed_result_names` + the `observed=` reconstitution arm). An observed fold makes the stream
 order-visible. A root without a provider chain offers a cooperative warp prefix scan beside the serial plan;
-register partials, transposed bands and cross-CTA splits remain unavailable.
+register partials, transposed bands, cross-CTA splits and a contraction's tile remain unavailable.
 
-A recurrence is a fold that **carries a state** (`Fold.carries`): its ⊕ is the action `next` — the state becomes
-what the step computed — on every component, and its `cells` are the state's coordinates in the order the Loop IR
-`Carry` indexes them, batch and cell alike. A recurrence folds the free monoid of step maps under composition, a
-real monoid, but the composed map has a bounded form only for a closed family (an affine step composes as a
-matmul), so the term stores that ⊕'s action on the seed, the one form every step has; `next` has no identity, so
-every partition arm refuses the fold by the gate it already applies and it lowers as the serial walk. The step
-reads the carrier at other cells through **carrier reads**: a slab over one `Pre` (`Fold.carrier_read`, recognized
-by `as_carrier_read()` beside `as_slab()`) binding the state, the carrying axis and the cell coordinates, so a
-contraction over the previous state (`Σ_k W[i,k] · pre S[k,j]`) is an ordinary nested fold whose B is the carrier.
-A per-step output is a further result of the lift — a `<value>__obs` copy of what the step defines or an operand
-exposes, or a pass-through of a value an output sweep beside the cells computes — stored inside the loop.
-`Fold.lower` opens the carrying loop outside the loops over the cells, with a nest of its own for the step's
-sweeps; the closed program is the Loop IR the roll wrote.
+A recurrence's steps are a loop of the kernel that holds it. The loop runs in order, because the kernel loads there what
+it stored at the round before (`Loop.reads_back`), and the state is one of the kernel's **own buffers**
+(`TileOp.own_buffers`: the buffers it stores and loads again), whose first slot holds the
+seed. Nothing in the term says "state": a store and a load of the buffer, a slot apart, do. The nests the kernel holds
+side by side, each recurrence's beside the ones that read it, are one loop over a batch they share where there is one,
+and that batch is a grid axis (`loops_shared`, over the nests of the storing kernel).
 
-A carried state has one kernel-set decision, the **split across the sequence** (`REDUCE@…/scan=g<n>k`, offered
-by `030_cut` through `_split.realize_carry_split`). It needs the step AFFINE in the state and column-wise
-(`Fold.affine`: every carrier read keeps the cell's own coordinate at every position but one), because then a
-part's steps compose as an affine map `S ← A·S + b`, read off two walks of the part from known seeds — zero gives
-`b`, the identity packed along the kept cells gives `A` beside it — with no symbolic knowledge of the step. Three
-kernels, each lifted from Loop IR like the walk: the probe (both walks of every part, the state stored per step),
-the prefix (the state carried across the parts by their maps, each part's start stored), and the walk itself over
-each part's range from its start, one part per batch cell. Three walks of a part where the sequence took one, for
-`n` times the parallelism; whether that pays is evidence's decision. A step that is not affine (the forward
-substitution) offers nothing and stays one kernel.
+**A schedule reads a state where a step uses it.** A step under a mask reads its operands at a clamp (`mask ? b : 0`),
+and the written kernel keeps the clamp: it holds the index inside the buffer where the mask fails, and what is read
+there is used by nothing. A schedule asks which cells a block reads, so it takes the kernel lifted again with each state
+read as its uses have it (`_fromloop.states_where_used`): at the side of a clamp the mask takes, and from the seed where
+no step has changed the cell. An index loses its clamp only where it stays inside the buffer at every trip, used or not.
+It is a form of the kernel, like the term of one step below: its source is the kernel, and no identity reads it.
 
-The classic schedule realizes the carrying loop as ordered launches with a global state buffer: at its fork it
-lifts the kernel's Loop IR again with the state as a buffer the node owns and the loop as the kernel's **serial
-axis** (`Placement.serial`, `lift_serial`), each launch reading the previous launch's stores one step back. That
-form is a realization of the kernel, not another kernel: the kernel keeps the lifted tile's identity, the one its
-fork and its golden rows name. The state's cells are its axes alone, so a size-one dim the Loop IR spelled `0` holds
-no cell; a seed tensor keeps that dim, and both schedules read it with `0` there (`seed_index`). The
-register schedule reads the carrying fold itself and realizes the loop inside each CTA when the state rows are
-independent. An unmapped classic fallback takes the same serial form during materialization. Re-lifting a stored
-kernel reuses the state ports it already owns. The state's port, added at the lift for the classic realization,
-disappears during materialization,
-and externally read snapshots remain global outputs. A state the term itself stores every step, beside its `Carry`,
-at the step and the cell (the store the roll gives a rolled recurrence's state) has no port at all: that output
-holds every step, so the serial form reads it one step back (`stored_states`) and the shared-carry storage finds
-its state buffer there. Both preserve previous-state reads until the step has
-finished evaluating its outputs. The domain and choices are described in
-[`ir/schedule/ARCHITECTURE.md`](../schedule/ARCHITECTURE.md).
+Launched once a step, a kernel whose outermost loop is the steps of its states, each read one step back, is lifted as
+the term of one step (`_row.one_step`), which **carries a state** from launch to launch (`TileOp.carries`). That term is
+ONE STEP, an ordinary term, and the loop that carries the state is its serial axis (`Placement.serial`), outermost: the
+steps run in order. It is a realization of the kernel the schedule offers, never a node's op. The lift reads the
+recurrence's storing kernel (`stored_in_place`, `ir/ARCHITECTURE.md`): the state is a buffer the kernel keeps for
+itself, its store at the step and the cell rides among the kernel's stores (`TileOp.states` names the ones that are,
+each with its seed), and the step reads it through slabs like any other: a load of the state one step back, at any cell,
+so a contraction over the previous state (`Σ_k W[i,k] · S[c - 1,k,j]`) is an ordinary nested fold whose B is that slab.
+Nothing in the term says "state": the kernel's stores do. A per-step output is a store like any other, and the closed
+program opens the serial loop around the step, which is the loop of steps the storing kernel holds. A parallel loop the
+source spelled around the carrying one runs one recurrence per trip, so its coordinate joins the state's cell and the
+steps still stand outermost. A size-one dim, which normalization pins to `0` in every index over the state, holds no
+cell: the lift drops that coordinate from the state's update and from every read of it, so a state's cell is its axes
+alone, and the step's affine reading and the split across the sequence count a read's coordinates against them.
+
+**A state's cells are read by what the step does with each, never by where a cell stands in the state's store**
+(`TileOp.state_roles`, the one rule in `state.state_cells`). The order of a store's coordinates is a layout, and a
+layout follows the kernel that reads the value. A cell is *mixed* where some read of the state a step back stands at
+another coordinate (a product folds over it, a walk reads another row). Every other cell is the state's *own*: every
+live read stands at the cell's own coordinate, on every path that consumes it. Among the own cells a *row* is one a
+product takes from the state alone, since its other operand does not read it: the product is the state's matrix
+against that operand's, with that cell its rows. The rest is the *batch*, the cells the step repeats over. Register
+storage takes its column, its row and its batch from these roles, shared storage its batch, the split across the
+sequence the cell its probe packs along (the row), and the composition of a row walk its column (the cell the
+coefficient of its sum does not read, the same rule on the walk's own statements). A step that treats two own cells
+alike, one map for every row of a batch, names no one row. Nothing guesses it from the place: such a state takes no
+register storage and no split.
+
+A kernel that holds a recurrence takes the cuts of any kernel at the seams whose cone reads no state (`030_cut`), and
+a state has one kernel-set decision of its own, the **split across the sequence** (`REDUCE@s_<hex>=g<n>k[<p>]`,
+bare where the step has no reduction of its own; offered by `030_cut` through `_split.realize_carry_split`). It needs
+the step AFFINE in the state and column-wise (`Fold.affine`, asked of the step with the state's name, cells, next
+value and row: every load of the state keeps the cell's own coordinate at every position but one, and the map does
+not vary with the row), because then a part's steps compose as an affine map `S ← A·S + b`. A step that is not
+affine (one that multiplies two reads of its state) offers nothing and stays one kernel. The next value is classed
+where the step computes it, whether or not the term passes it on, and a value the reading does not find is not
+affine: nothing is known of it. So does a walk whose stores the parts cannot write side by side.
+
+The split is up to five kinds of kernel, each lifted from Loop IR like the walk:
+
+1. **The parts' maps.** A part of several steps is probed: two walks of the part from known seeds, zero giving `b` and
+   the identity packed along the kept cells giving `A` beside it, with no symbolic knowledge of the step. A part of ONE
+   step is read off the step itself, with no walk: a contraction over the previous state collapses to its one term at
+   the map's column, nothing where its range leaves the column out, and from zero it is nothing; any other read of the
+   state is the identity's own entry. A step that is zero from zero has no offset at any level, and its maps are their
+   matrices alone.
+2. **Pairs** (`<p>` of them). Affine maps compose, and the composition is a matrix product:
+   `(A₁, b₁) ∘ (A₀, b₀) = (A₁·A₀, A₁·b₀ + b₁)`. Each composition is a kernel for the matrices and one for the
+   offsets over half the maps of the level below, each an ordinary reduction over the column the two maps meet at,
+   with a fork and a row of its own. An odd map out passes through. This is cyclic reduction.
+3. **The prefix** carries the state across the maps of the top level and stores each one's start. One map left
+   (`p = ⌈log₂ n⌉`) applies to the seed in a kernel that carries nothing.
+4. **A fill-in** per composition gives the maps of the level below their starts: the even ones their pair's
+   start, the odd ones that start through the even map.
+5. **The walk** runs every part from its start, one part per batch cell. A part of one step carries nothing: the
+   step reads its start where it read the state.
+
+The fork offers the catalog's widths with no composition, and one step a part at every depth of composition:
+there the maps cost no probe, and how far composing pays against walking what is left is the pieces' to price.
+
+What the walk stores decides where the split ends. Stores indexed by the step are written by the walk, each part
+its own cells. A walk whose one store is the state itself, each step over the last one's, ends at the prefix: the
+prefix stores the final state, and the split mints no start, fill-in or walk, since parts side by side would race
+on that store.
+
+The maps are dense, `mixed × mixed` per kept cell, so a composition is a full matrix product whatever structure
+the step's own matrix had. That decides where the split pays. A step that is itself a dense product gains: its
+walk does the same products one after another. A step that changes one row of its state is the identity plus a
+rank-one term, the dense form does not keep that, and its walk is cheaper than any composition of dense maps.
+
+A recurrence is always lifted as a loop of the term whose state is a buffer of the kernel's own, the seed in slot 0
+and each step's state in the slot after it. The classic schedule offers that kernel on its terms
+(`_row.schedule_terms`): the kernel itself, its steps run inside one launch with each buffer of its own in global or
+in shared memory, and, where its steps are its outermost loop and every step reads its state one step back, the kernel
+launched once a step along its **serial axis** (`Placement.serial`, `_row.launched`): the term of one step, each slab
+over the state a load of the state's buffer at the slot the launch before stored, the seed at the first, and the
+state's update a store of the next slot; a store that does not read the step is made by the last launch alone.
+Register storage takes that term too, and realizes the loop inside each CTA when the state rows are independent. Each
+term is a realization of the kernel, not another kernel: the kernel keeps the lifted tile's identity, the one its fork
+and its golden rows name. A size-one dim the Loop IR spelled `0` in the state's cell stays a dim of the buffer, as the
+seed tensor keeps it. Every reader of a kernel's schedule sites takes the term through one more step,
+`TileOp.scheduled`: a block of a split walks from zero, and every term keeps its range, stated of its axis as a tier
+walks it. The schedule is enumerated on that form and the kernel lowering takes it. A tier reads a range itself: a
+scalar walk and a cooperative reduce as their loop's bounds, the chunk tier as the chunks it walks and the mask of the
+block a bound cuts. A tile folds a rectangle of every position, so a contraction that walks a range is no tile site
+unless the chunk tier folds it (`TileOp.contracts`). `Fold.block_start` is the one place that says which coordinate
+moves a block; the lowering's nest order and the tile's shared coordinates (`batch_axes`) ask it. Re-lifting a stored
+kernel reuses the ports it already owns. A buffer of the kernel's own that shared memory or registers hold leaves the
+node during materialization, and externally read snapshots remain global outputs. The domain and choices are described
+in [`ir/schedule/ARCHITECTURE.md`](../schedule/ARCHITECTURE.md).
 
 ## Total lift
 
-`pipeline/passes/tile/_fromloop.py` implements the only loop conversion:
+`pipeline/passes/tile/_fromloop.py` implements the only loop conversion. The lift reads a Loop kernel written out
+(`written_out`, `ir/ARCHITECTURE.md`) and then with every loop shared that may be (`loops_shared`,
+`crates/emmy-ir/ARCHITECTURE.md`). Fusion stands the nests of a region side by side, and which loops they share is
+settled there, by legality alone: the grid is the loops around every output, and two projections against one operand are
+one loop with two accumulators and so one fold with two states. A value stands outside the loops it does not read there,
+so the grid of a norm is its rows. The body is read so again once its free axes are canonical: a loop over every cell of
+a matrix is its rows and its columns by then, and a sum of a row leaves the columns. A shared loop may still repeat a
+sum its neighbour needs once: the sums of two norms with other rows and one count of columns are computed again for each
+column, when the loop over the columns moves outside both. The cut reads the kernel as it was, so it offers each sum,
+and each piece computes it once. A kernel with a recurrence joins its nests once its states are buffers
+(`assembly.over_shared_loops`). Reductions that share a loop and have nothing in common come apart again as terms. The
+term holds no call. A fold over several loops is first the fold over the flat coordinate of their product
+(`one_loop_a_fold`), so a `Fold` that reduces has one axis. And a store of a fold's loop that reads no running state is
+a map over that loop, which the lift reads as a loop beside the fold (`stores_beside_folds`): the exact identity does
+not say which loops a fold and a store share, so the two spellings are one term and are offered one schedule space. A
+store that reads the state stays with its fold (a scan). The stores of a loop that loads back what it stored a round
+before are a chain of steps: they stay in one loop, and the fold leaves it only where neither loads a buffer the other
+stores. On that body the conversion is:
 
 1. recursively lift nested reductions in place;
 2. remove the current loop's `Accum` statements from its step body;
 3. build the `lift`, `init`, and `combine` directly from those accumulators;
-4. a per-step `Write` over the carried state (the `025_lower_scan` shape) peels into an observer — the fold gains
-   `observe` with fresh `<state>__obs` results, and the store, rewritten to read the observed name, rides the stream
-   position after the node, where output-spec extraction claims it as an ordinary boundary write;
-5. a loop that carries a state (`Loop.carries`) lifts to a fold folding the action `next`: the chain of loops
-   down to the `Carry` gives `cells`, each `Carry` a state whose lift result is its value and whose seed is the
-   fold's `init`, each `Pre` a carrier-read slab, and a free loop beside the chain stays an output sweep of the step.
+4. a per-step `Write` over the carried state (the shape `running_sums` reads a running sum's recurrence back to) peels
+   into an observer — the fold gains `observe` with fresh `<state>__obs` results, and the store, rewritten to read the
+   observed name, rides the stream position after the node, where output-spec extraction claims it as an ordinary
+   boundary write;
+5. the loop of a recurrence's step, in its storing kernel, is peeled with the parallel loops as the kernel's serial
+   axis where the kernel is the steps of its states and nothing else: its body lifts as any step does, each store into
+   the state a store the boundary extracts beside the writes, each load of the state a slab. Every other loop of steps
+   stays a loop of the term, an output loop whose rounds run in order. Whether a recurrence is cut out into the kernel
+   of its own steps is the placement fork's choice (`030_cut`), not the lift's.
 
 There is no SDPA matching, byte-identity recognition gate, softmax pairing, fused view, or raw-loop fallback at this
 boundary. Unsupported non-canonical Loop IR fails loudly. Kernel placement is a later fork over this complete tree.
 
 ## Canonicalization
 
-`Lambda.__post_init__` owns context-independent construction normalization: every
-pure body receives a dependency-safe order and commutative `Assign` arguments are sorted before it reaches a Fold.
-Structural identity therefore reads the stored order directly. Contraction canonicalization first orders product
-arguments by geometry, then places the one argument shared by every product in the Fold's shared operand slot.
-For a broadcast-batched product whose batch axis occurs in only one operand, the placement's trailing output pair
-still supplies that geometry. If its geometric first operand reads the reduction axis non-contiguously and the other
+`Lambda.__post_init__` owns context-independent construction normalization: every pure body receives the canonical
+statement order (`fragment_order`) and commutative `Assign` arguments are sorted before it reaches a Fold. Structural
+identity therefore reads the stored order directly. Contraction canonicalization first orders product arguments by
+geometry, then places the one argument shared by every product in the Fold's shared operand slot. For a
+broadcast-batched product whose batch axis occurs in only one operand, the placement's trailing output pair still
+supplies that geometry. If its geometric first operand reads the reduction axis non-contiguously and the other
 materialized operand reads it contiguously, the commutative product puts the contiguous operand in the shared A slot;
 placement then derives the corresponding physical M/N orientation from the operand axes. Physical M/N orientation
 remains a placement fact rather than part of the Fold algebra. Where an operand owns several free axes, the smallest
 known output stride chooses its tiled axis. A weight read straight from global memory reaches its fragment through one
-leading dimension, so when its reduction axis is strided its column is first an axis it is unit-stride along, then
-the smallest output stride. Undetermined layouts retain the trailing placement order. Stored schedules
-retain the same input and output tensors as the unscheduled Tile so reconstruction makes the same choice.
-A score contraction inside a chunked carrier inherits that consumer's placed M axis and uses the stream axis as N.
-Batch axes may follow the row in the free-axis order; their position does not change the nested contraction's geometry.
+leading dimension, so when its reduction axis is strided its column is first an axis it is unit-stride along, then the
+smallest output stride. Undetermined layouts retain the trailing placement order. Stored schedules retain the same input
+and output tensors as the unscheduled Tile so reconstruction makes the same choice. A score contraction inside a chunked
+carrier inherits that consumer's placed M axis and uses the stream axis as N. Batch axes may follow the row in the
+free-axis order; their position does not change the nested contraction's geometry.
 
 The bilinear form is CANONICAL BY CONSTRUCTION: formation (`tile/_fromloop`) turns every load of a reduce
 step over coordinates into a slab operand (a data-dependent gather, the packed-pair table read by a decoded code,
@@ -150,13 +232,13 @@ carriers that declare the same accumulator twice. Operands that no retained resu
 as well.
 
 An identity projection dissolves into its operand, or flattens its operand list into a consuming projection. A
-pass-through can make two occurrences of the same computation compare unequal, and the placement fork's value
-clustering (`tile/_cut.py`) relies on alpha-equivalent cones converging to one canonical shape. Independent
-states over different free coordinates separate; statistics sharing the same coordinates remain together.
+pass-through can make two occurrences of the same computation compare unequal, and the object sharing below relies
+on alpha-equivalent cones converging to one canonical shape. Independent states over different free coordinates
+separate; statistics sharing the same coordinates remain together.
 
 Normalization ends by restoring OBJECT SHARING: same-value cones — alpha-equal with identical captures and exposed
 result names, so a copy differing only in internal binder spelling still qualifies — collapse onto one Fold object
-(`_share_common_cones`), so a value fusion inlined into several consumption sites — attention's softmax
+(the last pass of `Fold.normalized`), so a value fusion inlined into several consumption sites — attention's softmax
 statistics, read by the weight cone and by the epilogue — is one node again. This is an invariant, not an
 optimization: seam grouping and cut realization key on object identity, so severed sharing silently turns one value
 into per-site recompute that no schedule can undo (the class PR #679 measured at three orders of magnitude). A
@@ -165,7 +247,7 @@ the placement fork; a Loop IR fusion or emission workaround sees one kernel at a
 construction. Copies that differ in captured axis names cannot share an object and stay with value clustering; copies
 that differ in exposed result names stay distinct because unifying them would rename their consumers. A copy that a
 term computes inside its own lift has no edge at all: value clustering finds it by the same value forms, and a cut of
-the value replaces those statements with a read of its workspace (`_inline_copies`).
+the value replaces those statements with a read of its workspace.
 
 The kernel's SHARED output sweep — an axis on every store's sweep path — is promoted into the Tile's free-axis
 placement on either of two grounds, and both answer one question: what would the grid replicate. A nested contraction
@@ -196,16 +278,15 @@ A STATIC UNIT axis binds on neither ground and is promoted anyway: it spreads th
 replicates nothing whatever the term does, and it is the geometry a contraction's `(m, n)` pair is read off — sweeping
 one drops an elided matrix row and with it the fragment tier.
 
-That rule is `promoted_sweep`, and it has four readers. Construction applies it. The placement fork asks it of a
-CANDIDATE piece: where a kernel's stores ride axes with no axis in common, nothing promotes and the whole kernel keeps
+That rule is `promoted_sweep`, and construction is its one caller, so every kernel takes it, a cut's piece too. Where
+a kernel's stores ride axes with no axis in common, nothing promotes and the whole kernel keeps
 its one-axis grid, yet each store taken alone may promote its own — the NVFP4 encode, whose packed codes ride the
-feature axis and whose block scales ride one sixteenth of it. That is the question the output-owning cut is offered on
-(`tile/_cut.py`). The full-projection cut reads the refusal from the other side: a reduce this rule will
+feature axis and whose block scales ride one sixteenth of it. That is what cutting an output region gains
+(`tile/_subroutine.py`). The full-projection cut reads the refusal from the other side: a reduce this rule will
 not bind past is one that cut hands its own kernel, after which the piece reads a single stored value and its sweep
-binds. And a cut's PRODUCER piece is minted through it — its workspace axes are the store's sweep and an empty
-placement, so the rule decides the piece's grid rather than the cut handing it one free axis per workspace dimension,
-which used to bind the sweep a row statistic is invariant in and re-fold that statistic once per output cell. Stating
-the rule once keeps all four answers one rule rather than copies of it.
+binds. And a cut's PRODUCER piece is lifted from its own body like any kernel, so the rule decides its grid: a free
+axis per workspace dimension would bind the sweep a row statistic is invariant in and re-fold that statistic once per
+output cell.
 
 Root ownership is asked twice, in two shapes, and the answers differ. `refused_roots` names the contraction roots the
 binder will not bind together, and the schedule projection refuses a prefix that schedules a second of them (an
@@ -242,13 +323,13 @@ reading dropped the fp8 decode cone's scale out of the kernel entirely. Both are
 and only the measurement moves. Treat a contraction that canonicalizes to PLANAR as a coverage bug to investigate, not
 as a supported slow path.
 
-A node's own canonical forms are formation's (`Fold.__post_init__` orients a bilinear term A-first — two slabs by
-the earlier row each reads alone, a coordinate the compiler minted such as a key split's partition sorting by its name
-without the leading underscore, so a sliced operand keeps its unsliced orientation; `Lambda` orders its body);
-`TileOp.__post_init__` applies the tree-wide ones and the legacy output-sweep-to-free-axis adjustment
-whenever a contraction operand reads the kernel's shared output sweep. The contraction may be the root compute node or
-a later site in the Fold tree; in either case the coordinate belongs in kernel placement rather than a post-compute
-output loop.
+A node's own canonical forms are formation's (`Fold.__post_init__` orients a bilinear term A-first — two slabs by the
+earlier row each reads alone (`a8` before `a10`: loops are numbered), a coordinate the compiler minted such as a key
+split's partition sorting by its name without the leading underscore, so a sliced operand keeps its unsliced
+orientation; `Lambda` orders its body); `TileOp.__post_init__` applies the tree-wide ones and the legacy
+output-sweep-to-free-axis adjustment whenever a contraction operand reads the kernel's shared output sweep. The
+contraction may be the root compute node or a later site in the Fold tree; in either case the coordinate belongs in
+kernel placement rather than a post-compute output loop.
 A specification's `sweep` is the output loop NEST the store rode in the source, as an outermost-first axis path — the
 one fact extraction destroys, since a write's index names its coordinates but not the order its loops nested in.
 Consecutive output specifications over one path reconstitute one loop nest, sibling sweeps sibling loops, and a
@@ -264,9 +345,15 @@ A sweep axis is never bound at kernel scope: the term opens it itself (`Fold.low
 the sweep store follows the term defining its value inside that loop. A non-contraction fold that reads a sweep axis
 (attention's `Σ_k P·V` per output column, DeepSeek-V4 post16's per-column sum) is still an operand edge of the
 projection: its slabs read the sweep axis, so the placement rule puts its loop inside the sweep loop, while a
-sibling evaluated over the grid axes alone stays ahead of it. Two sibling sweeps are two coordinates: a loop that
-reuses an enclosing or sibling sweep's name (the fused quantize kernel's byte sweep and scale sweep, both `a1`) is
-alpha-renamed at the lift, binder and references together, since a term tree names one coordinate per name. The
+sibling evaluated over the grid axes alone stays ahead of it. Sibling loops that store stand in the order of the
+kernel's output specifications, which is the order the lifted kernel stores in: a loop that stores a buffer the
+kernel keeps stays ahead of the loops that load it. A read is a read wherever it stands: a statement that reads a
+fold's edge reads what the edge loads, so a value over a state's last step stays behind the state's stores (a
+piece that computes a head's RMS factor from the state it also stores). Two sibling sweeps are two coordinates: a loop that
+reuses an enclosing or sibling sweep's name is renamed ahead of the lift, and so is a loop that holds the name of a loop
+of another extent anywhere in the kernel (`loops_apart`). Fusion stands the nests of a region side by side, and a loop's
+name is its nest's own there; a term reads a coordinate by its name alone, and the axis table holds one extent for it.
+Two loops of one extent in two nests keep one name: the coordinate their stores may share. The
 kernel binder's serial arm hands the stores to the term the same way, so the emitted kernel places them exactly as
 the identity's `loop_body` does; only a projection stream spelled without the term (the peeled root's tail, a cut
 piece) still wraps the trailing run reading the axis into one loop. That loop holds the run's statements that read
@@ -280,7 +367,7 @@ no matter what kind: a projection evaluates its operands before its scalar body,
 that does not exist yet. The `closed` gate reads only the fold's own lift and cannot see a nested capture; the
 composed placement cut builds exactly this shape (the consumer piece's workspace loads and rsqrt chain feed the
 retained reduce — DeepSeek-V4 post4096's two-cut piece was the live case, every capture an undefined identifier at
-nvcc).
+the code generator).
 
 A matrix row that Loop IR elided because its static extent is one remains algebraic information, and the total lift
 restores it in TWO ways, and which one applies is decided by what the term can support.
@@ -328,9 +415,9 @@ Scoped lambda equivalence uses that normalized order. It therefore ignores SSA s
 without weakening buffer or axis identity. The emit-side same-score legality query uses this same mechanism rather
 than maintaining a second cone canonicalizer.
 
-`pipeline/passes/tile/_fromloop.py` exposes the total-lift entry used by the pass and golden replay. It peels
-the outer free axes, invokes the conversion, separates output specifications, checks the no-inner-loop invariant, and
-creates one zero-axis root `Fold` over the lifted cell.
+`lift_kernel` in `pipeline/passes/tile/_row.py` is the total-lift entry, which the pass and every cut piece take. It
+calls `_fromloop.lift_loop_op`, which peels the outer free axes, invokes the conversion, separates output
+specifications, checks the no-inner-loop invariant, and creates one zero-axis root `Fold` over the lifted cell.
 
 ## Algebraic rewrite
 
@@ -338,7 +425,8 @@ creates one zero-axis root `Fold` over the lifted cell.
 tries every twist recipe (`ir/pure/twist.py`) on every reduce that reads a reduce as an operand — the shape the lift
 gives a two-pass softmax — and rewrites the tree's operands onto each fold `Fold.fuse` returns, to a fixpoint. Pure
 softmax is the arity-two case; SDPA adds expectation components, which join by the same call once the `1/l` factor
-constant along the axis has hoisted out of the fold, and a causal mask is simply part of the shared score cone. The
+constant along the axis has hoisted out of the fold. Two folds fuse where they walk the same range of the axis, and
+the carrier keeps it: a causal attention's three reductions all walk the keys at or before the row. The
 pass has no operation-family matcher: a recipe clicks by canonical form, or it does not.
 
 The rewrite consumes the canonical Fold tree. It reuses the registered monoid generator, invariant-factor splitting,
@@ -389,28 +477,23 @@ The fused shared-A form and a carrier of plain statistics on one domain stay who
 
 ## Kernel identity
 
-Every "are these two kernels the same?" question is answered by ONE function — `Op.identity_key`
-(`ir/base.py`), a lattice over the canonical Loop-IR body with one flag per additional fact
-(`structural` cluster-collapse, `with_io`, `with_knobs`). `TileOp`'s contribution is `loop_body` —
-the complete schedule-free Loop-IR body the kernel executes, derived from the term: the closed
-program `Fold.lower` spells with nothing bound and the boundary stores handed in, where the term
-binds every free coordinate with its own loops and places each store after the term defining its
-value, so the extents, the store program and a cut child's typed seam `Load` are all in the body
-and the source nest's spelling of its parallel loops (`place.free`) never reaches it — and the
-private `_body_identity` override that digests it. There is no separate term hasher: a term has no key of
-its own, and the `TileOp` keys on the term's lowered body (the term is pure algebra; its body is
-its normal form). The named lattice points are spelled at call sites: the deploy identity
-(`with_io=True` — the durable join key) and the variant key (`with_io=True, with_knobs=True` —
-the search tree and measurement stores). There is no schedule-space key on
-the interface: the enumeration's `pool_id` stamp is minted at its one site in
-`tile/schedule/040_schedule` (the variant key + hints + pins + sample identity) — a stamp for the
-greedy decision memo and the budgeted descent seed, not a cache key: nothing stores pools.
+Every "are these two kernels the same?" question is answered by ONE function — `Op.identity_key` (`ir/base.py`), a
+lattice over the canonical Loop-IR body with one flag per additional fact (`with_io`, `with_knobs`). `TileOp`'s
+contribution is `loop_body` — the complete schedule-free Loop-IR body the kernel executes, derived from the term: the
+closed program `Fold.lower` spells with nothing bound and the boundary stores handed in, where the term binds every free
+coordinate with its own loops and places each store after the term defining its value, so the extents, the store program
+and a cut child's typed seam `Load` are all in the body and the source nest's spelling of its parallel loops
+(`place.free`) never reaches it — and the private `_body_identity` override that digests it. There is no separate term
+hasher: a term has no key of its own, and the `TileOp` keys on the term's lowered body (the term is pure algebra). The
+named lattice points are spelled at call sites: the deploy identity (`with_io=True` — the durable join key) and the
+variant key (`with_io=True, with_knobs=True` — the search tree and measurement stores). There is no schedule-space key
+on the interface: the enumeration's `pool_id` stamp is minted at its one site in `tile/schedule/040_schedule` (the
+variant key + hints + pins + sample identity) — a stamp for the greedy decision memo and the budgeted descent seed, not
+a cache key: nothing stores pools.
 
-Identity has two flavors: the default `structural=True` is schedule-equivalent (compute-unit op
-clusters collapse — `relu` and `tanh` epilogues share a key because their schedule evidence
-transfers; it is the strict golden decode's key), while `structural=False`
-names the exact kernel. Measured evidence joins a kernel by that exact identity with its io
-(`wire.kernel_identity`, the identity of the tile its schedule fork was offered) and by nothing else.
+Identity has one flavor: `identity_key` names the exact kernel. Measured evidence joins a kernel by that exact identity
+with its io (`wire.kernel_identity`, the identity of the tile its schedule fork was offered). A kernel the store has no
+row of is asked for by its key, which finds it in another spelling (`pipeline/ARCHITECTURE.md`).
 
 The design lesson the interface encodes: a fact a schedule reads must be in the body or the typed
 buffer roles, never re-derived beside a caller. The pool digest once shipped without per-axis extents,
@@ -447,11 +530,11 @@ choice. Construction rejects missing, extra, mismatched, or partly attached fact
 - Reusable schedule views classify one Fold without target input. A contraction records consumer-relative operand
   positions; it does not mint alternate nodes or edge identities. The derivations memoize on the Fold ROOT, so every
   `TileOp` over one term shares them; the `TileOp` properties are accessors, not a second cache.
-- `path.sites` is a reading of that same walk, adding only what the codec needs: the ROUTE that reaches each site,
-  `(kind departed, operand taken)` per hop. A placement key spells that route — `PLACE@map.1/twist.1/inner.2/map`,
-  each departure as `kind.index`, the arrival's kind last — so it is unique by construction, with no ordinal, no
-  shortest-unique search and no axis name; a stale key fails at the first segment whose kind is not what stands
-  there. The codec owns spelling, resolution and ambiguity — not traversal.
+- `path.sites` is a reading of that same walk, adding the departures that reach each site,
+  `(kind departed, operand taken)` per hop. Those departures and the kind arrived at are the route a schedule key names
+  the site by where its family has several. The codec owns spelling, resolution and ambiguity, not traversal. A
+  placement key names no node: a seam is a subroutine of the kernel's outlined body, spelled by the key of its value
+  (`PLACE@v_<12 hex>`), or by its own name where the value has no key (`PLACE@s_<12 hex>`).
 - `KernelSchedule`, `ProjectionSchedule` / `ReductionSchedule`, and `EdgeSchedule` contain choices only. They do not
   cache paths, classifications, shapes, placed geometry, resolved shared-memory sizes, or codec spellings.
 - `ClassicScheduleContext` derives local support after selecting a node and its incident edges. `extend` composes it
@@ -465,24 +548,27 @@ choice. Construction rejects missing, extra, mismatched, or partly attached fact
   are the kernel binder's own facts read at the offer — worker inventory, physical-axis geometry, fragment seams, and
   root ownership (a projection whose outputs do not partition by root carries at most one scheduled root) — so a
   row the binder would refuse is never enumerated.
-- `ClassicScheduleCodec` is the sole wire boundary. Kernel keys are bare `WORK` / `RASTER`. A node family is bare
-  when it has one applicable site and carries the site's route (`TILE@map.1/twist.1/inner`, the same grammar as
-  `PLACE`) only when ambiguous. `STAGE` is one value per consumer node and
-  follows the same rule. Decode requires the full key set and rejects aliases, missing direct values, unknown keys,
-  and semantically refused schedules.
+- `ClassicScheduleCodec` is the sole wire boundary. Kernel keys are bare `WORK` / `RASTER`. A node family is bare when
+  it has one applicable site and carries the site's name only when ambiguous. `STAGE` is
+  one value per consumer node, and one more at the state's content (`STAGE@s_<hex>`) for the storage of a carried
+  state, and
+  follows the same rule; register storage spells its geometry as the `TILE` of that route. A site with one legal value
+  spells no key (`ir/schedule/ARCHITECTURE.md`). Decode requires the full key set of the sites with more than one value
+  and rejects aliases, missing direct values, unknown keys, and semantically refused schedules.
 
 Structural choices are deliberately outside this algebra. A cut or split changes the kernel set first; every fresh
 kernel then constructs a fresh problem and fresh sites. Search ranks encoded accepted leaves and materialization
 consumes the typed schedule, so neither layer defines schedule membership.
 
 The single `tile/cut/030_cut` pass reaches a fixpoint over kernel-set alternatives before scheduling: placement,
-transposed-constant layout, then cross-CTA reduction splitting. `PLACE` uses the same tree-path codec to address a
-stored non-root Fold edge. The fused sibling preserves the maximal Fold tree; each semantically closed cut sibling
-writes the child Fold's complete state tuple to workspaces and replaces every canonically shared occurrence with
-ordinary `Load` edges. Both producer and consumer are fresh unmapped `TileOp`s. Unpinned cuts re-enter placement
-before scheduling; any pinned cut carries the consumed placement decision on both pieces and proceeds to reduction
-splitting. Synthesized evaluation nodes are not cut sites, and the rule neither recognizes operation families nor
-filters legal cuts by profitability.
+transposed-constant layout, then cross-CTA reduction splitting. `PLACE` names a subroutine of the kernel's outlined
+body — the kernel's body with each reduction it reads once made a subroutine too, so every seam is a call — or one of
+its output regions. The fused sibling keeps the kernel whole; a cut sibling rewrites the outlined body before the lift:
+one piece computes the subroutine and writes it to a workspace over its parameters, and every call of it becomes an
+ordinary `Load`. Producer and consumer are fresh unmapped `TileOp`s, each lifted from its own body. Unpinned cuts
+re-enter placement before scheduling; any pinned cut carries the consumed placement decision on both pieces and
+proceeds to reduction splitting. The rule neither recognizes operation families nor filters legal cuts by
+profitability.
 
 `LAYOUT@weight` offers the folded transpose and the constant's source storage when every read of that weight has two
 indices. The source arm replaces the constant input and reverses those load indices, then forms a fresh kernel; a

@@ -11,9 +11,10 @@ from emmy.compiler.dtype import F16, F32
 from emmy.compiler.graph import Tensor
 from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.elementwise import ElementwiseImpl
+from emmy.compiler.ir.expression import CastExpression, Var
 from emmy.compiler.ir.schedule import Reduce, ScheduleContext, ScheduleRefused, Stage, Tile, Work
 from emmy.compiler.ir.schedule import schedule as advance_schedule
-from emmy.compiler.ir.schedule.catalog import coop_reduce_moves, scalar_tile_moves
+from emmy.compiler.ir.schedule.catalog import coop_reduce_moves, fitted_columns, scalar_tile_moves
 from emmy.compiler.ir.schedule.classic import (
     ClassicKernelSite,
     ClassicProblem,
@@ -23,12 +24,11 @@ from emmy.compiler.ir.schedule.classic import (
 )
 from emmy.compiler.ir.schedule.classic import refusals as classic
 from emmy.compiler.ir.schedule.classic.schedule import output_sweep_works, packed_works
-from emmy.compiler.ir.stmt import Body, Loop, parse_body
+from emmy.compiler.ir.stmt import Assign, Body, Loop, parse_body
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
-from emmy.compiler.ir.tile.ops import carries_partition
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.tile._fromloop import fold_from_loop
-from tests.compiler.helpers import enumerate_classic_reference, requires_cuda
+from tests.compiler.helpers import compile_with_kernels, enumerate_classic_reference, requires_cuda, statements
 from tests.compiler.terms import contraction, projection, reduction, slab
 
 classic_forks = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").classic_forks
@@ -48,7 +48,7 @@ def _enumerate_context(context: ScheduleContext):
 
 def _row(tile, pins) -> dict[str, str]:
     """Production's pin row: a kernel that consumed a split reads a REDUCE pin without its g<n> half."""
-    consumed = carries_partition(tile) or tile.split_consumed
+    consumed = tile.split_taken
     row = {}
     for family, pairs in (pins or {}).items():
         for key, value in pairs:
@@ -81,7 +81,7 @@ def _reference(tile, target, *, pins=None):
 
 def _schedule_leaves(tile, name, target):
     """Expand the lazy traversal while retaining its typed schedule leaves."""
-    return tuple(iter_leaves(classic_forks(tile, name, {}, target)))
+    return tuple(iter_leaves(classic_forks(tile, {}, target)))
 
 
 def _pointwise() -> TileOp:
@@ -101,9 +101,10 @@ def _pointwise() -> TileOp:
     return TileOp(op=root, place=Placement(free=(n,)), axes=(n,))
 
 
-def _sweep_tile(*sweeps: tuple[Axis, ...]):
-    specs = tuple(OutputSpec(parse_body(f"out{i}[] = v{i}")[0], sweep=sweep) for i, sweep in enumerate(sweeps))
-    return SimpleNamespace(family_sites={"TILE": (), "REDUCE": (0,)}, output_specs=specs)
+def _sweep_tile(*sweeps: tuple[Axis, ...], own: tuple[str, ...] = (), serial: tuple = (), atomic: tuple[int, ...] = ()):
+    specs = tuple(OutputSpec(parse_body(f"out{i}[] {'+=' if i in atomic else '='} v{i}")[0], sweep=sweep) for i, sweep in enumerate(sweeps))
+    place = SimpleNamespace(serial=serial)
+    return SimpleNamespace(family_sites={"TILE": (), "REDUCE": (0,)}, output_specs=specs, own_buffers=own, place=place)
 
 
 def _sweep_work(*sweeps: tuple[Axis, ...]) -> set[str]:
@@ -117,15 +118,49 @@ def test_disjoint_output_sweeps_offer_worker_widths() -> None:
     assert "t128" in _sweep_work((Axis("n", 16),), (Axis("p", 32),))
 
 
-def test_a_scalar_output_suppresses_sweep_worker_widths() -> None:
-    """A scalar sibling would be repeated by lanes, so mixed outputs stay serial."""
-    assert _sweep_work((Axis("n", 16),), ()) == set()
+def test_a_scalar_store_beside_a_sweep_keeps_the_widths() -> None:
+    """Every lane runs the rest of the body, so a scalar sibling store writes one value from each: the widths stay."""
+    assert "t128" in _sweep_work((Axis("n", 16),), ())
 
 
-def test_a_node_owned_inventory_suppresses_sweep_worker_widths() -> None:
-    """A cooperating node's inventory must compose through the ordinary equality relation."""
+def test_an_atomic_store_with_no_sweep_takes_no_width() -> None:
+    """An atomic store would add once a lane, so a kernel with one beside a sweep stays serial."""
+    assert not output_sweep_works(_sweep_tile((Axis("n", 16),), (), atomic=(1,)))
+    assert "t128" in {work.spell() for work in output_sweep_works(_sweep_tile((Axis("n", 16),), atomic=(0,)))}
+
+
+def test_a_kernel_that_runs_its_states_keeps_the_widths_with_no_sweep() -> None:
+    """In a kernel that runs its states itself inside one launch, every lane runs each round that stores and loads a
+    buffer of its own, so a kernel whose stores have no sweep is offered the widths for the loops of a state's cells.
+    A kernel that runs one launch a step has no such rounds."""
+    widths = {work.spell() for work in output_sweep_works(_sweep_tile((), own=("out0",)))}
+    assert "t128" in widths
+    assert not output_sweep_works(_sweep_tile((), own=("out0",), serial=(Axis("t", 4),)))
+
+
+@pytest.mark.parametrize("reduce", ["coop", "r2"])
+def test_a_partitioned_reduce_suppresses_sweep_worker_widths(reduce) -> None:
+    """A cooperating node's inventory must compose through the ordinary equality relation, and a register fold
+    takes the binder's partitioned arm, which never reads a sweep width: ``t32`` and ``t8`` beside ``r2`` built
+    one kernel on the H100."""
     tile = _sweep_tile((Axis("n", 16),), (Axis("p", 32),))
-    assert not output_sweep_works(tile, Work.parse("t128"))
+    choice = ReductionSchedule(Tile(), Reduce.parse(reduce, Work.parse("t128")))
+    assert output_sweep_works(tile, (ReductionSchedule(Tile(), Reduce()),))
+    assert not output_sweep_works(tile, (choice,))
+
+
+def test_a_register_fold_spells_no_sweep_width() -> None:
+    """RMSNorm stores its output over a sweep, which the binder spreads across ``WORK`` threads only on its
+    unpartitioned arm. A register fold takes the partitioned arm, which reads no sweep width: ``t32`` and ``t8``
+    beside ``r2`` built one kernel on the H100. The serial fold keeps its widths, and a cooperative fold its own."""
+    from tests.compiler.passes.test_nested_tile_refusal import _lifted, _rms_norm  # noqa: PLC0415
+
+    tile = _lifted(_rms_norm())
+    leaves = [leaf.knobs for leaf in iter_leaves(classic_forks(tile, tile.knobs, Context.from_target((9, 0))))]
+    works = {reduce: {leaf["WORK"] for leaf in leaves if leaf["REDUCE"] == reduce} for reduce in ("", "r2", "coop")}
+    assert works["r2"] == {""}
+    assert {"t32", "t128"} <= works[""]
+    assert "t32" in works["coop"]
 
 
 def _row_sum(k: Axis, n: Axis) -> TileOp:
@@ -164,11 +199,11 @@ def test_eight_output_lanes_are_offered_on_volta_and_lower_with_their_own_grid()
         problem = ClassicProblem(tile, target, row=row, validate_pins=True)
         choices = list(advance_schedule(ClassicScheduleContext(tile, target, problem)))
         assert len(choices) == 1, (spec, choices)
-        realized = materialize_classic(tile, name="matmul", knobs=row, target=target, schedule=choices[0])
+        realized = materialize_classic(tile, knobs=row, target=target, schedule=choices[0])
         bound = factorize(realized, root=None)
         assert tuple(axis.extent.as_static() for axis in bound.axes[1:]) == expected
         (tree,) = [stmt for stmt in bound.body.iter() if isinstance(stmt, TreeHalve)]
-        assert tree.inner == ("n_ln", expected[-1])
+        assert tree.inner == (Var("n_ln"), expected[-1])
 
     tile = _matmul(Axis("m", 1), Axis("n", 1024), Axis("k", 2048))
     for cap in ((8, 0), (12, 0)):
@@ -234,19 +269,21 @@ def _partial_states():
 def test_deferred_states_offer_and_lower_the_requested_reduction(count, reduce, work):
     from emmy.compiler.ir.cuda import CudaOp
     from emmy.compiler.ir.tile.ops import merges_partition
-    from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     tile = _deferred_softmax_merge(count)
     assert merges_partition(tile)
     graph = _deferred_merge_graph(tile)
-    row = {"WORK": work, "REDUCE": reduce, "RASTER": "", "PLACE": "fuse", "LOOPIFY": "0"}
+    row = {"WORK": work, "REDUCE": reduce, "RASTER": "", "PLACE": "fuse"}
     with pinned_knobs(row):
-        compiled = Pipeline.build(CUDA_PASSES).run(graph, ctx=Context.from_target((8, 0)), db=None)
+        compiled, kernels = compile_with_kernels(graph, ctx=Context.from_target((8, 0)), db=None)
     (kernel,) = [node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
+    (body,) = kernels.values()
     assert kernel.knobs["REDUCE"] == reduce and kernel.knobs["WORK"] == work
-    assert kernel.kernel_source.count("__float2half(") == 1
-    assert "const float*" in kernel.kernel_source
+    # The states are read and merged in f32; the one conversion is the result's, to the f16 output.
+    conversions = [stmt for stmt in statements(body, Assign) if isinstance(stmt.value, CastExpression) and stmt.dtype == F16]
+    assert len(conversions) == 1
+    assert [tensor.dtype for tensor in body.inputs.values()] == [F32]
 
 
 @pytest.mark.parametrize("reduce", ["r2", "r4"])
@@ -263,11 +300,11 @@ def test_deferred_register_partials_preserve_empty_states_and_the_uneven_tail(re
     row = {"WORK": "", "REDUCE": reduce}
     problem = ClassicProblem(tile, target, row=row, validate_pins=True)
     (choice,) = advance_schedule(ClassicScheduleContext(tile, target, problem))
-    realized = materialize_classic(tile, name="merge", knobs=row, target=target, schedule=choice)
+    realized = materialize_classic(tile, knobs=row, target=target, schedule=choice)
     bound = factorize(realized, root=None)
     assert bound.axes == tile.place.free
     # This serial Kernel IR uses only the shared scalar statements. Execute its actual strided
-    # body through the host renderer; the CUDA source assertion above checks the storage conversion.
+    # body through the host renderer; the Kernel IR assertion above checks the storage conversion.
     kernel = KernelOp(body=Body((Loop(bound.axes[0], bound.body),)), inputs=tile.inputs, outputs=tile.outputs)
     states, expected = _partial_states()
     actual = execute_loop_op_cpp(kernel, {"x": states}, {"y": (8,)})
@@ -494,7 +531,7 @@ def test_materialized_multi_channel_fill_requires_complete_copied_n_chunks(n, wo
         inputs={name: Tensor(name, shape, "bf16") for name, shape in (("a", (64, 64)), ("b0", (64, n)), ("b1", (64, n)))},
         outputs={"out": Tensor("out", (64, n), "f32")},
     )
-    row = {"WORK": work, "TILE": f"mma_m16n8k16_bf16_f32/{fragment}/k4", "STAGE": "d2/smem", "REDUCE": "", "RASTER": ""}
+    row = {"WORK": work, "TILE": f"mma_m16n8k16_bf16_f32/{fragment}/k4", "STAGE": "d1/smem", "REDUCE": "", "RASTER": ""}
     pins = {key: ((key, value),) for key, value in row.items()}
     context = _context(tile, Context.from_target((12, 0)), pins=pins)
     if legal:
@@ -647,6 +684,77 @@ def test_producer_band_is_a_restricted_kernel_domain_choice(monkeypatch) -> None
     assert leaves[0].expand()[0].workers.producer_warps == 1
 
 
+def _warp_matmul(m: int, k: int):
+    """A ``64``-column f16 matmul of ``m`` rows over ``k``, its warp tile pinned (one warp, one 16x16 cell, a 32-wide
+    K chunk): the transport and the raster are left to the offer."""
+    tile = _matmul(
+        Axis("m", m),
+        Axis("n", 64),
+        Axis("k", k),
+        inputs={"a": Tensor("a", (m, k), "f16"), "b": Tensor("b", (k, 64), "f16")},
+        outputs={"out": Tensor("out", (m, 64), "f16")},
+    )
+    pins = {"WORK": (("WORK", "w1x1"),), "TILE": (("TILE", "mma_m16n8k16_f16_f32/f1x2/k2"),)}
+    return tuple(_enumerate_context(_context(tile, Context.from_target((8, 9)), pins=pins)))
+
+
+@pytest.mark.parametrize(("m", "grouped"), [(16, False), (64, True)])
+def test_a_grouped_raster_needs_more_than_one_block_on_the_side_it_groups(m, grouped) -> None:
+    """``gm8`` groups the M blocks of a two-sided block grid; a tile that spans M in one block has nothing to group,
+    and its block decode renders the flat order."""
+    rasters = {schedule.kernel.raster.spell() for schedule in _warp_matmul(m, 64)}
+    assert rasters == ({"", "gm8"} if grouped else {""})
+
+
+@pytest.mark.parametrize(("k", "depths"), [(32, {1}), (64, {1, 2}), (128, {1, 2, 3, 4})])
+def test_a_ring_deeper_than_its_stream_is_offered_once(k, depths) -> None:
+    """The staged K loop keeps ``min(depth, chunks)`` slots, one for a stream of fewer than two chunks, so a ring
+    deeper than the stream is the ring as deep as the stream: on the A100 ``d3`` and ``d2`` built one kernel."""
+    stages = {edge.stage for schedule in _warp_matmul(64, k) for edge in schedule.edges.values()}
+    assert {stage.depth for stage in stages if stage.transport == "smem-async"} == depths
+
+
+@pytest.mark.parametrize(
+    ("blocks", "columns", "cores", "step", "widths"),
+    [
+        (4, 1024, 188, 2, (22,)),  # 512 x 8192 in blocks of 128 rows: 47 blocks a row, 188 in all, one pass
+        (4, 1536, 188, 2, (18, 12, 6)),  # 12,288 columns: 2, 3 and 6 passes leave the busiest core the same work
+        (8, 192, 188, 2, (10,)),  # 512 x 3072 in blocks of 64 rows and 16 columns a register column
+        (4, 1536, 132, 8, (24,)),  # a warp-group tile grows by whole instructions
+        (4, 1024, 132, 2, ()),  # 32 columns take one pass of 128 blocks, and nothing narrower leaves a core less
+        (4, 1024, 128, 2, ()),
+        (1, 8, 188, 2, ()),
+    ],
+)
+def test_a_fitted_width_leaves_the_busiest_core_no_more_than_a_wider_one(blocks, columns, cores, step, widths) -> None:
+    assert fitted_columns(blocks, columns, cores, step) == widths
+
+    def busiest(fn):
+        return -(-blocks * -(-columns // fn) // cores) * fn
+
+    assert all(busiest(fn) <= busiest(wider) for fn in widths for wider in range(fn + step, 33, step))
+
+
+def test_the_catalog_offers_the_width_that_fills_the_card() -> None:
+    """The width follows the output and the card: 176 columns on 188 SMs, none on 128, where 256 fill it. A row may name
+    any width the budgets hold."""
+    tile = _matmul(
+        Axis("m", 512),
+        Axis("n", 8192),
+        Axis("k", 3072),
+        inputs={"a": Tensor("a", (512, 3072), "f16"), "b": Tensor("b", (3072, 8192), "f16")},
+        outputs={"out": Tensor("out", (512, 8192), "f16")},
+    )
+
+    def offered(cores: int) -> set[int]:
+        plans = _offers(tile, dc_replace(Context.from_target((12, 0)), sm_count=cores)).node_site(tile.node_sites[0]).nodes
+        return {plan.tile.reg_n for plan in plans if plan.tile.is_warp and (plan.tile.units, plan.tile.reg_m) == ((8, 1), 1)}
+
+    assert offered(188) - offered(128) == {22}
+    problem = ClassicProblem(tile, Context.from_target((12, 0)), row={"WORK": "w8x1", "TILE": "mma_m16n8k16_f16_f32/f1x21/k4"})
+    assert {choice.tile.reg_n for choice in problem.node_site(tile.node_sites[0]).nodes} == {21}
+
+
 def test_schedule_parameters_select_from_the_catalog_without_adding_a_member(monkeypatch) -> None:
     """An exact parameter selects one member of each factor it names and adds none; composition prunes the rest."""
     m, n, k = Axis("m", 128), Axis("n", 128), Axis("k", 128)
@@ -720,12 +828,11 @@ def test_kernel_pin_without_work_keeps_the_matching_catalog_rows(monkeypatch, fa
         Axis("m", 64),
         Axis("n", 64),
         Axis("k", 64),
-        name="k_matmul__place_ab12",
         inputs={name: Tensor(name, (64, 64), "f16") for name in ("a", "b")},
         outputs={"out": Tensor("out", (64, 64), "f16")},
     )
-    monkeypatch.setenv(f"EMMY_{family}@place_ab12", value)
-    forks = classic_forks(tile, tile.name, {}, Context.from_target(target), kernel_set=True)
+    monkeypatch.setenv(f"EMMY_{family}@{tile.name}", value)
+    forks = classic_forks(tile, {}, Context.from_target(target), kernel_set=True)
     leaf = next(iter_leaves(forks), None)
     assert leaf is not None, "a partial kernel pin must find WORK in the catalog"
     assert leaf.row[family] == value
@@ -754,12 +861,12 @@ def test_a_cut_piece_keeps_its_catalog_when_published_pins_leave_it_no_row(monke
     tile = TileOp(op=root, place=Placement(free=(Axis("m", 64), Axis("n", 64))), axes=(Axis("m", 64), Axis("n", 64), k))
     target = Context.from_target((7, 0))
     monkeypatch.setenv("EMMY_STAGE", "d1/smem")
-    assert tuple(iter_leaves(classic_forks(tile, "k__place_ab12", {}, target, kernel_set=True, published=True)))
+    assert tuple(iter_leaves(classic_forks(tile, {}, target, kernel_set=True, published=True)))
     with pytest.raises(ValueError, match="does not resolve"):  # a kernel of its own is held to the pin, loudly
-        tuple(iter_leaves(classic_forks(tile, "k", {}, target)))
+        tuple(iter_leaves(classic_forks(tile, {}, target)))
 
-    monkeypatch.setenv("EMMY_WORK@place_ab12", "t16x16")
-    leaves = tuple(iter_leaves(classic_forks(tile, "k__place_ab12", {}, target, kernel_set=True, node="out__place_ab12_0")))
+    monkeypatch.setenv(f"EMMY_WORK@{tile.name}", "t16x16")
+    leaves = tuple(iter_leaves(classic_forks(tile, {}, target, kernel_set=True)))
     assert leaves and {leaf.schedule.kernel.work.spell() for leaf in leaves} == {"t16x16"}
 
 
@@ -804,6 +911,8 @@ def test_staged_edges_are_independent_product_factors(monkeypatch) -> None:
     )
     target = Context.from_target((12, 0))
     monkeypatch.setattr(classic, "stage_moves", lambda *, warp, ctx=None: [Stage.parse("d1/smem-async")])
+    # The copy stage alone: the bf16 cell of a product of f32 operands stages through the compute fill instead.
+    monkeypatch.setenv("EMMY_F32_AS_BF16_MMA", "0")
     offers = _offers(tile, target)
     context = _plain(tile, target)
 
@@ -1041,6 +1150,45 @@ def test_grouped_matvec_does_not_tile_two_axes_of_one_operand(heads):
         output_specs=(OutputSpec(parse_body("out[head, channel] = acc")[0]),),
     )
     assert tile.contractions and tile.family_sites["TILE"]
-    row, column = tile.grid_sched._mn_for(tile.op)
+    row, column = tile.grid_sched.mn_of(tile.op)
     assert row.extent.as_static() == 1 and column.name == "channel"
     assert heads == 1 or row.name != "head"
+
+
+def test_two_output_tiled_roots_merge_into_one_grid_binding() -> None:
+    """The binder merges two roots bound on one grid into a single kernel Tile holding both bodies."""
+    from importlib import import_module
+
+    from emmy.compiler.ir.kernel import Tile as KernelTile
+
+    factor = import_module("emmy.compiler.pipeline.passes.lowering.kernel._factor")
+    m = Axis("m", 8)
+    merged = factor._merge_root_tiles(
+        (KernelTile(axes=(m,), body=parse_body("v0 = copy(x)")), KernelTile(axes=(m,), body=parse_body("v1 = copy(y)")))
+    )
+    assert merged.axes == (m,)
+    assert [stmt.defines() for stmt in merged.body] == [("v0",), ("v1",)]
+
+
+def test_two_cards_in_one_process_read_their_own_offers() -> None:
+    """The walk's memo keys a kernel's offers by the card: what one card offers is never what another reads, in either
+    order and on a second ask."""
+    from emmy.compiler.pipeline.passes.tile._row import kernel_offers
+    from tests.compiler.helpers import case_target_tile
+
+    tile = case_target_tile("matmul/f16-mma-f16acc-tma.json")
+    blackwell, volta = Context.from_target((12, 0)), Context.from_target((7, 0))
+
+    def stages(ctx):
+        return {
+            value
+            for *_, offers in kernel_offers(tile, ctx)
+            for key, values in offers.items()
+            if key.startswith("STAGE")
+            for value in values
+        }
+
+    first = stages(blackwell)
+    assert any("tma" in value for value in first)
+    assert not any("tma" in value for value in stages(volta))
+    assert stages(blackwell) == first

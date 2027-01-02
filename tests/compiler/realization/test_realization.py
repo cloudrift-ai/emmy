@@ -10,22 +10,20 @@ asks the compile with the case as its only evidence and no hand pin — the sche
 way it reaches a deploy.
 
 ``realized`` is GPU-free and runs at the case's DECLARED capability, so an sm_70 lockout is exercised
-on any box. ``built`` and ``correct`` need the card itself and run only when the live capability
-equals the declared one — a pinned schedule is a claim about one capability, never about a merely
-newer card.
+on any box. ``built`` assembles that code with ptxas for the declared card, on any box whose ptxas
+takes the target (CUDA 13's no longer takes ``sm_70``). ``correct`` needs the card itself and runs
+only when the live capability equals the declared one — a pinned schedule is a claim about one
+capability, never about a merely newer card.
 """
 
 from __future__ import annotations
 
 import pytest
 
+from emmy.compiler.backend.cuda import ptxas
 from tests.compiler.helpers import device_compute_capability, requires_cuda
 from tests.compiler.realization import helpers
 from tests.compiler.realization.helpers import STAGES, CaseError
-
-#: ``built`` hands its compiled graph to ``correct`` so one nvcc invocation serves both nodes when
-#: they run on the same worker — which they do, since the root conftest routes CUDA onto one chain.
-_COMPILED: dict[str, object] = {}
 
 
 def _parameters():
@@ -43,10 +41,10 @@ def _parameters():
             parameters.append(pytest.param(str(exc), "unusable", id=f"{case_id}-unusable"))
             continue
         for stage in STAGES:
-            # `built` and `correct` issue in-process CUDA work, so they must carry the marker the
-            # root conftest routes on: without it they scatter across xdist workers, each opening
-            # its own context, which is the OOM-and-cascade the serial chain exists to prevent.
-            marks = [requires_cuda] if stage in ("built", "correct") else []
+            # `correct` issues in-process CUDA work, so it must carry the marker the root conftest
+            # routes on: without it it scatters across xdist workers, each opening its own context,
+            # which is the OOM-and-cascade the serial chain exists to prevent.
+            marks = [requires_cuda] if stage == "correct" else []
             if case.xfail_stage == stage:
                 marks.append(pytest.mark.xfail(strict=True, reason=f"known gap — {helpers.evidence_line(case.document)}"))
             elif case.xfail_stage is not None and STAGES.index(stage) > STAGES.index(case.xfail_stage):
@@ -64,14 +62,17 @@ def test_realization(case, stage):
     if stage == "realized":
         assert (reason := helpers.realized(case)) is None, reason
         return
+    if stage == "built":
+        if ptxas.ptxas_path() is None:
+            pytest.skip("ptxas is not installed")
+        if not helpers.assembles(case.compute_cap):
+            pytest.skip(f"this ptxas does not assemble sm_{_spell(case.compute_cap)}")
+        helpers.built(case)
+        return
     live = device_compute_capability()
     if live != case.compute_cap:
         pytest.skip(f"case declares sm_{_spell(case.compute_cap)}; this card is sm_{_spell(live)}")
-    if stage == "built":
-        _COMPILED[case.id] = helpers.built(case)
-        return
-    compiled = _COMPILED.pop(case.id, None)
-    helpers.correct(case, helpers.built(case) if compiled is None else compiled)
+    helpers.correct(case)
 
 
 def _spell(cap: tuple[int, int]) -> str:
@@ -98,6 +99,16 @@ def test_case_derived_half_is_current(path):
     )
 
 
+@pytest.mark.parametrize("path", helpers.case_files(), ids=lambda path: path.relative_to(helpers.CASES_DIR).as_posix())
+def test_no_corpus_row_is_of_a_kernel_the_compile_never_forms(path):
+    """A case is written for its whole kernel set, so every kernel a row schedules is one the case's compile launches.
+    A lowering that stops cutting a kernel leaves the rows of its pieces behind, and no stage reads them."""
+    case = helpers.load_case(path)
+    if case.xfail_stage == "realized":
+        pytest.skip("open case: a compile that does not realize the case forms no kernel set to hold it to")
+    assert not (rows := helpers.unformed(case)), f"the compile forms no kernel of: {', '.join(rows)}"
+
+
 def test_volta_compute_fill_offers_no_prefetch_ring():
     """The Volta mma atom's compute fill stages at depth 1 only. Its depth-2 B prefetch ring copies
     with blocking copies (sm_70 has no cp.async) and returned silently wrong answers on a V100, so
@@ -110,3 +121,28 @@ def test_volta_compute_fill_offers_no_prefetch_ring():
     (row,) = case.rows
     ringed = replace(case.document, rows=[replace(row, knobs={**row.knobs, "STAGE": "d2/smem"})])
     assert helpers.realized(replace(case, document=ringed)) is not None, "the depth-2 ring is not"
+
+
+@pytest.mark.parametrize("path", helpers.case_files(), ids=lambda path: path.relative_to(helpers.CASES_DIR).as_posix())
+def test_no_corpus_row_spells_a_key_its_site_offers_one_value_at(path):
+    """A site with one legal value spells no key: every schedule key a case's row spells is one whose site offers
+    more than one value on the case's card (the kernel's walk, ``_row.kernel_offers``), and the codec spells the same
+    keys."""
+    from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
+    from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline.knob import family_of
+    from emmy.compiler.pipeline.passes.tile._row import kernel_offers
+
+    case = helpers.load_case(path)
+    ctx = case.context()
+    for row in case.rows:
+        tile = case.document.kernel(row.kernel).op(row.bindings)
+        if not isinstance(tile, TileOp) or tile.op is None:
+            continue
+        terms = kernel_offers(tile, ctx)
+        offers = {key: values for _, each in terms for key, values in each.items()}
+        spelled = {key for key in row.knobs if family_of(key) in ("WORK", "RASTER", *CLASSIC_FAMILIES)}
+        assert not [key for key in spelled if len(offers.get(key, ())) == 1], row.name
+        for term, each in terms:
+            assert all(len(each[key]) > 1 for key in ClassicScheduleCodec(ClassicScheduleContext(term.tile, ctx), each).keys())

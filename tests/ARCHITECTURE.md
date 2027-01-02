@@ -8,9 +8,10 @@ All tests use **pytest** with **pytest-asyncio** (`asyncio_mode = "auto"` in `py
 
 `tests/` mirrors the `emmy/` source tree: a test directory exists because a source package does, and a test
 module is named for the source module it covers. To find the tests for `emmy/<a>/<b>.py`, look in
-`tests/<a>/test_<b>.py`. Three files sit at the root: `conftest.py` — shared fixtures plus the CUDA / LPT xdist routing
+`tests/<a>/test_<b>.py`. Five files sit at the root: `conftest.py` — shared fixtures plus the CUDA xdist routing
 hook (see **Running**) — `test_emmy.py`, which mirrors `emmy/emmy.py`, the CLI entrypoint that belongs to no package,
-and `test_logging_setup.py`, which covers the process-wide CLI and serving-plugin logging boundary.
+`test_logging_setup.py`, which covers the process-wide CLI and serving-plugin logging boundary, and `stale_goldens.py`
+with `test_stale_goldens.py`, the list of tests that wait for the stored goldens and the check of its names.
 
 Mirroring is the rule, not a coincidence — when a source package grows subpackages, the test directory follows.
 `tests/compiler/pipeline/search/` is the worked example: its `data/`, `policy/`, and `prior/` subdirectories exist
@@ -20,13 +21,15 @@ because `emmy/compiler/pipeline/search/` has them, so a test for `policy/greedy.
 deploy-pick order invariance, or a process-wide cache over two subsystems — sit at the level that owns all of
 them, not inside one arbitrary child.
 
-Eight directories break the `emmy/` mirror deliberately, because their organizing axis is the *kind* of test or their
+Ten directories break the `emmy/` mirror deliberately, because their organizing axis is the *kind* of test or their
 source lives outside the package:
 
 | Directory | Axis |
 |---|---|
 | `compiler/e2e/` | end-to-end coverage matrices — the whole pipeline per regime (matmul / reduce / attention / fused), not per pass |
 | `compiler/realization/` | checked-in reproducers of pinned schedules, replayed as data (see its `ARCHITECTURE.md`) |
+| `compiler/forms/` | the normalization of a Loop IR body, its key and kernel fusion, held as data: the computations that were decided, the bodies that must settle, the kernels held to their values, the kernels that are one, the Kernel IR bodies and the expressions the crate simplifies, and the gates over stored programs (see its `ARCHITECTURE.md`) |
+| `compiler/numbering/` | which values of one body are one value, replayed on the key as data by a crate test (see its `ARCHITECTURE.md`) |
 | `compiler/cli/` | `emmy <command>` as a subprocess, via the `run_cli` fixture |
 | `compiler/fixtures/` | checked-in traces and model configs, not tests |
 | `perf/` | GPU perf comparison vs PyTorch, gated by the `perf` marker (see `tests/perf/ARCHITECTURE.md`) |
@@ -63,14 +66,20 @@ machine-local tune DB a cold pick resolves through. Strict evidence keeps the go
 row decides raises `EvidenceError` naming the kernel, so a stale or partial golden fails loudly instead of quietly
 restoring the search. Regenerate with `python -m tests.serving.regen` when a shape changes or a new one joins a table.
 The plugin's Gated DeltaNet engine tests serve a float16 hybrid that `RUNNERS` holds at their widths, so their engines
-compile from the golden strictly too. On those shapes the prior alone keeps each GDN program one kernel that runs as a
-single thread block, so the regen captures and completes them under the cut pins `CUTS` names, and the golden's
-routing rows record the cuts. Those shapes make the regen slow (hours of compiles at one worker), so its two halves
+compile from the golden strictly too. On those shapes the compiler's own pick is not used: it keeps a kernel of one
+thread block that computes the steps of a chain again for every value that reads them, more work than a card finishes.
+The regen takes the full-projection cut on each of their kernels instead (`helpers.whole_cut`), and the golden's
+routing rows record it. Those shapes make the regen slow (hours of compiles at one worker), so its two halves
 also run apart: `--capture PATH` needs the card, `--complete PATH` runs GPU-free. Native generation's tiny GDN tests
 compile the same GDN programs, so they take the lane's golden as evidence beside the prior
 (`evidence_scope(strict=False)`).
 These unmeasured scalar schedules are scoped to the live card. Missing or stale schedules still fail strict evidence;
 they must be refreshed when compiler changes alter the traced kernels.
+
+One serving test reads no golden: a small model of each served family, built in code from its config, traces its
+serving twins at f16 and bf16 and lowers them to Loop IR (`serving/test_small_models_lower.py`). The stored programs
+were traced when they were recorded, so a fault in the trace shows only in a fresh trace, and this is the one that
+`make test` takes.
 
 ## Test Layers
 
@@ -129,6 +138,15 @@ the shared module already provides.
 
 ## Conventions
 
+- **A check of a kernel's structure reads its Kernel IR, not its code.** Which statements a kernel holds, how many,
+  in what order, with which fields (a product's shape, a load's clamp, a copy's swizzle, a slab's size, a loop's
+  bounds) is asserted on the statements the code was generated from: `compile_with_kernels` in
+  `tests/compiler/helpers.py` runs the compile a test would run and returns, beside the compiled graph, each kernel's
+  `KernelOp` as the last lowering pass read it (`recording_kernels` does the same for a compile the test does not run
+  itself), and `statements` lists a kernel's statements by type. A launch fact (a runtime argument, the argument
+  order, a TMA descriptor) is read off the `CudaOp`. Only a check of which instructions the code holds (a vector
+  access, a rounding, a page table's read) reads the kernel's PTX; how one statement compiles is the PTX
+  compiler's own test (`crates/emmy-ptx/tests`, `tests/compiler/ptx`).
 - **Prefer combinatorial coverage matrices over per-capability test files.** The compiler e2e suite covers each
   regime with one parameterized matrix (`test_matmul_coverage.py`'s tile × stage × reduce × static/dynamic grid,
   `test_reduce_coverage.py`, `test_attention_coverage.py`, `test_fused_edge.py`'s producer × tier product) rather
@@ -148,7 +166,7 @@ the shared module already provides.
   lowering stage is machine-independent and an sm_70 lockout is exercised on a box that has no sm_70. Only the build
   and accuracy stages consult the live card, and they gate on `device_compute_capability() == compute_cap`, beside
   `requires_sm90` in spirit but keyed on equality rather than a floor. The restamp check is machine-independent the
-  same way: every repository golden is held to the fresh lowering of its programs on the default lane, GPU-free, so a
+  same way: every repository golden is held to the fresh lowering of its programs, GPU-free, so a
   stale golden is detectable on any machine; re-recording a row is what needs the card.
 - **Keep one subprocess smoke per report path.** Filtering, join, and presentation variants use small synthetic
   records at the owning unit layer instead of launching the CLI repeatedly over the full repository corpus.
@@ -196,7 +214,7 @@ the shared module already provides.
 ## Running
 
 Cold-cache coverage lives with backend program tests, CLI recording tests and the search DB/pin tests. CPU tests
-check both directions of regime isolation, freeze/export retention, worker propagation and eviction ordering.
+check both directions of regime isolation, export retention, worker propagation and eviction ordering.
 The CUDA program tests compare hot timing against a single replay after eviction: one streams float buffers smaller
 than L2, and its kernel processes every allocated element; the other runs 32 KB of straight-line code, which a
 repeated launch finds in the instruction cache.
@@ -207,8 +225,10 @@ minutes and belongs to the finalization stage of a PR — see the Contribution I
 ```bash
 pytest tests/deploy/test_recipe.py -v   # single file — the development lane
 pytest tests/deploy/ -k recipe -v      # a few tests — the development lane
-pytest tests/ -v                       # all tests, finalization only (skips the off-lane `perf` tests)
+pytest tests/ -v                       # all tests, finalization only (skips the off-lane `perf`, `sweep`, `goldens` tests)
 pytest tests/perf/ -m perf -v          # GPU perf suite (see tests/perf/ARCHITECTURE.md)
+pytest tests/ -m goldens -n auto       # every golden but the RTX 5090's, which the nightly refresh holds
+pytest tests/compiler/ptx/ -m sweep    # each math function over every f32 input, half a minute a function
 ```
 
 Under `make test` (`-n auto --dist=loadgroup`) the root `conftest.py` routes every CUDA-touching test onto two
@@ -216,12 +236,47 @@ serial chains via dynamic `xdist_group` markers — `cuda` for in-process device
 the attention-chain accuracy thresholds deterministic) and `cuda-cli` for `run_cli` subprocess tests (each owns a
 fresh CUDA context; bounding their concurrency prevents GPU OOM from ~30 simultaneous subprocesses). CUDA items
 are detected via the `requires_cuda` skipif reason, a `[cuda...]` callspec id, or an explicit
-`xdist_group("cuda")` pytestmark (the `tests/serving/**/*_gpu.py` convention — honoring it matters because the LPT
-bucketing would otherwise add a function-level group that shadows the module-level mark). The hook is
+`xdist_group("cuda")` pytestmark (the `tests/serving/**/*_gpu.py` convention). The hook is
 `tryfirst` because xdist's worker-side hook bakes group names into nodeids before plain conftest hooks run —
-without it the markers land too late and CUDA tests silently scatter across workers. Non-CUDA tests are
-LPT-bucketed across the remaining workers by cost, so the makespan approaches the load of the heaviest bucket
-rather than whatever an arbitrary split produced.
+without it the markers land too late and CUDA tests silently scatter across workers.
+
+xdist hands each worker one unit at a time, a group or a test without one, and a worker that runs low asks for the
+next. It orders its queue by unit size, so the groups go out first. On a worker the hook puts the tests without a
+group longest first, by recorded cost, so a long test does not start last and run alone at the end. It adds no group:
+pytest-xdist joins every group name on a test into one, so a second group would move a test out of the group its
+module gave it. `test_durations.py` checks on every `make test` worker that the order took effect.
+
+The prior reproduction gate runs under the `goldens` marker, off the PR lane: on the CI run of 2026-12-08 its RTX 5090
+nodes alone were 164 of the test phase's 284 CPU-minutes, and its longest chain set the phase's 43 minutes. `make
+test` holds its proxy instead, four nodes of about a minute on a dev box. Off the `goldens` lane the gate's module
+counts no pools at collection, where the count took a minute and a half of every worker. In the same lane
+`test_untuned_work.py` compiles three Gated DeltaNet programs and the plain blocks of two small models by the placement
+prior alone and bounds the work of the kernels it leaves: where no hardware golden records a kernel, the gate would not see
+a fit that leaves it endless.
+
+The groups do more than route CUDA work: the prior reproduction gate's groups bound how many workers build a
+hardware golden's pools, minutes each on a CI runner. pytest-xdist carries a
+group to its scheduler as a suffix of the test's node id (`...::test_name@group`), through a field of pytest's that is
+not public. pytest 9.2.0 dropped the field, so under pytest-xdist 3.8.0 every test was routed alone and nothing said
+so; the `test` extra caps pytest below 9.2 for that reason. `tests/test_xdist_groups.py` fails on a pair of the two
+that loses a test's group, and is the check to run before lifting the cap.
+
+Collection runs in every worker, and a worker runs a small share of the nodes. A module that parametrizes over the
+repository goldens therefore keeps nothing from the count: it reads a file with `GoldenFile.load`, not through the
+process-wide `document_of`, and the prior reproduction gate counts a golden's pools on forked processes that take the
+pools with them. Kept, they were 2.7 GB a worker before the first test ran, which put eight workers at a CI runner's
+limit; a worker now holds 0.5 GB after collection and loads a golden when one of its own nodes reads it.
+
+A worker also keeps nothing from one test to the next that the next test does not need, because it never gives back
+the heap it once used: what a cache freed at the end of the run is still the worker's. The gate builds a golden's
+pools on a forked process that sends back only the pools (40 MB for the RTX 5090's placement pools, where the build
+left 1 GB in the process that ran it). And the root `conftest.py` empties the compiler's process-wide memos after
+every test (`ranking.forget_kernels`, which an export worker calls after each pool too): the body memos
+(`emmy_ir.clear_memos`, which also drops the statement wrappers only they kept alive), the pieces a cut lifted and the
+featurizer's schedule geometry. A test meets its own bodies again, the next test seldom does. Kept, they filled to
+their bounds in every worker of a CI run. It then asks glibc to give the freed heap back (`malloc_trim`, 2 ms), which
+glibc does only when asked. Restamping thirty programs of a golden takes the same time either way, and ends at 0.35 GB
+with both after each and 0.8 GB with neither.
 
 Routing every CUDA test onto one chain is what makes a faulting kernel expensive: an illegal or misaligned access
 leaves the context in a STICKY error state that no in-process caller can clear, so every later CUDA call in that
@@ -234,14 +289,12 @@ deferred deliberately, because dying mid-test leaves the controller re-queueing 
 and poisoning that one too. Under xdist the controller respawns the worker on a clean context and reschedules only
 what it had not reached, so the run still finishes and reports exactly one failure, named.
 
-Those costs come from `tests/durations_cpu.json` and `tests/durations_gpu.json` — checked-in nodeid → seconds maps —
-with the box's own pytest cache overlaid on top. The files exist because CI starts every job with an empty cache:
-without a baseline the bucketing never fired there and the long poles landed wherever chance put them. They record
-only tests at or above 5 s, the few hundred that set the makespan; anything unlisted is noise to the bucketing and is
-assumed to cost 0.05 s. The **Nightly refresh** workflow runs `make test-durations` on the CPU runner, which measures
-on the machine the balance is for, replaces the CPU file with that run's timings, and commits a change directly to
-`main`. GPU rows remain in their own file. The refresh uses all available cores with xdist loadgroup. Point it at
-the whole suite, never a subset.
+Those costs come from `tests/durations_cpu.json` — a checked-in nodeid → seconds map — with the box's own pytest
+cache overlaid on top. The file exists because CI starts every job with an empty cache. It records only tests without
+a group, at or above 5 s; anything unlisted keeps its collection order after them. The **Nightly refresh** workflow
+runs `make test-durations` on the CPU runner, which measures on the machine the order is for, replaces the file's rows
+with that run's timings, and commits a change directly to `main`. The refresh uses all available cores with xdist
+loadgroup. Point it at the whole suite, never a subset.
 
 A recorded CPU timing holds through any measurement within 50% of its value, even one under 5 s, so a test near the
 floor does not flip in and out of the file night after night. Outside that band the measurement replaces it, and a
@@ -263,6 +316,13 @@ large fraction of the card FREE at startup, plus checkpoint downloads and minute
 mark on anything else silently drops it from `make test` even on GPU machines (this hid the serving runner's GPU
 correctness pins for a while). GPU correctness tests guard themselves with `requires_cuda` / `importorskip` instead.
 
+The `sweep` marker is gated the same way. It holds the tests that put every f32 bit pattern through a math function
+of the PTX compiler on the card (`tests/compiler/ptx/test_math.py`; the default suite samples the same functions), and
+those that bind every offered schedule of a tile over a store's sweep in 16-bit operands
+(`tests/compiler/passes/test_sweep_tile.py`, minutes each, no card). No CI lane runs them: run them by hand for a change
+to that tile. A run asks for a marker only where its `-m` expression takes tests because of it, so `-m "not goldens"`
+asks for none (`tests/off_lane.py`).
+
 A lane whose torch has no CUDA hides the device from the compiler as well (`tests/conftest.py` empties
 `CUDA_VISIBLE_DEVICES`). The CI runners carry a GTX 1080 Ti that CPU-only torch cannot use, yet the runtime reached
 it through the driver and the prior featured its SM count, so an unpinned pick there diverged from every other host.
@@ -274,15 +334,44 @@ machine-local evidence a CLI compile picks from, and the CI runners keep their h
 import, the one file reaches every xdist worker and subprocess; a test that needs a DB of its own still sets one.
 
 `tests/compiler/pipeline/search/test_golden.py` holds every repository golden — the hardware goldens and each
-maintained recipe's model golden — to the fresh lowering of its own traced programs on the DEFAULT lane: a restamp
+maintained recipe's model golden — to the fresh lowering of its own traced programs: a restamp
 (`golden.restamp`, the rewrite `emmy golden restamp` writes) must leave the file unchanged, one node per traced
 program so the work scatters over the workers and a failure names the kernels, decisions and rows the compiler now
-disagrees with. Neither this nor the import check has a list of expected failures: a golden the compiler re-keys is
-red until `emmy golden restamp` rewrites the file, which needs no card (the `refresh-golden` skill is the flow; rows of
-a re-keyed kernel keep their schedule and lose their microseconds until a record run on the card measures them again).
+disagrees with. A golden the compiler re-keys is red until `emmy golden restamp` rewrites the file, which needs no
+card (the `refresh-golden` skill is the flow; rows of a re-keyed kernel keep their schedule and lose their microseconds
+until a record run on the card measures them again).
 Never re-record a row to make a red node green: a re-keyed kernel is a change in the lowering, and re-recording
 enshrines it. The realization corpus's staleness test is the same restamp (see
-`tests/compiler/realization/ARCHITECTURE.md`).
+`tests/compiler/realization/ARCHITECTURE.md`). Every test that reads the repository goldens one node per file or
+program marks its node through `golden_lane`: the RTX 5090's goldens stay on the default lane, every other card's
+carry the off-lane `goldens` marker and run in the nightly refresh, since all six full hardware goldens together
+outlast the PR job.
+
+The one list of expected failures is `tests/stale_goldens.py`, for a stack of PRs that re-keys kernels and restamps
+once, in its last PR. `FUNCTIONS` names whole test functions, each with what it holds a stored golden or candidate file
+to: the fresh lowering, its one final form, its import, the pieces its cuts mint, or the priors. The root `conftest.py`
+marks every node of one an expected failure that does not run: a strict one that ran would fail wherever no PR has
+re-keyed the file yet, and these tests are most of the suite's time. `tests/test_stale_goldens.py` fails on a name that
+matches no collected test. Only a test that reads a stored file belongs there, and a part of one that does not depend on
+the compiler is split off and stays live. A live test that reads a stored file names a kernel by its place or its row,
+never by its `k_` name, which moves with the text of the kernel's body while the file stays as it is.
+
+The form gates (`tests/compiler/forms/test_normal_form_is_final.py`) need no stored kernel, so a stale file does not
+silence them. They lower each distinct traced program of the repository goldens and hold every Loop IR kernel to a final
+form: read back from its text, and written out and formed again, it is itself, each with every memo emptied first
+(`helpers.afresh`), since a memo would answer. The default lane holds the RTX 5090's programs to it, the `goldens` lane
+every program, and there five hash seeds must give the same text too. One more test on that lane holds a program at two
+sizes to the same form with only its numbers moved: a symbolic program bound twice, or one layer the goldens hold traced
+at two widths a power of two apart (at another ratio a divisor may have an exact reciprocal at one size alone).
+
+Beside them, `test_settles.py` replays the bodies under `settles/`: valid kernels normalization was seen to refuse,
+crash on or leave not final, whose form nobody has decided, so they are no case of the forms set. Each is a few lines of
+prose (what the kernel is, what goes wrong, the generator seed, who is expected to act) and one body, and its node holds
+what normalization owes any valid body: it is formed without an error, formed again it is itself, and run on the host it
+stores what the body as written stores, on inputs drawn twice: once finite, once with some cells infinite, which are
+compared exactly. A case walks each loop inside its extent and reads its buffers at no place below 0, since the host
+runner reads memory as it is given. Its marks follow the forms set's rule: `xfail: <reason>` is strict, never added to
+make a red node green, and taken off in the PR that makes the node pass.
 
 A golden file and a corpus case store inputs only — no kernel identity, no `S_*` stamp — so a change to how
 identity is computed turns no golden red. What it does turn red is the pinned-identity test in
@@ -307,8 +396,8 @@ original tracing card does not restrict these unmeasured correctness cases, and 
 fixture publishes the golden's shared precision pins while building the runner, so its precise schedules remain valid
 when the compiler default is fast math. The mma.sync warp tier (swizzled `ldmatrix` + `mma.sync`, TMA transport)
 auto-enumerates and is validated on **sm_90+**; on sm_80-89 it is pin-only and currently non-functional for two
-independent reasons — the `sm_NNa` arch-accelerated target the TMA path emits is rejected by nvcc (`Unsupported gpu
-architecture 'sm_89a'`), and `ldmatrix` itself faults at runtime on at least Ada (sm_89). Tests that **force** the
+independent reasons — the `sm_NNa` arch-accelerated target the TMA path emits does not exist below sm_90 (ptxas
+refuses `sm_89a`), and `ldmatrix` itself faults at runtime on at least Ada (sm_89). Tests that **force** the
 warp tier via a warp `TILE` codec (`<atom>/…`) + `STAGE` carry `requires_sm90` so they skip below sm_90 instead of
 faulting (a single warp-tier fault corrupts the shared `cuda` context and cascades `cudaErrorIllegalAddress` into
 every later test on the worker, CUDA or not). The warp-tier matmul coverage all lives in `test_matmul_coverage.py` —

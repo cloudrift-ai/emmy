@@ -33,18 +33,26 @@ relevant `ARCHITECTURE.md` before answering.
 
 - Python 3.12+ with `venv`
 - A Rust toolchain (`cargo`): compiled programs execute through the Rust runtime (the `emmy.emmy_runtime`
-  extension), and the compiler's statements and expressions are the `emmy.emmy_ir` extension; `make setup` builds
-  both into the package. Use the README architecture index for their design.
-- `make setup` to create the virtual environment and install dependencies
+  extension), and the compiler's statements, expressions and pure terms are the `emmy.emmy_ir` extension; `make setup` builds
+  both into the package. The `emmy.emmy_ir` extension also holds the Kernel IR to PTX compiler, the only code
+  generator; it writes the same kernel as LLVM IR for an AMD card, which nothing runs yet. Use the README
+  architecture index for their design.
+- The CUDA toolkit's `ptxas` (on `PATH` or under `CUDA_HOME`), which assembles each kernel's PTX; NVIDIA ships it in
+  the `cuda-nvcc` package. nvcc itself is not used.
+- LLVM's `opt` and `llc` with the AMDGPU target on `PATH` (optional): the PTX compiler's tests assemble each
+  kernel's LLVM IR for an AMD card with them, and skip that where they are missing. `rustup component add llvm-tools`
+  installs both; ROCm's own are the reference.
+- Lean, through [elan](https://github.com/leanprover/elan) (optional): it checks the proofs under `proofs/`, and only a
+  PR that touches them needs it. `make setup` does not install it. `make proofs` fetches Mathlib already compiled,
+  several gigabytes the first time.
+- `make setup` to create the virtual environment, install dependencies and build both Rust extensions; it runs again
+  on its own after a change to `pyproject.toml` or to any Rust source
 - Docker and Docker Compose for local deployments
 - `HF_TOKEN` environment variable for HuggingFace model downloads
 - `EMMY_DUMP_DIR` environment variable (optional) — when set, compiler stages dump intermediate debug artifacts
-  (graphs, CUDA kernels, execution plans) to this directory. Frontend provenance slices used by `run --bench` stay
-  in memory; stable Torch IR is persisted only inside golden files. Kernels are named after the operations they realize
-  (`k_rms_norm`, `k_sdpa_reduce`).
-- `EMMY_FREEZE_DIR` environment variable (optional) — the directory a `run --bench --tune N` freezes its rows into as
-  a file beside the card's: the repository freeze of an editable checkout when unset, none when set empty (the test
-  suite), else that directory. README "Keep what a tune measured".
+  (graphs, each kernel's PTX, execution plans) to this directory. Frontend provenance slices used by `run --bench` stay
+  in memory; stable Torch IR is persisted only inside golden files. A kernel's name is `k_` and the first 12 hex digits
+  of its exact identity (`k_3f2a1b9c04de`), so it says nothing about the operations the kernel realizes.
 - `EMMY_TUNE_DB` environment variable (optional) — overrides the default tuning SQLite cache path
   (`~/.cache/emmy/autotune.db`), the store of measured kernel rows. `emmy run --bench` writes to it, and a greedy
   `compile` / `run` / `serve` creates it on first use: the golden rows in scope (the live card's repository goldens,
@@ -61,7 +69,7 @@ relevant `ARCHITECTURE.md` before answering.
 All `EMMY_*` config env vars are read and written through one module — `emmy/config.py`, the sole owner of
 `os.environ` for these vars (the `EMMY_<KNOB>` namespace is the one exception, owned by
 `compiler/pipeline/knob.py`; provider/secret vars stay with `emmy/redact.py`). CLI `--flag` overrides (e.g.
-`--nvcc-flags`) resolve through `config.py` inside the library, not the command layer, so programmatic callers and tests
+`--golden`) resolve through `config.py` inside the library, not the command layer, so programmatic callers and tests
 get the same precedence. `config.py` is the source of truth for the full var list — do not maintain a copy here.
 
 ## Compiler Invariant: Loop Fusion Is Maximal
@@ -81,44 +89,96 @@ The passes `ARCHITECTURE.md` owns the design; `tests/compiler/passes/test_maxima
 
 ## Compiler Invariant: Normalization Carries No Knob
 
-Body normalization (the `normalize` module of the `emmy-ir` crate, behind the one entry point `normalize_body` the
-`ir/stmt` package exports) is the canonical form every Loop IR body takes at construction and inside every identity
-digest. It runs the same on every body, so it answers to no knob, pin or evidence, and nothing under `ir/` imports the
-pipeline that holds them.
+Body normalization (the `normalize` module of the `emmy-ir` crate, behind the entry points the `ir/stmt` package
+exports) is what every Loop IR body goes through at construction. It has one layer now, the written-out form, and
+`normalize_body` and `written_out` both give it. A chain of values that are one step is one recurrence (the roll). Every
+call but a recurrence's is expanded. A loop of one trip is that trip. Every expression is simplified under the ranges
+around it. A kernel in which a load stands ahead of the store of its cell is refused by name. Nothing else changes:
+loops, statements and sums stay in the order and the spelling they came in, so two spellings of one computation may be
+two bodies.
 
-- **A transform that something decides is a pipeline pass.** A knob the search sets, a pin, a pass stage: the
-  transform lives in the pass file that owns the decision under `pipeline/passes/`, even when it is a pure body → body
-  function another pass could reuse. Every step of the crate's `normalize` module runs inside `normalize_body`; one
-  that does not is a pass in the wrong place.
+What says that two bodies are one kernel is the kernel's key (the crate's `fingerprint` module): the text of what the
+kernel stores, the kernel run once on symbols. It follows no name and no order of statements, and no body is written
+from it. The exact identity is a hash of the body's text with its names left out, so two spellings of one kernel have
+two identities. Two bodies with one key are one kernel; where the key has no law for a spelling, a match is lost and
+never a wrong one made.
+
+A Loop kernel keeps no subroutine for repeated work: only its recurrences, the values of their steps, and what those
+call. The other entry points are readings a caller takes, and no part of what a body is written as. `expand_calls` is
+the one way a subroutine call is expanded. `reductions_outlined` is the kernel the cut reads: each reduction and each
+value that is repeated work a subroutine. `steps_written_out` computes the values of a recurrence's steps where they are
+read, which the cut reads too. `stored_subroutine` gives the value a loop stores as a subroutine of its cell, for
+fusion's join. `loops_shared` is what the Tile lift reads: every loop shared that may be, by legality alone.
+`read_where_used` is what a schedule reads: a masked load of a state at the index its mask takes, the clamp gone.
+`loops_in_their_digits` gives the kernel back as it is. Normalization runs the same on every
+body, so it answers to no knob, pin or evidence, and nothing under `ir/` imports the pipeline that holds them. A Kernel
+IR body takes its optimizing steps alone (`optimize_body`: the exact simplifications, every value computed once, a value
+moved out of the loop that repeats it, what nothing reads dropped): no identity reads a kernel body, so it keeps the
+order its passes wrote. The same rule holds for those steps: no knob, pin or evidence.
+
+- **A transform that something decides is a pipeline pass.** A knob the search sets, a pin, a pass stage: the transform
+  lives in the pass file that owns the decision under `pipeline/passes/`, even when it is a pure body → body function
+  another pass could reuse. In the crate's `normalize` module a step runs inside `normalize_body` or `written_out`, or
+  inside `optimize_body` for a Kernel IR body. A reading made for the lift, the cut or the join stands outside them, in
+  the same module. It answers to no knob, pin or evidence either, and it moves no key. Anything else there is a pass in
+  the wrong place.
+- **The key is the identity, and no body is required.** Two kernels with one key are one kernel, whatever they were
+  joined from. One kernel may have several bodies, and nothing may require one written text: no pass, no test, no join
+  of evidence. What a reading makes a subroutine follows from the computation alone: a recurrence, a reduction, a value
+  that goes into more than one computation, a value a loop repeats and placement cannot move out. No size, cost or speed
+  decides it, and no caller asks for another answer.
 - **A pass may call a normalization step; normalization never calls a pass.**
-- **Nothing is added to normalization to make a kernel faster.** A canonical form moves every kernel identity and
-  every golden; whether a transform pays is the knob's evidence question. A simplification that always removes work
-  and never adds any is a canonical form, like constant folding or the fold of a sum into its affine form:
-  it decides nothing, and it is exact up to the reassociation of a sum and the rounding of a literal reciprocal,
-  which every reduce schedule and fast-math division already take.
+- **Nothing is added to normalization to make a kernel faster.** A change to what a body is written as moves exact
+  identities and goldens; whether a transform pays is the knob's evidence question. A simplification that always removes
+  work and never adds any may be a step, like constant folding: it decides nothing, and it is exact up to the
+  reassociation of a sum, which every reduce schedule already takes. That two spellings of a sum or a product are one
+  value is a law of the key, and the body stays as it was written. Neither decides a rounding a knob owns: a literal
+  divisor is its reciprocal only where that is exact.
 
-The IR `ARCHITECTURE.md` owns the design; `tests/architecture/test_layering.py` guards the module's single entry
-point and the `ir/` → pipeline import boundary.
+The IR `ARCHITECTURE.md` owns the design; `tests/architecture/test_layering.py` guards the module's entry points
+and the `ir/` → pipeline import boundary.
 
 ## Compiler Invariant: Kernel Facts Are Computed, Never Stored
 
 A source of truth — an op, a golden file, a corpus case — holds inputs only: the body, the io, the decisions, the
-measurements. Anything computed from them — a kernel's exact identity, its `S_*` structural features, whether its
-schedule space holds a warp plan — is computed where it is read. A stored copy has to be kept in agreement with the
-computation, and one that drifts fails silently: its row stops deciding its fork. A cache — the tune DB's kernel key, a
-dataset, the weights, a memo — may hold computed values under a version, and is re-created when stale.
+measurements. Anything computed from them — a kernel's exact identity, its name, its `S_*` structural features,
+whether its schedule space holds a warp plan — is computed where it is read. A stored copy has to be kept in agreement
+with the computation, and one that drifts fails silently: its row stops deciding its fork. A cache — the tune DB's
+kernel key, a dataset, the weights, a memo — may hold computed values under a version, and is re-created when stale.
 
 - **Never write a fact onto `op.knobs`.** An op's knobs are the decisions taken on it, every one a registered knob. A
   fact about the body or the card is a function to call, never a value to carry.
-- **Never add a computed field to the golden format.** A stored kernel is its Loop IR, its name and where it came
-  from; rows and decisions name it by its `ref` in the file. A new field is an input, or it does not go in the file.
-- **Evidence joins on the kernel's exact identity and the context, nothing else.** No feature takes part in the join.
+- **Never add a computed field to the golden format.** A stored kernel is its Loop IR and where it came from; rows
+  and decisions point at it by its position in the file. A new field is an input, or it does not go in the file.
+- **Evidence joins on the kernel's identity and the context, nothing else.** The identity is the exact one or, for a
+  kernel the DB holds no row of, the key (`SearchDB.same_as`). A schedule row, a split or a layout names places by the
+  order of the body, so it is read where the key matches with the buffers in the same order. A cut is found by the key
+  of the value it computes, in any order. No feature takes part in the join.
 - **A new computed value in a cache needs a version.** A change to the computation bumps it and the cache is
   re-created; nothing migrates.
 
 The pipeline `ARCHITECTURE.md` owns the design; `tests/architecture/test_layering.py` pins the golden field lists,
 `tests/compiler/pipeline/test_strategies.py` checks that every op's knobs are decisions, and
 `tests/compiler/pipeline/search/db/test_db.py` pins the identities the tune DB's version was cut at.
+
+## Compiler Invariant: Measured Evidence Is Read From The DB
+
+`SearchDB` is the one representation of what was measured: kernels, the decisions that minted them, and their
+measurements, in one schema, whichever instance holds them (the tune DB, a dataset DB, an in-memory one). The join on a
+kernel's identity, exact or by key, its sizes, the card and the regime, the rule for which of two rows stands, and the
+price of a kernel-set decision are written once, there. A golden-shaped file (a golden, a candidate file) is how rows
+are kept in the repository; it becomes evidence through the one importer.
+
+- **A reader that needs a file's measurements imports the file and queries the instance.** Never group a file's rows
+  by identity, sizes or regime in the reader.
+- **Never keep the rows in a second structure beside the tables.** A pick asks the DB per kernel; an in-memory copy of
+  every row is a second evidence index with its own staleness.
+- **A new question about measurements is a `SearchDB` method,** never a walk of golden documents.
+- **Read a file directly only for what it alone holds:** its traced programs, the row names, pins and notes a command
+  lists or replays by, and its own upkeep (check, restamp, realize, a record's write-back).
+
+The pipeline `ARCHITECTURE.md` owns the design; `tests/architecture/test_layering.py` pins the modules that read a
+measurement off a file's row and holds the compile path to the DB.
 
 ## Running Tests
 
@@ -132,35 +192,44 @@ Contribution Instructions).
 make test                                                        # the whole suite — finalization only
 ```
 
-`make test` compiles CUDA kernels at **`-Xcicc -O1`** — the **correctness lane**: `-O1` changes runtime perf, not
-a kernel's numerics. It can change a pick, though: the opt level is a schedule-prior feature, and under the default
-fast math a pick can be an f16-accumulate atom. A test that checks numerics and leaves the schedule to the prior pins
-`FAST_MATH` off. The deployable perf tests (`tests/perf`, `-m perf`) are skipped here, running at `-O3` via
-`make bench-kernels`. It also sets `EMMY_GOLDEN_FILE=` (set, empty): no repository golden is evidence in this lane,
-because the lane never asks how fast a pick is and importing a card's goldens is work every worker process would
-repeat; a test that needs golden evidence scopes it itself (`--golden PATH`, `golden.records_override`). To re-run the suite at deployable `-O3`, prefix `EMMY_NVCC_FLAGS=` (empty) or run `pytest`
-directly. Every pytest session, `make test` or direct, also runs on a fresh tune DB (the root `tests/conftest.py`
+Every compile is the deployable one: the code a test builds is the code a served model runs. Under the default fast
+math a pick can be an f16-accumulate atom, and a product of two f32 operands can take an atom that rounds them (TF32,
+or bf16), so a test that checks numerics and leaves the schedule to the prior pins `FAST_MATH` off. One that holds an
+f32 program to f32 and wants the rest of the default lane pins the gates of those atoms alone
+(`tests.compiler.helpers.F32_PRODUCTS`). The perf tests (`tests/perf`, `-m perf`) are skipped by `make test` and run
+via `make bench-kernels`. `make test` also sets `EMMY_GOLDEN_FILE=` (set, empty): no repository golden is evidence in
+the suite, because it never asks how fast a pick is and importing a card's goldens is work every worker process
+would repeat; a test that needs golden evidence scopes it itself (`--golden PATH`, `golden.evidence_scope`). Every
+pytest session, `make test` or direct, also runs on a fresh tune DB (the root `tests/conftest.py`
 points `EMMY_TUNE_DB` at one unless the caller names one), so no test picks from a machine's stored measurements; a
 test that needs a DB sets its own.
 
-The lane saves far less than this file used to claim. Measured on an RTX 5090 (CUDA 13.0, 16 cores, one repo, only the
-opt level varying): cold cubin cache **923 s at `-O1` vs 1031 s at `-O3`** (1.12×); warm **718 s vs 760 s** (1.06×);
-identical results every run. The retired "~3× faster" was never re-measured after the WMMA→`mma.sync` migration
-removed the cicc unroll blowup it rested on. The cold/warm gap also puts kernel compilation at roughly a fifth of the
-suite's wall time, so it is not the dominant cost either. Keeping `-O1` here buys ~12% cold; dropping it would leave
-one compile regime everywhere in the repo.
+The suite holds every repository golden — the hardware goldens and each maintained recipe's model golden — to the fresh
+lowering of its own traced programs: a restamp (`emmy golden restamp`) must change nothing, one test node per traced
+program so the work scatters over the xdist workers and a failure names the kernels, decisions and rows the compiler now
+disagrees with. Lowering is GPU-free, so a stale golden is detectable on any machine. The fix is
+`emmy golden restamp PATH`: every kernel takes the body a fresh lowering gives it, every decision
+is taken again on the fresh parent, a row whose kernel was re-keyed — the stored body and the fresh one are two kernels
+— keeps its schedule and loses its microseconds (a proposal, no evidence until a record run on the card measures it
+again), a stored kernel whose outputs the fresh lowering writes inside a bigger kernel is re-keyed to it, one the fresh
+lowering writes under other buffer names stands as it is with its rows, one whose outputs no fresh kernel writes all
+of and that none is under another name is dropped with its rows, and the fresh kernels that write a split kernel's
+outputs, or every fresh kernel of a program no stored kernel stands in any more, are added with no row, so no program
+loses its kernels or its node. A golden stores no identity, so a change to how identity is computed re-keys nothing. The
+`refresh-golden` skill owns the whole flow, including the record run and the delete-or-re-record decision. Never
+re-record a row to make a red node green. `make test` holds the RTX 5090's goldens; every other card's carry the
+off-lane `goldens` marker and run in the nightly refresh (`pytest tests/ -m goldens`), so run that before a change that
+may re-key them. The nightly `onboard-model` workflow still owns a model golden's exact-GPU replay.
 
-The default suite holds every repository golden — the hardware goldens and each maintained recipe's model golden —
-to the fresh lowering of its own traced programs: a restamp (`emmy golden restamp`) must change nothing, one test node
-per traced program so the work scatters over the xdist workers and a failure names the kernels, decisions and rows the
-compiler now disagrees with. Lowering is GPU-free, so a stale golden is detectable on any machine. There is no list of
-expected failures. The fix is `emmy golden restamp PATH`: every kernel takes the body a fresh lowering gives it, every
-decision is taken again on the fresh parent, a row whose kernel was re-keyed — the stored body and the fresh one are
-two kernels — keeps its schedule and loses its microseconds (a proposal, no evidence until a record run on the card
-measures it again), a kernel no fresh kernel writes is dropped with its rows. A golden stores no identity, so a change
-to how identity is computed re-keys nothing. The `refresh-golden` skill owns the whole flow, including the
-record run and the delete-or-re-record decision. Never re-record a row to make a red node green. The nightly
-`onboard-model` workflow still owns a model golden's exact-GPU replay.
+The one list of expected failures is `tests/stale_goldens.py`, and only a stack of PRs that re-keys kernels and restamps
+once, in its last PR, adds to it. A test function it names holds a stored golden or candidate file to the compiler, and
+does not run until that PR restamps the files and empties the list; the nightly fill of golden measurements is paused
+for as long. While a function is listed, its files may be stale and `make test` does not say so. What still catches a
+wrong kernel is never listed: the realization corpus, and the form gates
+(`tests/compiler/forms/test_normal_form_is_final.py`), which hold every kernel a fresh lowering of the goldens' programs
+writes to a final body (formed again, it is itself) and read no stored kernel. They ask for no particular body.
+`make test` holds the RTX 5090's programs to that; run every gate (`pytest -m goldens` on that file) before a change to
+normalization or fusion.
 
 When running a large subset (e.g. `tests/compiler/`), pass the same `-n auto --dist=loadgroup` flags `make test` uses to
 parallelize (add `-p no:randomly` for a stable order):
@@ -186,17 +255,40 @@ filename: no suffix means every stage must pass, `_xfail_<stage>` means it is a 
   the program lowers to. `make test` detects this on its own, on any machine; `make test-corpus-regen` is the fix —
   the same restamp every golden gets. It refuses to write when the restamped case's verdict contradicts its filename;
   that refusal is the signal, not an obstacle to work around.
-- **The corpus never asks for something this machine cannot do.** With no GPU, the only obligation is the stale case
-  above, and it is always fixable where you are: `realized` runs at the case's declared capability, while `built` and
-  `correct` run only on a card whose capability equals it.
-- **Latency is measured in `tests/perf/`, whose case list IS the corpus.** `make test` compiles at `-O1` and never
-  measures; `make bench-kernels` benches every closed case the card can run, prints the comparison against eager and
+- **The corpus never asks for something this machine cannot do.** With no GPU, the obligations are the stale case
+  above, always fixable where you are, and `built`: `realized` runs at the case's declared capability, `built`
+  assembles that code with ptxas for the declared card on any machine whose ptxas takes the target (CUDA 13's no
+  longer takes `sm_70`, so a Volta case is built where an older toolkit is installed), and `correct` runs only on a
+  card whose capability equals it.
+- **Latency is measured in `tests/perf/`, whose case list IS the corpus.** `make test` never measures;
+  `make bench-kernels` benches every closed case the card can run, prints the comparison against eager and
   `torch.compile`, and reports a case slower than its stored number. A regression there is a finding, not a failure.
 - **Never write a benchmark script.** `emmy run --golden FILE --bench --record` benches a golden and writes its
   timings back. If it cannot express what you need, that is a missing flag to add, not a script to write.
 
 Before adding a case, read `tests/compiler/realization/ARCHITECTURE.md` — it owns what earns a case, the knob spelling
 rules, and what deliberately stays in Python.
+
+### Normalization, the key and fusion, held as data
+
+`tests/compiler/forms/` holds the tests of body normalization, of the key and of kernel fusion, as data. Under
+`cases/` each file is one computation, its spellings in Loop IR (a body, or kernels for kernel fusion) and the form
+decided for it. Every spelling must have the key of the form and store what it stores, and no spelling owes the text
+of the form. A decision about which computations are one, the user's or one every rule agrees with, earns a case; one
+nobody decided does not. Under `settles/` are valid bodies with no decided form, which must settle and keep their
+values, and under `answers/` kernels written to break a rule, held to their values. Three more sets are replayed by a
+crate test and not by pytest (`cargo test -p emmy-ir --test cases`): `identity/` (which kernels are one kernel, by the
+key), `optimized/` (what the optimizing steps leave of a Kernel IR body) and `expressions/` (what an expression
+simplifies to). The same crate test takes every kernel of the sets in other orders and under other names and asks for
+one key and for the same stored values. The kernels it knows to be refused are a strict list in `cases.rs`. A header
+marked `xfail: <reason>` is a strict expected failure. **Never add a mark to make a red node green**, and a marked
+node that passes loses its mark in the PR that made it pass. A test that normalizes a whole Loop IR body, optimizes a
+Kernel IR body or simplifies an expression, and compares texts, is a case, not a crate test: the crate keeps what no
+case can hold. Before adding a case, read `tests/compiler/forms/ARCHITECTURE.md`.
+
+`tests/compiler/numbering/` holds, the same way and under the same marks, which values of one body are one value, and at
+what coordinates of each. A crate test replays it on the key (`cargo test -p emmy-ir`), not pytest; read its
+`ARCHITECTURE.md` before adding a case.
 
 ### macOS: the suite exits 139 (SIGSEGV)
 
@@ -231,21 +323,20 @@ it before answering any CLI-flag question. Quickstart for the common paths:
 | `emmy compile <model_or_ir> [--layer N] [--ir STAGE] [--dynamic …] [--target sm_NN]`, `emmy compile --golden PATH --program N` | trace + run the compiler; print or save any IR stage; compile a golden's stored traced program |
 | `emmy run <model_or_ir_or_--code> [--bench]` | compile + execute on the CUDA backend, check accuracy, optionally bench vs eager / `torch.compile` |
 | `emmy eval {prior,golden} …` | `eval prior DATASET [--pools {golden,measured}]` scores a dataset's pools with the prior of the dataset's space and re-decides each pool with no measurement in scope; `eval golden --golden PATH --serving-config PATH` audits a golden against its serving matrix |
-| `emmy golden {list,check,restamp,realize} [PATH…]` | list measured rows beside `torch.compile`, slowest relative to it first; say what a restamp onto the fresh lowering of a golden's own programs would change; write that rewrite (every repository golden by default); compile every row of the named files under its own schedule and say which the compiler no longer realizes, the check a measurement freeze admits, and with `--drop` write the files back without them |
+| `emmy golden {list,check,restamp,realize} [PATH…]` | list measured rows beside `torch.compile`, slowest relative to it first; say what a restamp onto the fresh lowering of a golden's own programs would change; write that rewrite (every repository golden by default); compile every row of the named files under its own schedule and say which the compiler no longer realizes, and with `--drop` write the files back without them |
+| `emmy candidates {build,check,restamp,realize} [PATH…]` | fill each hardware golden's candidate file — a few measured schedules that are not the best known one, per group — from the tune DB the card's tunes wrote (`--db PATH`), and list the groups still under their target (`--json`); check, restamp and prune those files as `emmy golden` does a golden; the `refresh-candidates` skill owns the flow, the card run included |
 | `emmy fit DATASET WEIGHTS [--folds N]` | fit the prior of a dataset's space from its golden groups and cross-validate it; the whole refit is README's "Fit the priors" |
-| `emmy db {import,export,freeze,check} --db PATH …` | fill a DB instance from the freeze directories, golden files and tune DBs named on the command line, or every repository golden and the repository freeze (`--repository`; nothing by default, and never the tune DB), each file's rows filed under the identity computed from its stored kernel; export its rows as the dataset of one space (`--space {schedule,placement}`) the fit and `eval prior` read; snapshot it into a freeze; check its tables agree with themselves |
+| `emmy db {import,export,check} --db PATH …` | fill a DB instance from the golden files and tune DBs named on the command line, or every hardware golden (`--repository`, the priors' training set; nothing by default, and never the tune DB), each golden's rows filed under the identity computed from its stored kernel; export its rows as the dataset of one space (`--space {schedule,placement}`) the fit and `eval prior` read; check its tables agree with themselves |
 | `emmy {pull,trace,generate,inspect,compare} …` | model download, IR tracing, the naive generation oracle, IR inspection, dump diffing |
  Refitting the priors is the commands under README's "Fit the priors". Every path is explicit — the
-DB instance `emmy db import --db PATH` fills (the tune DB's tables in a file of their own, never read by a compile; the
-measurement freeze under `emmy/compiler/pipeline/search/freezes/`, tracked in **git LFS**, is read by `--repository`
-beside the goldens, and a tune DB named on the command line joins them the same way; a `run --bench --tune N` writes
-its rows as a file beside the card's there, committed with the change, and the nightly refresh folds the files into
-each card's — README "Keep what a tune measured"), and the dataset `emmy db export` writes from it (a
+DB instance `emmy db import --db PATH` fills (the tune DB's tables in a file of their own, never read by a compile;
+`--repository` reads the hardware goldens, and a tune DB named on the command line joins them with the rows it
+measured itself — README "Keep what a tune measured"), and the dataset `emmy db export` writes from it (a
 `manifest.json` beside one matrix file per pool, which `emmy fit` and `emmy eval prior` read; the readers never open
 the DB) — and nothing has a default, so a refit never touches the tune DB. The examples keep both under `_data/`,
 which git ignores. `emmy fit DATASET WEIGHTS` rewrites the checked-in weights of the dataset's space. When a PR must
-refit and when it may leave the weights to nightly refresh is finalization step 22. A stale dataset or artifact is
-refused after a featurizer version bump.
+refit is finalization step 22; no nightly job refits the priors. A stale dataset or artifact is refused after a
+featurizer version bump.
 
 Quick test models / scripts (for local iteration):
 
@@ -263,16 +354,16 @@ Quick test models / scripts (for local iteration):
 
 ## Key Make Targets
 
-- `make setup` — create venv and install dependencies (includes ruff)
-- `make test` — run `pytest` using the venv (skips the off-lane `perf` / `goldens` tests). Compiles
-  kernels at `-Xcicc -O1` (correctness lane, ~12% faster than `-O3` on a cold cache; perf tests use `-O3` via
-  `make bench-kernels`)
+- `make setup` — create venv, install dependencies (includes ruff), build the Rust extensions
+- `make test` — run `pytest` using the venv (skips the off-lane `perf` / `goldens` tests, which
+  `make bench-kernels` and the golden workflows run)
 - `make test-corpus-regen` — restamp the realization corpus's derived half after a lowering or schedule-codec
   change (`make test` detects the staleness on any machine; this applies the fix)
-- `make test-durations` — re-measure `tests/durations_cpu.json`, the checked-in CPU test timings the suite balances its
-  xdist workers on; the **Nightly refresh** workflow commits updates directly to `main`
+- `make test-durations` — re-measure `tests/durations_cpu.json`, the checked-in CPU test timings that order the tests
+  each xdist worker takes; the **Nightly refresh** workflow commits updates directly to `main`
 - `make lint` — run `ruff check`, `ruff format --check`, and check test-duration formatting
 - `make format` — auto-format code, fix lint violations, and sort test durations without re-measuring
+- `make proofs` — build the Lean proofs; fails on an unfinished proof or a new axiom (needs Lean, see Prerequisites)
 - `make bench` — run benchmarks (`emmy bench recipes/*`)
 - `make bench-kernels` — run per-kernel perf comparison vs PyTorch (`tests/perf/`, requires CUDA)
 - `make wheel` — build the wheel into `dist/` (stages the bundled recipes first; see the Release section of
@@ -389,32 +480,42 @@ Then update the documentation:
 
 Then run the gates, in this order, after every edit above is in:
 
-22. **Keep the prior reproduction gate green.** A PR that changes a hardware golden refits both priors (README, "Fit
-    the priors") and commits the weights. A PR that adds or changes a recipe golden — model onboarding, a re-record —
-    leaves the weights to nightly refresh while the gate passes; when it does not, either refit or tag the recipe
-    `prior-pending`, which skips its golden in the gate until a refit reproduces it, and that refit drops the tag.
-    Never lower the tolerance, and never tag a hardware golden's failure away.
-23. **Run the full suite**: `make test` — fix any failures. If a realization case comes back stale, `make
+22. **Keep the prior reproduction gate green.** The priors train on the hardware goldens, and the gate holds them to
+    those alone. `make test` holds a proxy of it, a few hundred of the RTX 5090's placement pools; the whole gate runs
+    nightly under the `goldens` marker. A PR that changes a hardware golden or the weights runs the whole gate itself
+    (`./venv/bin/pytest tests/compiler/pipeline/search/prior/test_reproduction.py -m goldens -n auto
+    --dist=loadgroup`, hours of CPU). A PR that changes a hardware golden, or changes the compiler so the gate or its
+    proxy goes red, refits both priors (README, "Fit the priors") and commits the weights: no nightly job refits them.
+    A recipe golden bears on neither: its rows reach the priors once promoted into the card's hardware golden, which is
+    a hardware golden change. Never lower the tolerance.
+23. **Keep the proofs in sync.** `proofs/` holds the Lean proof that the key decides: two kernels of its opset with
+    one key are one kernel, at every trip and every size. Its opset and its laws are a second statement of what the
+    key, and a step of normalization, may treat as one computation. A PR that gives either a law, takes one away, or
+    changes a statement or an operation of that opset changes them in the same PR and runs `make proofs`: every proof
+    builds, with no `sorry`. Where a proof no longer goes through, say in the PR body what stops it, and either fix
+    the change or make the proved opset smaller in the proofs `ARCHITECTURE.md`. Never weaken a definition to make a
+    proof pass, and never leave a `sorry`. The proof is of a model of the key and not of the code: a change to how a
+    body is written changes nothing there.
+24. **Run the full suite**: `make test` — fix any failures. If a realization case comes back stale, `make
     test-corpus-regen` applies the fix; if a repository golden stops being the fresh lowering, `emmy golden restamp`
     applies that one (the `refresh-golden` skill). If golden rows go red, name the change that did it in the PR body —
     do **not** re-record them to make it green, which enshrines the regression as the new reference.
-24. **Let the nightly workflow refresh CPU test durations.** Missing duration rows do not fail `make test`.
+25. **Let the nightly workflow refresh CPU test durations.** Missing duration rows do not fail `make test`.
     The nightly run re-measures the whole CPU suite and commits `tests/durations_cpu.json` directly to `main` when it
     changes. It records tests of 5 s or more; a recorded entry holds while new measurements stay within 50% of it.
-    GPU timings stay in `tests/durations_gpu.json` and are not rewritten on the CPU runner.
-25. **Run the linter**: `make lint` — if it fails, run `make format` and re-check
-26. **Write the PR body** in an untracked temporary file outside the repository, using
+26. **Run the linter**: `make lint` — if it fails, run `make format` and re-check
+27. **Write the PR body** in an untracked temporary file outside the repository, using
     `.github/PULL_REQUEST_TEMPLATE.md` as a guide. Never replace the tracked template with a PR's content. The title
     is a functional description readable with no context. The abstract is one short plain-English paragraph — no
     bullets, no code references. One optional artifact may follow it — a small table, a diagram, a few lines of
     output — when it carries the claim better than the paragraph. Then a horizontal rule, then everything else —
     decisions, measurements, what broke, what got slower, what was removed — under headings that fit the story.
     `Abstract` is the only fixed heading.
-27. **Revise the PR body at least twice before posting.** Write it, then reread it as a reviewer with no
+28. **Revise the PR body at least twice before posting.** Write it, then reread it as a reviewer with no
     context, check it against the template and against the design philosophy below, cut, and repeat. A first
     draft is always too long: it lists what was done instead of saying what the change is, and it keeps
     sentences that no reviewer would miss. Stop when nothing else can come out without losing the point.
-28. **Mark the PR ready for review.** This is the last step. A draft PR that has not been through finalization
+29. **Mark the PR ready for review.** This is the last step. A draft PR that has not been through finalization
     is not ready, whatever else is green.
 
 # Behavioral Guidelines:

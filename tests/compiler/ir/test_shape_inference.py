@@ -83,10 +83,18 @@ def test_linear_replaces_last_with_out_features():
     assert LinearOp().infer_output_shape([(1, 8, 3584), (3584, 3584)]) == (1, 8, 3584)
     # K projection: out_features=512 (the -2 dim of weight)
     assert LinearOp().infer_output_shape([(1, 8, 3584), (512, 3584)]) == (1, 8, 512)
+    # A one-dimensional weight has no out_features
+    assert LinearOp().infer_output_shape([(1, 8, 3584), (3584,)]) == (1, 8)
 
 
 def test_matmul_standard():
     assert MatmulOp().infer_output_shape([(8, 16), (16, 32)]) == (8, 32)
+
+
+def test_matmul_one_dimensional_operand_has_no_row_or_column():
+    assert MatmulOp().infer_output_shape([(2, 8, 16), (16,)]) == (2, 8)
+    assert MatmulOp().infer_output_shape([(16,), (2, 16, 32)]) == (2, 32)
+    assert MatmulOp().infer_output_shape([(16,), (16,)]) == ()
 
 
 def test_sdpa_uses_v_last_dim():

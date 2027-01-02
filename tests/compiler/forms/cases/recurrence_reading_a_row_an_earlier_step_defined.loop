@@ -1,0 +1,41 @@
+# The same recurrence reading row `s + 1`, which the step before defined: the read stays a read of the state. The sum
+# of a step reads the column and not the row, so the row repeats it and it is a subroutine the step calls, whichever of
+# the two cells stands first: they stand in the order of what each is to the step, the column ahead of the row here.
+# body
+sub seeded(i in 0..8, j in 0..8) -> x:
+  x = load T[i, j]
+sub S(s in 0..5, i in 0..8, j in 0..8) -> v seed seeded[T]:
+  for k in 0..s + 2 of 8:
+    c = recur(s - 1, s + 1, k)
+    x = recur(s - 1, k, j)
+    p = c * x
+    acc <- add(acc, p) over k
+  own = recur(s - 1, s + 2, j)
+  new = acc + own
+  old = recur(s - 1, i, j)
+  v = select:
+    new when s + 2 == i && j < s + 2
+    old when true
+for s in 0..5:
+  for i in 0..8:
+    for j in 0..8:
+      v = call S[T](s, i, j)
+      out[s, i, j] = v
+# form
+sub s_54fe62dd4b60(p0 in 0..8, p1 in 0..8) -> in0:
+  in0 = load T[p1, p0]
+sub s_d67e40becf86(p0 in 0..5, p1 in 0..8, p2 in 0..8) -> v5 seed s_54fe62dd4b60[T]:
+  for a0 in 0..p0 + 2 of 8:
+    v0 = recur(p0 - 1, a0, p0 + 1)
+    v1 = recur(p0 - 1, p1, a0)
+    v2 = v0 * v1
+    acc0 <- add(acc0, v2) over a0
+  in0 = load T[p0 + 2, p1]
+  v3 = acc0 + in0
+  v4 = recur(p0 - 1, p1, p2)
+  v5 = select:
+    v3 when p0 + 2 == p2 && p1 < p0 + 2
+    v4 when true
+for a0 in 0..320:
+  v0 = call s_d67e40becf86[T](a0 / 64, a0 % 8, a0 / 8 % 8)
+  out[a0 / 64, a0 / 8 % 8, a0 % 8] = v0

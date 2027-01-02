@@ -80,7 +80,7 @@ def test_plan_projection():
     assert plan.runtime_constants == {"div": Var("seq_len")}
     assert plan.weights == {"w": WeightSpec(source_path="model.w", load_ops=(("transpose", (1, 0)),), graph_dtype="f32")}
     assert set(plan.kernels) == {"k_test"}
-    assert plan.kernels["k_test"].arch_specific and plan.kernels["k_test"].source.startswith("__global__")
+    assert plan.kernels["k_test"].source.startswith("__global__")
     assert plan.symbolic_bindings == {"seq_len": ("x", 0)}
     (launch,) = plan.launches
     assert launch.kernel_name == "k_test" and launch.runtime_args == ("seq_len",)
@@ -111,6 +111,33 @@ def test_a_buffer_stored_over_another_rides_the_plan():
     assert all("alias" not in b for b in plan_to_dict(plan)["buffers"] if b["name"] != "y")
 
 
+def test_a_scatter_into_a_value_folded_to_a_constant_stores_over_a_copy():
+    """At fixed sizes a value built from literals alone folds to a constant, which the host uploads once and reads
+    back unchanged. A scatter into it stores over a copy, so the runtime builds the plan, and what it computes is
+    torch's."""
+    import torch
+
+    from emmy import emmy_runtime
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.backend.loop.backend import LoopBackend
+    from emmy.compiler.context import Context
+    from emmy.compiler.trace.torch import trace_module
+
+    class Scatter(torch.nn.Module):
+        def forward(self, at, rows):
+            return (torch.zeros(5, dtype=torch.int64) + 7).index_copy(0, at, rows)
+
+    at, rows = torch.tensor([3, 0]), torch.tensor([-1, -2])
+    graph = trace_module(Scatter(), (at, rows))
+    plan = plan_from_graph(CudaBackend().compile(graph.copy(), ctx=Context.from_target((12, 0))))
+    roles = {b.name: b.role for b in plan.buffers}
+    assert [roles[b.alias] for b in plan.buffers if b.alias] == ["scratch"]
+    emmy_runtime.Program(json.dumps(plan_to_dict(plan)))
+    backend = LoopBackend()
+    result, _ = backend.run(backend.compile(graph), input_data={"at": at.numpy(), "rows": rows.numpy()})
+    np.testing.assert_array_equal(result.outputs[graph.outputs[0]], Scatter()(at, rows).numpy())
+
+
 def test_plan_json_spells_a_non_finite_constant_as_a_string():
     """JSON has no number for infinity; the runtime reads ``"-inf"`` where Python would write ``-Infinity``."""
     plan = dataclasses.replace(plan_from_graph(_sample_graph()), constants={"fill": float("-inf")})
@@ -130,25 +157,14 @@ def test_cpu_plan_round_trips_with_its_thread_split_in_place_of_the_cuda_grid():
     assert plan_from_dict(wire) == plan
 
 
-def test_a_plan_stored_under_the_old_tma_key_still_reads():
-    """``uses_tma`` became ``arch_specific`` when the block-scaled fp4 mma turned out to need the
-    same arch-suffixed target for its own reason. The meaning did not change, so a pack baked
-    before the rename must keep loading rather than silently dropping to the unsuffixed arch."""
-    wire = json.loads(json.dumps(plan_to_dict(plan_from_graph(_sample_graph()))))
-    spec = wire["kernels"]["k_test"]
-    assert spec.pop("arch_specific") is True
-    spec["uses_tma"] = True
-    assert plan_from_dict(wire).kernels["k_test"].arch_specific is True
-
-
 def test_only_a_kernel_that_waits_on_its_predecessor_launches_dependent():
     """A programmatic dependent launch may start a kernel before the grid ahead of it finished, so
-    only a kernel whose source waits on that grid (``griddepcontrol.wait``) is marked, and a plan
+    only a kernel that waits on that grid is marked (the lowering marks every kernel it writes), and a plan
     stored before the mark existed reads unmarked: its kernels launch serialized."""
     graph = _sample_graph()
     assert plan_from_graph(graph).kernels["k_test"].dependent_launch is False
     node = graph.nodes["y"]
-    node.op = dataclasses.replace(node.op, kernel_source='__global__ void k_test() { asm volatile("griddepcontrol.wait;"); }')
+    node.op = dataclasses.replace(node.op, dependent_launch=True)
     plan = plan_from_graph(graph)
     assert plan.kernels["k_test"].dependent_launch is True
     wire = json.loads(json.dumps(plan_to_dict(plan)))
@@ -468,3 +484,25 @@ def test_merged_kernels_keep_their_names_unless_another_source_holds_one():
     assert renamed.startswith("k_copy_") and names["k_add"] == "k_add"
     assert kernels[renamed].source == other.source.replace("k_copy", renamed) and set(kernels) == {"k_copy", renamed, "k_add"}
     assert merge_kernels(kernels, {"k_copy": other}) == {"k_copy": renamed}
+
+
+def test_a_name_with_two_sources_launches_each_under_its_own_symbol():
+    """Kernels of one identity share a name; under one schedule they compile to one code and share it, while one that
+    carries other code (a neighbor's zero-init) launches under a symbol of its own, never the first source."""
+    g = Graph()
+    g.add_node(op=InputOp(), inputs=[], output=Tensor("x", (64,)), node_id="x")
+    twin = ".visible .entry k_twin(\n\t.param .u64 k_twin_param_0,\n\t.param .u64 k_twin_param_1\n)\n{\n\tret;\n}\n"
+    sources = (twin, twin)
+    other = twin.replace("\tret;", "\t// zero-init\n\tret;")
+    for node, (source, inp) in enumerate(zip((*sources, other), ("x", "y0", "y1"), strict=True)):
+        g.add_node(
+            op=CudaOp(kernel_source=source, kernel_name="k_twin", arg_order=(inp, f"y{node}")),
+            inputs=[inp],
+            output=Tensor(f"y{node}", (64,)),
+            node_id=f"y{node}",
+        )
+    g.inputs, g.outputs = ["x"], ["y2"]
+    plan = plan_from_graph(g)
+    first, second, third = (launch.kernel_name for launch in plan.launches)
+    assert first == second == "k_twin" and third.startswith("k_twin_")
+    assert plan.kernels[third].source == other.replace("k_twin", third)  # the entry and the symbols derived from it

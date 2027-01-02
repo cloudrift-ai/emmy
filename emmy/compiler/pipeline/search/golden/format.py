@@ -4,9 +4,9 @@ A file holds the DB's three tables for one card — the kernels (``Kernel``: a k
 target came from), the kernel-set decisions taken on them (``RoutingRow``) and the measurements (``Row``: a ``perf``
 row) — beside the traced programs the targets were lowered from, kept for the Torch twin a bench compares against
 and for re-recording. A file holds inputs only: the Loop IR, the decisions and the measurements. A kernel's exact
-identity — the key the DB files it under — is computed from its Loop IR when something asks
-(``KernelDef.exact_identity``), so rows and decisions name a kernel by a key local to the file
-(:attr:`Kernel.ref`). The classes declare the layout; their wire is :mod:`emmy.compiler.wire`'s, and
+identity — the key the DB files it under — and its name are computed from its Loop IR when something asks
+(``KernelDef.exact_identity``, ``KernelDef.name``), so rows and decisions point at a kernel by its position in the
+file's kernel list, and the file stores no name. The classes declare the layout; their wire is :mod:`emmy.compiler.wire`'s, and
 :meth:`GoldenFile.check` holds the rules that cross objects.
 """
 
@@ -23,12 +23,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from emmy import config
 from emmy.compiler import provenance
 from emmy.compiler.graph import Graph
 from emmy.compiler.pipeline.knob import KnobType, family_of, get, validate_family_value
-from emmy.compiler.pipeline.search.dataset.kernel import KernelDef
+from emmy.compiler.pipeline.search.dataset.kernel import KernelDef, KernelKey
 from emmy.compiler.pipeline.search.db import RoutingRow, is_placement_knob
-from emmy.compiler.wire import Wire
+from emmy.compiler.wire import Wire, symbolic_vars
 
 logger = logging.getLogger("emmy.compiler.pipeline")
 
@@ -65,18 +66,32 @@ class Kernel(KernelDef):
     """One kernel of the file: its definition — the ``kernel`` row the import writes — and, for a target, where it
     came from: the traced program (``traced``, an index into ``programs``) whose ops ``origins`` it computes whole,
     specialized at ``bindings``. A piece a cut or a split minted has no program of its own; a routing row reaches
-    it from its parent. ``key`` is what the file's rows and decisions call the kernel where its C name does not
-    tell it from another kernel of the file (:attr:`ref`)."""
+    it from its parent. ``ref`` is how the file's rows and decisions point at the kernel while it is loaded: its
+    position in the kernel list when read, a fresh number for a kernel added since, and its position again when
+    written (:meth:`GoldenFile.to_wire`). It never travels."""
 
-    key: str = ""
+    wire_skip = frozenset({"ref"})
+
     traced: int | None = None
     origins: tuple[str, ...] = ()
     bindings: dict[str, int] = field(default_factory=dict)
+    ref: int | None = field(default=None, compare=False)
 
-    @property
-    def ref(self) -> str:
-        """The name the file's rows and decisions know this kernel by: ``key``, or the C name where none is set."""
-        return self.key or self.name
+    def with_ref(self, ref: int) -> Kernel:
+        """This kernel under ``ref``, its identity kept where it is already known."""
+        out = replace(self, ref=ref)
+        return out.keyed(self.__dict__["exact_identity"], self.__dict__.get("key")) if "exact_identity" in self.__dict__ else out
+
+
+def _identity(shared: tuple[list[Kernel], bool], index: int) -> tuple[str, KernelKey | None] | None:
+    """A stored kernel's exact identity, and its key where the keys are asked for, both off one lift."""
+    kernels, keys = shared
+    kernel = kernels[index]
+    try:
+        return kernel.exact_identity, kernel.key if keys else None
+    except Exception as exc:  # noqa: BLE001 — whatever the lift raises, the kernel is stale, the file is not broken
+        logger.warning("golden kernel %d no longer lowers (%s: %s); its rows are no evidence", kernel.ref, type(exc).__name__, exc)
+        return None
 
 
 @dataclass(frozen=True)
@@ -104,29 +119,35 @@ class Latency(Wire):
     of or behind torch there, and ``kernels`` is the kernel set the number timed — the target and every piece the
     recorded decisions reached when it was taken, by their ``ref`` in the file. A restamp clears the timing exactly
     when one of those kernels is re-keyed or dropped, and a bench pins the decisions that mint them. The set is
-    empty only in a file written before the field, which a restamp fills once and :meth:`GoldenFile.dump` refuses."""
+    empty only in a file written before the field, which a restamp fills once and :meth:`GoldenFile.dump` refuses.
+    ``beyond_strict`` marks a time whose run did not pass the strict check: how far beyond it the run was, as measured
+    (``backend.correctness.BEYOND_STRICT`` names the numbers and their bounds). Without it the run passed."""
 
     emmy_us: float
     tcompile_us: float | None = None
     eager_us: float | None = None
-    kernels: tuple[str, ...] = ()
+    kernels: tuple[int, ...] = ()
+    beyond_strict: dict[str, float] | None = None
 
     def __post_init__(self) -> None:
         _require_positive(self, "emmy_us", "tcompile_us", "eager_us")
-        if any(not isinstance(ref, str) or not ref for ref in self.kernels):
-            raise ValueError("kernels must name kernels of the file")
+        if self.beyond_strict is not None and set(self.beyond_strict) not in ({"mean_error", "max_error"}, {"codes"}):
+            raise ValueError("beyond_strict must hold mean_error and max_error, or codes")
+        if any(type(ref) is not int for ref in self.kernels):
+            raise ValueError("kernels must point at kernels of the file")
 
 
 @dataclass(frozen=True, kw_only=True)
 class Row(Wire):
     """One ``perf`` row, or the schedule proposed for one: the kernel (by its ``ref`` in the file), the sizes its
-    symbolic dims were benched at, the input regime (``pins``), the schedule row (``knobs``; ``None`` for a target that has
-    only been traced) and the measurement. ``name`` is a label a command selects the row by; ``latency`` is the
-    per-card timings of the whole row beside ``torch.compile`` and eager (``run --record``); ``note`` is free text
-    for the reader — what a person found about the row, never a label the numbers decide."""
+    symbolic dims were benched at, the input regime (``pins``), the schedule row (``knobs``; ``None`` for a target that
+    has only been traced) and the measurement. A replay of a row with a schedule holds its kernel whole
+    (``pins.held_whole``); a row without one holds nothing. ``name`` is a label a command selects the row by;
+    ``latency`` is the per-card timings of the whole row beside ``torch.compile`` and eager (``run --record``); ``note``
+    is free text for the reader — what a person found about the row, never a label the numbers decide."""
 
     name: str
-    kernel: str
+    kernel: int
     bindings: dict[str, int] = field(default_factory=dict)
     pins: dict[str, bool | int | str] = field(default_factory=dict)
     knobs: dict[str, bool | int | str] | None = None
@@ -137,8 +158,8 @@ class Row(Wire):
     def __post_init__(self) -> None:
         if not self.name:
             raise ValueError("name must be a non-empty string")
-        if not self.kernel:
-            raise ValueError("kernel must name a kernel of the file")
+        if type(self.kernel) is not int:
+            raise ValueError("kernel must point at a kernel of the file")
         if any(not name or size <= 0 for name, size in self.bindings.items()):
             raise ValueError("bindings must map non-empty names to positive integers")
         if self.measurements is not None and self.knobs is None:
@@ -167,6 +188,21 @@ class GoldenFile(Wire):
     def __post_init__(self) -> None:
         if self.model_quant_digest is not None and not _hex(self.model_quant_digest, 16):
             raise ValueError("model_quant_digest must be a 16-character lowercase hexadecimal digest")
+        taken = {kernel.ref for kernel in self.kernels if kernel.ref is not None}
+        fresh = (ref for ref in range(len(self.kernels) + len(taken)) if ref not in taken)
+        self.kernels[:] = [kernel if kernel.ref is not None else kernel.with_ref(next(fresh)) for kernel in self.kernels]
+
+    def to_wire(self):
+        """The wire, each kernel pointed at by its position in the kernel list."""
+        at = {kernel.ref: position for position, kernel in enumerate(self.kernels)}
+        out = super().to_wire()
+        for route in out.get("routing", ()):
+            route["parent"], route["children"] = at[route["parent"]], [at[child] for child in route["children"]]
+        for row in out.get("rows", ()):
+            row["kernel"] = at[row["kernel"]]
+            for latency in (row.get("latency") or {}).values():
+                latency["kernels"] = [at[ref] for ref in latency.get("kernels", ())]
+        return out
 
     # --- files ------------------------------------------------------------------------------
 
@@ -193,7 +229,7 @@ class GoldenFile(Wire):
 
         source = Path(path)
         try:
-            document = cls.from_wire(json.loads(source.read_text()))
+            document = cls.from_wire(_joined(json.loads(source.read_text())))
             document.check(repository=is_repository_golden_path(source) if repository is None else repository)
         except (OSError, ValueError) as exc:
             raise ValueError(f"invalid golden file {source}: {exc}") from exc
@@ -229,7 +265,7 @@ class GoldenFile(Wire):
         return destination
 
     def check(self, *, repository: bool = False) -> None:
-        """The rules the declarations cannot say: every reference resolves, a kernel's ``ref`` names one kernel, a
+        """The rules the declarations cannot say: every reference resolves, a kernel's ``ref`` is its own, a
         row's pins name known knobs and its knobs spell a schedule and never a kernel-set decision — and, for a ``repository``
         golden, that the file names its card, every row spells a schedule, and a measurement carries its
         reference."""
@@ -239,7 +275,7 @@ class GoldenFile(Wire):
         for index, kernel in enumerate(self.kernels):
             where = f"kernels[{index}]"
             if kernel.ref in kernels:
-                raise ValueError(f"{where} is the second kernel the file calls {kernel.ref!r}")
+                raise ValueError(f"{where} shares its ref with another kernel")
             kernels[kernel.ref] = kernel
             if kernel.traced is not None and not 0 <= kernel.traced < len(self.programs):
                 raise ValueError(f"{where}.traced does not resolve in this document: {kernel.traced!r}")
@@ -283,29 +319,33 @@ class GoldenFile(Wire):
                 raise ValueError(f"{where}: a repository row must spell a schedule (knobs)")
             for card, latency in (row.latency or {}).items():
                 if unknown := [ref for ref in latency.kernels if ref not in kernels]:
-                    raise ValueError(f"{where}.latency[{card!r}] names kernel(s) the file does not store: {', '.join(unknown)}")
+                    raise ValueError(f"{where}.latency[{card!r}] names kernel(s) the file does not store: {', '.join(map(str, unknown))}")
             measured = row.measurements
             if repository and measured is not None and (measured.reference_us is None or measured.reference_backend is None):
                 raise ValueError(f"{where}.measurements must carry reference_us and reference_backend")
+            if repository and measured is not None and (unnamed := symbolic_vars(kernels[row.kernel].loop_ir) - row.bindings.keys()):
+                raise ValueError(f"{where}: a timed row must name its kernel's sizes, and it names no {', '.join(sorted(unnamed))}")
 
     # --- reading ---------------------------------------------------------------------------
 
-    def kernel(self, ref: str) -> Kernel:
-        """The kernel the file calls ``ref``."""
+    def kernel(self, ref: int) -> Kernel:
+        """The kernel ``ref`` points at."""
         return next(kernel for kernel in self.kernels if kernel.ref == ref)
 
-    def identities(self) -> dict[str, str]:
+    def identities(self, *, keys: bool = False) -> dict[int, str]:
         """Each kernel's exact identity by its ``ref`` — computed from the stored Loop IR (a lift per formed
-        kernel, once per loaded file), which is why only an import, a restamp or a record asks. A kernel whose
-        stored body the compiler no longer takes back has none and is left out: a stale kernel, whose rows describe
-        nothing a compile builds (``emmy golden check`` names it)."""
-        out: dict[str, str] = {}
-        for kernel in self.kernels:
-            try:
-                out[kernel.ref] = kernel.exact_identity
-            except Exception as exc:  # noqa: BLE001 — whatever the lift raises, the kernel is stale, the file is not broken
-                logger.warning("golden kernel %s no longer lowers (%s: %s); its rows are no evidence", kernel.ref, type(exc).__name__, exc)
-        return out
+        kernel, once per loaded file, on ``EMMY_WORKERS`` forked processes), which is why only an import, a
+        restamp or a record asks. A kernel whose stored body the compiler no longer takes back has none and is
+        left out: a stale kernel, whose rows describe nothing a compile builds (``emmy golden check`` names it).
+        With ``keys`` each kernel's key is computed beside its identity (``KernelDef.key``), which takes longer than
+        the identity does: what an import stores with the kernel."""
+        from emmy.compiler.pipeline.fork import forked  # noqa: PLC0415
+
+        unknown = [kernel for kernel in self.kernels if ("key" if keys else "exact_identity") not in kernel.__dict__]
+        for kernel, found in zip(unknown, forked(_identity, range(len(unknown)), config.workers(), shared=(unknown, keys)), strict=True):
+            if found is not None:
+                kernel.keyed(*found)
+        return {kernel.ref: kernel.exact_identity for kernel in self.kernels if "exact_identity" in kernel.__dict__}
 
     def targets(self) -> list[Kernel]:
         """The kernels lowered from a traced program — what a trace inventory records and a bench compiles."""
@@ -316,13 +356,10 @@ class GoldenFile(Wire):
         pieces' rows in one input regime and at one set of sizes — what one ``run --golden PATH`` realization benches,
         named by its shortest row name. A row's sizes are the bindings its own kernel's buffers name
         (:func:`~emmy.compiler.wire.symbolic_vars`). A row with none — a split's combine step, whose row records a
-        reduce axis its table keeps from its parent, or a row recorded before rows named a size — counts at every size
-        of its target, as it does in a compile's pick, so it joins each of the target's groups in its regime instead
-        of making one of its own."""
-        from emmy.compiler.wire import symbolic_vars  # noqa: PLC0415
-
+        reduce axis its table keeps from its parent — runs at every size of its target, so it joins each of the
+        target's groups in its regime instead of making one of its own."""
         targets = {kernel.ref for kernel in self.targets()}
-        own: dict[str, set[str]] = {}  # each kernel's sizes, read for the rows that record any
+        own: dict[int, set[str]] = {}  # each kernel's sizes, read for the rows that record any
         out: dict[tuple, list[Row]] = {}
         sizeless: list[tuple[tuple, Row]] = []
         for row in self.rows:
@@ -346,7 +383,7 @@ class GoldenFile(Wire):
     def rows_of(self, name: str) -> list[Row]:
         return [row for row in self.rows if row.name == name]
 
-    def kernel_set(self, root: str) -> tuple[str, ...]:
+    def kernel_set(self, root: int) -> tuple[int, ...]:
         """``root`` and every kernel the file's decisions reach from it, each once, parents before their pieces: the
         kernels a compile of the target can deploy, whichever arms its decisions take."""
         out = [root]
@@ -375,51 +412,74 @@ class GoldenFile(Wire):
         if kernel.traced is None or not kernel.origins:
             return None
         program = self.program(kernel.traced)
-        body = Graph.from_wire(kernel.loop_ir)
         origins = set(kernel.origins)
         computed = {buffer for origin in origins for buffer in program.nodes[origin].buffer_names()}
         reads = set(CompilerDump.frontend_reproducer_from_origins(program, origins).inputs)
-        bound = {node_id for node_id, node in body.nodes.items() if isinstance(node.op, InputOp)}
-        # The kernel may read a buffer bound from a constant (a weight the lowering transposed); it may not read an
-        # activation the twin computes inside or never sees.
-        activations = {buffer for node in program.nodes.values() if not isinstance(node.op, ConstantOp) for buffer in node.buffer_names()}
-        if not (set(body.outputs) <= computed and reads <= bound and not (bound - reads) & activations):
+        bound = set(kernel.loop_ir["inputs"])
+        # The kernel may read a constant, or a buffer computed from constants alone (a weight the trace transposed, an
+        # ``arange``); it may not read an activation the twin computes inside or never sees.
+        constants: set[str] = set()
+        for node_id in program.topological_order():
+            node = program.nodes[node_id]
+            if not isinstance(node.op, InputOp) and all(name in constants for name in node.inputs):
+                constants.update(node.buffer_names())
+        traced = {buffer for node in program.nodes.values() for buffer in node.buffer_names()}
+        if not (set(kernel.loop_ir["outputs"]) <= computed and reads <= bound and not (bound - reads) & (traced - constants)):
             return None
         graph = specialize_program(CompilerDump.frontend_reproducer_from_origins(program, origins), kernel.bindings)
-        graph.outputs = list(body.outputs)
+        graph.outputs = list(kernel.loop_ir["outputs"])
+        # A computed constant is bound only where the twin's lowering folds it into a constant (:meth:`executable`); one
+        # it computes in a kernel of its own would leave the kernel reading random data beside the twin's. The same
+        # holds for a buffer the trace does not hold: a weight the lowering transposed is such a constant, a
+        # recurrence a kernel of its own stores is not.
+        stored = {buffer for node in program.nodes.values() if isinstance(node.op, ConstantOp) for buffer in node.buffer_names()}
+        derived = (bound - reads) & (constants - stored) | (bound - reads - traced)
+        if derived and not derived <= self._twin_constants(graph).keys():
+            return None
         return graph
+
+    def _twin_constants(self, twin: Graph) -> dict:
+        """The constants the twin's lowering produces, by the buffer each is bound to."""
+        from emmy.compiler import pipeline  # noqa: PLC0415
+        from emmy.compiler.context import Context  # noqa: PLC0415
+        from emmy.compiler.ir.base import ConstantOp  # noqa: PLC0415
+        from emmy.compiler.pipeline import Pipeline  # noqa: PLC0415
+
+        ctx = Context.from_target(tuple(self.compute_cap), gpu_name=self.gpu_name)
+        lowered = Pipeline.build(pipeline.LOOP_PASSES).run(twin.copy(), ctx=ctx, db=None)
+        return {node_id: node.op for node_id, node in lowered.nodes.items() if isinstance(node.op, ConstantOp)}
 
     def executable(self, kernel: Kernel, bindings: Mapping[str, int]) -> Graph:
         """``kernel`` as the program a compile or a bench starts from: its standalone body hinted at ``bindings``, with
         every input its twin's lowering produces from a constant bound the same way — a weight the kernel reads is the
-        checkpoint's, beside the twin's, not a random input."""
-        from emmy.compiler import pipeline  # noqa: PLC0415
-        from emmy.compiler.context import Context  # noqa: PLC0415
-        from emmy.compiler.ir.base import ConstantOp, InputOp  # noqa: PLC0415
-        from emmy.compiler.pipeline import Pipeline  # noqa: PLC0415
+        checkpoint's, beside the twin's, not a random input. A piece reads the constants of the target its recorded
+        decisions minted it from, under the target's names: a table the program computes holds the program's values."""
+        from emmy.compiler.ir.base import InputOp  # noqa: PLC0415
 
         graph = kernel.program(bindings)
-        if (twin := self.reference_program(kernel)) is None:
+        path = self.path_to(kernel.ref)
+        if (twin := self.reference_program(self.kernel(path[0].parent) if path else kernel)) is None:
             return graph
-        ctx = Context.from_target(tuple(self.compute_cap), gpu_name=self.gpu_name)
-        for node_id, node in Pipeline.build(pipeline.LOOP_PASSES).run(twin, ctx=ctx, db=None).nodes.items():
+        for node_id, op in self._twin_constants(twin).items():
             bound = graph.nodes.get(node_id)
-            if isinstance(node.op, ConstantOp) and bound is not None and isinstance(bound.op, InputOp):
-                bound.op = node.op
+            if bound is not None and isinstance(bound.op, InputOp):
+                bound.op = op
                 graph.inputs = [name for name in graph.inputs if name != node_id]
         return graph
 
-    def path_to(self, ref: str, preferred: Iterable[RoutingRow] = ()) -> list[RoutingRow]:
-        """The kernel-set decisions from a target down to the kernel ``ref`` names, in order: empty for a
+    def path_to(self, ref: int, preferred: Iterable[RoutingRow] = (), *, past_targets: bool = False) -> list[RoutingRow]:
+        """The kernel-set decisions from a target down to the kernel ``ref`` points at, in order: empty for a
         target, the minting route and its ancestors for a piece. The first route that reaches a piece is its
-        path, the ``preferred`` routes before the file's."""
-        parents: dict[str, RoutingRow] = {}
+        path, the ``preferred`` routes before the file's. A target can be a piece of a bigger one too: it is run, timed
+        and recorded as itself, and only with ``past_targets`` does the path go on to the decisions that mint it."""
+        targets = set() if past_targets else {kernel.ref for kernel in self.targets()}
+        parents: dict[int, RoutingRow] = {}
         for route in (*preferred, *self.routing):
             for child in route.children:
                 parents.setdefault(child, route)
         path: list[RoutingRow] = []
         seen = {ref}
-        while (route := parents.get(ref)) is not None and route.parent not in seen:
+        while ref not in targets and (route := parents.get(ref)) is not None and route.parent not in seen:
             path.insert(0, route)
             ref = route.parent
             seen.add(ref)
@@ -437,21 +497,60 @@ class GoldenFile(Wire):
 
     def add_kernel(self, kernel: Kernel) -> Kernel:
         """Store ``kernel`` unless a kernel of that identity is stored already; the stored one is returned, and
-        takes ``kernel``'s provenance when it had none. A kernel stored here takes a ``ref`` no other kernel of the
-        file has: its C name, or the name numbered where that is taken."""
-        identity = kernel.exact_identity
+        becomes ``kernel`` under its own ``ref`` when it had no provenance: a cut piece a program lowers to whole is
+        that program's target, and takes the body the program writes, buffer names and all, so a restamp finds it
+        among the program's fresh kernels. A kernel stored here takes a ``ref`` no other kernel of the file has. The
+        stored kernels' identities are the file's :meth:`identities`, computed once per loaded file."""
+        identity, known = kernel.exact_identity, self.identities()
         for index, stored in enumerate(self.kernels):
-            if stored.exact_identity == identity:
+            if known.get(stored.ref) == identity:
                 if stored.traced is None and kernel.traced is not None:
-                    stored = replace(stored, traced=kernel.traced, origins=kernel.origins, bindings=kernel.bindings).keyed(identity)
+                    stored = kernel.with_ref(stored.ref)
                     self.kernels[index] = stored
                 return stored
-        taken = {stored.ref for stored in self.kernels}
-        ref = next(ref for ref in (kernel.name, *(f"{kernel.name}#{n}" for n in range(2, len(taken) + 3))) if ref not in taken)
-        if ref != kernel.ref:
-            kernel = replace(kernel, key="" if ref == kernel.name else ref).keyed(identity)
+        kernel = kernel.with_ref(max((stored.ref for stored in self.kernels), default=-1) + 1)
         self.kernels.append(kernel)
         return kernel
+
+    def drop_program(self, traced: int) -> None:
+        """Remove traced program ``traced`` and what only it reaches: its targets, every kernel the file's decisions
+        reach from them, the decisions on those kernels and their rows. A kernel that another kernel of the file
+        reaches too stays with its rows, as a piece when the program was its own. A latency that timed a kernel now
+        gone goes with it, and the programs after ``traced`` move up one."""
+        pieces: dict[int, list[int]] = {}
+        for route in self.routing:
+            pieces.setdefault(route.parent, []).extend(route.children)
+
+        def reached(roots: Iterable[int]) -> set[int]:
+            out, pending = set(), list(roots)
+            while pending:
+                ref = pending.pop()
+                if ref not in out:
+                    out.add(ref)
+                    pending.extend(pieces.get(ref, ()))
+            return out
+
+        mine = reached(kernel.ref for kernel in self.kernels if kernel.traced == traced)
+        gone = mine - reached(kernel.ref for kernel in self.kernels if kernel.ref not in mine or kernel.traced not in (None, traced))
+
+        def placed(kernel: Kernel) -> Kernel:
+            if kernel.traced is None or kernel.traced < traced:
+                return kernel
+            provenance = {"traced": kernel.traced - 1} if kernel.traced > traced else {"traced": None, "origins": (), "bindings": {}}
+            moved = replace(kernel, **provenance)
+            known = "exact_identity" in kernel.__dict__
+            return moved.keyed(kernel.__dict__["exact_identity"], kernel.__dict__.get("key")) if known else moved
+
+        self.kernels[:] = [placed(kernel) for kernel in self.kernels if kernel.ref not in gone]
+        self.routing[:] = [route for route in self.routing if route.parent not in gone]
+        kept = []
+        for row in self.rows:
+            if row.kernel in gone:
+                continue
+            timed = {card: latency for card, latency in (row.latency or {}).items() if gone.isdisjoint(latency.kernels)}
+            kept.append(row if len(timed) == len(row.latency or {}) else replace(row, latency=timed or None))
+        self.rows[:] = kept
+        del self.programs[traced]
 
     def add_routing(self, route: RoutingRow) -> None:
         """Store one decision on one parent, the kernels named by their ``ref``; a later record of the same decision
@@ -460,22 +559,17 @@ class GoldenFile(Wire):
         self.routing.append(route)
 
     def upsert_row(self, row: Row) -> Row:
-        """Store ``row``, replacing the row of the same kernel, sizes, regime and schedule when one is stored —
-        including later decisions but ignoring explicit OFF defaults. Keep its name and equivalent input pins."""
-        from emmy.compiler.pipeline.knob import is_off_value, values_equal  # noqa: PLC0415
-        from emmy.compiler.pipeline.search.space import precision_pins  # noqa: PLC0415
+        """Store ``row``, replacing the row of the same kernel, sizes, regime and schedule when one is stored
+        (``db.schedule_of``). Keep its name and its pins, of the same regime (``space.regime_pins``)."""
+        from emmy.compiler.pipeline.search.db import schedule_of  # noqa: PLC0415
+        from emmy.compiler.pipeline.search.space import regime_pins  # noqa: PLC0415
 
-        def knobs(r: Row) -> dict:
-            return {key: value for key, value in (r.knobs or {}).items() if not is_off_value(family_of(key), value)}
-
-        wanted = knobs(row)
+        wanted = schedule_of(row.knobs)
         for index, stored in enumerate(self.rows):
-            existing = knobs(stored)
             if (
                 (stored.kernel, stored.bindings) == (row.kernel, row.bindings)
-                and (stored.pins | precision_pins(stored.pins)) == (row.pins | precision_pins(row.pins))
-                and existing.keys() == wanted.keys()
-                and all(values_equal(key, value, wanted[key]) for key, value in existing.items())
+                and regime_pins(stored.pins) == regime_pins(row.pins)
+                and schedule_of(stored.knobs) == wanted
             ):
                 self.rows[index] = merged = replace(
                     row,
@@ -503,12 +597,55 @@ def _lines(entries: Iterable[str], indent: str) -> str:
     return "[\n" + ",\n".join(indent + entry for entry in entries) + f"\n{indent[:-1]}]"
 
 
+def _spread(key: str | None, value: object) -> bool:
+    """Whether ``value`` (under ``key``) holds a graph's node list or a multi-line body — what the text spreads."""
+    if key == "nodes" and isinstance(value, list) and value:
+        return True
+    if key == "body" and isinstance(value, str):
+        return "\n" in value
+    if isinstance(value, dict):
+        return any(_spread(k, v) for k, v in value.items())
+    return False
+
+
+def _entry(value: object, indent: str, key: str | None = None) -> str:
+    """``value`` compact, except that a graph's nodes take a line each and a body a line per statement — a list of
+    strings on the wire, joined back on load (:func:`_joined`) — so a diff lands on the node or statement that
+    changed."""
+    if not _spread(key, value):
+        return _compact(value)
+    if key == "body":
+        return _lines(map(json.dumps, value.split("\n")), indent + " ")
+    if key == "nodes":
+        return _lines((_entry(node, indent + " ") for node in value), indent + " ")
+    return "{" + ",".join(f"{json.dumps(k)}:{_entry(v, indent, k)}" for k, v in value.items()) + "}"
+
+
+def _row(row: Mapping) -> str:
+    """A row with a field per line, so a changed knob or timing is a line of its own."""
+    return "{" + ",\n   ".join(f"{json.dumps(k)}:{_compact(v)}" for k, v in row.items()) + "}"
+
+
+def _joined(wire: dict) -> dict:
+    """The wire :func:`_document_text` spread, each body's lines joined back into its text."""
+    for kernel in wire.get("kernels", ()):
+        for node in kernel.get("loop_ir", {}).get("nodes", ()):
+            attrs = node.get("attrs") or {}
+            if isinstance(attrs.get("body"), list):
+                attrs["body"] = "\n".join(attrs["body"])
+    return wire
+
+
 def _document_text(wire: Mapping) -> str:
     """A golden as JSON a diff reads: a header key per line, ``gpu_name`` first on the opening line (what the card
-    sniff reads alone), then each table with an entry per line."""
+    sniff reads alone), then each table with an entry per line — a row's fields, a graph's nodes and a body's
+    statements each on lines of their own."""
     items = []
     for key, value in wire.items():
-        text = _lines(map(_compact, value), "  ") if key in _TABLES and value else json.dumps(value)
+        if key in _TABLES and value:
+            text = _lines((_row(entry) if key == "rows" else _entry(entry, "  ") for entry in value), "  ")
+        else:
+            text = json.dumps(value)
         items.append(f"{json.dumps(key)}: {text}")
     return "{" + ",\n ".join(items) + "}\n"
 

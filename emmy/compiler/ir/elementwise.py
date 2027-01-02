@@ -23,9 +23,9 @@ from typing import NamedTuple
 
 import numpy as np
 
-from emmy.compiler.dtype import decode_f4, decode_f8, encode_f4, encode_f8
+from emmy.compiler.dtype import DataType, decode_f4, decode_f8, encode_f4, encode_f8, held
 from emmy.compiler.wire import Wire
-from emmy.emmy_ir import ASSOCIATIVE_OPS, COMMUTATIVE_OPS, OP_ALIASES, OP_CLUSTERS, OP_IDENTITY, SELECTING_OPS
+from emmy.emmy_ir import ASSOCIATIVE_OPS, COMMUTATIVE_OPS, LOOP_OPS, OP_ALIASES, OP_IDENTITY, SELECTING_OPS
 
 
 # Names whose callable isn't a plain ``getattr(np, name)`` — non-numpy
@@ -37,26 +37,25 @@ def _erf(x):  # numpy lacks an erf ufunc; scipy ships one and is a torch dep.
     return erf(x)
 
 
-def _arange(x):
-    """Elementwise ``arange`` — each element's value is its own (row-major) index.
-
-    Persisted programs spell a folded ``aten.arange`` as this elementwise op over the stop
-    value broadcast to the output extent (the current tracer emits ``RangeOp`` instead, so
-    the spelling only arrives from stored wire payloads). ``np.arange`` itself is NOT
-    elementwise — a multi-element operand hits its scalar coercion (``bool``/``float``) and
-    raises — so the interpreter needs the vectorized equivalent: an index ramp in the
-    operand's shape and dtype.
-    """
-    x = np.asarray(x)
-    return np.arange(x.size, dtype=x.dtype).reshape(x.shape)
-
-
 _NAME_TO_FN: dict[str, object] = {
-    "exp_fast": np.exp,  # the FAST_EXP-lowered exp — host semantics identical, CUDA renders __expf
+    # The approximate forms a kernel pass picks under the precision knobs (``lowering/kernel/130``): on a host each is
+    # the exact operation; only a device spells the approximate instruction.
+    "exp_fast": np.exp,
+    "divide_fast": np.divide,
+    "reciprocal_fast": np.reciprocal,
+    "sqrt_fast": np.sqrt,
+    "log_fast": np.log,
+    "sin_fast": np.sin,
+    "cos_fast": np.cos,
+    "tanh_fast": np.tanh,
+    "pow_fast": np.power,
+    # What the card computes where an operand is a NaN: the other operand.
+    "maximum": np.fmax,
+    "minimum": np.fmin,
     "divide_rn_f32": np.divide,  # f32 reference division; CUDA keeps round-to-nearest under fast math
-    "arange": _arange,
     "rsqrt": lambda x: 1.0 / np.sqrt(x),
-    "relu": lambda x: np.maximum(0.0, x),
+    "relu": lambda x: np.fmax(0, x),
+    "trunc_divide": lambda x, y: (x - np.fmod(x, y)) // y,  # exact over integers of any size
     "sigmoid": lambda x: 1.0 / (1.0 + np.exp(-x)),
     "silu": lambda x: x / (1.0 + np.exp(-x)),
     "softplus": lambda x: np.logaddexp(0.0, x),
@@ -64,14 +63,6 @@ _NAME_TO_FN: dict[str, object] = {
     "gelu": lambda x: 0.5 * x * (1.0 + _erf(x / np.sqrt(2.0))),
     "gelu_tanh": lambda x: 0.5 * x * (1.0 + np.tanh(np.sqrt(2.0 / np.pi) * (x + 0.044715 * x**3))),
     "copy": lambda x: x,
-    # The ACTION of a carried state's step: the state becomes what the step computed. A fold whose
-    # ⊕ is this folds the free monoid of step maps under composition, so it has no identity and no
-    # partition arm; every gate that asks ``has_identity`` refuses it by that alone.
-    "next": lambda x, y: y,
-    # ``aten.pad`` reaches the generic elementwise spelling only when every pad width is zero.
-    # The tracer rejects every non-empty pad before this point, so the stored unary op is an
-    # identity (kept distinct from ``copy`` for frontend provenance).
-    "pad": lambda x: x,
     "where": np.where,
     # Generic scalar same-width bit reinterpretation. The destination dtype lives on the
     # enclosing Assign/Tensor; source renderers spell the bitcast from both SSA dtypes.
@@ -99,31 +90,20 @@ _NAME_TO_FN: dict[str, object] = {
     "to_f4e2m1": encode_f4,
 }
 
-# Spellings that mean an op the renderers already know under another name. Normalized at
-# construction, so the op carries the canonical name and every downstream table -- the CUDA and
-# loop render targets, the torch reference, the statement renderer -- keeps working unchanged.
-#
-# ``right_shift`` is the canonical name the whole stack uses and the name the quantized-weight
-# spellers emit directly. Two other spellings reach the tracer for the same operation and neither
-# resolved: ``a >> b`` traces to ``__rshift__``, which is in neither numpy nor ``_NAME_TO_FN`` and
-# failed at construction, and ``torch.bitwise_right_shift`` traces under its own name, which numpy
-# happens to alias so it constructed and then died in the renderer. Until this existed, no packed
-# int4 or trellis decode cone could be written as a traced expression at all -- which meant a
-# miscompilation reachable only through such a cone could not be minimized outside a real
-# checkpoint.
+# Second names of an operation (``sum`` is ``add``, ``amax`` is ``maximum``). Read at construction, so an op holds
+# the one name of its operation and no table below names a second one.
 _ALIASES: dict[str, str] = dict(OP_ALIASES)
 
 _ARITY: dict[str, int] = {
     # ``np.where`` is a regular function rather than a ufunc, so it has no ``nin`` metadata.
     "where": 3,
-    "next": 2,
 }
 
 
 def is_elementwise(name: str) -> bool:
-    """Whether ``name`` is an elementwise function: registered above, or a numpy ufunc. ``ElementwiseImpl``
-    also resolves a reduction's combine (``sum``, ``amax``) by any numpy name, and those are not."""
-    name = _ALIASES.get(name, name)
+    """Whether ``name`` is an elementwise function: registered above, or a numpy ufunc. It is asked of the name as
+    it is given, ahead of the second names: a traced ``prod`` or ``sum`` is a reduction, and no product or sum of two
+    operands, though its combine is that operation."""
     return name in _NAME_TO_FN or isinstance(getattr(np, name, None), np.ufunc)
 
 
@@ -163,10 +143,8 @@ class ElementwiseImpl(Wire):
     _IDENTITY: dict[str, float] = dict(OP_IDENTITY)
     # Selecting ops *choose* an existing input value (max/min family) rather
     # than accumulate magnitude — so an Accum over one may stay in the input
-    # dtype, and the flash recognizer's rowmax keys off it. The property is the
-    # operation table's; ``max`` and ``min`` are numpy spellings this side alone
-    # resolves, so they join here.
-    _SELECTING: frozenset[str] = SELECTING_OPS | frozenset({"max", "min"})
+    # dtype, and the flash recognizer's rowmax keys off it.
+    _SELECTING: frozenset[str] = SELECTING_OPS
     # semiring pairing — a reduce combine ``⊕`` mapped to the products ``⊗``
     # that distribute over it (``a·(b⊕c) == a·b ⊕ a·c``), so a contraction
     # ``Σ_k a⊗b`` is a matmul over ``⊕``. Only ``(+, ×)`` is exercised today;
@@ -178,6 +156,9 @@ class ElementwiseImpl(Wire):
     # format registers its decode op here (one ``_NAME_TO_FN`` entry + one row)
     # and the binding arm covers it without change.
     _DECODES: dict[str, str] = {"from_f8e4m3": "f8e4m3", "from_f8e5m2": "f8e5m2"}
+    # The operations a value of a loop kernel may hold: those of the crate's table, and the conversions of the packed
+    # float types, which have no row there.
+    _IN_LOOP: frozenset[str] = LOOP_OPS | _DECODES.keys() | {"to_f8e4m3", "to_f8e5m2", "from_f4e2m1", "to_f4e2m1"}
 
     def __init__(self, name: str) -> None:
         name = _ALIASES.get(name, name)
@@ -211,6 +192,10 @@ class ElementwiseImpl(Wire):
     def identity(self) -> float | None:
         return self._IDENTITY.get(self.name)
 
+    def seed(self, dtype: DataType) -> float | int | None:
+        """What a fold by this op starts from at ``dtype``: its identity as the type holds it."""
+        return None if self.identity is None else held(self.identity, dtype)
+
     @property
     def has_identity(self) -> bool:
         """True iff this op has a neutral element — i.e. it can seed an
@@ -224,6 +209,11 @@ class ElementwiseImpl(Wire):
         family) instead of accumulating magnitude — an Accum over one may keep
         the input dtype rather than promote to the accumulating dtype."""
         return self.name in self._SELECTING
+
+    @property
+    def in_loop(self) -> bool:
+        """Whether a value of a loop kernel may hold this operation. The frontend writes the text of any other one."""
+        return self.name in self._IN_LOOP
 
     @property
     def decodes(self) -> str | None:
@@ -242,19 +232,11 @@ class ElementwiseImpl(Wire):
         query. The unary counterpart of the binary ``distributes_over``."""
         return any(self.name in prods for prods in self._SEMIRING.values())
 
-    def distributes_over(self, reduce) -> bool:
+    def distributes_over(self, reduce: ElementwiseImpl) -> bool:
         """True iff this op (``⊗``) distributes over the reduce combine
         ``reduce`` (``⊕``) — i.e. ``Σ_k a⊗b`` is a contraction / matmul over
-        ``⊕``. ``reduce`` may be an op name or ``ElementwiseImpl``."""
-        return self.name in self._SEMIRING.get(reduce_canon(_op_name(reduce)), frozenset())
-
-    @property
-    def reduce_canon(self) -> str:
-        """This op's canonical reduce-combine identity (``sum`` → ``add``,
-        ``prod`` → ``multiply``, ``amax`` → ``maximum`` …); aliasless names map
-        to themselves. The op-name-free key the reduce/scan render + numpy
-        sites share."""
-        return reduce_canon(self.name)
+        ``⊕``."""
+        return self.name in self._SEMIRING.get(reduce.name, frozenset())
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, ElementwiseImpl) and self.name == other.name
@@ -272,45 +254,18 @@ class ElementwiseImpl(Wire):
 # ``"multiply"`` / ``"add"`` / ``"maximum"``.
 # ---------------------------------------------------------------------------
 
-# Reduce/scan op aliases → their canonical combine identity. The single map
-# behind ``ElementwiseImpl.reduce_canon`` and the reduce lowering rule
-# alias; an unlisted name canonicalizes to itself.
-_REDUCE_CANON: dict[str, str] = {
-    "add": "add",
-    "sum": "add",
-    "multiply": "multiply",
-    "prod": "multiply",
-    "maximum": "maximum",
-    "amax": "maximum",
-    "fmax": "maximum",
-    "minimum": "minimum",
-    "fmin": "minimum",
-}
-
-
-def reduce_canon(name: str) -> str:
-    """Canonicalize a reduce/scan op name to its base combine identity
-    (``sum`` → ``add`` …). Names without an alias map to themselves."""
-    return _REDUCE_CANON.get(name, name)
-
-
-def _op_name(op) -> str:
-    return op.name if isinstance(op, ElementwiseImpl) else op
-
-
 # ---------------------------------------------------------------------------
-# Reduce render-spelling registry — the single op-keyed table behind the four
-# sites that used to switch on the reduce op name: ``Accum``'s render (CUDA
-# ``+=`` / ``*=`` / ``fmax`` / ``fmin``), ``kernel/ir._binary_combine_expression``
-# (the tree-combine binary expression), and ``ReduceOp.forward`` / ``ScanOp.forward``
-# (the numpy interpreter reductions). Keyed by canonical combine name.
+# Reduce spelling registry — the single op-keyed table behind the sites that
+# switch on the reduce op name: ``Accum``'s host C++ render (``+=`` / ``*=`` /
+# ``std::fmax`` / ``std::fmin``) and ``ReduceOp.forward`` / ``ScanOp.forward`` (the numpy
+# interpreter reductions).
 # ---------------------------------------------------------------------------
 
 
 class ReduceSpelling(NamedTuple):
     infix: str | None  # binary-expression operator (``a + b``), or None for a call form
     compound: str | None  # compound assignment (``name += rhs``), or None
-    intrinsic: str | None  # CUDA/abstract intrinsic (``fmax`` / ``fmin``), or None
+    intrinsic: str | None  # C++ function (``std::fmax`` / ``std::fmin``), or None
     np_reduce: Callable  # numpy axis reduction (keepdims)
     np_scan: Callable | None  # numpy cumulative (scan), or None if scan is undefined
 
@@ -318,58 +273,12 @@ class ReduceSpelling(NamedTuple):
 _REDUCE_SPELLING: dict[str, ReduceSpelling] = {
     "add": ReduceSpelling("+", "+=", None, np.sum, np.cumsum),
     "multiply": ReduceSpelling("*", "*=", None, np.prod, np.cumprod),
-    "maximum": ReduceSpelling(None, None, "fmax", np.max, np.maximum.accumulate),
-    "minimum": ReduceSpelling(None, None, "fmin", np.min, np.minimum.accumulate),
+    "maximum": ReduceSpelling(None, None, "std::fmax", np.fmax.reduce, np.fmax.accumulate),
+    "minimum": ReduceSpelling(None, None, "std::fmin", np.fmin.reduce, np.fmin.accumulate),
 }
 
 
-def reduce_spelling(op) -> ReduceSpelling:
+def reduce_spelling(op: ElementwiseImpl) -> ReduceSpelling:
     """The render data for a reduce combine, defaulting to additive (``+=``)
-    for non-reduce / unknown ops — matches ``Accum``'s render's legacy fallback.
-    Accepts an op name or ``ElementwiseImpl``."""
-    return _REDUCE_SPELLING.get(reduce_canon(_op_name(op)), _REDUCE_SPELLING["add"])
-
-
-# ---------------------------------------------------------------------------
-# Op clustering — used by ``Body.structural_key()`` (opt-in) to collapse
-# ops that share a GPU functional unit so two kernels that differ only by
-# the *kind* of cheap-FMA op (or expensive-SFU op) at the same position
-# hash equal. The cluster representative is just one ``ElementwiseImpl``
-# name per group — the choice is arbitrary, only equality matters.
-# ---------------------------------------------------------------------------
-
-
-# Maps each known op name → its cluster representative.
-#
-# Clusters are picked by the GPU compute unit that issues the op:
-#
-# - **fma** (rep ``add``) — cheap ALU (~1-2 cycle): add / sub / multiply /
-#   negative / abs / fma. ``sum`` and ``prod`` are reduce aliases of
-#   add / multiply and land here too.
-# - **compare** (rep ``maximum``) — predicate / select ALU: min / max /
-#   amax / sign.
-# - **sfu_div** (rep ``divide``) — integer / float division SFU path:
-#   divide / true_divide / floor_divide / remainder / mod / reciprocal.
-# - **sfu_trans** (rep ``exp``) — MUFU transcendental path (~10-30x cycle
-#   cost): sqrt / rsqrt / exp / log / sin / cos / tanh / sigmoid /
-#   silu / erf / gelu* / pow / relu. (relu joins the SFU bucket only
-#   because composite activations live here and a position that *might*
-#   carry one of them dominates the perf signal; bucketing the cheap
-#   max(0, x) implementation alongside doesn't lose meaningful
-#   information for the search.)
-# - **copy** (rep ``copy``) — passthrough; its own bucket so a no-op
-#   doesn't get collapsed with arithmetic.
-_OP_CLUSTERS: dict[str, str] = dict(OP_CLUSTERS)
-
-
-def cluster_representative(op: ElementwiseImpl) -> ElementwiseImpl:
-    """Return the canonical op for ``op``'s compute-unit cluster.
-
-    Unknown op names pass through unchanged — the mapping is best-effort
-    and a missing entry is treated as "stand-alone cluster". Callers
-    that want to detect coverage gaps can ``assert op.name in
-    _OP_CLUSTERS``."""
-    rep = _OP_CLUSTERS.get(op.name)
-    if rep is None or rep == op.name:
-        return op
-    return ElementwiseImpl(rep)
+    for non-reduce / unknown ops — matches ``Accum``'s render's legacy fallback."""
+    return _REDUCE_SPELLING.get(op.name, _REDUCE_SPELLING["add"])

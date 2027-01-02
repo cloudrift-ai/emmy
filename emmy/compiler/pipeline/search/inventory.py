@@ -17,9 +17,8 @@ class KernelInventory(PipelineStrategy):
     notifies — the event protocol is how a search shape hears about splices.
 
     Each kernel-set decision is reported once per run, to ``on_routing(parent, arm, pieces,
-    ids)``: the tile kernel the fork was offered on, the arm's knobs with one key per seam cut (the
-    fork's other spellings of a seam resolved through the event's ``aliases``), the pieces as they
-    stand in the graph after the splice — a piece's buffers are bound only then, and its identity
+    ids)``: the tile kernel the fork was offered on, the arm's knobs with one key per seam it decides,
+    the pieces as they stand in the graph after the splice — a piece's buffers are bound only then, and its identity
     reads them — and the graph ids the splice consumed and minted, ``(root id, minted ids)``,
     which is how a recorded pick attributes its per-kernel launches to the decision that produced
     them. A run that starts over (a greedy retry) reports its decisions afresh: a retired decision
@@ -36,18 +35,14 @@ class KernelInventory(PipelineStrategy):
         self._open = None
 
     def on_splice(self, e: SpliceEvent) -> None:
-        self._open = (
-            (e.root_op, {e.aliases.get(k, k): v for k, v in e.knobs.items()}, e.match.root_node_id)
-            if isinstance(e.root_op, TileOp) and e.knobs
-            else None
-        )
+        self._open = (e.root_op, dict(e.knobs), e.match.root_node_id) if isinstance(e.root_op, TileOp) and e.knobs else None
 
     def on_spliced(self, e: SplicedEvent) -> None:
         if self._open is None:
             return
         parent, arm, root_id = self._open
         self._open = None
-        key = parent.identity_key(structural=False, with_io=True)
+        key = parent.identity_key(with_io=True)
         if key is None or self.on_routing is None or (key, knobs_json(arm)) in self.seen_routes:
             return
         self.seen_routes.add((key, knobs_json(arm)))
@@ -66,10 +61,10 @@ def record_routing(db: SearchDB, parent, arm: dict, pieces) -> None:
     from emmy.compiler.pipeline.search.bench_record import kernel_row  # noqa: PLC0415
     from emmy.compiler.pipeline.search.db import RoutingRow  # noqa: PLC0415
 
-    kernels = [(op.identity_key(structural=False, with_io=True), op) for op in (parent, *pieces)]
+    kernels = [(op.identity_key(with_io=True), op) for op in (parent, *pieces)]
     for identity, op in kernels:
         if identity is not None:
-            db.record_kernel(kernel_row(op, op.name))
+            db.record_kernel(kernel_row(op))
     (parent_key, _), *children = kernels
     db.record_routing(RoutingRow(parent=parent_key, arm=arm, children=tuple(identity for identity, _ in children if identity is not None)))
 
@@ -77,9 +72,7 @@ def record_routing(db: SearchDB, parent, arm: dict, pieces) -> None:
 def distinct_decisions(decisions) -> list:
     """``decisions`` (``(parent, arm, pieces)`` as the splice watcher reports them) with each decision —
     a parent and an arm — once, as its last report: a greedy retry reports its decisions afresh."""
-    last = {
-        (parent.identity_key(structural=False, with_io=True), knobs_json(arm)): (parent, arm, pieces) for parent, arm, pieces in decisions
-    }
+    last = {(parent.identity_key(with_io=True), knobs_json(arm)): (parent, arm, pieces) for parent, arm, pieces in decisions}
     return list(last.values())
 
 
@@ -95,7 +88,7 @@ def record_measured_routing(db: SearchDB, decisions, measured: set[str]) -> tupl
     from emmy.compiler.pipeline.search.db import is_placement_knob  # noqa: PLC0415
 
     def identity(op):
-        return op.identity_key(structural=False, with_io=True)
+        return op.identity_key(with_io=True)
 
     refused, pending = [], []
     for parent, arm, pieces in distinct_decisions(decisions):

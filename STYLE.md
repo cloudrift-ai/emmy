@@ -7,7 +7,7 @@
 - `snake_case` for functions, variables, and modules.
 - `PascalCase` for classes.
 - `UPPER_SNAKE_CASE` for module-level constants.
-- Prefix private/internal helpers with underscore (e.g., `_ssh_base_args`).
+- Prefix private/internal helpers with underscore (e.g., `_bench_args`).
 
 ### Logging
 
@@ -92,24 +92,19 @@ Style rules are enforced by [Ruff](https://docs.astral.sh/ruff/), configured in 
 The test-duration baseline keeps one JSON entry per line, alphabetized by full node ID. `make format` normalizes
 its formatting without re-measuring tests, and `make lint` checks it.
 
-### IR statements must be frozen dataclasses
+### IR statements and ops are immutable
 
-Every concrete `Statement` subclass — Loop-IR (`Loop`, `StridedLoop`, `Cond`, leaves), Tile-IR (`GridTile`,
-`ThreadTile`, `RegisterTile`, `SerialTile`, `StridedTile`, `Stage`, `StageBundle`, `AsyncWait`), Kernel-IR (`Smem`,
-`Sync`, `CpAsyncCopy`, `TmaDescriptor`, `TmaLoad`, `MbarrierInit`, …) — must be declared `@dataclass(frozen=True)`.
-`Body` is an immutable sequence of statements, so freezing every Statement makes the entire body tree hashable
-end-to-end.
+Every statement type is declared in the `emmy-ir` crate and is immutable, and so is `Body`, a sequence of statements:
+the entire body tree is hashable end-to-end.
 
-Why: an immutable body can safely own cached structural keys and executable normal forms. It can also be used as a
-cache key when a position-independent structural lookup genuinely needs one. A single mutable Statement anywhere in the
-tree breaks both guarantees, and the surrounding code cannot degrade gracefully without losing the optimization.
+Why: an immutable body can safely own cached structural keys and def-use readings. It can also be used as a cache key
+when a position-independent structural lookup genuinely needs one. A single mutable Statement anywhere in the tree
+breaks both guarantees, and the surrounding code cannot degrade gracefully without losing the optimization.
 
-If you need to "edit" a frozen Statement, return a new instance via `stmt.replace(field=value)`; outside `ir/stmt/`,
-`dataclasses.replace` is not called on a statement. If a
-`__post_init__` needs to coerce a field (e.g. `tuple → Body`), use `object.__setattr__(self, "field", coerced)` —
-that's the standard pattern for frozen dataclasses that still need light normalization at construction time. Don't
-add `try/except TypeError` fallbacks around structural caches to tolerate unhashable stmts; fix the unhashable stmt
-instead.
+If you need to "edit" a Statement, return a new instance via `stmt.replace(field=value)`; outside `ir/stmt/`,
+`dataclasses.replace` is not called on a statement. The pure terms are the same: a `Lambda` or a `Fold` changes
+through its own `replace(field=value)`, which forms and checks the new term. Don't add `try/except TypeError` fallbacks
+around structural caches to tolerate unhashable stmts; fix the unhashable stmt instead.
 
 Every `Op` dataclass is `frozen=True` as well (an architecture test ratchets it), and its maps (`knobs`,
 `inputs`, `outputs`, a `TileOp`'s `schedule`) land as `frozendict` via `Op.__post_init__` — a rewrite is always a
@@ -141,7 +136,7 @@ own — takes `slots=True` as well. It drops the per-instance `__dict__`, which 
 access, and that is worth having on the leaf choice objects an enumeration builds in the millions (`Tile`, `Work`,
 `Reduce`, `Stage`, `Raster`).
 
-A BIGGER type — one that owns derived reads the rest of the compiler depends on (`Fold`, `TileOp`, `ClassicNodeSite`,
+A BIGGER type — one that owns derived reads the rest of the compiler depends on (`TileOp`, `ClassicNodeSite`,
 `ClassicScheduleContext`) — stays unslotted and declares those reads with `cached_property` or `cached_method`, per
 the next section. The two are mutually exclusive: both cache through the very `__dict__` that `slots=True` removes,
 so a slotted class raises `TypeError: No '__dict__' attribute on 'X' instance to cache 'y' property` on the first
@@ -269,6 +264,15 @@ A tree many objects hold (a body, a statement, an expression) is an `Arc`; a reb
 object it was given, so a caller can tell a change by pointer. A leaf is by value where sharing buys nothing: a name is
 an interned symbol, so a copy is a word and a compare an integer. Derived readings of an immutable value live beside it
 in a `OnceLock`, computed on first use, never in a table keyed off another object.
+
+### Exit early
+
+A transform first asks whether it has anything to do, and returns its input when it has not, before any costly analysis:
+a merge of two sibling loops leaves a scope with no such pair alone without working out its ordering constraints. A
+rebuild that goes through an emptied block compares the result with the block it started from and returns that block
+when the two hold the same values, so the pointer still says whether anything changed. A fixed-point loop reads that
+answer, and a value a computation already knows (that a body is in dependency order) is stored where the next asker
+finds it rather than computed again.
 
 ## Commit Messages
 

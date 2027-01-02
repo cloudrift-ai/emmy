@@ -176,7 +176,7 @@ def _make_silu_graph(dtype=F32):
 
 
 def test_silu_decomposes():
-    result = _apply(_make_silu_graph(), "020_silu.py")
+    result = _apply(_make_silu_graph(), "020_operation_texts.py")
     fns = {n.op.name for n in result.nodes.values() if isinstance(n.op, ElementwiseOp)}
     assert "silu" not in fns
     assert "exp" in fns
@@ -187,7 +187,7 @@ def test_silu_decomposes():
     ((F16, F32), (BF16, F32), (F32, F32), (F64, F64)),
 )
 def test_silu_uses_the_input_opmath_dtype(dtype, opmath_dtype):
-    result = _apply(_make_silu_graph(dtype), "020_silu.py")
+    result = _apply(_make_silu_graph(dtype), "020_operation_texts.py")
     elementwise = [n for n in result.nodes.values() if isinstance(n.op, ElementwiseOp)]
     by_name = {n.op.name: n for n in elementwise}
 
@@ -199,7 +199,8 @@ def test_silu_uses_the_input_opmath_dtype(dtype, opmath_dtype):
 
 def test_silu_f16_lifting_keeps_one_widening_and_one_final_narrowing():
     result = Pipeline.build(LOOP_PASSES).run(_make_silu_graph(F16))
-    loop = next(n.op for n in result.nodes.values() if isinstance(n.op, LoopOp))
+    # Read written out: the kernel itself holds the stored value's operations in a subroutine.
+    loop = next(n.op for n in result.nodes.values() if isinstance(n.op, LoopOp)).written_out()
     assigns = [stmt for stmt in loop.body.iter() if isinstance(stmt, Assign)]
     widening, narrowing = assigns[0], assigns[-1]
     # The widening is a typed alias of the loaded value; the narrowing is the last definition, one operation each
@@ -217,36 +218,8 @@ def test_silu_correctness():
     x = rng.standard_normal((4, 32)).astype(np.float32)
     inputs = {"x": x}
     before = _run(g, inputs)
-    after = _run(_apply(g, "020_silu.py"), inputs)
+    after = _run(_apply(g, "020_operation_texts.py"), inputs)
     _assert_close(before, after)
-
-
-# ===================================================================
-# Softplus decomposition: stable max(x, 0) + log(1 + exp(-abs(x)))
-# ===================================================================
-
-
-def _make_softplus_graph():
-    g = Graph()
-    g.add_node(op=InputOp(), inputs=[], output=Tensor("x", (4, 32)), node_id="x")
-    g.add_node(op=ElementwiseOp(op="softplus"), inputs=["x"], output=Tensor("out", (4, 32)), node_id="out")
-    g.inputs, g.outputs = ["x"], ["out"]
-    return g
-
-
-def test_softplus_decomposes_to_stable_primitives():
-    result = _apply(_make_softplus_graph(), "025_softplus.py")
-    fns = {n.op.name for n in result.nodes.values() if isinstance(n.op, ElementwiseOp)}
-    assert "softplus" not in fns
-    assert {"abs", "negative", "exp", "log", "maximum", "add"} <= fns
-
-
-def test_softplus_correctness_including_large_magnitudes():
-    g = _make_softplus_graph()
-    x = np.linspace(-100.0, 100.0, 128, dtype=np.float32).reshape(4, 32)
-    before = _run(g, {"x": x})
-    after = _run(_apply(g, "025_softplus.py"), {"x": x})
-    _assert_close(before, after, rtol=1e-6, atol=1e-6)
 
 
 # ===================================================================
@@ -266,7 +239,7 @@ def test_mean_decomposes():
     result = _apply(_make_mean_graph(), "090_mean.py")
     has_mean = any(isinstance(n.op, MeanOp) for n in result.nodes.values())
     assert not has_mean
-    has_sum = any(isinstance(n.op, ReduceOp) and n.op.name == "sum" for n in result.nodes.values())
+    has_sum = any(isinstance(n.op, ReduceOp) and n.op.name == "add" for n in result.nodes.values())
     has_div = any(isinstance(n.op, ElementwiseOp) and n.op.name == "divide" for n in result.nodes.values())
     assert has_sum and has_div
 
@@ -443,7 +416,7 @@ def test_softmax_decomposes():
     fns = {n.op.name for n in result.nodes.values() if isinstance(n.op, ElementwiseOp)}
     assert {"subtract", "exp", "divide"} <= fns
     reduce_fns = {n.op.name for n in result.nodes.values() if isinstance(n.op, ReduceOp)}
-    assert {"maximum", "sum"} <= reduce_fns
+    assert {"maximum", "add"} <= reduce_fns
 
 
 def test_softmax_preserves_io_shape():
@@ -506,7 +479,7 @@ def test_sdpa_produces_transpose():
 def test_sdpa_produces_two_matmuls():
     result = _apply(_make_sdpa_graph(), "010_sdpa.py")
     muls = [n for n in result.nodes.values() if isinstance(n.op, ElementwiseOp) and n.op.name == "multiply"]
-    sums = [n for n in result.nodes.values() if isinstance(n.op, ReduceOp) and n.op.name == "sum"]
+    sums = [n for n in result.nodes.values() if isinstance(n.op, ReduceOp) and n.op.name == "add"]
     assert len(muls) >= 3
     assert len(sums) >= 2
 
@@ -517,6 +490,30 @@ def test_sdpa_produces_softmax_pattern():
     reduce_fns = {n.op.name for n in result.nodes.values() if isinstance(n.op, ReduceOp)}
     assert {"subtract", "exp", "divide"} <= fns
     assert "maximum" in reduce_fns
+
+
+def test_a_causal_sdpa_folds_each_rows_keys_over_a_range():
+    """Causal attention is no mask: the softmax's two reductions and the product with V walk the keys at or before
+    the query's row, and the decomposition mints no fill constant. The numpy meaning of the decomposed graph is
+    the masked attention."""
+    result = _apply(_make_sdpa_graph(seq_len=6, is_causal=True), "010_sdpa.py")
+    ranges = {
+        (n.op.name, tuple(str(bound) for bound in n.op.range)) for n in result.nodes.values() if isinstance(n.op, ReduceOp) and n.op.range
+    }
+    row, product_row = placeholder(1), placeholder(1)
+    assert ranges == {("maximum", ("0", str(row + Literal(1, "int")))), ("add", ("0", str(product_row + Literal(1, "int"))))}
+    assert sum(isinstance(n.op, ReduceOp) and n.op.range is not None for n in result.nodes.values()) == 3
+    assert not any(isinstance(n.op, ConstantOp) and "mask" in n.op.name for n in result.nodes.values())
+    assert not any(isinstance(n.op, ReduceOp) and n.op.range for n in _apply(_make_sdpa_graph(), "010_sdpa.py").nodes.values())
+
+    rng = np.random.default_rng(0)
+    q, k, v = (rng.standard_normal((1, 6, 8)).astype(np.float32) for _ in range(3))
+    scores = q @ k.transpose(0, 2, 1) / np.sqrt(8.0)
+    scores = np.where(np.tril(np.ones((6, 6), dtype=bool)), scores, -np.inf)
+    weights = np.exp(scores - scores.max(-1, keepdims=True))
+    expected = (weights / weights.sum(-1, keepdims=True)) @ v
+    got = _run(Pipeline.build(["frontend/decomposition"]).run(_make_sdpa_graph(seq_len=6, is_causal=True)), {"Q": q, "K": k, "V": v})
+    np.testing.assert_allclose(got["sdpa_out"], expected, rtol=1e-5, atol=1e-5)
 
 
 def test_sdpa_produces_scale_constant():
@@ -620,6 +617,16 @@ def _make_linear_graph(has_bias=False):
 def test_linear_decomposes():
     result = _apply(_make_linear_graph(), "040_linear.py")
     assert not any(isinstance(n.op, LinearOp) for n in result.nodes.values())
+
+
+def test_linear_does_not_transpose_a_one_dimensional_weight():
+    g = Graph()
+    g.add_node(op=InputOp(), inputs=[], output=Tensor("x", (2, 8)), node_id="x")
+    g.add_node(op=ConstantOp(name="w"), inputs=[], output=Tensor("w", (8,)), node_id="w")
+    g.add_node(op=LinearOp(), inputs=["x", "w"], output=Tensor("out", (2,)), node_id="out")
+    g.inputs, g.outputs = ["x"], ["out"]
+    result = _apply(g, "040_linear.py")
+    assert not any(isinstance(n.op, LinearOp | TransposeOp) for n in result.nodes.values())
 
 
 def test_linear_correctness():
@@ -773,6 +780,18 @@ def test_reshape_to_indexmap_correctness():
     before = _run(g, {"x": x})
     after = _run(_apply(g, "130_reshape.py"), {"x": x})
     _assert_close(before, after)
+
+
+def test_reshape_keeps_the_size_its_output_declares():
+    """A reshape read back from a file names a symbol without the size it stands for. The five kernels of a program
+    traced at 8 tokens were lowered with outputs of 512, the default, beside inputs of 8."""
+    g = Graph()
+    tokens = Dim("num_tokens", hint=8)
+    g.add_node(op=InputOp(), inputs=[], output=Tensor("x", (tokens, 6, 256)), node_id="x")
+    g.add_node(op=ReshapeOp(shape=("num_tokens", 1536)), inputs=["x"], output=Tensor("out", (tokens, 1536)), node_id="out")
+    g.inputs, g.outputs = ["x"], ["out"]
+    out = _apply(g, "130_reshape.py").nodes["out"]
+    assert isinstance(out.op, IndexMapOp) and out.output.shape[0].hint == 8
 
 
 # ===================================================================

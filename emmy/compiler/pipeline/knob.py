@@ -25,7 +25,7 @@ features in processes that featurized without the pipeline loaded.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
@@ -86,13 +86,11 @@ class Knob:
     # means the knob is always stamped by its pass and is never auto-filled.
     off: Any = _UNSET
     # An **unfeatured** knob: it must never enter the online-prior feature vector
-    # (``knob_features`` skips it). Two families qualify: a *cosmetic* policy that changes only how
-    # the emitted source is spelled, never the compiled kernel (SASS-identical — e.g. ``LOOPIFY``'s
-    # ``--ir`` re-rolling; batch-enabled via ``EMMY_READABLE`` rather than tuned), and a *meta /
-    # umbrella* pin that gates which forks are OFFERED without being a kernel property itself
-    # (``FAST_MATH`` — the realized fork is already fully identified by the knobs it enables, e.g.
-    # the ``TILE`` codec's atom token). Either way the value cannot disambiguate kernels, and
-    # letting it perturb the features would split one perf class into spurious variants.
+    # (``knob_features`` skips it). A *meta / umbrella* pin qualifies: it gates which forks are OFFERED
+    # without being a kernel property itself (``FAST_MATH`` — the realized fork is already fully
+    # identified by the knobs it enables, e.g. the ``TILE`` codec's atom token). Its value cannot
+    # disambiguate kernels, and letting it perturb the features would split one perf class into
+    # spurious variants.
     unfeatured: bool = False
 
     def __post_init__(self) -> None:
@@ -231,13 +229,14 @@ class Knob:
 
 # --- Site-scoped schedule keys ---------------------------------------------
 #
-# Node families carry ``@n<ordinal>`` and edge families carry ``@n<ordinal>.e<operand>``. Kernel
-# families remain bare. There is no family-wide classic spelling.
+# A node family's key carries its site's route (``TILE@map.1/twist.1/inner``), a ``STAGE`` key its
+# consumer's route or a state's content (``STAGE@s_<hex>``); a bare node or edge family names the kernel's
+# one site of it. Kernel families remain bare.
 _SITE_FAMILIES = CLASSIC_FAMILIES
 
 
 def family_of(key: str) -> str:
-    """The knob family — the part before an ``@<scope>`` suffix (``TILE@n0`` → ``TILE``); the
+    """The knob family — the part before an ``@<scope>`` suffix (``TILE@map.1/inner`` → ``TILE``); the
     whole key when unsuffixed."""
     return key.split("@", 1)[0]
 
@@ -245,8 +244,8 @@ def family_of(key: str) -> str:
 def axis_of(key: str) -> str | None:
     """The generic ``@<scope>`` element of a knob key, or ``None`` when bare.
 
-    Classic schedules use an exact integer node scope. The historical function name remains internal to the
-    schema-agnostic feature machinery; it does not imply axis identity.
+    A classic schedule's scope is a site's route (``map.1/twist.1/inner``). The historical function name
+    remains internal to the schema-agnostic feature machinery; it does not imply axis identity.
     """
     return key.split("@", 1)[1] if "@" in key else None
 
@@ -419,57 +418,30 @@ def apply_knobs_env(raw: str | None = None) -> dict[str, str]:
     return applied
 
 
-#: The scope prefix of a KERNEL pin, ``FAMILY@place_<token>``: the family's bare pin for the one cut piece
-#: named ``…__place_<token>`` (and the ``…__partial`` and finalize a split of it mints under that name, so a
-#: piece's ordinal — ``<token>_1`` — survives its split), where a bare pin reaches
-#: every kernel of the set. A cut child spells its sites relative to itself, so two pieces of one shape
-#: share every site key; the token in the piece's kernel name is what tells them apart.
-KERNEL_SCOPE = "place_"
-
-#: The scope prefix of a NODE pin, ``FAMILY@node_<id>``: the kernel pin of the kernel whose graph node is
-#: ``<id>`` — the uncut remainder of a route, which carries no ``__place_`` token — and of its split's
-#: partial (``<id>__partial``) and finalize. A cut piece's own node never matches, so the root's pin stays
-#: off every piece.
-NODE_SCOPE = "node_"
+#: The scope prefix of a KERNEL pin, ``FAMILY@k_<hash>``: the family's pin for every kernel of that name — a
+#: kernel's name is its exact identity (:func:`~emmy.compiler.wire.kernel_name`) — where a bare pin reaches every
+#: kernel. A ``PLACE`` kernel pin may name a seam of that kernel after a ``/`` (``PLACE@k_<hash>/<seam>``).
+KERNEL_SCOPE = "k_"
 
 
 def kernel_scoped(key: str) -> bool:
-    """Whether ``key`` is a kernel pin (:data:`KERNEL_SCOPE`, :data:`NODE_SCOPE`) rather than a site-scoped
-    or bare one."""
-    return (axis_of(key) or "").startswith((KERNEL_SCOPE, NODE_SCOPE))
+    """Whether ``key`` is a kernel pin (:data:`KERNEL_SCOPE`) rather than a site-scoped or bare one."""
+    return (axis_of(key) or "").startswith(KERNEL_SCOPE)
 
 
-def kernel_pin(family: str, *names: str) -> str | None:
-    """The kernel pin of ``family`` that reaches a kernel known by any of ``names`` — its kernel name
-    and its graph node id, which a ``node_`` pin names. Where several pins reach the kernel the most
-    specific wins: a pin naming a split's partial (``place_<token>__partial``) beats the pin naming the
-    piece it was split from (``place_<token>``), which also reaches the partial."""
-    reached = [
-        (len(axis_of(key) or ""), value)
-        for key, value in _environ_pins(family)
-        if kernel_scoped(key) and any(reaches(key, name) for name in names)
-    ]
-    return max(reached, key=lambda pair: pair[0])[1] if reached else None
+def pinned_kernel(key: str) -> str | None:
+    """The name of the kernel the kernel pin ``key`` names, or ``None`` for a pin that names no kernel."""
+    return (axis_of(key) or "").partition("/")[0] if kernel_scoped(key) else None
 
 
-def reaches(key: str, kernel: str) -> bool:
-    """Whether the kernel pin ``key`` names the kernel (or graph node) called ``kernel``."""
-    import re  # noqa: PLC0415
-
-    scope = axis_of(key) or ""
-    if scope.startswith(NODE_SCOPE):
-        # A graph node id, or the kernel name ``k_<id>`` lowering gives it; its split partial too.
-        node = scope[len(NODE_SCOPE) :]
-        name = kernel.lower().removeprefix("k_")
-        return name in (node, f"{node}__partial")
-    # A whole name segment: ``place_<token>`` reaches ``…__place_<token>`` and what a split or a nested
-    # cut appends after ``__``, never the sibling piece ``…__place_<token>_1``.
-    return re.search(rf"__{re.escape(scope)}(__|$)", kernel) is not None
+def kernel_pin(family: str, kernel: str) -> str | None:
+    """The kernel pin of ``family`` that names the kernel called ``kernel``, or ``None``."""
+    return next((value for key, value in _environ_pins(family) if axis_of(key) == kernel), None)
 
 
 def family_pins(family: str, *, kernels: bool = False) -> tuple[tuple[str, str], ...]:
     """Live pins for one knob family, bare first and scoped pins in key order. Kernel pins
-    (:data:`KERNEL_SCOPE`) name no site, so a site reader skips them and reads its kernel's through
+    (:data:`KERNEL_SCOPE`) name no site of every kernel, so a site reader skips them and reads its kernel's through
     :func:`kernel_pin`; ``kernels`` keeps them, for a check over every pin that was set."""
     return tuple((key, value) for key, value in _environ_pins(family) if kernels or not kernel_scoped(key))
 
@@ -485,16 +457,28 @@ def _environ_pins(family: str) -> tuple[tuple[str, str], ...]:
     scoped = sorted(
         (family + "@" + name[len(prefix) + 1 :].lower(), value) for name, value in os.environ.items() if name.startswith(prefix + "@")
     )
+    if family == "PLACE":
+        for key, value in (*pairs, *scoped):
+            _check_placement_pin(key, value)
     return tuple((*pairs, *scoped))
+
+
+def _check_placement_pin(key: str, value: str) -> None:
+    """Refuse a ``PLACE`` pin no seam can take: its value is ``fuse`` or ``cut``, and ``cut`` names its seam, so a
+    bare one, or a kernel pin ``PLACE@k_<hash>`` with no seam after its ``/``, names none."""
+    seam = (axis_of(key) or "").partition("/")[2] if kernel_scoped(key) else axis_of(key)
+    if value not in {"fuse", "cut"} or (value != "fuse" and not seam):
+        raise ValueError(f"bad PLACE pin {key}={value!r}; expected 'fuse', or 'cut' at a seam")
 
 
 def parse_knob_spec(raw: str) -> dict[str, str]:
     """Parse the shared ``K1=V1,K2=V2`` knob-spec grammar (the ``EMMY_KNOBS``
     aggregate, ``run --ab``) into an ordered ``{NAME: value}`` dict — whitespace
-    tolerated, empty entries skipped. A malformed entry (missing ``=`` / empty
-    KEY) raises ``ValueError``. Case is canonicalized per key part: the family
+    tolerated around an entry, empty entries skipped. A malformed entry (missing ``=``,
+    an empty KEY, or whitespace inside the value, which is two pins written without
+    their comma) raises ``ValueError``. Case is canonicalized per key part: the family
     (before any ``@``) uppercases, while the exact site (after it) lowercases — so
-    ``tile@N0=…`` pins ``TILE@n0`` instead of being mangled to ``TILE@N0``."""
+    ``stage@MAP.1/INNER=…`` pins ``STAGE@map.1/inner``, the route's own spelling."""
     out: dict[str, str] = {}
     for entry in (raw or "").split(","):
         entry = entry.strip()
@@ -508,7 +492,10 @@ def parse_knob_spec(raw: str) -> dict[str, str]:
             raise ValueError(f"knob spec entry {entry!r} has empty KEY")
         fam, at, element = key.partition("@")
         key = fam.upper() + (at + element.lower() if at else "")
-        out[key] = value.strip()
+        value = value.strip()
+        if len(value.split()) > 1:
+            raise ValueError(f"knob spec entry {entry!r} holds whitespace in its value (entries are separated by ',')")
+        out[key] = value
     return out
 
 
@@ -545,40 +532,39 @@ def consume_kernel_row(knobs: dict) -> dict:
     return {k: v for k, v in knobs.items() if family_of(k) not in KERNEL_DECISION_FAMILIES}
 
 
-def schedule_pin_fingerprint(*kernel: str) -> tuple[tuple[str, str], ...]:
+def schedule_pin_fingerprint(kernel: str | None = None) -> tuple[tuple[str, str], ...]:
     """Every live env pin the schedule enumeration can read, as sorted ``(env var, value)`` pairs spelled as
     the scheduler's catalog arm reads them: the :data:`SCHEDULE_FAMILIES` pins (bare and ``@``-keyed) as
-    set, each restricting a domain, and the precision gates by effect — one ``"1"`` entry per gate
-    ``space.precision_pin`` resolves ON (``F16_MMA_F32_ACC`` / ``FP8_MMA``, under their ``FAST_MATH``
-    umbrella), nothing for a gate OFF. Unset precision gates follow the enabled FAST_MATH default.
+    set, each restricting a domain, and the atom gates by effect — one ``"1"`` entry per gate
+    ``space.precision_policy`` resolves ON (``space.ATOM_GATES``, under their ``FAST_MATH`` umbrella), nothing for
+    a gate OFF. Unset gates follow the enabled FAST_MATH default.
     The scheduler folds this into its schedule-space stamp, which also seeds a budgeted pool's draw:
     equivalent effective gates share a stamp regardless of how the pins spell them.
-    Given the names ``kernel`` of the one kernel being stamped, a kernel pin that reaches no such name is left
+    Given the name ``kernel`` of the one kernel being stamped, a kernel pin naming another kernel is left
     out: that kernel never reads it, so it must not re-seed that kernel's draw and move an unpinned pick.
     The environ scan is this module's to make — the ``EMMY_<KNOB>`` namespace is knob.py-owned (the one
     exception to ``config.py``'s env ownership), and the ``@``-keyed pins land there via the ``EMMY_KNOBS`` splat."""
     import os  # noqa: PLC0415 — the one environ read outside ``config``, per the ownership note above
 
-    from emmy.compiler.pipeline.search.space import F16_MMA_F32_ACC, FP8_MMA, precision_pin  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.space import ATOM_GATES, precision_policy  # noqa: PLC0415
 
     prefixes = tuple(config.knob_var(name) for name in SCHEDULE_FAMILIES)
     pins = [(var, val) for var, val in os.environ.items() if any(var == p or var.startswith(p + "@") for p in prefixes)]
     if kernel:
-        pins = [(var, val) for var, val in pins if not _foreign_kernel_pin(var, kernel)]
-    pins.extend((gate.env, "1") for gate in (F16_MMA_F32_ACC, FP8_MMA) if precision_pin(gate) is True)
+        pins = [(var, val) for var, val in pins if pinned_kernel(_pin_key(var)) in (None, kernel)]
+    pins.extend((ATOM_GATES[flag].env, "1") for flag, allowed in precision_policy().items() if allowed)
     return tuple(sorted(pins))
 
 
-def _foreign_kernel_pin(var: str, kernel: tuple[str, ...]) -> bool:
-    """Whether the env var ``var`` holds a kernel pin that reaches none of the names ``kernel``."""
-    family, _, element = var[len(config.knob_var("")) :].partition("@")
-    key = f"{family}@{element.lower()}"
-    return kernel_scoped(key) and not any(reaches(key, name) for name in kernel if name)
+def _pin_key(var: str) -> str:
+    """The knob key the env var ``var`` pins (``EMMY_TILE@K_…`` → ``TILE@k_…``)."""
+    family, at, element = var[len(config.knob_var("")) :].partition("@")
+    return family + at + element.lower()
 
 
 def knob_sort_key(name: str) -> tuple[int, str]:
-    """Sort key: native ``MOVE@element`` families first (by :data:`_FAMILY_ORDER`, then
-    element), then the codec knobs in :data:`KNOB_ORDER`, unknown knobs last (alpha)."""
+    """Sort key: scoped keys first (by family in :data:`_FAMILY_ORDER`, then scope), then the
+    codec knobs in :data:`KNOB_ORDER`, unknown knobs last (alpha)."""
     for i, prefix in enumerate(_FAMILY_ORDER):
         if name.startswith(prefix):
             return (i, name[len(prefix) :])
@@ -588,18 +574,17 @@ def knob_sort_key(name: str) -> tuple[int, str]:
 def tuning_knob_items(knobs: dict) -> list[tuple[str, str]]:
     """The filtered, canonically-ordered ``(name, str(value))`` tuning knobs —
     the tuning-knob view, as items so callers can
-    build aligned columns. Marker booleans are dropped; the rest is sorted by :func:`knob_sort_key`. The unified
+    build aligned columns. A boolean knob is a regime pin, not a tuning knob, and is dropped; the rest is sorted by
+    :func:`knob_sort_key`. The unified
     ``TILE`` output-fragment knob is one column for both the scalar and warp tiers
     (the value self-describes), so there are no tier-foreign OFF knobs to hide.
 
-    Keys render as stored. Classic node choices and each edge choice's consumer already carry their exact integer node
-    suffix, so this view performs no aliasing or scope collapse."""
+    Keys render as stored. A scoped key already names its site by its route, so this view performs no aliasing or
+    scope collapse."""
     rendered: list[tuple[str, str]] = []
     for k, v in knobs.items():
         knob = get(k)
         if knob is not None and knob.type is KnobType.BOOL:
-            continue
-        if knob is None and isinstance(v, bool):
             continue
         rendered.append((k, str(v)))
     return sorted(rendered, key=lambda kv: knob_sort_key(kv[0]))
@@ -620,105 +605,67 @@ def canonical_row_key(knobs: dict) -> tuple[tuple[str, str], ...]:
 
 def schedule_row_key(knobs: dict) -> tuple[tuple[str, str], ...]:
     """The schedule families of a row, as a comparable tuple — what a kernel's schedule decision is
-    RECORDED as. :func:`schedule_match_key` is what two such rows are compared by.
+    RECORDED as.
 
     A recorded row legitimately carries later forks' knobs too (the
-    kernel-stage policy BOOLs, ``LOOPIFY``); those are separate decisions at separate forks and
+    kernel-stage policy BOOLs); those are separate decisions at separate forks and
     never part of THIS fork's identity. Structural branch prefixes pass through this helper while
     matching a complete leaf, so validation belongs at recording and leaf-construction boundaries."""
     return canonical_row_key({k: v for k, v in knobs.items() if family_of(k) in SCHEDULE_FAMILIES})
 
 
-def schedule_match_key(knobs: dict) -> tuple[tuple[str, str], ...]:
-    """:func:`schedule_row_key` without its OFF anchors — the projection two rows are compared as
-    the SAME schedule by.
-
-    The two sides of that comparison are written in different spellings. A resolved kernel carries
-    every declared OFF value, because the pipeline stamps them at the pass boundary
-    (:func:`apply_off_defaults`), and that is the row a recording is taken from. A fork offers its
-    leaves in the codec's spelling, which keys only the families the kernel's own sites give it. So
-    the same schedule is spelled with different anchors depending on which side names it, and an
-    anchor carries no schedule content either way — it records a pass that declined. Comparing the
-    spellings exactly is what left two thirds of the recorded golden rows matching nothing.
-
-    Recording keeps the anchors: a forkless kernel's row IS its OFF anchors; a kernel that never
-    carried one records an empty row, read as the fused, unsplit arm of the kernel it names."""
-    return tuple((key, value) for key, value in schedule_row_key(knobs) if not is_off_value(family_of(key), value))
+def carries(keys: Iterable[str], key: str) -> bool:
+    """Whether a kernel that spells ``keys`` has the site ``key`` names: the key itself, or, for a bare family key,
+    some site of the family. The key set alone answers it, so a schedule tree can ask it before it builds a leaf."""
+    family = family_of(key)
+    return any(have == key or (key == family and family_of(have) == family) for have in keys)
 
 
-def evidence_row_vouches(cand_tun: dict, row_tun: dict, *, exact_families: frozenset[str] = frozenset()) -> bool:
-    """Whether a measured evidence row can vouch for a candidate under value-of-position
-    semantics: every tunable knob the candidate specifies must match the row, a key absent
-    from the ROW reading as free (a later pass decides it). A bare row key against a candidate
-    that spells the family per site reads as a bare pin does (:func:`pin_key_matches`,
-    ``unreproducible_pin_flag``): some site carries the value and every other site is OFF — so an
-    authored row spelled plain reads the same as the pin it was measured under. Families in
-    ``exact_families`` instead require the candidate and row to carry the same
-    complete family subset."""
-    if exact_families:
-        candidate_exact = {k: v for k, v in cand_tun.items() if family_of(k) in exact_families}
-        row_exact = {k: v for k, v in row_tun.items() if family_of(k) in exact_families}
-        if candidate_exact != row_exact:
-            return False
-    sites: dict[str, list] = {}
-    for key, value in cand_tun.items():
-        family = family_of(key)
-        if family in exact_families:
-            continue
-        if key in row_tun:
-            if row_tun[key] != value:
-                return False
-        elif key != family and family in row_tun:
-            sites.setdefault(family, []).append(value)
-    for family, values in sites.items():
-        want = row_tun[family]
-        if want not in values or any(value != want and not is_off_value(family, value) for value in values):
-            return False
-    return True
+def realizes(carried: Mapping[str, object], key: str, value) -> bool:
+    """Whether a kernel whose knobs are ``carried`` realizes the schedule knob ``key=value``: THE reading of a schedule
+    knob against a kernel, which the evidence pick asks of each knob a measured row names
+    (:func:`evidence_row_vouches`) and the gate a pinned row is held to asks of each knob it pins
+    (``pins.unreproducible_pin_flag``), so a row no compile realizes is no evidence either. A key the kernel carries
+    realizes its own value. A bare key on a kernel that spells the family per site is a disjunction, as a bare pin
+    is: one site carries the value and every other is OFF (a bare OFF stamp beside the sites is an anchor). A key
+    that names a site the kernel does not carry (:func:`carries`) realizes only OFF, which names no schedule: a row
+    measured at a site the kernel has lost is not the kernel this compile builds."""
+    family = family_of(key)
+    sites = [str(have) for name, have in carried.items() if key == family and name != family and family_of(name) == family]
+    if sites:
+        want = str(value)
+        return want in sites and all(have == want or is_off_value(family, have) for have in sites)
+    if key in carried:
+        return values_equal(key, value, carried[key])
+    return is_off_value(family, value)
+
+
+def evidence_row_vouches(cand_tun: dict, row_tun: dict) -> bool:
+    """Whether a measured evidence row vouches for a candidate: the candidate realizes every schedule knob the row
+    names (:func:`realizes`), and agrees with every other knob both name. Any other knob the candidate decides is
+    free in the row (a later pass decides it), and so is a later fork's knob the row names and the candidate does not
+    carry."""
+    return all(
+        realizes(cand_tun, key, value)
+        if family_of(key) in SCHEDULE_FAMILIES
+        else key not in cand_tun or values_equal(key, value, cand_tun[key])
+        for key, value in row_tun.items()
+    )
 
 
 def complete_kernel_row(knobs: dict) -> dict[str, str]:
-    """Return one realized kernel row, rejecting structurally incomplete schedules.
+    """Return one realized kernel row in key order, refusing a malformed one.
 
-    Exact coverage is problem-dependent and is enforced by :class:`ClassicScheduleCodec` at leaf
-    construction: it keys ``TILE`` and ``REDUCE`` off the tile's contraction and reduction sites,
-    so a kernel with neither — the copy-shaped piece a placement cut splits off, or the leftover
-    root that cut leaves behind — encodes canonically as ``WORK`` and ``RASTER`` alone. This
-    recording boundary enforces the context-free half: kernel families are bare, node families may
-    be bare or carry their site's route, and a ``STAGE`` choice comes with the node choice
-    it stages into (its consumer is a contraction, which always carries one).
+    Which keys a row spells is the kernel's: :class:`ClassicScheduleCodec` keys a row off the sites whose offer has
+    more than one value, so a site with one value, a kernel with no contraction, and a state's site addressed by its
+    content are all its business. This recording boundary holds the context-free half: the kernel families are
+    bare, and every value is one its family can take.
     """
     out = dict(tuning_knob_items(knobs))
-    present = {family_of(key) for key in out}
-    if present & set(SCHEDULE_FAMILIES):
-        missing = {"WORK", "RASTER"} - set(out)
-        if missing:
-            raise ValueError(
-                f"complete classic schedule row is missing {', '.join(sorted(missing))}; present keys: {', '.join(out) or '<none>'}"
-            )
-        from emmy.compiler.ir.tile.path import parse_key  # noqa: PLC0415
-
-        chosen = staged = False
-        for key in out:
-            family, separator, site = key.partition("@")
-            if family not in SCHEDULE_FAMILIES:
-                continue
-            if family in {"WORK", "RASTER"}:
-                if separator:
-                    raise ValueError(f"classic kernel family {family} must be bare, got {key}")
-                continue
-            if separator:
-                try:
-                    parse_key(key)
-                except ValueError:
-                    raise ValueError(f"classic schedule key {key!r} is not canonical; expected {family}@<route>") from None
-            if family in {"TILE", "REDUCE"}:
-                chosen = True
-            else:
-                staged = True
-        if staged and not chosen:
-            raise ValueError("complete classic schedule row stages a transport but has no node choice")
-        for key, value in out.items():
-            if family_of(key) in SCHEDULE_FAMILIES:
-                validate_family_value(key, value)
+    for key, value in out.items():
+        family, separator, _ = key.partition("@")
+        if family in {"WORK", "RASTER"} and separator:
+            raise ValueError(f"classic kernel family {family} must be bare, got {key}")
+        if family in SCHEDULE_FAMILIES:
+            validate_family_value(key, value)
     return dict(sorted(out.items(), key=lambda item: knob_sort_key(item[0])))

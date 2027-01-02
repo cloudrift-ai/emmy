@@ -1,10 +1,40 @@
 {"compute_cap": [12, 0],
  "programs": [
-  {"inputs":["x","w"],"outputs":["o"],"nodes":[{"id":"w","op":"input","outputs":[["w","f32",[128]]]},{"id":"x","op":"input","outputs":[["x","f32",[1,16,512,128]]]},{"id":"o","op":"torch.rms_norm","inputs":["x","w"],"outputs":[["o","f32",[1,16,512,128]]]}]}
+  {"inputs":["x","w"],"outputs":["o"],"nodes":[
+   {"id":"w","op":"input","outputs":[["w","f32",[128]]]},
+   {"id":"x","op":"input","outputs":[["x","f32",[1,16,512,128]]]},
+   {"id":"o","op":"torch.rms_norm","inputs":["x","w"],"outputs":[["o","f32",[1,16,512,128]]]}
+  ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["x","w"],"outputs":["o"],"nodes":[{"id":"w","op":"input","outputs":[["w","f32",[128]]]},{"id":"x","op":"input","outputs":[["x","f32",[1,16,512,128]]]},{"id":"o","op":"loop","attrs":{"body":"let f32 v0 = 128.0\nlet f32 v1 = 9.999999974752427e-07\nfor a0 in 0..16:\n    for a1 in 0..512:\n        for a2 in 0..128:\n            in0 = load x[0, a0, a1, a2]\n            v2 = multiply(in0, in0)\n            acc0 <- add(acc0, v2) over a2\n        v3 = divide(acc0, v0)\n        v4 = add(v1, v3)\n        v5 = rsqrt(v4)\n        for a3 in 0..128:\n            in1 = load x[0, a0, a1, a3]\n            v6 = multiply(in1, v5)\n            in2 = load w[a3]\n            v7 = multiply(in2, v6)\n            o[0, a0, a1, a3] = v7","name":"k_rms_norm_0687b4"},"inputs":["x","w"],"outputs":[["o","f32",[1,16,512,128]]]}]},"name":"k_rms_norm_0687b4","formed":true,"traced":0,"origins":["o"]}
+  {"loop_ir":{"inputs":["x","w"],"outputs":["o"],"nodes":[
+   {"id":"w","op":"input","outputs":[["w","f32",[128]]]},
+   {"id":"x","op":"input","outputs":[["x","f32",[1,16,512,128]]]},
+   {"id":"o","op":"loop","attrs":{"body":[
+    "for a1 in 0..16:",
+    "  for a2 in 0..512:",
+    "    for a3 in 0..128:",
+    "      f32 in0__9__c1 = load x[0, a1, a2, a3]",
+    "      for a3__c9 in 0..128:",
+    "        f32 in0__3__c10 = load x[0, a1, a2, a3__c9]",
+    "        f32 in1__3__c11 = load x[0, a1, a2, a3__c9]",
+    "        in0__4__c8 = in0__3__c10 * in1__3__c11",
+    "        in0__5__c6 <- add(in0__5__c6, in0__4__c8) over a3__c9",
+    "      let f32 in1__5__c7 = 128.0",
+    "      in0__6__c4 = in0__5__c6 / in1__5__c7",
+    "      let f32 in1__6__c5 = 9.999999974752427e-07",
+    "      in0__7__c3 = in0__6__c4 + in1__6__c5",
+    "      in1__9__c2 = rsqrt(in0__7__c3)",
+    "      in0__10 = in0__9__c1 * in1__9__c2",
+    "      f32 in1__10 = load w[a3]",
+    "      v__10 = in0__10 * in1__10",
+    "      o[0, a1, a2, a3] = v__10"
+   ]},"inputs":["x","w"],"outputs":[["o","f32",[1,16,512,128]]]}
+  ]},"formed":true,"traced":0,"origins":["o"]}
  ],
  "rows": [
-  {"name":"k_rms_norm_6a5f05","kernel":"k_rms_norm_0687b4","pins":{"FAST_MATH":false},"knobs":{"WORK":"t128","REDUCE":"coop","RASTER":""}}
+  {"name":"k_rms_norm_6a5f05",
+   "kernel":0,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"WORK":"t128","REDUCE":"coop"}}
  ]}

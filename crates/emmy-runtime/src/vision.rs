@@ -278,6 +278,15 @@ impl Rows {
         })
     }
 
+    /// The M-RoPE position and the image row of the row at `position`: past the prompt the
+    /// generated position and no image row.
+    pub(crate) fn row(&self, position: usize) -> ([i64; 3], i64) {
+        let at = position as i64 + self.delta;
+        self.positions
+            .get(position)
+            .map_or(([at, at, at], -1), |&p| (p, self.images[position]))
+    }
+
     /// Bind the `rows` rows at `position` into `executor`: past the prompt a row takes the
     /// generated position and no image row. A program that takes no image rows (the verify
     /// step's, whose rows are past the prompt) takes the positions alone.
@@ -285,11 +294,7 @@ impl Rows {
         let mut mrope = Vec::with_capacity(rows * 3 * INTEGER_BYTES);
         let mut images = Vec::with_capacity(rows * INTEGER_BYTES);
         for row in position..position + rows {
-            let at = row as i64 + self.delta;
-            let (three, image) = self
-                .positions
-                .get(row)
-                .map_or(([at, at, at], -1), |&p| (p, self.images[row]));
+            let (three, image) = self.row(row);
             three.iter().for_each(|p| mrope.extend(p.to_le_bytes()));
             images.extend(image.to_le_bytes());
         }

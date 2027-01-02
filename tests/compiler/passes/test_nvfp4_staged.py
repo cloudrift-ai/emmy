@@ -25,13 +25,35 @@ from emmy.compiler.graph import Tensor
 from emmy.compiler.ir.address import BYTE_SLAB_PAD
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Literal
+from emmy.compiler.ir.kernel.ir import CpAsyncCopy, FragmentLoad, FragmentPromote, MmaSyncPtx, RegFragment, Smem, TmaLoad
 from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.schedule import Stage, Tile, Work
 from emmy.compiler.ir.schedule.packing import packed_readings
 from emmy.compiler.ir.schedule.staging import resolve_warp_stage
-from emmy.compiler.ir.stmt import Load, parse_body
-from tests.compiler.helpers import literal_classic_context, requires_cuda, requires_sm
+from emmy.compiler.ir.stmt import Let, Load, parse_body
+from tests.compiler.helpers import compile_with_kernels, literal_classic_context, requires_cuda, requires_sm, rootmost_cuts, statements
 from tests.compiler.terms import contraction, projection
+
+
+def _packed_drains(kernels, dtype: str = "f16") -> list:
+    """The staged gathers of ``kernels`` that decode a slab of packed 4-bit pairs with its slab of block scales into
+    ``dtype`` fragments: the packed drain."""
+    return [
+        load
+        for load in statements(kernels, FragmentLoad)
+        if load.staged and load.scale_buffer is not None and (load.src_dtype, load.dtype.name) == (F4E2M1x2, dtype)
+    ]
+
+
+def _slabs(kernels) -> dict[str, tuple[str, int]]:
+    """Each shared slab of ``kernels`` as ``(dtype name, elements)``."""
+    return {slab.name: (slab.dtype.name, int(np.prod(slab.extents))) for slab in statements(kernels, Smem)}
+
+
+def _is_block_scaled(kernels) -> bool:
+    """Whether a kernel holds the block-scaled ``m16n8k64`` product, its two scale registers beside the operands."""
+    return any(tuple(mma.shape) == (16, 8, 64) and mma.sfa_frag and mma.sfb_frag for mma in statements(kernels, MmaSyncPtx))
+
 
 K16 = "mma_m16n8k16_f16_f32"
 K16_BF16 = "mma_m16n8k16_bf16_f32"
@@ -185,7 +207,7 @@ def test_packed_channels_read_their_own_result_of_a_shared_producer():
         body=tuple(stmt for edge in weights for stmt in edge.lower(axes=())),
         results=tuple(edge.exposes[0] for edge in weights),
     )
-    node = replace(node, operands=(node.operands[0], producer))
+    node = node.replace(operands=(node.operands[0], producer))
     assert len(node.operands) == 2 and len(node.channel_operands()) == 2
     packed = _packed(node, inputs)[0]
     assert packed is not None
@@ -275,20 +297,18 @@ def test_two_spelled_weights_lower_to_one_kernel_with_a_byte_slab_per_channel(tm
     the multiply they feed, emit ONE kernel with one f16 A slab and, per channel, its own raw byte
     slab and its own decoded scale slab."""
     from emmy.compiler.context import Context
-    from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     g, _ = _nvfp4_gate_up_graph(tmp_path, m=32, n=128, k=128)
     with pinned_knobs(PACKED_PINS):
-        lowered = Pipeline.build(CUDA_PASSES).run(g, ctx=Context.from_target((8, 9)))
-    sources = [s for node in lowered.nodes.values() if (s := getattr(node.op, "kernel_source", None))]
-    assert len(sources) == 1, "the two projections must stay one kernel"
-    src = sources[0]
-    assert "emmy_mma_load_b_smem_trans_f4s_f16" in src
+        _, kernels = compile_with_kernels(g, ctx=Context.from_target((8, 9)))
+    assert len(kernels) == 1, "the two projections must stay one kernel"
+    assert _packed_drains(kernels)
     # Channel 0 keeps the bare slab names; channel 1 gets its own bits and scale slabs.
-    assert "unsigned char _b_smem[4096]" in src and "unsigned char _b_x1_smem[4096]" in src
-    assert "__half _bs_smem[128]" in src and "__half _b_x1s_smem[128]" in src
-    assert src.count("__half _a_smem[") == 1, "one shared A slab"
+    slabs = _slabs(kernels)
+    assert slabs["_b_smem"] == slabs["_b_x1_smem"] == ("f4e2m1x2", 4096)
+    assert slabs["_bs_smem"] == slabs["_b_x1s_smem"] == ("f16", 128)
+    assert [name for name in slabs if name.startswith("_a")] == ["_a_smem"] and slabs["_a_smem"][0] == "f16", "one shared A slab"
 
 
 @pytest.mark.parametrize(
@@ -322,11 +342,10 @@ def test_the_two_channel_packed_drain_matches_the_decoded_oracle(tmp_path, m, n,
 
     backend = CudaBackend()
     with pinned_knobs(_packed_pins("f16", stage)):
-        compiled = backend.compile(g)
-    sources = [s for node in compiled.nodes.values() if (s := getattr(node.op, "kernel_source", None))]
-    assert len(sources) == 1 and "_b_x1_smem" in sources[0], "the packed pins did not reach the two-channel byte-slab drain"
+        compiled, kernels = compile_with_kernels(g)
+    assert len(kernels) == 1 and "_b_x1_smem" in _slabs(kernels), "the packed pins did not reach the two-channel byte-slab drain"
     if stage.endswith("tma"):
-        assert "cp.async.bulk.tensor" in sources[0] and "emmy_cp_async" not in sources[0], "the TMA pin must box-copy, not cp.async"
+        assert statements(kernels, TmaLoad) and not statements(kernels, CpAsyncCopy), "the TMA pin must box-copy, not cp.async"
 
     constants = {}
     for name, (packed, scale_bits, s2) in weights.items():
@@ -499,7 +518,6 @@ def _rows(node, inputs, axes, ka, pins=None):
     specs = tuple(OutputSpec(write=parse_body(f"y{i or ''}[m, n] = {state}")[0]) for i, state in enumerate(node.combine.results))
     op = TileOp(
         op=projection((node,)),
-        name="y",
         place=Placement(free=axes),
         axes=(*axes, ka),
         inputs=inputs,
@@ -571,7 +589,7 @@ def test_a_cp_pin_names_the_byte_slab_and_a_sync_pin_the_compute_fill():
 
 
 # ===================================================================
-# The whole lowering: the spelled checkpoint through to CUDA source
+# The whole lowering: the spelled checkpoint through to PTX
 # ===================================================================
 
 
@@ -632,21 +650,17 @@ def test_the_spelled_checkpoint_lowers_to_the_packed_drain(tmp_path):
     slabs — the f16 A tile, the raw packed bytes, the decoded block scales — and a drain that
     reads the last two together. No decoded weight is ever materialized."""
     from emmy.compiler.context import Context
-    from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     g, _ = _nvfp4_matmul_graph(tmp_path, m=32, n=128, k=128)
     with pinned_knobs(PACKED_PINS):
-        lowered = Pipeline.build(CUDA_PASSES).run(g, ctx=Context.from_target((8, 9)))
-    src = next(s for node in lowered.nodes.values() if (s := getattr(node.op, "kernel_source", None)))
-    assert "emmy_mma_load_b_smem_trans_f4s_f16" in src
-    assert "EMMY_F4_LUT_F16" in src
-    assert "EMMY_F4_LUT_BF16" not in src, "an f16 kernel must not carry the bf16 drain"
-    assert "emmy_mma_load_b_smem_trans_f8_f16" not in src, "the fp8 drain helpers must not ride along"
+        lowered, kernels = compile_with_kernels(g, ctx=Context.from_target((8, 9)))
+    assert _packed_drains(kernels) and not _packed_drains(kernels, "bf16")
     # tile_n=64 rows of (bk_elems/2 = 16) bytes + the 16 B pad, two ring slots; the scale slab is
     # 64 rows of bk = 2, single-buffer.
-    assert "unsigned char _b_smem[4096]" in src
-    assert "__half _bs_smem[128]" in src
+    slabs = _slabs(kernels)
+    assert slabs["_b_smem"] == ("f4e2m1x2", 4096)
+    assert slabs["_bs_smem"] == ("f16", 128)
 
 
 def test_a_bf16_checkpoint_lowers_to_the_bf16_packed_drain(tmp_path):
@@ -654,18 +668,13 @@ def test_a_bf16_checkpoint_lowers_to_the_bf16_packed_drain(tmp_path):
     table, and a bf16 scale slab. The value table differs only in its constants — every e2m1
     value is exact in bf16 too."""
     from emmy.compiler.context import Context
-    from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     g, _ = _nvfp4_matmul_graph(tmp_path, m=32, n=128, k=128, dtype="bf16")
     with pinned_knobs(_packed_pins("bf16")):
-        lowered = Pipeline.build(CUDA_PASSES).run(g, ctx=Context.from_target((8, 9)))
-    src = next(s for node in lowered.nodes.values() if (s := getattr(node.op, "kernel_source", None)))
-    assert "emmy_mma_load_b_smem_trans_f4s_bf16" in src
-    assert "EMMY_F4_LUT_BF16" in src and "EMMY_F4_LUT_F16" not in src
-    assert "__nv_bfloat16 _bs_smem[128]" in src
-    # 1.0 is 0x3F80 in bf16 and 0x3C00 in f16 — the table really is the other format's.
-    assert "0x3F80" in src
+        lowered, kernels = compile_with_kernels(g, ctx=Context.from_target((8, 9)))
+    assert _packed_drains(kernels, "bf16") and not _packed_drains(kernels, "f16")
+    assert _slabs(kernels)["_bs_smem"] == ("bf16", 128)
 
 
 @pytest.mark.parametrize("place", ["fuse", "cut"])
@@ -678,11 +687,27 @@ def test_a_pair_table_lookup_is_computed_not_read(tmp_path, place):
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     g, _ = _nvfp4_matmul_graph(tmp_path, m=4, n=128, k=128)
-    with pinned_knobs({"PLACE": place}):
-        lowered = Pipeline.build(CUDA_PASSES).run(g, ctx=Context.from_target((7, 0)))
-    sources = [s for node in lowered.nodes.values() if (s := getattr(node.op, "kernel_source", None))]
-    assert any("emmy_f4_pair(" in s for s in sources)
-    assert not any("_f4_pairs[" in s for s in sources)
+    ctx = Context.from_target((7, 0))
+    with pinned_knobs({"PLACE": "fuse"} if place == "fuse" else rootmost_cuts(g, ctx)):
+        lowered = Pipeline.build(CUDA_PASSES).run(g, ctx=ctx)
+    # A ``Load`` of the pair table is a lookup computed from its index, which the PTX compiler's tests hold: the
+    # kernel compiles for the card.
+    assert any(getattr(node.op, "kernel_source", None) for node in lowered.nodes.values())
+
+
+def test_a_pair_table_is_known_by_its_values():
+    """The format's table in every type it is built in, and nothing else: not a table of other values computed by the same
+    decode, and not an input, whose values the program does not say."""
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.loader.binder import is_f4_pair_table
+
+    graph = Graph()
+    for dtype in (F16, BF16, F32):
+        _pair_table(graph, Tensor(f"table_{dtype.name}", (256, 2), dtype))
+        _pair_table(graph, Tensor(f"twice_{dtype.name}", (256, 2), dtype), factor=2.0)
+    graph.add_node(InputOp(), [], Tensor("input", (256, 2), F16), node_id="input")
+    assert {name for name, node in graph.nodes.items() if is_f4_pair_table(node)} == {"table_f16", "table_bf16", "table_f32"}
 
 
 @requires_cuda
@@ -703,9 +728,8 @@ def test_the_computed_pair_lookup_matches_the_decoded_oracle(tmp_path):
     g, (packed, scale_bits, s2) = _nvfp4_matmul_graph(tmp_path, m=m, n=n, k=k)
     x = (np.random.default_rng(11).standard_normal((m, k)) * 0.05).astype(np.float16)
     backend = CudaBackend()
-    with pinned_knobs({"PLACE": "cut", "FAST_MATH": False}):
+    with pinned_knobs({**rootmost_cuts(g), "FAST_MATH": False}):
         compiled = backend.compile(g)
-    assert any("emmy_f4_pair(" in (getattr(node.op, "kernel_source", None) or "") for node in compiled.nodes.values())
     data = bind_constants(compiled, {"layer.weight": packed, "layer.weight_scale": scale_bits, "layer.weight_scale_2": s2})
     result, _ = backend.run(compiled, input_data={**data, "x": x})
     y = np.asarray(result.outputs[compiled.outputs[0]]).reshape(m, n).astype(np.float32)
@@ -774,11 +798,10 @@ def test_the_packed_drain_matches_the_decoded_oracle(tmp_path, dtype, m, n, k, t
 
     backend = CudaBackend()
     with pinned_knobs(_packed_pins(dtype, stage)):
-        compiled = backend.compile(g)
-    src = next(s for node in compiled.nodes.values() if (s := getattr(node.op, "kernel_source", None)))
-    assert f"emmy_mma_load_b_smem_trans_f4s_{dtype}" in src, "the packed pins did not reach the byte-slab drain"
+        compiled, kernels = compile_with_kernels(g)
+    assert _packed_drains(kernels, dtype), "the packed pins did not reach the byte-slab drain"
     if stage.endswith("tma"):
-        assert "cp.async.bulk.tensor" in src and "emmy_cp_async" not in src, "the TMA pin must box-copy, not cp.async"
+        assert statements(kernels, TmaLoad) and not statements(kernels, CpAsyncCopy), "the TMA pin must box-copy, not cp.async"
 
     data = bind_constants(compiled, {"layer.weight": packed, "layer.weight_scale": scale_bits, "layer.weight_scale_2": s2})
     result, _ = backend.run(compiled, input_data={**data, "x": x})
@@ -853,9 +876,8 @@ def test_the_packed_drain_stages_a_batched_activation_over_tma(tmp_path):
             "PLACE": "fuse",
         }
     ):
-        compiled = backend.compile(g)
-    src = next(s for node in compiled.nodes.values() if (s := getattr(node.op, "kernel_source", None)))
-    assert "emmy_mma_load_b_smem_trans_f4s_f16" in src, "the packed pins did not reach the byte-slab drain"
+        compiled, kernels = compile_with_kernels(g)
+    assert _packed_drains(kernels), "the packed pins did not reach the byte-slab drain"
     data = bind_constants(compiled, {"layer.weight": packed, "layer.weight_scale": scale_bits, "layer.weight_scale_2": s2})
     result, _ = backend.run(compiled, input_data={**data, "x": x})
     y = np.asarray(result.outputs[compiled.outputs[0]]).reshape(m, n).astype(np.float32)
@@ -891,14 +913,16 @@ def test_the_packed_drain_composes_with_the_f16_accumulate_atom(tmp_path):
     outs: dict[str, np.ndarray] = {}
     for atom in ("mma_m16n8k16_f16_f16", K16):
         with pinned_knobs({**PACKED_PINS, "TILE": f"{atom}/f2x2/k2"}):
-            compiled = backend.compile(g)
-        src = next(s for node in compiled.nodes.values() if (s := getattr(node.op, "kernel_source", None)))
-        assert "emmy_mma_load_b_smem_trans_f4s_f16" in src, f"{atom}: the packed pins did not reach the byte-slab drain"
+            compiled, kernels = compile_with_kernels(g)
+        assert _packed_drains(kernels), f"{atom}: the packed pins did not reach the byte-slab drain"
+        packed_chain = [mma for mma in statements(kernels, MmaSyncPtx) if mma.c_frag == "_ch0_0"]
         if atom == K16:
-            assert "_ch0_0" not in src, "the f32-accumulate sibling must not declare f16 mma fragments"
+            declared = {fragment.name for fragment in statements(kernels, RegFragment)}
+            assert "_ch0_0" not in declared, "the f32-accumulate sibling must not declare f16 mma fragments"
         else:
-            assert "emmy_mma_m16n8k16_f16_f16(_ch0_0" in src, "the mma chain must target the packed f16 fragments"
-            assert "emmy_mma_promote_f16acc" in src, "the chunk promote into the f32 shadow must be emitted"
+            half = all((mma.ab_dtype, mma.c_dtype) == ("f16", "f16") for mma in packed_chain)
+            assert packed_chain and half, "the mma chain must target the packed f16 fragments"
+            assert statements(kernels, FragmentPromote), "the chunk promote into the f32 shadow must be emitted"
         data = bind_constants(compiled, {"layer.weight": packed, "layer.weight_scale": scale_bits, "layer.weight_scale_2": s2})
         result, _ = backend.run(compiled, input_data={**data, "x": x})
         outs[atom] = np.asarray(result.outputs[compiled.outputs[0]]).reshape(m, n).astype(np.float32)
@@ -940,9 +964,8 @@ def test_the_packed_drain_addresses_its_own_split_k_slice(tmp_path, stage):
 
     backend = CudaBackend()
     with pinned_knobs({**_packed_pins("f16", stage), "REDUCE": "g8k"}):
-        compiled = backend.compile(g)
-    src = next(s for node in compiled.nodes.values() if (s := getattr(node.op, "kernel_source", None)))
-    assert "emmy_mma_load_b_smem_trans_f4s_f16" in src, "the packed pins did not reach the byte-slab drain"
+        compiled, kernels = compile_with_kernels(g)
+    assert _packed_drains(kernels), "the packed pins did not reach the byte-slab drain"
 
     data = bind_constants(compiled, {"layer.weight": packed, "layer.weight_scale": scale_bits, "layer.weight_scale_2": s2})
     result, _ = backend.run(compiled, input_data={**data, "x": x})
@@ -957,10 +980,10 @@ def test_the_packed_drain_addresses_its_own_split_k_slice(tmp_path, stage):
 # ===================================================================
 
 # Two projections of different widths over one computed activation fuse into one kernel whose grid
-# is the token axis alone. The placement cut gives each projection its own kernel, a single-product
+# is the token axis alone. The two outputs share nothing computed outside a reduction, so each is an
+# output region, and the placement cut of one gives each projection its own kernel, a single-product
 # contraction of ``x + 1`` against one packed weight.
 _CUT_WIDTHS = {"b": 192, "c": 64}
-_CUT_PINS = {"PLACE@map.1/inner": "cut", "REDUCE": ""}
 
 
 def _nvfp4_cut_siblings_graph(tmp_path, *, m, k):
@@ -1012,6 +1035,20 @@ def _nvfp4_cut_siblings_graph(tmp_path, *, m, k):
     return g, weights
 
 
+def _cut_pins(g, place: str = "cut") -> dict[str, str]:
+    """The pins that decide the sibling kernel's placement: ``place`` on the output region that takes the first
+    projection, the seam whose cut leaves each projection in its own kernel."""
+    from emmy.compiler.context import Context
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
+
+    lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(g.copy(), ctx=Context.from_target((12, 0)), db=None)
+    (root,) = [node for node in lifted.nodes.values() if isinstance(node.op, TileOp)]
+    (region,) = [seam for seam in cuttable_seams(root.op.with_io(lifted, root)) if seam.outputs == ("y_b",)]
+    return {region.spelling: place, "REDUCE": ""}
+
+
 def _reads(term: Fold) -> set[str]:
     """Every buffer ``term`` reads, through its operands and its own lift."""
     slab = term.as_slab()
@@ -1032,7 +1069,7 @@ def test_packed_cut_pieces_orient_the_activation_as_a(tmp_path):
 
     g, _ = _nvfp4_cut_siblings_graph(tmp_path, m=48, k=256)
     # The compute fill is offered in either orientation, so the pin leaves the orientation free.
-    with pinned_knobs({**_CUT_PINS, "TILE": f"{K16}/f1x2/k2", "WORK": "w1x2", "STAGE": "d1/smem"}):
+    with pinned_knobs({**_cut_pins(g), "TILE": f"{K16}/f1x2/k2", "WORK": "w1x2", "STAGE": "d1/smem"}):
         lowered = Pipeline.build(TILE_PASSES).run(g, ctx=Context.from_target((12, 0)))
     pieces = [node.op for node in lowered.nodes.values() if isinstance(node.op, TileOp)]
     assert len(pieces) == 2, "the cut must give each projection its own kernel"
@@ -1052,24 +1089,26 @@ def test_packed_cut_pieces_stage_the_packed_weight_bytes(tmp_path, stage):
     ``unsigned char`` slab, the TMA pin through a tensor map, and the piece still evaluates
     ``x + 1`` into its own A slab. No decoded 16-bit weight slab is filled."""
     from emmy.compiler.context import Context
-    from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     g, _ = _nvfp4_cut_siblings_graph(tmp_path, m=48, k=256)
-    with pinned_knobs({**_CUT_PINS, "TILE": f"{K16}/f1x2/k2", "WORK": "w1x2", "STAGE": stage}):
-        lowered = Pipeline.build(CUDA_PASSES).run(g, ctx=Context.from_target((12, 0)))
-    sources = [s for node in lowered.nodes.values() if (s := getattr(node.op, "kernel_source", None))]
-    assert len(sources) == 2
-    for src in sources:
-        assert "unsigned char _b_smem[" in src and "__half _b_smem[" not in src
-        assert "emmy_mma_load_b_smem_trans_f4s_f16" in src
-        assert "__half _a_smem[" in src and "one[0]" in src, "the piece computes x + 1 itself"
+    with pinned_knobs({**_cut_pins(g), "TILE": f"{K16}/f1x2/k2", "WORK": "w1x2", "STAGE": stage}):
+        _, kernels = compile_with_kernels(g, ctx=Context.from_target((12, 0)))
+    assert len(kernels) == 2
+    for kernel in kernels.values():
+        slabs = _slabs(kernel)
+        assert slabs["_b_smem"][0] == "f4e2m1x2"
+        assert _packed_drains(kernel)
+        adds_one = any(let.dtype == F16 and let.value == Literal(1.0) for let in statements(kernel, Let))
+        assert slabs["_a_smem"][0] == "f16" and adds_one, "the piece computes x + 1 itself"
         if stage.endswith("tma"):
-            assert "const CUtensorMap* __restrict__ _desc_b" in src and "cp_async_bulk_tensor_2d(&_b_smem" in src
-            assert "emmy_cp_async" not in src
+            assert any((copy.smem, copy.desc) == ("_b_smem", "_desc_b") for copy in statements(kernel, TmaLoad))
+            assert not statements(kernel, CpAsyncCopy)
 
 
-def _run_cut_siblings(tmp_path, pins, x):
+def _run_cut_siblings(tmp_path, place, pins, x):
+    """The sibling projections of ``x`` on the device, the kernel's placement decided ``place`` and scheduled under
+    ``pins``: each weight's output, the stored weights, and the kernels."""
     from emmy.compiler.backend.cuda.backend import CudaBackend
     from emmy.compiler.loader.binder import bind_constants
     from emmy.compiler.pipeline.search.pins import pinned_knobs
@@ -1077,9 +1116,8 @@ def _run_cut_siblings(tmp_path, pins, x):
     tmp_path.mkdir()
     g, weights = _nvfp4_cut_siblings_graph(tmp_path, m=x.shape[0], k=x.shape[1])
     backend = CudaBackend()
-    with pinned_knobs(pins):
-        compiled = backend.compile(g)
-    sources = [s for node in compiled.nodes.values() if (s := getattr(node.op, "kernel_source", None))]
+    with pinned_knobs({**_cut_pins(g, place), **pins}):
+        compiled, kernels = compile_with_kernels(g)
     constants = {}
     for name, (packed, scale_bits, s2) in weights.items():
         constants |= {f"{name}.weight": packed, f"{name}.weight_scale": scale_bits, f"{name}.weight_scale_2": s2}
@@ -1088,7 +1126,7 @@ def _run_cut_siblings(tmp_path, pins, x):
         name: np.asarray(result.outputs[output]).reshape(x.shape[0], -1).astype(np.float32)
         for name, output in zip(_CUT_WIDTHS, compiled.outputs, strict=True)
     }
-    return outputs, weights, sources
+    return outputs, weights, kernels
 
 
 @requires_cuda
@@ -1107,12 +1145,11 @@ def test_packed_cut_pieces_match_the_decoded_oracle_and_the_fused_kernel(tmp_pat
 
     rng = np.random.default_rng(13)
     x = rng.standard_normal((48, 256)).astype(np.float16)
-    staged, weights, sources = _run_cut_siblings(
-        tmp_path / "cut", {**_CUT_PINS, "TILE": f"{K16}/f1x2/k2", "WORK": "w1x2", "STAGE": stage}, x
-    )
-    assert len(sources) == 2 and all("unsigned char _b_smem[" in src for src in sources), "the pins did not reach the byte slab"
-    fused, _, sources = _run_cut_siblings(tmp_path / "fused", {"PLACE@map.1/inner": "fuse", "REDUCE": ""}, x)
-    assert len(sources) == 1
+    staged, weights, kernels = _run_cut_siblings(tmp_path / "cut", "cut", {"TILE": f"{K16}/f1x2/k2", "WORK": "w1x2", "STAGE": stage}, x)
+    bytes_staged = all(_slabs(kernel)["_b_smem"][0] == "f4e2m1x2" for kernel in kernels.values())
+    assert len(kernels) == 2 and bytes_staged, "the pins did not reach the byte slab"
+    fused, _, kernels = _run_cut_siblings(tmp_path / "fused", "fuse", {}, x)
+    assert len(kernels) == 1
 
     a = x.astype(np.float32) + 1
     for name, (packed, scale_bits, s2) in weights.items():
@@ -1164,6 +1201,42 @@ def test_the_pair_reading_splits_each_side_into_codes_scale_and_residue():
     assert pair.a.scale.input == "a_w_scale_bits" and pair.b[0].scale.input == "w_scale_bits"
     assert [ld.input for ld in pair.a.alpha] == ["a_w_scale_2"]
     assert [ld.input for ld in pair.b[0].alpha] == ["w_scale_2"]
+
+
+def _pair_table(graph, tensor, *, factor: float = 1.0) -> None:
+    """Bind ``tensor`` to the e2m1 pair table the loader builds, or to ``factor`` times its values: a constant of the
+    same type and shape, computed by the same decode, that no schedule may take for the format's table."""
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import ConstantOp
+    from emmy.compiler.ir.tensor.ir import ElementwiseOp
+    from emmy.compiler.loader.quant import _f4_pair_table
+
+    scratch = Graph()
+    op = scratch.nodes[_f4_pair_table(scratch, name=tensor.name, out_name=tensor.name, dtype=tensor.dtype)].op
+    if factor != 1.0:
+        record = op.source_graph
+        (values,) = record.outputs
+        by = record.add_node(ConstantOp(name="by", value=factor), [], Tensor("by", (1, 1), tensor.dtype), node_id="by")
+        record.outputs = [record.add_node(ElementwiseOp("multiply"), [values, by], Tensor("scaled", (256, 2), tensor.dtype))]
+    graph.add_node(op, [], tensor, node_id=tensor.name)
+
+
+def _kernel_graph(op, inputs, output, *, factor: float = 1.0):
+    """The program of the one kernel ``op``: its pair tables bound as the constants they are (:func:`_pair_table`), every
+    other buffer it reads an input."""
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import InputOp
+
+    graph = Graph()
+    for name, tensor in inputs.items():
+        if name.endswith("_f4_pairs"):
+            _pair_table(graph, tensor, factor=factor)
+        else:
+            graph.add_node(InputOp(), [], tensor, node_id=name)
+            graph.inputs.append(name)
+    graph.add_node(op, list(inputs), output, node_id=output.name)
+    graph.outputs = [output.name]
+    return graph
 
 
 def _fused_pair_node(*, m=512, n=4096, k=4096, block=16):
@@ -1270,31 +1343,22 @@ def test_native_fp4_runtime_rows_reuse_one_compilation(k):
     """One symbolic kernel covers partial and complete M tiles with non-power-of-two scales."""
     from emmy.compiler.backend.cuda.backend import CudaBackend
     from emmy.compiler.context import Context
-    from emmy.compiler.graph import Graph
-    from emmy.compiler.ir.base import InputOp
     from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
-    from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     n = 128
     node, inputs, axes, ka = _pair_node(m="num_tokens", n=n, k=k)
     op = TileOp(
         op=projection((node,)),
-        name="packed_runtime_rows",
         place=Placement(free=axes),
         axes=(*axes, ka),
         inputs=inputs,
         output_specs=(OutputSpec(parse_body("y[m, n] = acc")[0]),),
     )
-    graph = Graph()
-    for name, tensor in inputs.items():
-        graph.add_node(InputOp(), [], tensor, node_id=name)
-    graph.add_node(op, list(inputs), Tensor("y", ("num_tokens", n), F32), node_id="y")
-    graph.inputs, graph.outputs = list(inputs), ["y"]
+    graph = _kernel_graph(op, inputs, Tensor("y", ("num_tokens", n), F32))
     with pinned_knobs({"TILE": f"{K64}/f1x2/k4", "WORK": "w4x1", "STAGE": "d2/smem-async", "REDUCE": ""}):
-        compiled = Pipeline.build(CUDA_PASSES).run(graph, ctx=Context.from_target((12, 0)))
-    source = compiled.nodes["y"].op.kernel_source
-    assert "int num_tokens" in source and "emmy_mma_m16n8k64_e2m1_f32(" in source
+        compiled, kernels = compile_with_kernels(graph, ctx=Context.from_target((12, 0)))
+    assert "num_tokens" in compiled.nodes["y"].op.runtime_args and _is_block_scaled(kernels["y"])
 
     rng = np.random.default_rng(42)
     values = np.array([0, 0.5, 1, 1.5, 2, 3, 4, 6, 0, -0.5, -1, -1.5, -2, -3, -4, -6], np.float64)
@@ -1354,6 +1418,43 @@ def test_fp4_tma_leaves_computed_activation_codes_to_cp_async():
     assert _block_scaled_warp_stage(node, tile, Stage.parse("d2/smem-async"), 200 * 1024, computed, inputs, ka) is not None
 
 
+@pytest.mark.parametrize("factor", [1.0, 2.0], ids=["format-table", "other-table"])
+@pytest.mark.parametrize(
+    ("make", "pins", "capability"),
+    [
+        (_node, {**PACKED_PINS, "STAGE": "d2/smem-async"}, (9, 0)),
+        (_node, {**PACKED_PINS, "STAGE": "d2/smem-tma"}, (9, 0)),
+        (_pair_node, {"TILE": f"{K64}/f1x2/k4", "WORK": "w4x1", "STAGE": "d2/smem-async", "REDUCE": ""}, (12, 0)),
+        (_pair_node, {"TILE": f"{K64}/f1x2/k4", "WORK": "w4x1", "STAGE": "d2/smem-tma", "REDUCE": ""}, (12, 0)),
+    ],
+    ids=["packed-async", "packed-tma", "native-async", "native-tma"],
+)
+def test_a_schedule_that_decodes_the_bytes_itself_needs_the_format_table(make, pins, capability, factor):
+    """A copy transport moves the packed bytes and decodes them as e2m1 without reading the table the kernel looks them
+    up in, so it stands only where the program binds that table to the format's values."""
+    from emmy.compiler.context import Context
+    from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
+    from emmy.compiler.pipeline import LoweringError
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    node, inputs, axes, ka = make(m=64, n=128, k=768)
+    op = TileOp(
+        op=projection((node,)),
+        place=Placement(free=axes),
+        axes=(*axes, ka),
+        inputs=inputs,
+        output_specs=(OutputSpec(parse_body("y[m, n] = acc")[0]),),
+    )
+    graph = _kernel_graph(op, inputs, Tensor("y", (64, 128), F32), factor=factor)
+    with pinned_knobs(pins):
+        if factor == 1.0:
+            _, kernels = compile_with_kernels(graph, ctx=Context.from_target(capability))
+            assert _packed_drains(kernels) or _is_block_scaled(kernels)
+        else:
+            with pytest.raises(LoweringError, match="does not bind to the e2m1 pair table"):
+                compile_with_kernels(graph, ctx=Context.from_target(capability))
+
+
 # --- the producer band's one illegal partner ---------------------------------------------------
 # A producer band splits a block into warps that only fetch and warps that only compute. The
 # packed byte slab's TMA lowering returns the plain staged K-loop, which never receives the warp
@@ -1372,7 +1473,6 @@ def test_a_packed_byte_slab_refuses_a_producer_band_under_tma():
     node, inputs, axes, ka = _node()
     op = TileOp(
         op=projection((node,)),
-        name="y",
         place=Placement(free=axes),
         axes=(*axes, ka),
         inputs=inputs,
@@ -1419,27 +1519,19 @@ def test_native_fp4_unit_n_matches_decoded_numpy(rows, k):
     """Non-power-of-two scales at decode size and an odd number of two-slot K tiles."""
     from emmy.compiler.backend.cuda.backend import CudaBackend
     from emmy.compiler.context import Context
-    from emmy.compiler.graph import Graph
-    from emmy.compiler.ir.base import InputOp
     from emmy.compiler.ir.tile import Placement, TileOp
     from emmy.compiler.ir.tile.ir import OutputSpec
-    from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     node, inputs, axes, ka = _pair_node(m=rows, n=1, k=k)
     op = TileOp(
         op=projection((node,)),
-        name="packed_unit_n",
         place=Placement(free=axes),
         axes=(*axes, ka),
         inputs=inputs,
         output_specs=(OutputSpec(write=parse_body("y[m, n] = acc")[0]),),
     )
-    graph = Graph()
-    for name, tensor in inputs.items():
-        graph.add_node(InputOp(), [], tensor, node_id=name)
-    graph.add_node(op, list(inputs), Tensor("y", (rows, 1), F32), node_id="y")
-    graph.inputs, graph.outputs = list(inputs), ["y"]
+    graph = _kernel_graph(op, inputs, Tensor("y", (rows, 1), F32))
     rng = np.random.default_rng(42)
     values = np.array([0, 0.5, 1, 1.5, 2, 3, 4, 6, 0, -0.5, -1, -1.5, -2, -3, -4, -6], np.float64)
     byte = np.arange(256)
@@ -1464,10 +1556,9 @@ def test_native_fp4_unit_n_matches_decoded_numpy(rows, k):
             decode(feed["a_w_bits"][start : start + 128], feed["a_w_scale_bits"][start : start + 128]) @ activation
         )
     with pinned_knobs({"TILE": f"{K64}/f1x2/k4", "WORK": "w4x1", "STAGE": "d2/smem-async", "REDUCE": ""}):
-        compiled = Pipeline.build(CUDA_PASSES).run(graph, ctx=Context.from_target((12, 0)))
+        compiled, kernels = compile_with_kernels(graph, ctx=Context.from_target((12, 0)))
         result, _ = CudaBackend().run(compiled, input_data=feed)
-    source = next(n.op.kernel_source for n in compiled.nodes.values() if hasattr(n.op, "kernel_source"))
-    assert "emmy_mma_m16n8k64_e2m1_f32(" in source
+    assert _is_block_scaled(kernels)
     actual = result.outputs["y"].reshape(-1)
     assert np.count_nonzero(actual) > rows * 0.95
     np.testing.assert_allclose(actual, expected, rtol=1e-3, atol=1e-3)

@@ -51,7 +51,7 @@ def fork_schedule(
         complete = {key: row.get(key, "") for key in keys}
         try:
             narrowed = context.narrowed(complete, strict=True)
-            schedule = type(codec)(narrowed).decode(complete)
+            schedule = codec.on(narrowed).decode(complete)
         except ValueError:
             return None
         return leaf(schedule)

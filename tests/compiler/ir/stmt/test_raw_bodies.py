@@ -2,12 +2,14 @@
 
 A raw body is what a loop op is constructed over, before normalization; a stored kernel is what one of them
 normalizes to. The rules a port of normalization has to keep are stated over these bodies: the normal form of a raw
-body is final, and the stored kernel keeps its identity.
+body is final, and the stored kernel keeps its key.
 """
 
 import pytest
+from emmy.emmy_ir import NotTold
 
-from emmy.compiler.ir.stmt import normalize_body, parse_body
+from emmy.compiler.ir.stmt import normalize_body, written_out
+from tests.compiler.helpers import afresh, key
 from tests.compiler.realization import helpers
 
 #: Cases across the families whose raw bodies the rules run over; each lowers in well under a second.
@@ -26,6 +28,13 @@ CASES = [
 ]
 
 
+def _key(body) -> str | None:
+    try:
+        return key(body)
+    except NotTold:
+        return None
+
+
 @pytest.mark.parametrize("case_path", CASES)
 def test_the_raw_bodies_of_a_lowering_normalize_to_their_stored_kernel(case_path):
     case = helpers.load_case(helpers.CASES_DIR / case_path)
@@ -33,8 +42,8 @@ def test_the_raw_bodies_of_a_lowering_normalize_to_their_stored_kernel(case_path
     assert raw
     normal = [normalize_body(body) for body in raw]
     for body in normal:
-        # Computed afresh from the text: a body already in normal form answers ``normalize_body`` from its mark.
-        assert normalize_body(parse_body(str(body))) == body, "the normal form is final"
-    identities = {body.identity(structural=False).key for body in normal}
-    stored = case.target.op().identity_key(structural=False)
-    assert stored in identities, "the stored kernel is what one raw body normalizes to"
+        assert afresh(str(body)) == body, "the normal form is final"
+    stored = case.target.op()
+    # Told by the key: a raw body and the stored one may be two bodies of one kernel. A kernel with no key has its text.
+    if stored.identity_key() not in {written_out(body).identity().key for body in normal}:
+        assert key(stored.loop_body) in {_key(body) for body in normal}, "the stored kernel is what one raw body normalizes to"

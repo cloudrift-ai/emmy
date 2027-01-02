@@ -1,5 +1,424 @@
 # Qwen3.8-27B-NVFP4 (NVIDIA) discovery
 
+## GSM8K under W8A8 and W8A16 on one build (2026-11-19)
+
+One rented RTX 5090 (vast.ai; 600 W cap, driver 620.70.06, CUDA 13.0 toolkit), the gate's tree (main at
+`5096d52a4`). Two native 256-row packs from one build: A as the gate exported it, under strict evidence; B with the
+loader reading the checkpoint's FP8 activations as dynamic, as it did before #1411, so its attention and Gated
+DeltaNet projections run with 16-bit activations. B has no rows in the golden, so the priors pick its schedules
+where the golden's rows do not reach. The loader switch was a local edit, never committed. Same GSM8K harness as
+the gate (lm-eval 0.4.13, five-shot, seed 0).
+
+| | A: W8A8 (main) | B: W8A16 |
+|---|---|---|
+| GSM8K strict / flexible, first 200 | 0.580 / 0.645 (standard error 0.035) | 0.705 / 0.740 (0.032) |
+| GSM8K strict / flexible, all 1,319 | 0.552 / 0.598 (0.014) | 0.697 / 0.724 (0.013) |
+
+- **W8A8 is the whole drop.** On the full set B scores 0.145 strict and 0.126 flexible above A, about seven standard
+  errors. B is back at the W8A16 scores of 2026-11-01 to 2026-11-15 (0.69 to 0.73 on the first 200), and A matches
+  the gate's 0.580 / 0.645 exactly.
+- **A is the checkpoint's own arithmetic.** W8A8 encodes each projection's input at the calibrated static scale the
+  checkpoint stores, which is what stock vLLM does; stock scores 0.55 to 0.59 on the first 200 in every session.
+  The 16-bit activations kept more precision than the checkpoint was calibrated for, and the model was more accurate
+  for it. Whether to serve W8A16 for accuracy, at the speed W8A8 bought (#1411), is a decision this section leaves
+  open.
+
+## The gate of milestone 10: native, plugin and stock in one session (2026-11-19)
+
+The protocol of the 2026-10-25 section, all three lanes, one session on one rented RTX 5090 (vast.ai; PCIe Gen4 x16,
+a 46-CPU quota on an EPYC 7642 host, driver 615.78.08, CUDA 13.0 toolkit), main at `5096d52a4`. The host caps the
+card at 450 W against the default 575 W; every lane ran under the same cap. A first host was given back before any
+cell: its card sat at 100% use and 575 W with nothing of ours on it, and ran native decode at 67 ms a token.
+
+- **native**: `emmy serve --native` over the 256-row pack, exported under strict evidence from the golden alone
+  (2,149 s). The strict serving audit passes with the 256-row chunk (80 of 80 twins); `emmy golden check` says
+  current (775 kernels).
+- **plugin**: the recipe's engine block in a pip environment of vLLM 0.25.1 with this tree installed, at 0.93 memory
+  utilization, as on 2026-11-01. Main's plugin did not import on vLLM 0.25.1: #1428 patches a vLLM method that 0.25.1
+  does not have. This branch skips the patch when the method is missing.
+- **stock**: vLLM 0.32.0 from pip (FlashInfer 0.7.0.post1, torch 2.13.0) with the settings of the 2026-10-25 section.
+
+Prompts are cut again from this tree's Markdown, 256 output tokens, one request at a time, through vLLM 0.25.1's
+client. Each lane took two warm-up requests at 256 tokens and one at 7,680 before its cells. The 7,680-token cell ran
+three times on native and twice on stock and the plugin, the lanes alternating; the table gives the first run and the
+others in brackets.
+
+| | native | plugin | stock vLLM 0.32.0 |
+|---|---|---|---|
+| TPOT / TTFT, 256-token prompt | 8.02 ms / 0.044 s | 14.52 ms / 0.157 s | 7.53 ms / 0.192 s |
+| TPOT, 7,680-token prompt | 8.78 (8.87, 8.86) ms | 15.04 (15.44) ms | 7.82 (7.48) ms |
+| TTFT, 7,680-token prompt | 1.421 (1.418, 1.419) s | 3.578 (3.566) s | 0.783 (0.771) s |
+| TPOT / TTFT, 197,632-token prompt | 9.14 ms / 89.8 s | 11.56 ms / 143.7 s | 8.04 ms / 73.9 s |
+| TPOT / TTFT, 261,632-token prompt | 9.77 ms / 140.8 s | 13.09 ms / 213.8 s | does not fit |
+| drafts accepted at 256 / 7,680 / 197,632 / 261,632 | 76 / 64 / 87 / 87% | 67 / 63 / 93 / 79% | 72 / 69 / 86% / - |
+| device memory at rest | 28.2 GiB | 29.9 GiB | 30.5 GiB |
+| host memory of the server at rest | 3.5 GiB | 13.4 GiB | 6.4 GiB |
+| GSM8K strict / flexible match | 0.580 / 0.645 | 0.545 / 0.570 | 0.550 / 0.605 |
+| ready after | 54 s from its pack | 2,184 s cold, 1,993 s again | 928 s at its first compile, 147 s again |
+
+Native's acceptance is read from its stream (a gap of more than 1 ms starts a step), the vLLM lanes' from their spec
+decode counters. GSM8K is `scripts/run_lmeval_gate.py` with lm-eval 0.4.13, standard error 0.035.
+
+Against the bar, every cell is green:
+
+| cell | native / stock | bar | native against the plugin |
+|---|---|---|---|
+| TPOT at 256 tokens | 1.07x | 1.2x | faster (8.0 against 14.5 ms) |
+| TPOT at 7,680 tokens | 1.12x, 1.19x across the pairs | 1.2x | faster (8.9 against 15.2 ms) |
+| TPOT at 197,632 tokens | 1.14x | 1.5x | faster (9.1 against 11.6 ms) |
+| first token at 256 tokens | 0.23x | 2x | faster (0.044 against 0.157 s) |
+| first token at 7,680 tokens | 1.83x (1.42 s, the bar 1.55 s) | 2x | faster (1.42 against 3.57 s) |
+| first token at 197,632 tokens | 1.22x | 2x | faster (90 against 144 s) |
+
+- **The standing conditions hold.** Native serves the whole window at concurrency one (261,632 prompt tokens, 141 s,
+  9.8 ms a token). It holds 2.3 GiB less of the device than stock. Its GSM8K is above the plugin's on both filters.
+  The probe tokens differ from both vLLM lanes' after 2 to 63 tokens, and at every first difference native's token
+  is the reference's second choice, at a top-two margin of 0.001 to 0.21 nats against the plugin (0.59 on one probe)
+  and 0.13 to 0.50 against stock.
+- **The 7,680-token TPOT is the closest cell.** It changes with how many drafts each lane accepts on these prompts
+  (native 64%, stock 68-69%), and stock's two runs differ by 4%.
+- **The 197,632-token first token, by term.** No profile was taken, since the cell is green. From the 7,680-token
+  cell a 256-row chunk costs about 47 ms with a short window, so the 772 chunks are about 36 s and attention the
+  remaining about 54 s. Attention is well inside its 117 s, and the chunk term is above milestone 9's 20 s. That
+  budget assumed stock's 68 s; the cell is inside 2x stock all the same.
+- **This card is slower than the card of 2026-11-18.** Native's first token is 1.42 against 1.32 s at 7,680 tokens and
+  90 against 77 s at 197,632. Stock moved the same way at 7,680 tokens (0.78 against 0.67 s on 2026-11-17), so the
+  ratio stays inside the bar.
+- **GSM8K fell on both Emmy lanes since 2026-11-12, and stock did not move.** Native scored 0.725 / 0.755 then and the
+  plugin 0.720 / 0.770 on 2026-11-01; both now score with stock (0.55 / 0.605 here, 0.585 / 0.640 on 2026-11-01). The
+  FP8 projections became W8A8 in between (#1411), which quantizes their activations as stock's FP8 kernels do. The
+  section below measures it: W8A8 is the whole drop.
+- **The plugin decodes slower than on 2026-11-01**: 14.5 against 10.3 ms a token at 256 tokens, 15.0 against 10.4 at
+  7,680; its first token is faster (3.6 against 5.1 s at 7,680). Not investigated; native beats it in every cell.
+
+## The two 6144-wide FP8 products split across blocks: milestone 9 met (2026-11-18)
+
+One rented RTX 5090 (vast.ai; 128 vCPUs, driver 595.71, CUDA 13.0 toolkit), this branch on main at `45e539c6a`.
+The 256-row Gated DeltaNet layer's two 6144-wide FP8 products are the in-z projection (`[256, 5120] x [5120,
+6144]`) and the out projection (`[256, 6144] x [6144, 5120]`), about 42 us each, about 390 TFLOP/s. The qkv
+projection (`[256, 5120] x [5120, 10240]`) runs at about 515.
+
+- **The gap is how many blocks the output gives, not how the product is lowered.** The qkv pick is a 128 x 128
+  block (`w2x2`, `f4x8/k2`, `d2/smem-tma`): 160 blocks on the card's 170 SMs. The out projection under that
+  schedule gives 80 blocks and took 56.3 us in the 150-schedule tune of 2026-11-18. Per block that is 3.6
+  TFLOP/s against the qkv block's 3.3. Smaller blocks fill the card and run slower; the best was 64 x 128. The
+  loop, the staging and the PTX are the qkv kernel's: same atom, same TMA stage, no local memory.
+- **The K split fills the card, and no card had measured it.** `030_cut` offers the split (`REDUCE=g2k`, `g4k`,
+  `g2a` and wider) on both products. A tune by name measures only the schedule rows of the kernel set the greedy
+  compile takes, so no tune had tried a split, and the golden held no split row for any matrix product.
+- **Measured hot, the split pieces under the qkv block** (a partial kernel and its finalize):
+
+| | unsplit (recorded) | 2-way split | 4-way split | 2-way, atomic adds |
+|---|---|---|---|---|
+| out projection, K = 6144 | 43.4 us | 33.9 + 3.0 | 30.3 + 3.8 | 39.9 |
+| in-z projection, K = 5120 | 43.5 | 41.9 + 3.5 | 36.3 + 4.4 | 47.2 |
+
+- **Recorded.** The `--ab` rows put the pieces' rows in the tune DB; the readout root (`k_372b36c38762`) was then
+  recorded alone and took the 4-way split for both products: 152.6 us against 158.8. A 120-schedule tune of each
+  partial found nothing faster than the qkv block.
+- **Served, the 256-row pack exported strictly from this golden, against main's golden exported on the same card,
+  timed alternately twice.** The strict serving audit passes with the 256-row chunk (80 of 80 twins).
+
+| first token | 256 tokens | 7,680 tokens | 197,632 tokens |
+|---|---|---|---|
+| main's golden | 0.047 / 0.047 s | 1.363 / 1.362 s | 78.0 / 78.2 s |
+| the split | 0.047 / 0.046 s | 1.319 / 1.322 s | 76.8 / 77.2 s |
+
+  The 7,680-token first token is under the 1.34 s bar by about 20 ms, 1.97x stock's 0.670 s. This card ran main's
+  pack 18 ms slower than the card of 2026-11-18 did (1.363 against 1.345 s). The products' rows fell 12 us a layer
+  and the root's 6 us, about 9 to 17 ms over the prefill; the first token fell 42 ms. Unlike the MLP tune of
+  2026-11-18, these rows understate what the chunk got; why was not measured.
+- **TPOT moved with the tokens, not the speed.** 8.5 against 8.0 ms at 7,680 tokens, 9.0 against 10.3 ms at
+  197,632, the same at 256. The decode programs are unchanged; the split sums in another order, so greedy decoding
+  takes other tokens and the draft is accepted at another rate. Every cell is inside the TPOT bar.
+
+## The 256-row Gated DeltaNet layer tuned (2026-11-18)
+
+One rented RTX 5090 (vast.ai; 61 vCPUs, driver 620.70, CUDA 13.0 toolkit), main at `41b940d75`. The goal was the
+7,680-token first token, 1.61 s against a bar of 1.34 s, through the Gated DeltaNet layer at 256 rows (0.85 ms
+served, needs about 0.66).
+
+- **The matrix-product arm of #1425 is not offered here.** The recurrence across the four 64-token chunks is one
+  kernel (24 us). Its step also writes a per-step output that reads the state at the output's own coordinates, so
+  `Fold.affine` refuses the step and the carried state's fork has no split to offer. #1425's own measurements
+  say a step this wide loses under composition anyway, so this was not pursued.
+- **The layer was a tune problem.** #1429 recorded the layer's kernel sets again without a tune, so most pieces
+  held the one or two schedules the record tried. Twenty pieces were tuned by name (60 schedules; 150 for the two
+  6144-wide FP8 products, which found nothing better; 250 for the MLP's two NVFP4 products), and the nine roots
+  that hold them were recorded alone. Two names from the golden's row names no longer exist (`k_4f62d9ae0676`,
+  `k_894fb90b13d9`); their kernels were found under their current names in a bench table.
+
+| a root of the 256-row layer, recorded | before | now |
+|---|---|---|
+| MLP gate-up (NVFP4) and its activation pieces | 185.6 us | 143.0 |
+| the readout (two FP8 products, the norm, the solve's consumers) | 225.7 | 158.8 |
+| MLP down (NVFP4) | 95.4 | 79.7 |
+| the input projections (qkv FP8 product) | 94.4 | 90.5 |
+| the chunk's state products | 53.0 | 35.2 |
+| the recurrence across chunks | 25.0 | 24.0 |
+| two small recurrence roots | 41.4 | 33.8 |
+| the gate's cumsum | 10.3 | 0.7 |
+| the layer, all twelve roots | 734 | 569 |
+
+- **Served, one session, the 256-row pack exported strictly from this golden.** First token 0.044 / 1.344 / 79.9 s
+  at 256 / 7,680 / 197,632 tokens (0.054 / 1.61 / 82.4 on 2026-11-17), the 7,680-token cell timed twice (1.345,
+  1.344). TPOT 8.0 / 8.2 / 10.0 ms; memory at rest 28.6 GiB. The strict serving audit passes with the 256-row chunk
+  (80 of 80 twins). The 7,680-token first token misses the bar by 4 ms, 0.3%.
+- **What the rows promised and what the chunk got.** The rows fell 165 us a layer, about 238 ms over a
+  7,680-token prefill; the first token fell 266 ms. But the MLP's wider tune alone was 58 us a layer in its rows
+  and only 25 ms of first token. Its rows are benched with the weight already in the card's L2; a served chunk
+  reads it cold.
+- **No faster schedule is known for** the three FP8 products (51, 42 and 42 us; the qkv one runs about 515 TFLOP/s,
+  the two 6144-wide ones about 390), the MLP products at their new picks, and the recurrence across chunks.
+
+## The 256-row pack on W8A8, against stock in one session (2026-11-17)
+
+One rented RTX 5090 (vast.ai; 46 vCPUs, driver 595.99, CUDA 13.0 toolkit), main at `f1b7171fc`, native and stock
+vLLM 0.32.0 in one session with the settings of the 2026-10-25 section and prompts cut again from this tree. The
+pack is exported with 256-row prefill chunks under strict evidence from this golden alone, and the strict serving
+audit passes with the 256-row chunk (80 of 80 twins).
+
+| | native, 256-row chunks | stock vLLM 0.32.0 | native on 2026-11-15, W8A16 |
+|---|---|---|---|
+| TPOT / TTFT, 256-token prompt | 7.74 ms / 0.054 s | 7.34 ms / 0.160 s | 8.6 ms / 0.068 s |
+| TPOT / TTFT, 7,680-token prompt | 8.89 ms / 1.61 s | 7.96 ms / 0.670 s | 8.7 ms / 2.44 s |
+| TPOT / TTFT, 197,632-token prompt | 10.1 ms / 82.4 s | 10.05 ms / 68.3 s | 11.5 ms / 113 s |
+| device memory at rest | 28.6 GiB | 30.6 GiB | 28.9 GiB |
+
+- **Against the bar.** TPOT is inside it in every cell (1.05x, 1.12x and 1.01x stock; the bar 1.2x, 1.2x and 1.5x).
+  The first token is ahead of stock at 256 tokens, inside the bar at 197,632 (1.21x, the bar 2x) and outside it at
+  7,680: 2.4x stock, where 2x is 1.34 s. Every native cell was run twice, on two exports of the pack, and repeats to
+  about 1%. GSM8K was not scored and draft acceptance was not read in this session.
+- **The golden.** Main's file already held the 256-row Gated DeltaNet program as #1420 traces it, fully recorded,
+  so this file is main's plus the records of the section below for the other programs. Four roots were open after
+  that and are recorded here, each with its pieces tuned and the root recorded alone: the 16-row program's first
+  and second root (49 and 93 us) and its small recurrence root (28 us), and the 64-row program's second root
+  (125 us). A record compiles every root of its program, so the three 16-row roots had to be benched before any
+  of them could be recorded. Two roots of an older 16-row program that no fresh trace gives are dropped with the
+  pieces only they reached, and two rows of one alternative piece are proposals again.
+- **Where a 256-row chunk goes.** A 7,680-token prefill is 30 chunks of about 53 ms. From `nsys
+  --cuda-graph-trace=node` over ten 256-token and four 7,680-token requests (130 chunks), kernel time a chunk: the
+  Gated DeltaNet layers 40.8 ms (0.85 ms a layer), the attention layers 11.1 ms (`post` 5.5, the fold 3.4, `pre`
+  2.2), everything else under 1 ms. So the chunk is kernel time now: the 25 ms that no row explained on 2026-11-15
+  is not there on this pack. Inside a Gated DeltaNet layer the two MLP kernels take 161 and 94 us and the largest
+  recurrence and projection pieces 71, 58, 53 and 52 us.
+- **Where a decode step goes.** The same trace holds 1,497 verify steps. The three-row Gated DeltaNet programs take
+  13.2 ms of kernel time a step, more than everything else in the step together: the next are the 16-row `post`
+  and `pre` programs (2.2 and 1.2 ms), the head (1.4 ms) and the drafter (1.2 ms). One three-row kernel alone,
+  71 us a launch, is 3.4 ms a step.
+- **What the 7,680-token cell still needs.** 1.34 s is about 44 ms a chunk, 9 ms less than now. Only the Gated
+  DeltaNet layers hold that much.
+
+## Nineteen W8A8 roots recorded (2026-11-16)
+
+The W8A8 programs of the section below had no rows in this golden, so no strict export worked on main. Recorded on
+one rented RTX 5090 (48 vCPUs, CUDA 13.3), main at `0d69a2def`: every root the fresh trace adds, 19 of them, each
+with a cut route, its pieces tuned (`--tune 40`) and the root recorded alone under strict evidence. The golden
+drops the four targets only the replaced W8A16 programs wrote. The rental ended before the export passed: no pack
+was served and no cell was timed in this session.
+
+Main then moved under these records: #1420 traces the 256-row Gated DeltaNet program another way and settles a
+new normal form, which re-keys pieces of the first root at 3, 16 and 64 rows. The section above holds what was
+recorded again; the 256-row column below is the program as it was traced before #1420.
+
+| a layer's new roots, warm | 1 row | 2 rows | 3 rows | 16 rows | 64 rows | 256 rows |
+|---|---|---|---|---|---|---|
+| Gated DeltaNet, first / second root | 94 us (one root) | 59 / 34 | 61 / 38 | 45 / 100 | 58 / 143 | 114 / 204 |
+| attention `pre` | | | | 35 | 52 | 128 |
+| attention `post` (the out projection's root) | | | | 18 | 31 | 76 |
+
+The any-width `pre` and `post` roots take 233 and 94 us at 512 rows.
+
+- **What is left before a strict export.** Five small recurrence roots that #1411's restamp left as proposals: one
+  of the 16-row program and four of the 256-row one. Routes were benched for all five (37 us; 6, 41, 0.7 and 229 us,
+  the last untuned) and none was recorded: the strict record of each stops in the 16-row program's first root, at a
+  piece (`type_as`, the FP8 codes) that one route cuts and another leaves whole, where the whole piece's measured
+  row is not among the schedules the family compile offers. The export from this golden alone gets through the
+  vision tower, the drafter and the decode and verify programs and stops at the 256-row prefill program's first
+  such root.
+- **What the rows say, with those five missing.** A 256-row Gated DeltaNet layer sums to 0.65 ms without the four
+  unrecorded roots (0.86 ms before, all roots) and an attention layer to 0.69 ms (0.90 ms). A three-row Gated
+  DeltaNet layer of the verify step sums to 0.14 ms. Sums of isolated rows, not a measurement of a chunk or a step.
+- **The routes.** As the priors pick them, all 19 roots run as one kernel on one block and hang. What worked: cut
+  every contraction, every reduction and every whole output, on the root and on each piece; inside a piece that
+  encodes an FP8 activation, cut the activation too, so the products are pure e4m3 products; leave a
+  contraction's other operands inside it. Cutting an operand that gathers the chunk state out of its product
+  writes a 200 MB buffer (the 256-row second root: 2.4 ms against 0.20 ms). Cutting every seam makes copy kernels
+  (the one-row root: 294 us against 94 us). The priors then give a state contraction a cooperative reduce on a
+  grid of up to 393,216 blocks (175 us) where a tuned tile takes 3 us, so every piece over a few microseconds has
+  to be tuned by name.
+- **Two things that cost the session time.** The first 256-row pack was exported without strict evidence to
+  profile it, and never returned its first token: the priors' picks for the unrecorded roots are that slow. And
+  the host stopped the instance once; the tune DB was in memory and its unrecorded rows were lost.
+
+## The FP8 layers as W8A8, measured root by root (2026-11-15)
+
+The checkpoint declares its FP8 leaves' activations static: a modelopt `config_groups` entry with 8-bit float
+weights and inputs that are not dynamic, and an `input_scale` beside each linear. The loader read static FP8 only
+from `quant_method: fp8`, so these linears ran as W8A16. It now reads the group too, and every attention q/k/v/o and
+every Gated DeltaNet in_proj_qkv, in_proj_z and out_proj is a W8A8 product on the e4m3 tensor-core instruction, the
+checkpoint's own arithmetic and stock vLLM's. The MLPs and the head stay NVFP4. Measured on a rented RTX 5090
+(CUDA 13.3, 14 vCPUs), each root recorded under strict evidence, before main's block-scaled FP8 instruction (#1418).
+
+- **The product.** The 256-row in-projection qkv (256 x 5,120 x 10,240) takes 81 us as W8A8 untuned against 175 us
+  as W8A16 (131 tuned); at 512 rows 148.5 against 323.
+- **Attention halves, a layer, warm:** `pre` 41.7 / 75.2 / 162.4 / 252 us at 16 / 64 / 256 / 512 rows (W8A16
+  `pre256` about 255), `post` 26.2 / 40.0 / 72.5 / 117.4.
+- **Gated DeltaNet roots, a layer**, against the cheapest W8A16 route the golden held (warm):
+
+  | root | W8A16 warm | W8A8 warm | W8A8 cold |
+  |---|---|---|---|
+  | 1 row | 82.3 us | 75.1 | 143.3 |
+  | 2 rows, `pre` / `post` | 105.4 / 183.9 | 32.8 / 45.7 | 64.6 / 96.0 |
+  | 3 rows, `pre` / `post` | 49.7 / 119.2 | 28.4 / 53.7 | 62.2 / 97.6 |
+  | 16 rows, `pre` / `post` | 369.0 / 488.4 | 29.3 / 100.2 | 64.3 / 153.1 |
+  | 64 rows, `pre` / `post` | 200.8 / 166.2 | 48.9 / 145.7 | 72.6 / 202.3 |
+  | 256 rows, `pre` / `post` | 219.6 / 296.8 | 108.8 / 234.2 | 131.0 / 289.6 |
+
+  The large drops at 2 to 16 rows are partly schedules the old routes never tried, not only the FP8 operand.
+- **The route that works.** Cut the contraction seams first, so one piece holds every projection, then the FP8
+  seams inside it: one kernel writes the codes, one piece is pure e4m3 products. Cutting the FP8 seams first
+  recomputes the projections (480 us for `pre256` against the W8A16 route's 255). K chunks of 2 win at 256 rows and
+  up (the `pre256` q product 229 -> 111 us; the prior picks 8). The chunk-output contractions want `t16x8` or
+  `t16x16` tiles (3 to 28 us) where the prior picks a cooperative reduce (0.1 to 3.5 ms).
+- **in_proj_z.** It shares in_proj_qkv's calibrated scale. One shared decoded value crossed the recurrence's kernel
+  boundary as a 16-bit buffer, so z ran on the bf16 instruction. Each linear now decodes the shared codes itself:
+  the 256-row z product 102.1 -> 57.3 us cold, the `post` root 290.1 -> 248.6.
+- **The triangular inverse.** At 256 rows it is a 61-step rolled scan that stored every step's 64 x 64 matrices
+  (192 MB a layer) while only the last was read. It now stores the last alone: 129 -> 39 us cold.
+- **Not measured end to end.** The golden here still holds the W8A16 programs. A fresh trace now gives the W8A8 ones,
+  so the next strict export of this recipe needs those roots recorded first. Summed from the rows, a 256-row chunk
+  would drop from 67 ms to about 51 ms, about 1.5 s to the first token at 7,680 tokens (2.0 s measured with
+  W8A16 on this card, the bar 1.51 s); an estimate from isolated rows, not a measurement.
+- **Left open.** One FP8 activation is offered as one seam per reader, and those seams do not group, so the kernel
+  that writes the codes writes two identical copies. Every `post` bench warns that its wrong-answer reference is
+  unusable. A verify step's state copy into the program's output costs about 8 us a layer (0.38 ms a step); removing
+  it re-forms the scan's routes in three goldens and is left for its own change.
+
+## A 256-row prefill chunk, recorded and timed (2026-11-15)
+
+Native generation can run a prompt in 256-row chunks (`--prefill-size 256`, `SERVE_NATIVE_PREFILL=256`), keeping the
+64-row chunk and the decode width for a prompt's tail. This recipe still serves 64-row chunks; the golden now holds
+every program of the wider chunk. Measured on one rented RTX 5090 (48 vCPUs, 108 GiB of RAM, PCIe Gen4 x16, driver
+610.57, CUDA 13.3), one session, both packs exported from this golden alone under strict evidence and served by the
+same build. The client and settings are the 2026-10-25 section's; the prompts are cut again from this tree's Markdown.
+Stock vLLM was not measured in this session, so the bar below is the 2026-11-12 one.
+
+| | 64-row chunks | 256-row chunks | bar |
+|---|---|---|---|
+| first token, 256-token prompt | 0.147 s | 0.068 s | 0.32 s |
+| first token, 7,680-token prompt | 4.46 s | 2.44 s | 1.51 s |
+| first token, 197,632-token prompt | 172 s | 113 s | 136 s |
+| TPOT at 256 / 7,680 / 197,632 | 8.84 / 8.78 / 11.9 ms | 8.60 / 8.67 / 11.5 ms | 9.44 / 9.28 / 14.3 ms |
+| device memory at rest | 28.6 GiB | 28.9 GiB | |
+| GSM8K strict / flexible match | 0.690 / 0.735 | 0.675 / 0.695 | |
+| twins that deploy from the golden alone | 67 of 67 | 80 of 80 | |
+
+- **Width halves the first token and does not reach the 7,680-token bar.** A 256-row chunk takes about 81 ms where
+  four 64-row chunks take about 149 ms. The bar needs about 45 ms a chunk. The golden's rows hold about
+  55.5 ms of it: a Gated DeltaNet layer is 0.86 ms (FP8 projections 0.40, MLP 0.29, the recurrence 0.16) and an
+  attention layer 0.90 ms at a 4,096 window (projections 0.40, MLP 0.28, the fold 0.21). Over the chunk the FP8
+  projections are 25.5 ms, the MLPs 18.6 ms, the recurrence 7.4 ms and the fold 3.3 ms. About 25 ms is in no row;
+  a served chunk was not profiled. (Corrected 2026-11-16: the split first written here counted the MLP twice.)
+- **The 197,632-token first token is inside the bar.** Long-window attention at 256 rows takes 4.96 ms a layer at
+  131,072 positions, 3.1x the 64-row fold for four times the rows.
+- **GSM8K.** The two packs differ by 0.015 strict and 0.040 flexible, with a standard error of 0.033 on each score:
+  inside one standard error on strict, 1.2 on flexible. The same prompts continue differently after 0 to 110
+  characters on the two packs, and both continuations read well; the kernels differ at every width, so their
+  rounding does.
+- **What was recorded.** The last three 256-row targets: the MLP's gate and up projection kernel (184 us) and the
+  attention fold at both window ranges (207 us at 4,096, a 2-way key split; 4.96 ms at 131,072, a 16-way one). As
+  the priors pick it, that fold takes 3.8 ms and 117 ms. The drafter's two 256-row programs are recorded again with
+  the weight layouts its narrower programs settle (0.36 and 0.97 ms, as before); recorded alone they were kernels an
+  export never builds. The plugin's any-width `pre` program, the one twin the strict audit failed on, is recorded.
+- **No native pack exported on main before this session's fixes.** Token selection carries the picked index, a
+  64-bit integer, through a warp shuffle and through a 32-bit float slab, and the PTX compiler that replaced nvcc had
+  a rule for neither.
+
+## One cache read per verify step, and the golden measured again (2026-11-12)
+
+A verify step's attention now folds its three rows beside the query group, so every row shares one read of the
+key-value cache; before, each row read every slice. Measured on one rented RTX 5090 (CloudRift; 14 vCPUs of a Ryzen 7
+7800X3D, 21.5 GiB of RAM with swap on, PCIe Gen5 x16, driver 580.159, CUDA 13.3), one session, native and stock
+vLLM 0.32.0 both. The client and settings are the 2026-10-25 section's; the prompts are cut again from this tree's
+Markdown, so acceptance differs from the earlier sessions'. The pack exports under strict evidence from the golden
+alone.
+
+**The golden first.** On main the file held 225 measured rows of 415: #1365's normal form re-keyed the rest, and a
+strict export stopped at its first fork. This session measured the demoted schedules again on the card (the file now
+holds 375 measured rows of 412) and recorded the new verify programs. Three things needed more than a re-measure:
+
+- **A split attention's combine kernel is priced at its window.** An export prices each range of windows at its own
+  window, and a record stores the combine kernel's row at the stored program's hint. With that row at another size the
+  split's arm has no price, the unsplit kernel's row wins, and nothing fails: a pack exported that way ran its decode
+  attention unsplit (389 µs a layer against 11) and gave 10.6 ms a token at 256 tokens and 6.1 s to the first token
+  at 7,680. Every attention twin's split is recorded again at its window, and each combine row is stored under the
+  window it was measured at.
+- **One Gated DeltaNet piece of the 64-row program had no row.** The compile's own pick for it takes 336 µs a layer;
+  the schedule its sibling pieces carry takes 7.7 µs and is the row recorded.
+- **Two schedules no longer realize** (a 64-row Gated DeltaNet projection piece and one alternative of the three-row
+  program). The first is recorded at the schedule the compiler realizes in its place, 49.5 µs; the second is left a
+  proposal, beside the plugin's any-width `pre` piece, which native does not run.
+
+| twin | at 4,096 | at 131,072 |
+|---|---|---|
+| `attend1` (decode) | g32k, 10.7 µs (11.1) | g64k, 183 µs (205) |
+| `attend3` (verify), rows folded | g32k, 12.5 µs (22.5) | g32k, 183 µs (487) |
+| `attend16` | g16k, 39.1 µs (41.7) | g32k, 852 µs (974) |
+| `attend64` (chunk) | g8k, 78.6 µs (73.0) | g32k, 1,601 µs (1,590) |
+
+The 2026-11-07 times, on another card, are in brackets. The verify step's other new programs take 2.3 µs (the rotary
+store, which now hands the query out per key-value head) and 0.7 µs (the unfold that puts the rows back in order).
+
+| | native, this branch | stock vLLM 0.32.0 | native on 2026-11-07, another card |
+|---|---|---|---|
+| TPOT / TTFT, 256-token prompt | 9.84 ms / 0.143 s | 7.87 ms / 0.159 s | 8.68 ms / 0.151 s |
+| first token, 257-token prompt | 0.165 s | 0.127 s | 0.172 s |
+| TPOT / TTFT, 7,680-token prompt | 8.72 ms / 4.37 s | 7.73 ms / 0.753 s | 8.55 ms / 4.62 s |
+| TPOT / TTFT, 197,632-token prompt | 11.4 ms / 172 s | 9.54 ms / 67.9 s | 14.7 ms / 188 s |
+| TPOT / TTFT, 261,632-token prompt | 11.4 ms / 251 s | does not fit | 17.7 ms / 277 s |
+| drafts accepted at 256 / 7,680 / 197,632 / 261,632 | 63 / 77 / 68 / 75% | not read: its stream spaces every token | 75 / 79 / 71 / 64% |
+| device memory at rest | 27.9 GiB | 30.4 GiB | 27.9 GiB |
+| GSM8K strict / flexible match | 0.725 / 0.755 | | 0.715 / 0.765 |
+
+- **Against this session's stock column.** TPOT is inside the bar at 7,680 tokens (1.13x stock, the bar 1.2x) and
+  at 197,632 (1.20x, the bar 1.5x) and outside it at 256 (1.25x). The first token is ahead of stock at 256 tokens and
+  behind at 7,680 (5.8x, the bar 2x) and at 197,632 (2.5x). Native holds 2.5 GiB less of the device and serves the
+  whole window, which stock does not fit.
+- **The long-window decode gate, met.** The captured verify step takes 26.4 ms at 197,632 positions (the target's
+  attention 4.5 ms, the drafter's 0.5) against 21.6 ms at a window of up to 8,192 (attention 0.35 ms): +4.8 ms, where
+  the bound is 8 ms and the 2026-11-07 step was +14.4.
+- **The short cells.** The step is 21.6 ms where 2026-11-07 captured 21.1; TPOT at 256 tokens reads higher here
+  because these prompts accept fewer drafts (2.26 tokens a step).
+- **GSM8K holds:** 0.725 strict and 0.755 flexible match on native (standard error 0.032), against 0.715 / 0.765 on
+  2026-11-07. Stock was not scored in this session, and the probe tokens were not compared.
+
+Where the time goes, from `nsys --cuda-graph-trace=node` (one request at 7,680 tokens and one at 197,632), each
+launch priced at its kernel's median:
+
+| launches | 64-row chunk | verify step, up to 8,192 | verify step, 197,632 |
+|---|---|---|---|
+| Gated DeltaNet layers (48) | 27.7 ms | 14.3 ms | 14.4 ms |
+| attention layers: `post` (16) | 3.0 ms | 2.2 ms | 2.3 ms |
+| attention layers: `pre` (16) | 2.8 ms | 1.7 ms | 1.7 ms |
+| attention | 1.2 ms | 0.35 ms | 4.5 ms |
+| output head (one row; a verify step runs it three times) | 0.45 ms | 1.3 ms | 1.3 ms |
+| the drafter's layer and prologue | 0.44 ms | 1.4 ms | 1.9 ms |
+| state carry, rotary store, unfold, the rest | 0.3 ms | 0.3 ms | 0.3 ms |
+| sum | 35.9 ms | 21.6 ms | 26.4 ms |
+
+The 197,632-token first token is 171 s of kernels: 86 s in the Gated DeltaNet layers, 62 s in attention (69.9 s on
+2026-11-07), 18 s in the attention layers' halves. A 64-row chunk's Gated DeltaNet layers take 577 µs each; the largest
+launches are the MLP gate and up (74 µs), the convolution piece (71 µs), `k_slice_unsqueeze_reduce` (59 µs) and the
+MLP down (54 µs).
+
+**A 256-row chunk does not load yet.** Traced at 256 rows the Gated DeltaNet layer has twelve root kernels where the
+64-row one has four: the recurrence across its four 64-token chunks adds eight. No golden row covers them, and the
+compile's own cuts leave four workspaces of `[4, 64, 64, 48, 48, 128]` FP32 a layer, 18 GiB each, so the pack runs out
+of device memory at load. Under the 64-row kernel's recorded route one piece of the 256-row kernel does not finish in
+80 s. A wide chunk therefore needs its own recorded route before it can be timed, and no time for one is in this
+section.
+
 ## The FP8 cache staged into shared memory: milestone 5 met, 6 still missed (2026-11-07)
 
 Native attention's FP8 key-value cache now copies into shared memory, 16 bytes per copy, before the tensor-core fold

@@ -1,15 +1,13 @@
-"""Fusion's subroutine calls expand to the body an inline expansion keys as: one form for executable CSE, identity
-and Tile IR."""
+"""A kernel computes what its calls compute, and a buffer renaming keeps a shared definition one. A reader that needs
+every operation reads the kernel written out. The expansion is the statement crate's, tested beside it."""
 
 import numpy as np
 import pytest
 
-from emmy.compiler.graph import Graph, Tensor
-from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import definitions, expand_calls
-from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Assign, Body, Call, Write, normalize_body, parse_body, prepare_body
-from emmy.compiler.pipeline import Pipeline
+from emmy.compiler.ir.loop import LoopOp, splice_loops
+from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.stmt import Body, Call, parse_body, written_out
+from tests.compiler.helpers import same_computation
 
 _PROJECT = """
 sub project(row in 0..3, col in 0..8) -> sum:
@@ -37,16 +35,13 @@ for k in 0..3:
 
 
 @pytest.mark.parametrize("offset", [0, 4])
-def test_shifted_calls_preserve_values_and_share_common_loads(offset):
+def test_shifted_calls_preserve_values(offset):
     body = _body(offset)
-    prepared = prepare_body(body)
-    assert len(definitions(prepared)) == 1
-    assert len(tuple(prepared.iter_of_type(Call))) == (1 if offset == 0 else 2)
-
-    op = LoopOp(body=expand_calls(body))
-    assert not tuple(op.body.iter_of_type(Call))
-    assert len(op.body.accums) == (1 if offset == 0 else 2)
-    assert len([load for load in op.body.loads if load.input == "x"]) == 1
+    op = LoopOp(body=body)
+    flat = op.written_out().body
+    assert not tuple(flat.iter_of_type(Call))
+    assert same_computation(op.body, body) and same_computation(flat, body)
+    assert not same_computation(flat, _body(offset + 1))
     x = np.linspace(-1, 1, 48, dtype=np.float32).reshape(3, 16)
     weight = np.linspace(-0.5, 0.5, 128, dtype=np.float32).reshape(8, 16)
     inputs = {"x": x, "weight": weight}
@@ -55,78 +50,65 @@ def test_shifted_calls_preserve_values_and_share_common_loads(offset):
     np.testing.assert_allclose(actual, projected + np.roll(projected, -offset, axis=1), rtol=2e-6, atol=2e-6)
 
 
-def test_full_cse_crosses_distinct_definitions_and_tile_lift():
-    compact = _body(0, other="another_projection", definitions=_PROJECT + _PROJECT.replace("sub project", "sub another_projection"))
-    shared = _body(0)
-    assert len(definitions(compact)) == 2
-    assert expand_calls(compact).structural_key() == expand_calls(shared).structural_key()
-    op = LoopOp(body=expand_calls(compact))
-    assert len(op.body.accums) == 1
-    graph = Graph()
-    graph.add_node(op, [], Tensor("out", (3, 8)), node_id="out")
-    graph.outputs = ["out"]
-    tile = Pipeline.build(["tile/lift"], select=["lift"]).run(graph).nodes["out"].op
-    assert len(tile.loop_body.accums) == 1
-
-
-def test_outlining_preserves_inline_identity():
-    """Equivalent outlining affects neither the exact identity nor the compute-unit-clustered one."""
-    compact = _body(4)
-    (target,) = definitions(compact)
-
-    def inline(stmt):
-        if not isinstance(stmt, Call):
-            return stmt
-        rename = {name: f"{stmt.name}_{name}" for name in (*target.body.definitions, *target.body.axis_names)}
-        sigma = Sigma(dict(zip(target.params, stmt.args, strict=True)))
-        copy = parse_body(f"{stmt.name} = copy({rename[target.result]})")
-        return (*[s.rename(rename).substitute(sigma) for s in target.body], *copy)
-
-    inlined, expanded = compact.map(inline), expand_calls(compact)
-    for structural in (False, True):
-        assert expanded.identity(structural=structural).key == inlined.identity(structural=structural).key
-
-
 def test_buffer_renaming_preserves_shared_definitions():
     compact = _body(4)
     renamed = compact.rename_buffers({"x": "input", "weight": "matrix", "out": "output"})
     assert len(definitions(renamed)) == 1
     assert definitions(renamed)[0].buffers == ("input", "matrix")
-    expanded = LoopOp(body=expand_calls(compact)).body.rename_buffers({"x": "input", "weight": "matrix", "out": "output"})
-    assert expand_calls(renamed).structural_key() == expanded.structural_key()
+    expanded = written_out(compact).rename_buffers({"x": "input", "weight": "matrix", "out": "output"})
+    assert written_out(renamed).structural_key() == expanded.structural_key()
 
 
-def test_a_body_without_output_writes_expands_from_its_terminal_values():
-    body = _body(0).map(lambda stmt: None if isinstance(stmt, Write) else stmt)
-    normalized = normalize_body(expand_calls(body))
-    assert not tuple(normalized.iter_of_type(Call))
-    assert len(normalized.accums) == 1
-    assert len(normalized.loads) == 2
+_PROJECTION = """
+for i in 0..4:
+    for j in 0..6:
+        for k in 0..8:
+            xv = load x[i, k]
+            wv = load {weight}[j, k]
+            p = multiply(xv, wv)
+            s <- add(s, p) over k
+        {out}[i, j] = s
+"""
+
+_PRODUCT = """
+for i in 0..4:
+    for j in 0..6:
+        gv = load gate[i, j]
+        uv = load up[i, j]
+        y = multiply(gv, uv)
+        out[i, j] = y
+"""
 
 
-def test_nested_calls_freshen_locals_without_capturing_arguments():
-    wrapper = _PROJECT + "sub wrapper(row in 0..3, col in 0..8) -> result:\n    result = call project[x, weight](row, col)\n"
-    # A name resembling an inliner's generated local must remain a caller coordinate.
-    compact = _body(4, target="wrapper", definitions=wrapper).map(lambda stmt: stmt.rename({"k": "k__call0"}))
-    assert expand_calls(compact).structural_key() == expand_calls(_body(4)).structural_key()
+def test_two_projections_against_one_operand_are_one_reduction():
+    """Fusion joins the two projections and their product. They are one reduction of the shared operand over two weights:
+    the lift forms one fold with two states."""
+    from emmy.compiler.pipeline.passes.tile._row import lift_kernel
 
+    loops = {
+        "gate": LoopOp(body=parse_body(_PROJECTION.format(weight="wg", out="gate"))),
+        "up": LoopOp(body=parse_body(_PROJECTION.format(weight="wu", out="up"))),
+        "out": LoopOp(body=parse_body(_PRODUCT)),
+    }
+    kernel = splice_loops(loops, {("out", "gate"): ("gate", "gate"), ("out", "up"): ("up", "up")}, roots=(("out", "out"),))
+    meant = """
+for i in 0..4:
+    for j in 0..6:
+        for k in 0..8:
+            xv = load x[i, k]
+            gw = load wg[j, k]
+            uw = load wu[j, k]
+            g <- add(g, xv * gw) over k
+            u <- add(u, xv * uw) over k
+        y = multiply(g, u)
+        out[i, j] = y
+"""
+    assert same_computation(kernel.body, parse_body(meant))
+    rng = np.random.default_rng(0)
+    arrays = {"x": rng.standard_normal((4, 8)), "wg": rng.standard_normal((6, 8)), "wu": rng.standard_normal((6, 8))}
+    arrays = {name: value.astype(np.float32) for name, value in arrays.items()}
+    got = kernel.forward(*(arrays[name] for name in kernel.inputs))
+    np.testing.assert_allclose(got, (arrays["x"] @ arrays["wg"].T) * (arrays["x"] @ arrays["wu"].T), rtol=1e-5, atol=1e-5)
 
-def test_normalization_drops_an_unused_value_the_expansion_kept_beside_output_writes():
-    """A value no store reaches is work the kernel never needed: the expansion keeps it, normalization drops it."""
-    body = parse_body(f"{_body(0)}\nunused = exp(external)")
-    normalized = normalize_body(expand_calls(body))
-    assert len(normalized.writes) == 1
-    assert not any(isinstance(stmt, Assign) and "exp" in str(stmt.value) for stmt in normalized.iter())
-
-
-def test_formal_coordinates_do_not_capture_canonical_axis_names():
-    canonical = _PROJECT.replace("row", "a0").replace("col", "a1")
-    assert expand_calls(_body(4, definitions=canonical)).structural_key() == expand_calls(_body(4)).structural_key()
-
-
-def test_expansion_does_not_capture_free_caller_coordinates():
-    body = parse_body(_PROJECT + "result = call project[x, weight](wv_s1, 0)")
-    normalized = normalize_body(expand_calls(body))
-    (load,) = [stmt for stmt in normalized.loads if stmt.input == "x"]
-    assert str(load.index[0]) == "wv_s1"
-    assert "wv_s1" not in normalized.definitions
+    tile = lift_kernel(kernel)
+    assert [len(view.exposes) for view in tile.views if view.axis is not None] == [2]

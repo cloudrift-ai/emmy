@@ -1,11 +1,15 @@
 # Qwen3.8-27B at EXL3 5.0 bpw on one V100 SXM3 32GB
 
+**2026-12-14: the golden this report describes is deleted.** The compiler re-keyed all four kernels it still held, no
+row survived the restamp, and no V100 was in reach to re-record it. A record run on the card restores it. The report
+below is the qualification as it was measured.
+
 Compiler-qualified 2026-09-14 against `604ce74ea` on a CloudRift V100 node. This replaces the
 2026-09-13 qualification against `9095cb297`: the compiler's region formation changed under it, so
 every kernel that file recorded stopped existing and the whole inventory was re-traced and
 re-measured.
 
-This recipe has a golden and **no serving lane**. Nothing serves this checkpoint on this card: stock
+This recipe had a golden and has **no serving lane**. Nothing serves this checkpoint on this card: stock
 vLLM has neither sm_70 support nor an EXL3 quantization method, and the 1Cat-vLLM Volta fork does not
 read EXL3 either. The golden below is compiler evidence — measured CUDA kernels for the model's
 decoder path — and it does not imply that the model can be served here. It cannot.

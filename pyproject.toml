@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "emmy-ml"
-version = "0.3.23"
+version = "0.3.27"
 description = "Optimized LLM compiler, benchmarking, and deployment stack."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -42,13 +42,20 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-asyncio", "pytest-xdist", "ruff"]
+# pytest below 9.2 (verified 2026-12-02): 9.2.0 dropped the node field that pytest-xdist 3.8.0 writes a test's
+# `xdist_group` into, so `--dist=loadgroup` routed every test alone and said nothing. The groups bound
+# what the workers hold at once (the prior reproduction gate's pools); without them a CI runner ran out of memory.
+# pytest-xdist below 3.9 (verified 2026-12-12): 3.9.0 loses the group with pytest 9.1 too.
+# `tests/test_xdist_groups.py` fails on a pair that loses the groups; lift the caps when it passes on a newer one.
+test = ["pytest<9.2", "pytest-asyncio", "pytest-xdist<3.9", "ruff"]
 # transformers window (verified 2026-10-15): 5.19, the version the 1Cat-vLLM v1.5.1 image ships, so a Qwen3.8-Flash-Next
 # (`qwen4_exp`, 5.16+) layer traces as it runs there. Serving images keep their own Transformers, so the GDN state wrapper
 # speaks the linear-attention cache protocol of 5.14 too. Known gap: vllm 0.23 (the `serving` extra) cannot build
 # gemma-4's ModelConfig on 5.15+ (AmbiguousGlobalPerLayerAttributeError on per-layer head_dim), so a local gemma-4
 # `emmy serve` through that extra fails; deployed images are unaffected.
-compile = ["torch", "transformers>=5.19,<5.20", "cppyy==3.5.0", "safetensors", "llvmlite>=0.49,<0.50"]
+compile = ["torch", "transformers>=5.19,<5.20", "safetensors"]
+# CPU LLVM backend (Context.for_cpu) and Loop C++ JIT runner; cpycppyy builds from sdist on Linux and needs python3.12-dev.
+cpu = ["cppyy==3.5.0", "llvmlite>=0.49,<0.50"]
 image = ["diffusers>=0.39,<0.40"]
 # vLLM out-of-tree embedding plugin (emmy/serving); vllm pins its own torch.
 # >=0.23: 0.22.1's FlashInfer dispatch cannot run gemma-4's 512-dim global attention
@@ -56,14 +63,14 @@ image = ["diffusers>=0.39,<0.40"]
 # fastapi<0.137 workaround cap is gone: vllm 0.23 pins `fastapi[standard]<0.137`
 # upstream, and prometheus-fastapi-instrumentator 8.0.1 fixed the underlying
 # `_IncludedRouter` crash anyway.
-serving = ["vllm>=0.23,<0.24"]
+serving = ["vllm>=0.23,<0.24", "transformers>=5.19,<5.20", "safetensors"]
 # lm-eval harness for the output-correctness gate (scripts/run_lmeval_gate.py);
 # [api] carries the local-completions client deps (aiohttp, tenacity, tiktoken).
 eval = ["lm-eval[api]>=0.4.9"]
 visualize = ["playwright>=1.40"]
 # flash-attn requires torch at build time, install separately:
 #   pip install flash-attn --no-build-isolation
-dev = ["pytest", "pytest-asyncio", "pytest-xdist", "ruff", "matplotlib", "graphviz", "torch", "transformers>=5.19,<5.20", "diffusers>=0.39,<0.40", "cppyy==3.5.0", "safetensors", "llvmlite>=0.49,<0.50", "playwright>=1.40"]
+dev = ["pytest<9.2", "pytest-asyncio", "pytest-xdist<3.9", "ruff", "matplotlib", "graphviz", "torch", "transformers>=5.19,<5.20", "diffusers>=0.39,<0.40", "cppyy==3.5.0", "safetensors", "llvmlite>=0.49,<0.50", "playwright>=1.40"]
 
 [project.urls]
 Homepage = "https://github.com/cloudrift-ai/emmy"
@@ -75,8 +82,7 @@ include = ["emmy*"]
 
 [tool.setuptools.package-data]
 # Model-agnostic hardware goldens; model goldens are staged with their recipes below.
-# ``search/freezes/`` is deliberately NOT here: a measurement freeze is evaluation data for
-# `emmy fit` / `emmy eval prior`, which a wheel install never runs, and it is several MB per card.
+# ``search/candidates/records/`` is deliberately NOT here: a candidate file is data no compile reads.
 "emmy.compiler.pipeline.search.golden" = ["records/*.json"]
 "emmy.compiler.pipeline.search.prior" = ["weights/*.json"]
 # Staged out of the top-level recipes/ by `scripts/prepare_dist.py --recipes`
@@ -119,8 +125,13 @@ emmy = "emmy.dynamo:emmy_backend"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# A compile that goes on without a cut it cannot build is right for a user and a fault for us.
+filterwarnings = ["error::emmy.compiler.pipeline.fork.ArmLeftOut"]
 markers = [
+    "known_gap: the parameters of a test that hold a known gap of pull request #1710; each is a strict xfail; it goes with the last of them",
     "perf: GPU performance comparison vs PyTorch (deselected by default; run with `pytest -m perf`)",
+    "goldens: a node that reads a repository golden other than the RTX 5090's; deselected by default, run nightly with `pytest -m goldens`",
+    "sweep: an exhaustive run on the card (a math function over every f32 input, every corpus case through both code generators); deselected by default, run with `pytest -m sweep`",
 ]
 
 [tool.ruff]

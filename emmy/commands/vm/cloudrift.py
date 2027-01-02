@@ -74,7 +74,9 @@ async def _handle_delete(args):
         from emmy.provisioning.cloudrift import terminate_instances_by_tags  # noqa: PLC0415
 
         tags = [tag for value in args.tag for tag in value.split(",") if tag]
-        await terminate_instances_by_tags(api_key, tags, args.api_url, audit_attempts=args.audit_attempts, audit_delay=args.audit_delay)
+        await terminate_instances_by_tags(
+            api_key, tags, args.api_url, audit_attempts=args.audit_attempts, audit_delay=args.audit_delay, dry_run=args.dry_run
+        )
         return
     success = await delete_instance(
         api_key=api_key,

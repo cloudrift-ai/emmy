@@ -20,7 +20,7 @@ kernels. A curated list describes its programs in prose and shapes, so it drifts
 without anything noticing: this one still claimed "Emmy currently emits FP32 only" long after that
 stopped being true, and its `EMMY_BK` parametrization pinned a knob that no longer existed, so both
 of its cells ran the same compile. A corpus case stores the program itself, is replayed by the
-correctness lane on every commit, and carries its own realization contract.
+default suite on every commit, and carries its own realization contract.
 
 Those twelve kernels survive as `cases/qwen3emb/` — RMSNorm at the layer and per-head widths, the
 Q and K/V projections, causal GQA attention, `o_proj` and `down_proj` with the residual fused into
@@ -63,7 +63,8 @@ SM/DRAM/FMA throughput, registers), appended as extra table columns and nested p
 nothing.
 
 Bench subprocesses coordinate on a per-uid advisory GPU lock (`EMMY_GPU_LOCK`), so only the
-kernel-launch phase serializes across xdist workers; trace, compile and dump-writing run unlocked.
+part that launches serializes across xdist workers, PyTorch's reference forward and the whole `torch.compile` build
+(its autotune times kernels) included; trace, Emmy's compile and dump-writing run unlocked.
 
 **Never write a benchmark script.** `emmy run --bench --json` is the record every consumer reads,
 and `--record` writes a measured latency back into a case. A missing capability there is a flag to

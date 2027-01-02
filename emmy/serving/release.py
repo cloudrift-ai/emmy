@@ -16,6 +16,36 @@ from emmy.publish import model_slug
 # (decode_bucket, 256] ride this twin via the prefix upload (pad-up; per-token-independent),
 # wider row sets fall to the symbolic program. Every boot with an any-width program builds it.
 EXPERT_PREFILL_M = 256
+# The grouped prefill programs' expert count: on experts sliced across ranks, a prefill step runs its experts in
+# launches of this many, each against blocks of its rows: the decode bucket's for the experts routed that many rows or
+# fewer, ``EXPERT_PREFILL_M`` for the rest. The wide program's decoded weights are the launch's transient, 2.4 MB per
+# expert for Qwen3.8-Flash-Next's slices.
+EXPERT_GROUP = 32
+
+
+def native_prefill_widths(widest: int, plugin: int) -> tuple[int, ...]:
+    """Native generation's own chunk widths above the plugin's chunk ``plugin``, widest first: ``widest`` and each
+    quarter of it that stays wider than the plugin's. A model with carried state runs a prompt's tail in chunks the
+    prompt fills, so each narrower width takes at most three chunks of what the wider ones leave. Without a plugin
+    chunk (zero or less), ``widest`` alone."""
+    widths = [widest]
+    while plugin > 0 and widths[-1] // 4 > plugin:
+        widths.append(widths[-1] // 4)
+    return tuple(widths)
+
+
+def slot_widths(bucket: int) -> tuple[int, ...]:
+    """The fixed-slot program's widths past one row, on experts sliced across ranks: the decode bucket and its halvings
+    down to two rows. A decode step runs the narrowest that holds its rows, so it reads no more experts than it must."""
+    return tuple(sorted({w for i in range(bucket.bit_length()) if (w := bucket >> i) > 1}))
+
+
+#: The widest fixed-slot program that weights, sums and adds its own picks (``ExpertFFN.slots_sum``). Its down
+#: product writes one value per (output, pick), picks fastest, since the cut that parts it from the sum keeps the
+#: sum's axis order: a block of two rows' twenty picks still reads few experts' rows at a time, one of four or
+#: eight rows' reads thirty-two (Qwen3.8-Flash-Next on the V100, per layer: 71.7 us at eight rows against 41.5 us
+#: for the program that leaves the sum to the runner).
+SUMMED_SLOT_ROWS = 2
 
 _KEY = re.compile(r"[A-Z][A-Z0-9_]*")
 _HEX_REVISION = re.compile(r"[0-9a-f]{7,40}")
@@ -60,6 +90,15 @@ class ServingConfig:
     #: programs at these widths.
     decode_width: int = 1
     prefill_width: int = 0
+    #: Native generation's own prefill chunk (``SERVE_NATIVE_PREFILL``, its ``--prefill-size``) where it is wider than
+    #: the plugin's, which it keeps for a prompt's tail; 0 when it runs the plugin's. The trunk's twins at it are rows
+    #: of the server's lane.
+    native_prefill: int = 0
+    #: Native generation's batched steps' widths (``SERVE_NATIVE_BATCH``, e.g. ``"8 16"``): each adds its own programs,
+    #: whose twins take their width's row in the server's lane; the trunk runs at the widths above.
+    native_batch: tuple[int, ...] = ()
+    #: The decode bucket (``SERVE_DECODE_BUCKET``): on experts sliced across ranks, the fixed-slot program's width.
+    decode_bucket: int = 0
     #: Whether the server runs the fast-math lane (``SERVE_ENV`` sets ``EMMY_FAST_MATH=1``), the one lane native
     #: generation compiles in.
     fast_math: bool = False
@@ -260,6 +299,10 @@ def _realizations(values: dict[str, str], source: Path, *, static_only: bool) ->
         if min(decode, prefill) < 0 or maximum <= 0:
             raise ValueError(f"{source}: warm shape {spec!r} requires non-negative buckets and positive max tokens")
         lanes.append((decode, prefill, maximum, lane_pins[lane == "fm"]))
+    # Native generation's wider chunks: the trunk's static twins at each, in the server's lane, and no any-width row.
+    native_prefill = _integer(values, "SERVE_NATIVE_PREFILL", default=0, minimum=0)
+    if native_prefill:
+        lanes.extend((0, width, 0, lane_pins[False]) for width in native_prefill_widths(native_prefill, pinned_prefill))
 
     standard_m1 = (1, 0, 1, lane_pins[False])
     if static_only and any(lane != standard_m1 for lane in lanes):
@@ -278,6 +321,17 @@ def _realizations(values: dict[str, str], source: Path, *, static_only: bool) ->
         )
     }
     return tuple(sorted(rows, key=lambda row: (row.pins, not row.bindings, row.bindings, row.name)))
+
+
+def _widths(value: str, source: Path) -> tuple[int, ...]:
+    """Whitespace-separated widths of two rows or more, narrowest first."""
+    try:
+        widths = tuple(sorted({int(word) for word in value.split()}))
+    except ValueError:
+        widths = (0,)
+    if any(width < 2 for width in widths):
+        raise ValueError(f"{source}: SERVE_NATIVE_BATCH holds widths of two rows or more, got {value!r}")
+    return widths
 
 
 def load_serving_config(path: str | Path) -> ServingConfig:
@@ -326,6 +380,9 @@ def load_serving_config(path: str | Path) -> ServingConfig:
         native=values.get("SERVE_NATIVE") == "1",
         decode_width=1 if _integer(values, "SERVE_M1_TIER", default=1) else max(1, _integer(values, "SERVE_DECODE_BUCKET", minimum=0)),
         prefill_width=_integer(values, "SERVE_PREFILL_BUCKET", default=0, minimum=0),
+        native_prefill=_integer(values, "SERVE_NATIVE_PREFILL", default=0, minimum=0),
+        native_batch=_widths(values.get("SERVE_NATIVE_BATCH", ""), source),
+        decode_bucket=_integer(values, "SERVE_DECODE_BUCKET", minimum=0),
         fast_math=_serve_env_flag(values, source, FAST_MATH),
         experts_gpu=_integer(values, "SERVE_EXPERTS_GPU", minimum=1) if values.get("SERVE_EXPERTS_GPU") else None,
         embed_gpu=_integer(values, "SERVE_EMBED_GPU", minimum=0) if values.get("SERVE_EMBED_GPU") else None,

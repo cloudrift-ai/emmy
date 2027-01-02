@@ -1,0 +1,475 @@
+//! The integer polyhedron: a conjunction of affine comparisons over integer coordinates.
+//!
+//! A condition of a loop nest is mostly bounds on coordinates, each a comparison of affine sides. The integer points
+//! every comparison holds at are an integer polyhedron, and what a pass asks of a condition is a question about that
+//! set: whether two bounds meet, what a coordinate ranges over, whether the condition pins one coordinate to another.
+//! One type answers them, so no pass reads how a condition happens to be spelled.
+//!
+//! Which names are coordinates is the reader's to say: the axes its loops bind. A comparison that reads any other
+//! name is no constraint, since a loaded value may be a float, and `y <= k && k < y + 1` holds at `k = y + 0.5`.
+//!
+//! Each side of a comparison is an [`Affine`] sum. The polyhedron is built up a constraint at a time, as the affine
+//! form of a value sum is built a term at a time (`normalize::canonical::affine_terms`). Every constraint goes in
+//! scaled to its smallest integer coefficients, and is held once: one the polyhedron already says adds nothing, a
+//! tighter bound takes the place of the looser, a bound that meets the opposite one makes the equality they are, and a
+//! contradiction leaves no point.
+//!
+//! It answers exactly. A constraint is scaled only where that is exact (`2 * i <= 4` is `i <= 2`, `2 * i <= 5`
+//! stays). Whether a point is left, and what the constraints imply or refute, is said by the decision of whole-number
+//! sums ([`presburger::nowhere`]), so bounds on different sums are read together. A test that is not affine in the
+//! coordinates (a comparison of a loaded value) is no constraint: [`IntegerPolyhedron::of`] hands it back.
+
+use super::{Affine, Expression, presburger};
+use crate::Name;
+use crate::elementwise::Operation;
+
+/// One affine constraint: its sum is zero (`equality`), or is at least zero.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Constraint {
+    pub sum: Affine,
+    pub equality: bool,
+}
+
+impl Constraint {
+    /// `comparison` (`<`, `<=`, `>`, `>=`, `==`) of two affine sides as a constraint on `coordinates`, or `None`:
+    /// another operation, a side that is not affine in them with integers, or a comparison that names none.
+    pub fn of(comparison: &Expression, coordinates: &dyn Fn(Name) -> bool) -> Option<Constraint> {
+        let (lower, upper, slack, equality) = match comparison.as_binary()? {
+            (Operation::Equal, left, right) => (right, left, 0, true),
+            _ => {
+                let (lower, upper, slack) = bound_sides(comparison)?;
+                (lower, upper, slack, false)
+            }
+        };
+        let mut sum = Affine::difference(upper, lower, coordinates)?;
+        sum.constant -= slack;
+        (!sum.terms.is_empty()).then(|| Constraint { sum, equality }.scaled())
+    }
+
+    /// The constraint over its smallest integer coefficients, an equality with its first coefficient positive. A bound
+    /// divides by what its coefficients share, its constant rounded down: `2 * i < 8` and `2 * i < 7` are `i < 4`. An
+    /// equality divides where its constant does.
+    fn scaled(mut self) -> Constraint {
+        let coefficients = self.sum.terms.values();
+        let divisor = coefficients.fold(0, |held, c| gcd(held, c.abs()));
+        if divisor > 1 && (!self.equality || self.sum.constant % divisor == 0) {
+            self.sum.terms.values_mut().for_each(|c| *c /= divisor);
+            self.sum.constant = self.sum.constant.div_euclid(divisor);
+        }
+        if self.equality
+            && self.sum.terms.values().next().is_some_and(|c| *c < 0)
+            && let Some(turned) = self.sum.scaled(-1)
+        {
+            self.sum = turned;
+        }
+        self
+    }
+
+    /// Whether no integer point satisfies an equality: its coefficients share a factor its constant lacks.
+    fn unsolvable(&self) -> bool {
+        let divisor = self
+            .sum
+            .terms
+            .values()
+            .fold(0, |held, c| gcd(held, c.abs()));
+        self.equality && divisor > 1 && self.sum.constant % divisor != 0
+    }
+
+    /// The bound `sum >= 0`.
+    fn at_least_zero(sum: Affine) -> Constraint {
+        Constraint {
+            sum,
+            equality: false,
+        }
+        .scaled()
+    }
+
+    /// The bounds an integer point that fails the constraint holds one of: a sum that is not at least zero is at
+    /// most minus one, and one that is not zero is below zero or above it. None where a coefficient leaves `i64`.
+    pub fn failures(&self) -> Vec<Constraint> {
+        let past = |sum: Affine| {
+            let mut sum = sum;
+            sum.constant -= 1;
+            Constraint::at_least_zero(sum)
+        };
+        let Some(below) = self.sum.scaled(-1).map(past) else {
+            return Vec::new();
+        };
+        if self.equality {
+            vec![below, past(self.sum.clone())]
+        } else {
+            vec![below]
+        }
+    }
+}
+
+/// A bound (`<`, `<=`, `>`, `>=`) as `lower + slack <= upper`: its two sides as spelled, and one where it is strict.
+fn bound_sides(comparison: &Expression) -> Option<(&Expression, &Expression, i64)> {
+    match comparison.as_binary()? {
+        (Operation::Less, left, right) => Some((left, right, 1)),
+        (Operation::LessEqual, left, right) => Some((left, right, 0)),
+        (Operation::Greater, left, right) => Some((right, left, 1)),
+        (Operation::GreaterEqual, left, right) => Some((right, left, 0)),
+        _ => None,
+    }
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// The integer points a conjunction of affine constraints holds at.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct IntegerPolyhedron {
+    constraints: Vec<Constraint>,
+    empty: bool,
+}
+
+impl IntegerPolyhedron {
+    /// Every point: no constraint.
+    pub fn universe() -> IntegerPolyhedron {
+        IntegerPolyhedron::default()
+    }
+
+    /// The polyhedron of the comparisons of `coordinates` that `condition` joins with `&&`, and the conjuncts that
+    /// are no constraint on them, each once, in the order they stand. One that is a literal says nothing, or that no
+    /// point is left.
+    pub fn of(
+        condition: &Expression,
+        coordinates: &dyn Fn(Name) -> bool,
+    ) -> (IntegerPolyhedron, Vec<Expression>) {
+        let mut held = IntegerPolyhedron::universe();
+        let mut rest = Vec::new();
+        for conjunct in condition.chain(Operation::LogicalAnd) {
+            match Constraint::of(&conjunct, coordinates) {
+                Some(constraint) => held.constrain(constraint),
+                None if conjunct.is_truthy() || rest.contains(&conjunct) => {}
+                None if conjunct.is_falsy() => held.empty = true,
+                None => rest.push(conjunct),
+            }
+        }
+        (held, rest)
+    }
+
+    pub fn constraints(&self) -> &[Constraint] {
+        &self.constraints
+    }
+
+    /// Whether no point is left: seen as the constraints were told, or said by the decision of whole-number sums
+    /// ([`presburger::nowhere`]).
+    pub fn is_empty(&self) -> bool {
+        self.empty || self.nowhere_with(&[])
+    }
+
+    /// Whether no point holds the constraints and `more`.
+    fn nowhere_with(&self, more: &[Constraint]) -> bool {
+        let all = self.constraints.iter().chain(more);
+        let (nought, least): (Vec<_>, Vec<_>) = all.partition(|held| held.equality);
+        let nought: Vec<&Affine> = nought.iter().map(|held| &held.sum).collect();
+        let least: Vec<&Affine> = least.iter().map(|held| &held.sum).collect();
+        presburger::nowhere(&nought, &least)
+    }
+
+    /// Hold `constraint` too.
+    pub fn constrain(&mut self, constraint: Constraint) {
+        let constraint = constraint.scaled();
+        if self.empty || constraint.unsolvable() {
+            self.empty = true;
+            return;
+        }
+        // What is held on the sum `t` the constraint bounds, as `t + h`, and on the other side of it, as `-t + o`.
+        let k = constraint.sum.constant;
+        let same = self
+            .constraints
+            .iter()
+            .position(|held| held.sum.terms == constraint.sum.terms);
+        let opposite = self
+            .constraints
+            .iter()
+            .position(|held| held.sum.opposes(&constraint.sum));
+        let at = |position: Option<usize>| {
+            position.map(|p| {
+                (
+                    self.constraints[p].sum.constant,
+                    self.constraints[p].equality,
+                )
+            })
+        };
+        let (floor, ceiling) = (at(same), at(opposite));
+        // `t` is at least `-k`, or is `-k`: what a held equality says of `t` settles either.
+        let pinned = match (floor, ceiling) {
+            (Some((h, true)), _) => Some(-h),
+            (_, Some((o, true))) => Some(o),
+            _ => None,
+        };
+        if let Some(value) = pinned {
+            self.empty = if constraint.equality {
+                value != -k
+            } else {
+                value < -k
+            };
+            return;
+        }
+        let (floor, ceiling) = (floor.map(|(h, _)| -h), ceiling.map(|(o, _)| o));
+        if constraint.equality {
+            self.empty = floor.is_some_and(|floor| -k < floor)
+                || ceiling.is_some_and(|ceiling| -k > ceiling);
+            if !self.empty {
+                self.place(constraint, same, opposite);
+            }
+            return;
+        }
+        if floor.is_some_and(|floor| floor >= -k) {
+            return;
+        }
+        match ceiling {
+            Some(ceiling) if ceiling < -k => self.empty = true,
+            // The floor is the ceiling: the two bounds are the equality `t == -k`.
+            Some(ceiling) if ceiling == -k => {
+                let equality = Constraint {
+                    sum: constraint.sum,
+                    equality: true,
+                };
+                self.empty = equality.unsolvable();
+                self.place(equality, opposite, same);
+            }
+            _ => self.place(constraint, same, None),
+        }
+    }
+
+    /// `constraint` in the earlier of the two places given, or at the end where there is none; what is held at the
+    /// later place goes.
+    fn place(&mut self, constraint: Constraint, one: Option<usize>, other: Option<usize>) {
+        let (first, second) = match (one, other) {
+            (Some(a), Some(b)) => (Some(a.min(b)), Some(a.max(b))),
+            (held, None) | (None, held) => (held, None),
+        };
+        let Some(position) = first else {
+            self.constraints.push(constraint.scaled());
+            return;
+        };
+        self.constraints[position] = constraint.scaled();
+        if let Some(second) = second {
+            self.constraints.remove(second);
+        }
+    }
+
+    /// Whether `constraint` holds at every point: no point holds one of the bounds a point that fails it holds.
+    pub fn implies(&self, constraint: &Constraint) -> bool {
+        let failures = constraint.failures();
+        // A sum whose coefficients leave `i64` has no failure to read, and nothing is said of it.
+        self.is_empty()
+            || (!failures.is_empty()
+                && failures
+                    .iter()
+                    .all(|failure| self.nowhere_with(std::slice::from_ref(failure))))
+    }
+
+    /// Whether no point satisfies `constraint`.
+    pub fn refutes(&self, constraint: &Constraint) -> bool {
+        self.empty || self.nowhere_with(std::slice::from_ref(constraint))
+    }
+
+    /// Each coordinate an equality gives as a sum of the others: the equality's first coordinate at a coefficient of
+    /// one, and what it equals.
+    pub fn pinned(&self) -> Vec<(Name, Affine)> {
+        self.constraints
+            .iter()
+            .filter(|held| held.equality)
+            .filter_map(|held| {
+                let (name, coefficient) = held.sum.terms.iter().find(|(_, c)| c.abs() == 1)?;
+                // `c * name + rest == 0` with `c` of one: the coordinate is `-c * rest`.
+                let mut value = held.sum.scaled(-coefficient)?;
+                value.terms.remove(name);
+                Some((*name, value))
+            })
+            .collect()
+    }
+
+    /// Every coordinate the polyhedron pins a constant away from `anchor`, as `(coordinate, coordinate - anchor)`,
+    /// in the order the equalities were told.
+    pub fn pinned_to(&self, anchor: Name) -> Vec<(Name, i64)> {
+        self.constraints
+            .iter()
+            .filter(|held| held.equality && held.sum.terms.len() == 2)
+            .filter_map(|held| {
+                let of_anchor = *held.sum.terms.get(&anchor)?;
+                let (name, coefficient) =
+                    held.sum.terms.iter().find(|(name, _)| **name != anchor)?;
+                // `c * name - c * anchor + k == 0` with `c` of one: the coordinate is the anchor less `c * k`.
+                (coefficient.abs() == 1 && of_anchor == -coefficient)
+                    .then(|| (*name, -coefficient * held.sum.constant))
+            })
+            .collect()
+    }
+
+    /// The range `low <= name < high` the constraints that name `name` beside `over` coordinates alone give it, each
+    /// side the last one told, or `None` where none bounds that side. An equality gives both.
+    pub fn range_of(
+        &self,
+        name: Name,
+        over: &dyn Fn(Name) -> bool,
+    ) -> (Option<Affine>, Option<Affine>) {
+        let (mut low, mut high) = (None, None);
+        for held in &self.constraints {
+            let Some(coefficient) = held.sum.terms.get(&name).copied() else {
+                continue;
+            };
+            if coefficient.abs() != 1
+                || !held
+                    .sum
+                    .terms
+                    .keys()
+                    .all(|other| *other == name || over(*other))
+            {
+                continue;
+            }
+            // `c * name + rest` is zero or at least zero: `name` is, or is on the side `c` says of, `-c * rest`.
+            let Some(mut value) = held.sum.scaled(-coefficient) else {
+                continue;
+            };
+            value.terms.remove(&name);
+            let mut past = value.clone();
+            past.constant += 1;
+            if held.equality {
+                (low, high) = (Some(value), Some(past));
+            } else if coefficient == 1 {
+                low = Some(value);
+            } else {
+                high = Some(past);
+            }
+        }
+        (low, high)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::expr::parse as parse_expression;
+
+    fn constraint(text: &str) -> Constraint {
+        Constraint::of(&parse_expression(text).unwrap(), &|_| true).unwrap()
+    }
+
+    fn held(text: &str) -> IntegerPolyhedron {
+        IntegerPolyhedron::of(&parse_expression(text).unwrap(), &|_| true).0
+    }
+
+    #[test]
+    fn a_comparison_is_one_constraint_however_it_is_spelled() {
+        assert_eq!(constraint("i < s + 3"), constraint("s + 2 >= i"));
+        assert_eq!(constraint("2 * i <= 4"), constraint("i <= 2"));
+        assert_eq!(constraint("s + 2 == i"), constraint("i - s == 2"));
+        assert_eq!(constraint("2 * i + 2 * s < 8"), constraint("i + s < 4"));
+        // No integer lies between the last multiple and the bound.
+        assert_eq!(constraint("2 * i <= 5"), constraint("i <= 2"));
+        assert_eq!(constraint("5 <= 2 * i"), constraint("3 <= i"));
+        let any = |_: Name| true;
+        assert!(Constraint::of(&parse_expression("x * y < 3").unwrap(), &any).is_none());
+        assert!(Constraint::of(&parse_expression("1 < 3").unwrap(), &any).is_none());
+        // A name that is no coordinate may hold a float, and no bound on it is a bound on integers.
+        let axis = |name: Name| name == Name::from("i");
+        assert!(Constraint::of(&parse_expression("i < 3").unwrap(), &axis).is_some());
+        assert!(Constraint::of(&parse_expression("i < x").unwrap(), &axis).is_none());
+        assert!(Constraint::of(&parse_expression("x < 3").unwrap(), &axis).is_none());
+    }
+
+    #[test]
+    fn each_constraint_is_held_once() {
+        let mut polyhedron = IntegerPolyhedron::universe();
+        let mut told = |text: &str| {
+            polyhedron.constrain(constraint(text));
+            polyhedron.clone()
+        };
+        assert_eq!(told("i < s + 5"), held("i < s + 5"));
+        assert_eq!(told("i < s + 9"), held("i < s + 5"), "what is held says it");
+        assert_eq!(told("i < s + 3"), held("i < s + 3"), "the tighter bound");
+        assert_eq!(told("j < 8"), held("i < s + 3 && j < 8"));
+        // A bound that meets the opposite one makes the equality, where the first of the two stood.
+        assert_eq!(told("s + 2 <= i"), held("s + 2 == i && j < 8"));
+        assert_eq!(told("i <= s + 4"), held("s + 2 == i && j < 8"));
+        assert!(told("i < s + 2").is_empty(), "no point is left");
+    }
+
+    #[test]
+    fn an_equality_takes_the_place_of_the_bounds_it_says() {
+        let mut polyhedron = held("i < s + 5 && j < 8 && s <= i");
+        polyhedron.constrain(constraint("i == s + 2"));
+        assert_eq!(
+            polyhedron.constraints(),
+            [constraint("i == s + 2"), constraint("j < 8")]
+        );
+        assert!(held("i < 3 && i == 4").is_empty());
+        assert_eq!(held("2 * i <= 5 && 5 <= 2 * i").constraints().len(), 1);
+        assert!(
+            held("2 * i <= 5 && 5 <= 2 * i").is_empty(),
+            "no integer is two and a half"
+        );
+    }
+
+    #[test]
+    fn what_a_polyhedron_says_is_read_through_what_it_pins() {
+        let polyhedron = held("s + 2 == i && j < s + 2");
+        assert!(polyhedron.implies(&constraint("i < s + 3")));
+        assert!(polyhedron.implies(&constraint("j < i")));
+        assert!(polyhedron.implies(&constraint("i - s == 2")));
+        assert!(polyhedron.implies(&constraint("j <= s + 4")));
+        assert!(!polyhedron.implies(&constraint("j < s")));
+        assert!(!polyhedron.implies(&constraint("k < 4")));
+    }
+
+    #[test]
+    fn an_equality_holds_where_both_its_bounds_do() {
+        // `j` is pinned only once `i` is read in: the two bounds say `j == 0` under either spelling of the test.
+        let polyhedron = held("0 <= j && 3 == i && i + j <= 3");
+        assert!(polyhedron.implies(&constraint("0 == j")));
+        assert!(polyhedron.implies(&constraint("3 == i + j")));
+        assert!(!held("0 <= j && j <= 1").implies(&constraint("0 == j")));
+    }
+
+    #[test]
+    fn a_literal_is_no_fact() {
+        let any = |_: Name| true;
+        let of = |text: &str| IntegerPolyhedron::of(&parse_expression(text).unwrap(), &any);
+        assert_eq!(of("1 && i < 3"), (held("i < 3"), Vec::new()));
+        assert!(of("0 && i < 3").0.is_empty());
+    }
+
+    #[test]
+    fn a_coordinate_reads_its_range_and_what_it_is_pinned_to() {
+        let polyhedron = held("s + 2 == i && j < s + 2 && 0 <= j && k < n");
+        let s = Name::from("s");
+        let text = |side: Option<Affine>| side.map(|sum| sum.expression().to_string());
+        let (low, high) = polyhedron.range_of(Name::from("i"), &|name| name == s);
+        assert_eq!(
+            (text(low), text(high)),
+            (Some("s + 2".into()), Some("s + 3".into()))
+        );
+        let (low, high) = polyhedron.range_of(Name::from("j"), &|name| name == s);
+        assert_eq!(
+            (text(low), text(high)),
+            (Some("0".into()), Some("s + 2".into()))
+        );
+        // A bound over a coordinate the reader does not allow is no bound for it.
+        assert_eq!(
+            polyhedron.range_of(Name::from("k"), &|name| name == s),
+            (None, None)
+        );
+        assert_eq!(polyhedron.pinned_to(s), [(Name::from("i"), 2)]);
+        assert_eq!(
+            held("i == j").pinned_to(Name::from("j")),
+            [(Name::from("i"), 0)]
+        );
+    }
+
+    #[test]
+    fn a_polyhedron_refutes_what_no_point_of_it_holds() {
+        let polyhedron = held("s + 2 == i && j < s + 2");
+        assert!(polyhedron.refutes(&constraint("s + 2 <= j")));
+        assert!(polyhedron.refutes(&constraint("i == s")));
+        assert!(polyhedron.refutes(&constraint("j == i")));
+        assert!(!polyhedron.refutes(&constraint("j < s")));
+        assert!(!polyhedron.refutes(&constraint("j == s")));
+    }
+}

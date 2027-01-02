@@ -14,7 +14,6 @@ sm_80, sm_89 and sm_120.
 
 from __future__ import annotations
 
-import re
 from dataclasses import replace
 from importlib import import_module
 
@@ -36,43 +35,24 @@ from emmy.compiler.ir.schedule.classic import (
     ProjectionSchedule,
     ReductionSchedule,
 )
-from emmy.compiler.ir.stmt import Accum, Assign, parse_body
+from emmy.compiler.ir.stmt import Accum, Assign, Load, optimize_body, parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
 from emmy.compiler.target import set_target
+from tests.compiler.helpers import compile_with_kernels, statements, told
 from tests.compiler.terms import projection, reduction, slab
 
-materialize = import_module("emmy.compiler.pipeline.passes.lowering.kernel.010_materialize")
+materialize = import_module("emmy.compiler.pipeline.passes.lowering.materialize.010_materialize")
 factor = import_module("emmy.compiler.pipeline.passes.lowering.kernel._factor")
 
 _CAP = (8, 0)
 _M, _K, _N = 1, 32, 16  # M=1 — the decode row, whose contraction folds serially per channel
-_DECL = re.compile(r"^\s*(?:const\s+)?(?:float|double|half|__half|int|unsigned|long|bool)\s+(\w+)\s*(?:=|;)")
 
 
 def _names(stmt) -> tuple[str, ...]:
     """The names an ``Assign``'s value reads as direct operands (a bare-name value is its one operand)."""
     operands = (stmt.value,) if isinstance(stmt.value, Var) else stmt.value.operands
     return tuple(operand.name for operand in operands)
-
-
-def _redeclared(source: str) -> list[str]:
-    """Names declared twice within ONE brace scope — exactly what nvcc rejects."""
-    scopes: list[dict[str, int]] = [{}]
-    clashes: list[str] = []
-    for line in source.splitlines():
-        declared = _DECL.match(line)
-        if declared and declared.group(1) in scopes[-1]:
-            clashes.append(declared.group(1))
-        elif declared:
-            scopes[-1][declared.group(1)] = 1
-        for char in line:
-            if char == "{":
-                scopes.append({})
-            elif char == "}" and len(scopes) > 1:
-                scopes.pop()
-    return clashes
 
 
 def _gate_up_graph() -> Graph:
@@ -120,111 +100,96 @@ def _scalar_tier(monkeypatch):
 def test_sibling_cones_share_one_declaration_of_a_broadcast_constant(_scalar_tier) -> None:
     set_target(_CAP)
     try:
-        lowered = Pipeline.build(CUDA_PASSES).run(_gate_up_graph(), ctx=Context(compute_capability=_CAP))
+        _lowered, kernels = compile_with_kernels(_gate_up_graph(), ctx=Context(compute_capability=_CAP))
     finally:
         set_target(None)
-    sources = {node.op.kernel_name: node.op.kernel_source for node in lowered.nodes.values() if getattr(node.op, "kernel_source", None)}
-
-    assert sources, "the graph must lower to at least one kernel"
-    assert {name: _redeclared(src) for name, src in sources.items() if _redeclared(src)} == {}
+    assert kernels, "the graph must lower to at least one kernel"
     # Every reduction step reads the shared constant through ONE binding used by both sibling
     # cones: a kernel that reads it binds it once, and every use pairs up — an ILP partition
     # multiplies the uses (one pair per register copy), never the binding.
-    bindings = {source: re.findall(r"__half (\w+) = c\[0\];", source) for source in sources.values()}
+    bindings = {node_id: [load.name for load in statements(kernel, Load) if load.input == "c"] for node_id, kernel in kernels.items()}
     assert any(bindings.values())
     assert all(len(names) == 1 for names in bindings.values() if names)
-    # A use is any read of the binding past its declaration, whatever spells the subtraction (``-`` or ``__hsub_rn``).
-    uses = [len(re.findall(rf"\b{names[0]}\b", source)) - 1 for source, names in bindings.items() if names]
+    uses = [
+        sum(names[0] in stmt.deps() for stmt in statements(kernels[node_id], Assign, Accum)) for node_id, names in bindings.items() if names
+    ]
     assert all(count >= 2 and count % 2 == 0 for count in uses), uses
 
 
-def test_a_name_rebound_to_a_different_address_survives_as_the_fault_it_is() -> None:
-    """Only an exact repeat is dead. A same-name rebind of a DIFFERENT address must reach nvcc."""
-    body = parse_body(
-        """
-        in0 = load a[0]
-        in0 = load b[0]
-        """
-    )
-
-    assert [stmt.input for stmt in materialize._drop_repeated_declarations(body)] == ["a", "b"]
+def _optimized(text: str) -> list[str]:
+    """The statements the optimizing steps leave of ``text``, the steps every Kernel IR body takes at construction. They
+    store what ``text`` stores."""
+    given = parse_body(text)
+    body = optimize_body(given)
+    assert told(body) == told(given), body
+    return [str(stmt) for stmt in body]
 
 
 def test_sibling_cones_share_one_declaration_of_a_derived_value() -> None:
     """A cone DERIVES from what it reads, so the repeat is an ``Assign`` as readily as a ``Load``.
 
     DeepSeek-V4's post block is a chain of normalizations; a placement cut lands two cones of one
-    ``1 / (sum + eps)`` at the kernel's own scope, and the second reciprocal redeclares the first's
-    name. nvcc rejects it exactly as it rejects the repeated load."""
-    body = parse_body(
+    ``1 / (sum + eps)`` at the kernel's own scope, and the second reciprocal rebinds the first's
+    name to the same value. The kernel computes the value once."""
+    body = _optimized(
         """
         in0 = load s[0]
         v0 = reciprocal(in0)
         v0 = reciprocal(in0)
+        out[0] = v0
         """
     )
 
-    assert [stmt.name for stmt in materialize._drop_repeated_declarations(body)] == ["in0", "v0"]
+    assert len(body) == 3, body
 
 
-@pytest.mark.parametrize("value", [3840.0, 1e-6, -0.0])
+@pytest.mark.parametrize("value", [3840.0, 1e-6])
 def test_sibling_cones_share_one_typed_literal_declaration(value) -> None:
-    body = parse_body(
+    body = _optimized(
         f"""
+        x = load s[0]
         let f32 v0 = {value!r}
-        first = reciprocal(v0)
+        first = multiply(x, v0)
         let f32 v0 = {value!r}
-        second = reciprocal(v0)
+        second = multiply(x, v0)
+        out[0] = first
+        out[1] = second
         """
     )
 
-    assert list(materialize._drop_repeated_declarations(body)) == [body[0], body[1], body[3]]
-
-
-@pytest.mark.parametrize("other", ["let f32 v0 = 0.0", "let f16 v0 = -0.0"])
-def test_a_literal_rebound_to_different_bits_or_dtype_remains_a_fault(other) -> None:
-    body = parse_body(f"let f32 v0 = -0.0\n{other}")
-
-    assert len(materialize._drop_repeated_declarations(body)) == 2
+    assert sum("*" in stmt for stmt in body) == 1, body
 
 
 def test_a_same_dtype_copy_of_the_bound_value_is_a_repeat() -> None:
     """A placement cut on softmax's maximum binds ``v0`` to the workspace read in one cone and to a
-    same-dtype copy of a second read of it in the sibling: one value spelled twice (nvcc: already declared)."""
-    body = parse_body(
+    same-dtype copy of a second read of it in the sibling: one value spelled twice."""
+    body = _optimized(
         """
-        v0 = load ws[0]
-        acc0 = load ws[0]
+        f16 v0 = load ws[0]
+        f16 acc0 = load ws[0]
         f16 v0 = acc0
+        out[0] = v0
         """
     )
 
-    assert [stmt.name for stmt in materialize._drop_repeated_declarations(body)] == ["v0", "acc0"]
+    assert sum("load ws" in stmt for stmt in body) == 1, body
 
 
-def test_a_converting_copy_under_a_bound_name_survives_as_the_fault_it_is() -> None:
-    """A copy that changes the dtype is a different value: the rebind must reach nvcc."""
-    body = parse_body(
+def test_a_name_rebound_to_a_different_value_keeps_both_values() -> None:
+    """Only an exact repeat is one value. A name bound twice to two values reads lexically: each read takes the
+    binding ahead of it."""
+    body = _optimized(
         """
-        f32 v0 = load ws[0]
-        f32 acc0 = load ws[0]
-        f16 v0 = acc0
-        """
-    )
-
-    assert [stmt.name for stmt in materialize._drop_repeated_declarations(body)] == ["v0", "acc0", "v0"]
-
-
-def test_a_name_rebound_to_a_different_expression_survives_as_the_fault_it_is() -> None:
-    """The same rule from the other side: two VALUES under one name stay two statements."""
-    body = parse_body(
-        """
-        v0 = reciprocal(a)
-        v0 = reciprocal(b)
+        in0 = load a[0]
+        out[0] = in0
+        in0 = load b[0]
+        out[1] = in0
         """
     )
 
-    assert [_names(stmt) for stmt in materialize._drop_repeated_declarations(body)] == [("a",), ("b",)]
+    assert sum("load a[0]" in stmt for stmt in body) == 1 and sum("load b[0]" in stmt for stmt in body) == 1, body
+    apart = parse_body("x = load a[0]\nout[0] = x\ny = load b[0]\nout[1] = y")
+    assert told(parse_body("\n".join(body))) == told(apart), body
 
 
 def test_two_cones_that_bind_one_name_to_two_values_are_re_spelled() -> None:

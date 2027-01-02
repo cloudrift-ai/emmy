@@ -40,7 +40,28 @@ def test_timed_launch_raises_hungkernelerror_promptly() -> None:
         from emmy.compiler.dim import Dim
         from emmy.compiler.dtype import I32
 
-        source = r'extern "C" __global__ void spin(volatile int* f) { while (f[0] == 0) {} }'
+        from emmy.compiler.backend.cuda.device import compute_capability
+
+        major, minor = compute_capability()
+        # Spin until f[0] is set, reading it from memory each time.
+        source = f'''
+        .version {'8.7' if major >= 10 else '7.8'}
+        .target sm_{major}{minor}
+        .address_size 64
+        .visible .entry spin(.param .u64 f)
+        {{
+            .reg .pred %p;
+            .reg .b32 %v;
+            .reg .b64 %f;
+            ld.param.u64 %f, [f];
+            cvta.to.global.u64 %f, %f;
+        WAIT:
+            ld.volatile.global.u32 %v, [%f];
+            setp.eq.u32 %p, %v, 0;
+            @%p bra WAIT;
+            ret;
+        }}
+        '''
         plan = ExecutionPlan(
             "cuda", ["f"], [], [BufferSpec("f", (Dim(1),), I32, "input")], {}, {},
             [LaunchSpec("spin", "spin", ("f",), ((1,), (1,), (1,)), ((1,), (1,), (1,)), 0, ())],
@@ -69,3 +90,34 @@ def test_timed_launch_raises_hungkernelerror_promptly() -> None:
         proc.wait(timeout=5)
         raise AssertionError("the deadline did not return — the runtime blocked on a hung kernel") from None
     assert proc.returncode == 0 and "HUNG_OK" in out, f"rc={proc.returncode} out={out!r} err={err[-500:]!r}"
+
+
+@requires_cuda
+def test_work_queued_ahead_of_a_launch_is_not_its_time() -> None:
+    """A bench times PyTorch and Emmy in turns on one stream, and PyTorch's rounds may take longer than the deadline of a
+    launch. The deadline starts when the card reaches the launch, so the wait before it is no hang."""
+    import numpy as np
+    import torch
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.backend.cuda.program import CompiledProgram
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.ir.tensor.ir import ElementwiseOp
+    from emmy.compiler.tensor import Tensor
+
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (64,)), node_id="x")
+    graph.add_node(ElementwiseOp("relu"), ["x"], Tensor("y", (64,)), node_id="y")
+    graph.inputs, graph.outputs = ["x"], ["y"]
+    prog = CompiledProgram.build(CudaBackend().compile(graph), {"x": np.ones(64, dtype=np.float32)})
+    a = torch.ones(4096, 4096, device="cuda")
+    with prog.on_torch_stream():
+        prog.executor.time_launch(0, 1, 60_000.0)
+        torch.cuda.synchronize()
+        for _ in range(400):
+            a @ a
+        queued = torch.cuda.current_stream().record_event()
+        assert not queued.query()
+        prog.executor.time_launch(0, 1, 50.0)
+        assert queued.query()

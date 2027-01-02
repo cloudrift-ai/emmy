@@ -3,15 +3,12 @@
 After fusion, each ``LoopOp`` describes the compute for one GPU kernel as
 an SSA program over a named iteration space:
 
-    body              : Body   — SSA body: Assign | Accum | Write | Select | Loop | Load
+    body              : Body   — SSA body of the shared statements (``ir.stmt``), in its normal form
     axes              : computed property  — iteration space walked from body's Loop tree
-    reduce_axis_names : computed property  — names of axes whose Loop wraps an Accum
-    loads             : computed property  — body-form Load stmts (external reads)
-    accums            : computed property  — unique Accum stmts, first-use order
-    input_bufs        : computed property  — distinct Load.source names (in first-use order)
-    num_inputs        : computed property  — len(input_bufs)
-    analyze()         : BodyAnalysis           — precomputed name → def / scope / reduce-axis / live-axes
-    __iter__          : Iterator[Statement]     — pre-order walk (via ``iter_body``)
+    loads / writes    : computed property  — the body's Load / Write stmts
+    analyze()         : BodyAnalysis           — precomputed name → def / scope / reduce-axis
+    written_out()     : WrittenOut             — the kernel with every subroutine but a recurrence computed where read
+    __iter__          : Iterator[Statement]     — pre-order walk (via ``Body.iter``)
 
 Iteration is explicit via ``Loop(axis, body)`` statements. Each ``Loop``
 is one iteration dimension; ``Loop.body`` runs ``axis.extent`` times.
@@ -25,9 +22,8 @@ Loop boundaries (via ``Accum``). Invariants (unique names, defined-
 before-use, accumulator liveness) are enforced by ``LoopOp.__post_init__``
 (which also runs ``normalize_body`` to canonicalize the body).
 
-Free-function companions (used by passes that work on raw
-``Body``): ``iter_body`` (pre-order generator),
-``map_body`` (transformer supporting ``Statement | None | Iterable[Statement]``),
+Companions for passes that work on a raw ``Body``: ``Body.iter`` (pre-order walk),
+``Body.map`` (transformer supporting ``Statement | None | Iterable[Statement]``),
 ``Statement.rewrite(rename_ssa, sigma)`` (per-stmt SSA / Expression rewrite).
 """
 
@@ -39,32 +35,34 @@ from dataclasses import dataclass, fields, replace
 from frozendict import frozendict
 
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.base import Op
+from emmy.compiler.ir.base import buffer_types
 from emmy.compiler.ir.body_op import BodyOp
 from emmy.compiler.ir.elementwise import ElementwiseImpl
+from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope  # noqa: F401 — public Loop IR aliases
 from emmy.compiler.ir.stmt import (  # noqa: F401  (re-exported via __init__)  # noqa: F401 — public Loop IR aliases
     Accum,
     Assign,
     Body,
-    Carry,
+    Call,
     Cond,
     Init,
     Let,
     Load,
     Loop,
-    Pre,
     Select,
     SelectBranch,
     Statement,
     Write,
+    loops_in_their_digits,
+    normalize_body,
     pretty_body,
+    written_out,
 )
 
-# Body Stmts (Statement, Load, Assign, Accum, Write, Select, SelectBranch,
-# Loop, Cond) and the tree-walk helpers (map_body) live in
-# ``ir/stmt.py`` — they're shared across all IR layers. Imported above
-# and re-exported via ``ir/loop/__init__.py``.
+# The statement types and ``Body`` live in the ``ir/stmt`` package — they're
+# shared across all IR layers. Imported above and re-exported via
+# ``ir/loop/__init__.py``.
 
 
 # ---------------------------------------------------------------------------
@@ -77,29 +75,34 @@ class LoopOp(BodyOp):
     """One kernel's worth of computation as an SSA program over named axes.
 
     ``body`` is the sole stored field (inherited from :class:`BodyOp`): a
-    tuple of nested ``Loop`` blocks with leaf ``Load`` / ``Assign`` /
-    ``Accum`` / ``Write`` / ``Select`` statements. ``axes``, ``loads``,
-    ``accums`` are computed properties derived from that tree;
-    ``inputs`` / ``outputs`` are seeded from body Loads / Writes by
-    :class:`BodyOp` and later snapped to real graph Tensors by the
-    matcher's ``with_io`` rebind.
+    ``Body`` of nested ``Loop`` blocks and the shared statements
+    (``ir.stmt``). ``axes``, ``loads``, ``writes`` are computed properties
+    derived from that tree; ``inputs`` / ``outputs`` are seeded from body
+    Loads / Writes by :class:`BodyOp` and later snapped to real graph
+    Tensors by the matcher's ``with_io`` rebind.
     """
 
     wire_tag = "loop"
 
     def __post_init__(self) -> None:
-        Op.__post_init__(self)  # BodyOp's coerce+seed is replaced below, not chained
-        from emmy.compiler.ir.stmt import normalize_body
-
-        # Body is a tuple subclass; coerce so ``Op(body=tuple_value)`` construction keeps working.
-        # Seed the positional ABI before normalization reorders independent reads and writes; the
-        # matcher later refreshes these placeholders in graph order.
-        coerced = Body.coerce(self.body)
-        object.__setattr__(self, "body", coerced)
-        self._seed_io_placeholders()
-        normalized = normalize_body(coerced)
-        object.__setattr__(self, "body", normalized if isinstance(normalized, Body) else Body(normalized))
+        super().__post_init__()
         _validate(self)
+
+    @staticmethod
+    def _formed(body: Body) -> Body:
+        """The normal form: a subroutine kept only where it names repeated work. A reader that needs every
+        operation reads the kernel written out (``written_out``)."""
+        return normalize_body(body)
+
+    def written_out(self) -> WrittenOut:
+        """This kernel as a reader that needs its every operation takes it (:class:`WrittenOut`)."""
+        held = {f.name: getattr(self, f.name) for f in fields(self)}
+        return WrittenOut(**{**held, "body": loops_in_their_digits(written_out(self.body))})
+
+    def _body_identity(self, *, typed: bool = False):
+        """Override :meth:`Op._body_identity`: a kernel's identity is of what it computes, its body written out.
+        What stays a subroutine says nothing of that."""
+        return written_out(self.body).identity(types=buffer_types(self, self.body) if typed else None)
 
     def rename_buffers(self, rename: dict[str, str]) -> LoopOp:
         """Return this canonical LoopOp with only external buffer names changed.
@@ -142,30 +145,11 @@ class LoopOp(BodyOp):
                 seen[s.axis.name] = s.axis
         return tuple(seen.values())
 
-    @property
-    def reduce_axis_names(self) -> frozenset[str]:
-        """Names of axes whose Loop directly wraps an ``Accum``.
-
-        Derived from body structure, not stored metadata: a Loop is a
-        'reduce Loop' iff its immediate body contains an Accum.
-        """
-        names: set[str] = set()
-
-        def walk(stmts: Body, innermost: str | None) -> None:
-            for s in stmts:
-                if isinstance(s, Accum) and innermost is not None:
-                    names.add(innermost)
-                elif isinstance(s, Loop):
-                    walk(s.body, s.axis.name)
-
-        walk(self.body, None)
-        return frozenset(names)
-
     def analyze(self) -> BodyAnalysis:
         """One-pass summary of the body: name→def, name→scope, writes.
 
-        Convenience for passes (e.g. the fusion splicer) that resolve SSA
-        dependencies against a stable snapshot of the body tree.
+        Convenience for passes that resolve SSA dependencies against a
+        stable snapshot of the body tree.
         """
         return BodyAnalysis.from_body(self.body)
 
@@ -190,13 +174,17 @@ class LoopOp(BodyOp):
         """
         import numpy as np
 
+        from emmy.compiler.ir.loop.assembly import loops_apart
         from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 
         bufs = tuple(self.inputs)
         if len(inputs) != len(bufs):
             raise ValueError(f"LoopOp.forward: expected {len(bufs)} inputs (matching input_bufs={list(bufs)}), got {len(inputs)}")
         input_arrays = {name: np.asarray(x, dtype=np.float32) for name, x in zip(bufs, inputs, strict=True)}
-        loop = _specialize_symbolic_axes(self, input_arrays)
+        # The reference runs every operation where it is read: its loops and loads are the kernel's own statements.
+        # A size is bound by its loop's name, so two loops of two sizes are named apart first.
+        whole = self.written_out()
+        loop = _specialize_symbolic_axes(replace(whole, body=loops_apart(whole.body)), input_arrays)
         aliased = {name: np.asarray(x, dtype=np.float32) for name, x in (aliased or {}).items()}
         out_shapes = {**loop._infer_write_shapes(skip=aliased), **{name: x.shape for name, x in aliased.items()}}
         return execute_loop_op_cpp(loop, input_arrays, out_shapes, initial=aliased)
@@ -241,6 +229,25 @@ class LoopOp(BodyOp):
         return shapes
 
 
+@dataclass(frozen=True)
+class WrittenOut(LoopOp):
+    """A Loop kernel with every subroutine but a recurrence computed where it is read (``stmt.written_out``), and
+    every loop over the digits its reads say (``stmt.loops_in_their_digits``): the reading of a kernel that holds its
+    every operation, in the loops a reader places it by. The normal form writes a nest as one loop, and the lift says
+    a kernel's grid, and which block owns a cell, by the loops of that nest. The lift forms its folds from it, and the
+    reference and the CPU backend run it. It is formed written out, so a reader that rewrites its body gets a kernel
+    written out back, where a :class:`LoopOp` would make the subroutines again. The loop is read in its digits once,
+    where the kernel is taken written out: a reader that then joins two of those loops into one (the lift's free
+    axes) keeps its join. It is a reading computed where it is read: no graph node and no stored file holds one."""
+
+    @staticmethod
+    def _formed(body: Body) -> Body:
+        return written_out(body)
+
+    def written_out(self) -> WrittenOut:
+        return self
+
+
 # ---------------------------------------------------------------------------
 # Symbolic-extent specialization (M1)
 # ---------------------------------------------------------------------------
@@ -251,7 +258,6 @@ def _bind_symbolic_axes(loop: LoopOp, input_arrays: dict) -> dict[str, int]:
     body ``Load`` index. Each input array's actual shape is the source of
     truth; a symbolic axis seen at index position ``d`` of input ``buf``
     binds to ``input_arrays[buf].shape[d]``."""
-    from emmy.compiler.ir.expression import Var
 
     env: dict[str, int] = {}
     symbolic_axis_names = {ax.name for ax in loop.axes if not ax.extent.is_static}
@@ -296,7 +302,6 @@ def _specialize_symbolic_axes(loop: LoopOp, input_arrays: dict) -> LoopOp:
 
     return LoopOp(
         body=_sub_body(loop.body),
-        name=loop.name,
         inputs=dict(loop.inputs),
         outputs=dict(loop.outputs),
         knobs=dict(loop.knobs),
@@ -329,7 +334,6 @@ def _validate(loop: LoopOp) -> None:
     # Walks the body and rejects an Accum that conflicts with an
     # earlier Accum sharing its name. ``target_ops`` is the running map.
     target_ops: dict[str, ElementwiseImpl] = {}
-    celled: dict[str, int] = {}  # carried states -> their rank
 
     def _walk(stmts: Body, defined: set[str]) -> set[str]:
         """Validate a body scope. Returns the set of ``Accum.name`` names
@@ -350,19 +354,12 @@ def _validate(loop: LoopOp) -> None:
         for stmt in stmts:
             if isinstance(stmt, Accum):
                 defined.add(stmt.name)
-            elif isinstance(stmt, Loop):
-                # A carried state is live across the loop that CARRIES it, from outside the loops
-                # over its cells — a step reads it before the nest that defines it.
-                defined.update(stmt.carries)
-                celled.update({name: len(shape) for name, shape in stmt.carries.items()})
         exported_accs: set[str] = set()
         for stmt in stmts:
             if isinstance(stmt, Assign):
                 for arg in sorted(stmt.value.free_vars()):
                     if arg not in defined:
                         raise ValueError(f"Assign {stmt.name!r}: {arg!r} not defined")
-                    if arg in celled:
-                        raise ValueError(f"Assign {stmt.name!r}: {arg!r} is a carried state — read one cell with Pre")
                 if stmt.name in defined:
                     raise ValueError(f"Assign {stmt.name!r}: name already defined")
                 defined.add(stmt.name)
@@ -373,23 +370,6 @@ def _validate(loop: LoopOp) -> None:
                     raise ValueError(f"Load {stmt.name!r}: source {stmt.input!r} must be a non-empty string")
                 if stmt.name in defined:
                     raise ValueError(f"Load {stmt.name!r}: name already defined")
-                defined.add(stmt.name)
-            elif isinstance(stmt, Carry):
-                if stmt.value not in defined:
-                    raise ValueError(f"Carry {stmt.name!r}: value {stmt.value!r} not defined")
-                if stmt.name in exported_accs:
-                    raise ValueError(f"Carry {stmt.name!r}: one statement defines a carried state")
-                if stmt.name not in celled:
-                    raise ValueError(
-                        f"Carry {stmt.name!r}: no loop carries its cells {tuple(str(e) for e in stmt.index)} — each is a bare "
-                        "axis (or the 0 of a size-one axis) bound by a loop inside the one over the steps"
-                    )
-                exported_accs.add(stmt.name)
-            elif isinstance(stmt, Pre):
-                if len(stmt.index) != celled.get(stmt.carrier, -1):
-                    raise ValueError(f"Pre {stmt.name!r}: {stmt.carrier!r} is no state with {len(stmt.index)} cell axes in scope")
-                if stmt.name in defined:
-                    raise ValueError(f"Pre {stmt.name!r}: name already defined")
                 defined.add(stmt.name)
             elif isinstance(stmt, Accum):
                 for arg in sorted(stmt.value.free_vars()):
@@ -416,6 +396,9 @@ def _validate(loop: LoopOp) -> None:
                 # the streaming Loop, so a post-loop sweep can read it).
                 defined.add(stmt.name)
                 exported_accs.add(stmt.name)
+            elif isinstance(stmt, Call):
+                # The value of a subroutine at the call's coordinates.
+                defined.add(stmt.name)
             elif isinstance(stmt, Let):
                 # A pure expression binding. Scoped like an Assign: a def, not an accumulator.
                 if stmt.name in defined:

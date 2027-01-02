@@ -1,0 +1,16 @@
+# A value is read under the test of the branch that reads it. A test inside the value that the branch refutes is false
+# there, however either is spelled: the value is its other side, and the select binds one value.
+# body
+for s in 0..5:
+  for j in 0..8:
+    a = load A[s, j]
+    b = load B[s, j]
+    t = s + 2 <= j ? a : b
+    v = select:
+      t when j < s + 2
+      b when true
+    out[s, j] = v
+# form
+for a0 in 0..40:
+  in0 = load B[a0 / 8, a0 % 8]
+  out[a0 / 8, a0 % 8] = in0

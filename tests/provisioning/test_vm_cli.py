@@ -28,10 +28,23 @@ def test_available_names_the_gpus_cloudrift_can_rent_in_the_order_given(monkeypa
 def test_delete_by_tag_terminates_every_vm_carrying_the_comma_separated_tags(monkeypatch):
     calls = []
 
-    async def terminate(api_key, tags, api_url, *, audit_attempts, audit_delay):
-        calls.append((api_key, tags, audit_attempts, audit_delay))
+    async def terminate(api_key, tags, api_url, *, audit_attempts, audit_delay, dry_run):
+        calls.append((api_key, tags, audit_attempts, audit_delay, dry_run))
 
     monkeypatch.setenv("CLOUDRIFT_API_KEY", "key")
     monkeypatch.setattr(cloudrift, "terminate_instances_by_tags", terminate)
     _run(["vm", "delete", "cloudrift", "--tag", "emmy,workflow:golden-fill", "--audit-attempts", "3", "--audit-delay", "1"])
-    assert calls == [("key", ["emmy", "workflow:golden-fill"], 3, 1.0)]
+    assert calls == [("key", ["emmy", "workflow:golden-fill"], 3, 1.0, False)]
+
+
+def test_delete_by_tag_dry_run_lists_and_never_terminates(monkeypatch):
+    requests = []
+
+    async def api_request(method, path, data, api_key, api_url):
+        requests.append(path)
+        return {"instances": [{"id": "inst-1", "status": "Active"}]}
+
+    monkeypatch.setenv("CLOUDRIFT_API_KEY", "key")
+    monkeypatch.setattr(cloudrift, "_api_request", api_request)
+    _run(["vm", "delete", "cloudrift", "--tag", "emmy", "--dry-run"])
+    assert requests == ["/api/v1/instances/list"]

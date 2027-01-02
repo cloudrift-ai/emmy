@@ -1,7 +1,7 @@
 """The canonical Tile IR tree — what formation states about a term and what only the whole tree
 can: ``TileOp.__post_init__`` (an elided unit row recovered from the stores, a shared store sweep
 promoted to a free axis, the identity projection dissolved), the bilinear form the lift builds
-(cone operands, orientation, one shared A), and ``_share_common_cones`` restoring one object per
+(cone operands, orientation, one shared A), and the cone-sharing pass restoring one object per
 value."""
 
 from __future__ import annotations
@@ -15,12 +15,11 @@ from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.pure import Fold, Lambda
 from emmy.compiler.ir.stmt import Assign, Body, Load, Loop, Write, parse_body
-from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
-from emmy.compiler.ir.tile.normalize import _share_common_cones
-from emmy.compiler.ir.tile.path import family_sites, sites
+from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp, normalize_fold_tree
+from emmy.compiler.ir.tile.path import sites
 from emmy.compiler.pipeline import Pipeline
-from emmy.compiler.pipeline.passes.tile._cut import cuttable_seams
 from emmy.compiler.pipeline.passes.tile._fromloop import fold_from_loop
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
 from tests.compiler.helpers import case_target_tile
 from tests.compiler.terms import contraction, projection, reduction, slab
 
@@ -179,7 +178,7 @@ def test_sibling_output_sweeps_stay_sweeps() -> None:
 def _independent_output_tile(reverse=False):
     p, q, r, s = (Axis(name, size) for name, size in zip(("p", "q", "r", "s"), (3, 5, 7, 2), strict=True))
     first = slab("xv", "x", "p", "q")
-    second = projection((slab("yv", "y", "p", "r"),), parse_body("zv = relu(yv)"), ("zv",))
+    second = projection((slab("yv", "y", "p", "r"),), parse_body("zv = maximum(0, yv)"), ("zv",))
     third = slab("wv", "w", "s")
     root = projection((first, second, third), parse_body("let unused = 0.0"), ("unused",))
     specs = (_spec("xo[p, q] = xv", p, q), _spec("yo[p, r] = zv", p, r), _spec("wo[s] = wv", s))
@@ -329,7 +328,7 @@ def test_matvec_keeps_its_unit_row_beside_grouped_columns() -> None:
     tile = _tile(product, k, free=(group, n), output_specs=(_spec("out[0, group, n] = acc"),))
 
     assert tuple(axis.name for axis in tile.place.free) == ("_um", "group", "n")
-    assert tuple(axis.name for axis in tile.grid_sched._mn_for(tile.op)) == ("_um", "n")
+    assert tuple(axis.name for axis in tile.grid_sched.mn_of(tile.op)) == ("_um", "n")
     assert tile.family_sites["TILE"] == (0,)
     rebuilt = TileOp(op=tile.op, place=tile.place, axes=tile.axes, output_specs=tile.output_specs)
     assert rebuilt.place == tile.place
@@ -408,20 +407,22 @@ def test_unit_row_requires_every_output_root_to_be_rowless(second_has_row, mirro
     if not second_has_row:
         for site in tile.sites:
             if (view := site.node.as_contraction()) is not None:
-                m, n = tile.grid_sched._mn_for(site.node)
+                m, n = tile.grid_sched.mn_of(site.node)
                 assert (m.name, n.name) == (("n", "_um") if view.left_axes else ("_um", "n"))
 
 
 def test_promoted_attention_output_sweep_closes_the_a100_b_seam_idempotently() -> None:
     """The reduced Qwen3 target needs its promoted value-width axis to close computed B."""
     tile = case_target_tile("attention/rmsnorm-gqa-b-cut.json")
-    reconstructed = TileOp(op=tile.op, name=tile.name, place=tile.place, axes=tile.axes, output_specs=tile.output_specs)
+    reconstructed = TileOp(op=tile.op, place=tile.place, axes=tile.axes, output_specs=tile.output_specs)
 
     assert tuple(axis.extent for axis in tile.place.free) == (Dim(4), Dim(4), Dim(16))
     assert all(spec.sweep == () for spec in tile.output_specs)
     assert reconstructed.op is tile.op
-    # The authored seam — the score's K cone — is offered on the promoted tree.
-    assert "PLACE@map.1/twist.1/inner.2/map" in {seam.spelling for seam in cuttable_seams(tile)}
+    # The authored seam — the normalized K the score reads, per KV head, key and value-width element — is offered.
+    # A subroutine's parameters stand in the order of their roles, not of the kernel's loops.
+    stored_over = [sorted(axis.extent.as_static() for axis in seam.target.axes) for seam in cuttable_seams(tile) if seam.target is not None]
+    assert [2, 4, 16] in stored_over
 
 
 # ---- closure at formation ---------------------------------------------------------------------- #
@@ -471,9 +472,9 @@ def test_key_swept_statistic_closes_the_computed_b_operand() -> None:
     assert {tile.axis_of(name).extent for name in b.free_axes} <= {Dim(4), Dim(8), Dim(16)}, b.free_axes  # m, t, d
     assert any(site.node.axis is not None for site in sites(b))
     assert TileOp(op=tile.op, place=tile.place, axes=tile.axes, output_specs=tile.output_specs).op is tile.op
-    # A synthetic TileOp carries no graph output tensors, so the workspace dtype rule cannot
-    # resolve a cuttable seam here; the reduced-target test below asserts the offered seam.
-    assert id(b) in {id(site.node) for site in family_sites("PLACE", sites(tile.op))}
+    # The cut offers that operand as a seam: the normalized key, stored per key and element.
+    (normalized,) = (seam.target for seam in cuttable_seams(tile) if len(seam.target.axes) == 2 and set(seam.target.buffers) == {"k"})
+    assert [axis.extent for axis in normalized.axes] == [Dim(8), Dim(16)]
 
 
 def test_key_swept_statistic_stays_when_a_sibling_reads_it() -> None:
@@ -506,7 +507,7 @@ def test_normalization_prunes_an_operand_component_no_reader_reads() -> None:
         results=("scale", "v10"),
     )
     root = projection((epilogue,), parse_body("out = multiply(v10, v10)"))
-    tile = TileOp(op=root, name="k_epilogue", place=Placement(free=(M8,)), axes=(M8,), output_specs=(_spec("o[m] = out"),))
+    tile = TileOp(op=root, place=Placement(free=(M8,)), axes=(M8,), output_specs=(_spec("o[m] = out"),))
     (edge,) = tile.op.operands
     assert edge.exposes == ("v10",)  # ``scale`` went with the param nothing bound
     assert tile.op.lift.params == ("v10",)
@@ -558,7 +559,6 @@ def test_unread_planar_state_drops_its_independent_coordinate(stored_second) -> 
 
 
 def test_planar_state_pruning_does_not_depend_on_operand_object_sharing() -> None:
-    from dataclasses import replace
 
     stat = reduction(
         K32,
@@ -578,7 +578,7 @@ def test_planar_state_pruning_does_not_depend_on_operand_object_sharing() -> Non
         root = projection((left, right), parse_body("out = add(left, right)"), ("out",))
         return _tile(root, K32, free=(M8,)).op
 
-    assert normalized(stat) == normalized(replace(stat))
+    assert normalized(stat) == normalized(stat.replace())
 
 
 def test_readers_of_independent_shared_statistics_keep_only_their_own_coordinates() -> None:
@@ -611,7 +611,7 @@ def test_normalization_keeps_a_component_only_a_boundary_store_reads() -> None:
     cell = projection((slab("acc", "workspace", "m"),), parse_body("v = exp(acc)"), results=("acc", "v"))
     root = projection((cell,), parse_body("out = rsqrt(acc)"))
     specs = (_spec("o[m] = out"), _spec("tap[m] = v"))
-    tile = TileOp(op=root, name="k_tap", place=Placement(free=(M8,)), axes=(M8,), output_specs=specs)
+    tile = TileOp(op=root, place=Placement(free=(M8,)), axes=(M8,), output_specs=specs)
     (edge,) = tile.op.operands
     assert edge.exposes == ("acc", "v")  # ``v`` survives on the store's word alone
 
@@ -923,7 +923,7 @@ def test_share_common_cones_unifies_internally_renamed_copies() -> None:
 
     def rooted(second: Fold) -> Fold:
         root = projection((consumer(cone("l1", "p1"), "u"), consumer(second, "v")), parse_body("w = add(u, v)"), ("w",))
-        return _share_common_cones(root)
+        return normalize_fold_tree(root)
 
     unified = rooted(cone("l2", "p2"))
     assert unified.operands[0].operands[0] is unified.operands[1].operands[0]

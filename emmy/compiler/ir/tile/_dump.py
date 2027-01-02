@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule.classic import CLASSIC_FAMILIES
-from emmy.compiler.ir.schedule.register import RegisterSchedule
 from emmy.compiler.ir.stmt import Body, Statement, pretty_body
 from emmy.compiler.ir.tile.ops import axis_names, sched_of
 
@@ -71,7 +70,7 @@ class _Ctx:
         """The VALUE names ``lam``'s body reads but neither binds nor takes from the iteration
         space. Non-empty means the λ is NOT closed, which is exactly what
         makes a subtree unhoistable to an operand edge; no stored term prints one (the computed-A
-        cone binds the statistic's ``m`` positionally — ``ops.make_cone``), so an annotation marks
+        cone binds the statistic's ``m`` positionally), so an annotation marks
         a hand-built tree. Empty when the iteration space is unknown (no owning ``TileOp``) — an
         unanswered question prints as no annotation, never as "closed"."""
         return ()  # nothing captures: a Lambda binds everything it reads (Lambda.__post_init__)
@@ -189,8 +188,6 @@ def _items(node, ctx: _Ctx) -> list[tuple[str, object]]:
     if node.axis is not None:
         init = ", ".join(x if isinstance(x, str) else format(x, "g") for x in node.init)
         items.append((f"init: ({init})", lambda cont: []))
-    if node.cells:
-        items.append((f"cells: ({', '.join(node.cells)})", lambda cont: []))
     # Always emitted, even for an empty body: the branch carries the SIGNATURE, and a node's
     # binder is storage whether or not it computes anything (an identity projection binds too).
     # APPLIED, not stored: the lift prints with every operand-bound param spelled as the operand
@@ -276,8 +273,6 @@ def _pretty_place(tile) -> list[str]:
         out.append(f"place  free=({axes(tile.place.free)})  {grid}")
     if tile.schedule is not None and tile.schedule.kernel.work.spell():
         out.append(f"work   {tile.schedule.kernel.work.spell()}")
-    if tile.schedule is not None and isinstance(tile.schedule.kernel, RegisterSchedule):
-        out.append(f"register  TILE={tile.schedule.kernel.tile.spell()} STAGE=d1/reg")
     if tile.workers is not None:
         out.append(f"band   {tile.workers.spell()}")
     return out

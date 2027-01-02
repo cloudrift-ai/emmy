@@ -6,6 +6,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from types import SimpleNamespace
 
+import pytest
+
 from emmy.compiler.pipeline.fork import DeferredFork, Fork, _ScheduleFork, iter_leaves, parallel_descent_rows, parallel_expand
 
 
@@ -70,6 +72,7 @@ def _grid(made: list) -> list[Fork]:
     ]
 
 
+@pytest.mark.usefixtures("room_for_workers")
 def test_a_parallel_draw_takes_the_same_rows_at_any_worker_count() -> None:
     """The draw is cut into fixed seeded pieces, so forked workers change how fast it runs, never what it takes; a
     worker returns rows, so nothing is built in the parent."""
@@ -126,17 +129,23 @@ def test_admits_reads_a_schedule_prefix() -> None:
     """``Fork.admits`` is the one descent rule for a row that names a leaf: a schedule branch spells each decided
     knob as a prefix of what its leaves will spell, so the row's value must extend it at a segment boundary."""
     branch = _ScheduleFork(
-        tree=SimpleNamespace(branch_knobs={"S_warp_eligible": 1.0, "STAGE": ""}), context=None, row={"TILE": "mma/f2x2", "WORK": "w2x2"}
+        tree=SimpleNamespace(exact_keys=None, branch_knobs={"S_warp_eligible": 1.0, "STAGE": ""}),
+        context=None,
+        row={"TILE": "mma/f2x2", "WORK": "w2x2"},
     )
     assert branch.admits({"TILE": "mma/f2x2/k2", "WORK": "w2x2+p1", "STAGE": "d2/smem-tma"})
     assert branch.admits({"TILE": "mma/f2x2", "RASTER": "gm8"})
     assert not branch.admits({"TILE": "mma/f2x2/k2", "WORK": "w2x8"})
     assert not branch.admits({"TILE": "mma/f2x20/k2", "WORK": "w2x2"}), "an extension must start at a segment boundary"
     sited = _ScheduleFork(
-        tree=SimpleNamespace(branch_knobs={}), context=None, row={"REDUCE@map.1/twist": "coop/r2", "REDUCE@map.1/twist.1/inner": ""}
+        tree=SimpleNamespace(exact_keys=None, branch_knobs={}),
+        context=None,
+        row={"REDUCE@map.1/twist": "coop/r2", "REDUCE@map.1/twist.1/inner": ""},
     )
     assert not sited.admits({"REDUCE": "coop"}), "a bare row key prunes a site that decided another non-OFF value"
-    assert _ScheduleFork(tree=SimpleNamespace(branch_knobs={}), context=None, row={"REDUCE@map.1/twist": "coop"}).admits({"REDUCE": "coop"})
+    assert _ScheduleFork(tree=SimpleNamespace(exact_keys=None, branch_knobs={}), context=None, row={"REDUCE@map.1/twist": "coop"}).admits(
+        {"REDUCE": "coop"}
+    )
 
 
 def test_admits_prunes_a_site_this_branch_already_decided_OFF() -> None:
@@ -149,27 +158,66 @@ def test_admits_prunes_a_site_this_branch_already_decided_OFF() -> None:
     minutes without compiling a single kernel. An OFF the branch merely INHERITED is still
     undecided and still admits, and so does a site the row names only by its bare family key.
     """
-    decided = _ScheduleFork(tree=SimpleNamespace(branch_knobs={}), context=None, row={"STAGE@map.1/inner": ""})
+    decided = _ScheduleFork(tree=SimpleNamespace(exact_keys=None, branch_knobs={}), context=None, row={"STAGE@map.1/inner": ""})
     assert not decided.admits({"STAGE@map.1/inner": "d1/smem"})
     assert decided.admits({"STAGE@map.1/inner": ""})
 
-    inherited = _ScheduleFork(tree=SimpleNamespace(branch_knobs={"STAGE@map.1/inner": ""}), context=None, row={})
+    inherited = _ScheduleFork(tree=SimpleNamespace(exact_keys=None, branch_knobs={"STAGE@map.1/inner": ""}), context=None, row={})
     assert inherited.admits({"STAGE@map.1/inner": "d1/smem"}), "an inherited OFF is undecided, not a decision"
 
-    bare = _ScheduleFork(tree=SimpleNamespace(branch_knobs={}), context=None, row={"REDUCE@map.1/inner": ""})
+    bare = _ScheduleFork(tree=SimpleNamespace(exact_keys=None, branch_knobs={}), context=None, row={"REDUCE@map.1/inner": ""})
     assert bare.admits({"REDUCE": "coop"}), "a bare family key still reads as a bare pin: OFF or the value"
 
 
-def test_a_parallel_expansion_builds_each_unbuilt_arm_on_a_worker() -> None:
+def test_admits_prunes_a_row_naming_a_site_no_leaf_spells() -> None:
+    """A row that names a schedule at a site the tree's codec does not spell is realized by no leaf, so no branch
+    admits it and the descent never walks the pool to learn that. OFF there names no schedule and still admits."""
+    root = _ScheduleFork(tree=SimpleNamespace(exact_keys=frozenset({"WORK", "TILE@map.1/inner"}), branch_knobs={}), context=None, row={})
+    assert root.admits({"WORK": "t16x8", "TILE@map.1/inner": "f2x2"})
+    assert root.admits({"WORK": "t16x8", "TILE": "f2x2"}), "a bare key names the family's sites"
+    assert not root.admits({"WORK": "t16x8", "TILE@map.9/inner": "f2x2"})
+    assert not root.admits({"WORK": "t16x8", "STAGE": "d2/smem"})
+    assert root.admits({"WORK": "t16x8", "STAGE": ""})
+
+
+def test_a_parallel_expansion_builds_each_unbuilt_arm_on_a_worker(monkeypatch) -> None:
     """A kernel-set fork's arms are built on forked workers and memoized on the arm where its own expansion
     would build, so the parent builds none of them and a later expansion finds them; an arm already built stays
-    as it is, and one worker builds them here."""
+    as it is, and one worker builds them here. The workers are capped by the memory free for copies of this process,
+    which the test sets: late in a full suite on twelve workers there was room for none, and the arms were built
+    here. With no room for a copy that is what the cap asks for."""
+
+    def arms_of(tags: str) -> list[DeferredFork]:
+        return [DeferredFork(lambda tag=tag: made.append(tag) or {"arm": tag}, {"PLACE": tag}, structural=True) for tag in tags]
+
     made: list[str] = []
-    arms = [DeferredFork(lambda tag=tag: made.append(tag) or {"arm": tag}, {"PLACE": tag}, structural=True) for tag in "abcd"]
+    arms = arms_of("abcd")
     assert arms[0].expand() == [{"arm": "a"}] and made == ["a"]
+    monkeypatch.setattr("emmy.compiler.pipeline.fork._copies_that_fit", lambda: 8)
     parallel_expand(arms, workers=3)
     assert made == ["a"], "the children built the rest, in their own memory"
     assert [arm.expand() for arm in arms] == [[{"arm": tag}] for tag in "abcd"]
     assert made == ["a"]
-    parallel_expand([DeferredFork(lambda tag=tag: made.append(tag) or tag, {"PLACE": tag}, structural=True) for tag in "xy"], workers=1)
+    parallel_expand(arms_of("xy"), workers=1)
     assert made == ["a", "x", "y"]
+    monkeypatch.setattr("emmy.compiler.pipeline.fork._copies_that_fit", lambda: 1)
+    parallel_expand(arms_of("zw"), workers=3)
+    assert made == ["a", "x", "y", "z", "w"]
+
+
+def test_the_pool_counts_the_memory_its_control_groups_leave(tmp_path) -> None:
+    """A job under a memory limit sees the whole machine in ``/proc/meminfo``: the room a forked copy has is what the
+    limits of its control group and of each group above it leave, the least of them."""
+    from emmy.compiler.pipeline.fork import _room_in_cgroup
+
+    root = tmp_path / "cgroup"
+    groups = (("", "max", "0"), ("user.slice", str(64 << 30), str(10 << 30)), ("user.slice/job.scope", str(8 << 30), str(3 << 30)))
+    for group, limit, current in groups:
+        (root / group).mkdir(parents=True, exist_ok=True)
+        (root / group / "memory.max").write_text(limit + "\n")
+        (root / group / "memory.current").write_text(current + "\n")
+    membership = tmp_path / "self.cgroup"
+    membership.write_text("0::/user.slice/job.scope\n")
+    assert _room_in_cgroup(root, membership) == 5 << 30
+    membership.write_text("0::/\n")
+    assert _room_in_cgroup(root, membership) is None

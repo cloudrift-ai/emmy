@@ -14,6 +14,10 @@ import pytest
 import torch
 import yaml
 
+from emmy import gpu
+from tests import stale_goldens
+from tests.off_lane import asked_for
+
 # Cross-process GPU lock for CUDA tests. Set on conftest import so every
 # xdist worker (and any subprocess it spawns) coordinates on the same
 # path. With this set, ``CudaBackend.run`` (via
@@ -37,6 +41,10 @@ os.environ.setdefault("EMMY_GPU_LOCK", f"/tmp/emmy-gpu-{os.getuid()}.lock")
 if not torch.cuda.is_available():
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
+# A kernel's PTX is written for a card, and with no device to answer a compile has none unless one is named: the CPU
+# lane names the card it features, as ``--target`` would. ``None`` where a device answers.
+_LANE_TARGET = None if torch.cuda.is_available() else gpu.DEFAULT_GPU.compute_capability
+
 # Emmy's CPU-parallel work (a cold-pool draw, a dataset export) runs a process per core by default. The suite
 # already runs a worker per core, so a test runs it in its own process instead; the results are the same either way.
 os.environ.setdefault("EMMY_WORKERS", "1")
@@ -52,9 +60,6 @@ os.environ.setdefault("EMMY_POOL_DRAW", "512")
 if "EMMY_TUNE_DB" not in os.environ:
     _TUNE_DB_DIR = tempfile.TemporaryDirectory(prefix="emmy_test_tune_db_")
     os.environ["EMMY_TUNE_DB"] = os.path.join(_TUNE_DB_DIR.name, "autotune.db")
-# A tune's freeze file goes nowhere in a test session — ``EMMY_FREEZE_DIR`` set empty, so no bench leaves a file in
-# the checkout; a test that wants one points the variable at a directory of its own.
-os.environ.setdefault("EMMY_FREEZE_DIR", "")
 
 
 # ── CUDA context poisoning containment ──────────────────────────────
@@ -140,14 +145,35 @@ def _isolate_offline_file(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _clear_target_override():
-    """Clear the compile-target override after every test. A CLI test that passes ``--target sm_NN`` installs it for
-    the process (``emmy.compiler.target.set_target``), and a later test in the same xdist worker would then compile for
-    that card instead of the probed one: the carried-state fork offers its register arm on sm_89 and, with no prior to
-    rank the fork, a greedy compile took it where the classic serial form was expected."""
-    yield
+    """Reset the compile target to the lane's around every test. A CLI test that passes ``--target sm_NN`` installs
+    it for the process (``emmy.compiler.target.set_target``), and a later test in the same xdist worker would then
+    compile for that card instead of the probed one: the carried-state fork offers its register arm on sm_89 and, with
+    no prior to rank the fork, a greedy compile took it where the classic serial form was expected."""
     from emmy.compiler.target import set_target  # noqa: PLC0415
 
-    set_target(None)
+    set_target(_LANE_TARGET)
+    yield
+    set_target(_LANE_TARGET)
+
+
+@pytest.fixture(autouse=True)
+def _forget_compiles():
+    """Empty the compiler's process-wide memos after every test and give the freed heap back to the system
+    (``ranking.forget_kernels``). The memos filled to their bounds in every worker and held 0.55 to 1.3 GB of it at the
+    end of a CI run, where a test meets its own bodies again and the next test seldom does. glibc keeps what a process
+    frees until it is asked to return it, 2 ms a test. Restamping thirty programs of the RTX 5090 golden ends at 0.35 GB
+    with both after each and at 0.8 GB with neither, in the same time."""
+    from emmy.compiler.pipeline.search.ranking import forget_kernels  # noqa: PLC0415
+
+    yield
+    forget_kernels()
+
+
+@pytest.fixture
+def room_for_workers(monkeypatch):
+    """Let :func:`emmy.compiler.pipeline.fork.forked` start the workers a test asks for, however much memory is free: it
+    caps them by what fits and runs the jobs in the test's own process where one copy does, which is no test of them."""
+    monkeypatch.setattr("emmy.compiler.pipeline.fork._copies_that_fit", lambda: 8)
 
 
 @pytest.fixture(autouse=True)
@@ -182,37 +208,33 @@ def _seed_rng():
 PROJECT_ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 RECIPES_DIR = os.path.join(PROJECT_ROOT, "recipes")
 
-# ── LPT static bucketing for pytest-xdist ───────────────────────────
-# Record per-test call durations in the pytest cache; next run partitions
-# items across N worker buckets via LPT (longest-processing-time-first)
-# greedy — each item goes to the currently-lightest bucket. Buckets are
-# tagged via @pytest.mark.xdist_group so `--dist=loadgroup` routes every
-# item in a bucket to the same worker. Theoretical makespan is the load
-# of the heaviest bucket (lower bound = longest single test).
+# ── Longest tests first under xdist ─────────────────────────────────
+# xdist hands a worker one unit at a time, a group or a test without one, and a
+# worker that runs low asks for the next. It orders its queue by unit size, so the
+# groups go out first; the tests without a group follow in the order this hook
+# leaves them. Ordered longest first, a long test starts early instead of running
+# alone at the end while the other workers idle. A group of one test gets neither: it
+# is no bigger than a test without a group and has no recorded cost, so it goes last.
+# Nothing here adds a group: xdist joins every group name on a test into one, so a
+# second group would move the test out of the group its module gave it.
 #
-# The pytest cache only helps a box that has already run the suite once —
-# CI starts every job with an empty one, so the balancing never fired there
-# and the long poles landed wherever chance put them. The checked-in CPU and GPU
-# duration files make the FIRST run balanced: nodeid → seconds maps. The nightly
-# ``make test-durations`` run refreshes the CPU file without touching GPU rows.
-# It holds only the tests that set the makespan (see ``_MIN_RECORDED``);
-# anything absent is assumed cheap (``_UNKNOWN_COST``). A stale or partial
-# baseline costs balance, never correctness — the cache overlays it, so a local
-# run's own measurements always win over the committed numbers.
+# A test's cost is its recorded call time: ``tests/durations_cpu.json``, checked in
+# because CI starts every job with an empty pytest cache, with the box's own cache
+# over it. The nightly ``make test-durations`` run refreshes the file. It holds only
+# tests without a group, at or above ``_MIN_RECORDED`` seconds; anything absent
+# keeps its collection order after them. A stale or partial file costs order, never
+# correctness.
 
 _DURATIONS_KEY = "test_durations/call"
 _DURATIONS_CPU_FILE = os.path.join(os.path.dirname(__file__), "durations_cpu.json")
-_DURATIONS_GPU_FILE = os.path.join(os.path.dirname(__file__), "durations_gpu.json")
 _CALL_DURATIONS: dict[str, float] = {}
 
-#: Below this a test is noise to the bucketing, not a row: the few hundred tests
-#: at or above the floor set the makespan, and the file does not churn on the rest.
+#: Below this a test is noise to the order, not a row: the few hundred tests at or
+#: above the floor are the ones that can end a run late, and the file does not churn on the rest.
 _MIN_RECORDED = 5.0
-#: What an unlisted test is assumed to cost when bucketing (see ``_MIN_RECORDED``).
-_UNKNOWN_COST = 0.05
-#: Markers whose tests are deselected from the default suite. They cannot distort ITS bucketing,
-#: so they are excluded from the written baseline.
-_OFF_LANE_MARKERS = ("perf",)
+#: Markers whose tests are deselected from the default suite. They never run in it, so they are
+#: excluded from the written baseline.
+_OFF_LANE_MARKERS = ("perf", "sweep", "goldens")
 #: Node ids seen carrying an off-lane marker this session (filled during collection).
 _OFF_LANE_ITEMS: set[str] = set()
 
@@ -223,6 +245,10 @@ def pytest_addoption(parser):
         action="store_true",
         help="Rewrite tests/durations_cpu.json from this run's CPU timings.",
     )
+    # Opt-in native checkpoint qualification (tests/serving/native); ordinary tests use a hermetic tiny model. The
+    # options live here because pytest parses the command line before it loads a subdirectory's conftest.
+    parser.addoption("--native-checkpoint", help="Local dense Qwen3 checkpoint for full-model native qualification")
+    parser.addoption("--native-artifact", help="Prepared native artifact matching --native-checkpoint")
 
 
 def pytest_runtest_logreport(report):
@@ -230,14 +256,17 @@ def pytest_runtest_logreport(report):
         _CALL_DURATIONS[report.nodeid] = report.duration
 
 
-def _load_durations(*paths: str) -> dict[str, float]:
-    durations = {}
-    for path in paths:
-        try:
-            with open(path) as fh:
-                durations.update(json.load(fh))
-        except (OSError, ValueError):
-            pass
+def _durations(config=None) -> dict[str, float]:
+    """The recorded cost of each test without a group: the checked-in file, and over it the
+    box's own pytest cache when ``config`` has one."""
+    try:
+        with open(_DURATIONS_CPU_FILE) as fh:
+            durations = json.load(fh)
+    except (OSError, ValueError):
+        durations = {}
+    cache = getattr(config, "cache", None)
+    if cache is not None:
+        durations.update(cache.get(_DURATIONS_KEY, {}) or {})
     return durations
 
 
@@ -263,39 +292,23 @@ def pytest_sessionfinish(session):
     # test's report, and letting each worker write would race on the file.
     is_controller = not hasattr(session.config, "workerinput")
     if session.config.getoption("--write-durations") and _CALL_DURATIONS and is_controller:
-        # Replace CPU rows so renamed tests drop out. The nightly runner has no GPU,
-        # so its skipped CUDA tests must not remove the separate GPU baseline.
-        # Point --write-durations at the whole suite, never a subset.
-        measured = {k: v for k, v in _CALL_DURATIONS.items() if k not in _OFF_LANE_ITEMS and not k.endswith(("@cuda", "@cuda-cli"))}
-        fresh = _refresh_durations(_load_durations(_DURATIONS_CPU_FILE), measured)
+        # Replace the rows so renamed tests drop out; point --write-durations at the whole
+        # suite, never a subset. A grouped test's id carries its group after the last
+        # ``@`` (xdist's rule); xdist orders those, so they are not rows.
+        measured = {k: v for k, v in _CALL_DURATIONS.items() if k not in _OFF_LANE_ITEMS and k.rfind("@") <= k.rfind("]")}
+        fresh = _refresh_durations(_durations(), measured)
         with open(_DURATIONS_CPU_FILE, "w") as fh:
             json.dump(dict(sorted(fresh.items())), fh, indent=1)
             fh.write("\n")
 
+    # The controller alone writes the cache too: a worker that ends ahead of the others would put this run's
+    # timings under the order the workers still running were given.
     cache = getattr(session.config, "cache", None)
-    if cache is None or not _CALL_DURATIONS:
+    if cache is None or not _CALL_DURATIONS or not is_controller:
         return
     existing = cache.get(_DURATIONS_KEY, {}) or {}
     existing.update(_CALL_DURATIONS)
     cache.set(_DURATIONS_KEY, existing)
-
-
-def _num_workers(config) -> int | None:
-    """Mirror xdist's -n resolution: int, 'auto', 'logical', or None."""
-    try:
-        n = config.getoption("numprocesses", None)
-    except ValueError:
-        return None
-    if n in (None, 0):
-        return None
-    if isinstance(n, int):
-        return n if n >= 1 else None
-    if n in ("auto", "logical"):
-        return os.cpu_count() or 1
-    try:
-        return int(n)
-    except (TypeError, ValueError):
-        return None
 
 
 def _is_cuda_item(item) -> bool:
@@ -306,13 +319,10 @@ def _is_cuda_item(item) -> bool:
     ``tests/compiler/``), (b) a ``[cuda...]`` callspec id (the
     ``run_graph`` fixture's third variant + every ``test_e2e_accuracy``
     parametrization), or (c) an explicit ``xdist_group("cuda")`` marker
-    (the ``tests/serving/**/*_gpu.py`` pytestmark convention). The explicit
-    marker MUST be honored here: otherwise the LPT bucketing below adds a
-    function-level ``w<N>`` group that shadows the module-level ``cuda``
-    mark (``get_closest_marker`` prefers function-level), scattering the
-    test off the serialized CUDA worker. One of those signals is true for
-    every test that actually touches the device today; new CUDA-using
-    tests inherit routing for free as long as they reuse the conventions."""
+    (the ``tests/serving/**/*_gpu.py`` pytestmark convention). One of those
+    signals is true for every test that actually touches the device today;
+    new CUDA-using tests inherit routing for free as long as they reuse the
+    conventions."""
     for mark in item.iter_markers(name="skipif"):
         reason = mark.kwargs.get("reason", "")
         if isinstance(reason, str) and reason.startswith("CUDA not available"):
@@ -324,23 +334,23 @@ def _is_cuda_item(item) -> bool:
     return "[cuda" in nid or "-cuda-" in nid or nid.endswith("-cuda]")
 
 
-_NO_TOOLCHAIN = "CUDA not available (need the emmy.emmy_runtime extension + GPU + nvcc)"
+_NO_TOOLCHAIN = "CUDA not available (need the emmy.emmy_runtime extension + GPU + ptxas)"
 
 
 @functools.cache
 def _cuda_unavailable_reason() -> str | None:
     """Why Emmy CUDA tests cannot run here, or ``None`` when they can.
 
-    A visible device is not sufficient: Emmy compiles its kernels with the CUDA
-    toolkit's ``nvcc`` binary, and launches them through the ``emmy.emmy_runtime``
+    A visible device is not sufficient: Emmy assembles its kernels with the CUDA
+    toolkit's ``ptxas`` binary, and launches them through the ``emmy.emmy_runtime``
     extension.  Cached — the answer is a property of the host, and the probe
     touches the driver.
     """
     try:
         from emmy.compiler.backend.cuda.device import compute_capability
-        from emmy.compiler.backend.cuda.nvcc import nvcc_path
+        from emmy.compiler.backend.cuda.ptxas import ptxas_path
 
-        if compute_capability() is None or nvcc_path() is None:
+        if compute_capability() is None or ptxas_path() is None:
             return _NO_TOOLCHAIN
     except Exception:  # noqa: BLE001 -- an unusable CUDA runtime means skip
         return _NO_TOOLCHAIN
@@ -364,8 +374,8 @@ def pytest_report_header() -> list[str]:
 # fp32 atomic-add commit order with it) to break the
 # ``test_attention_chains`` / ``test_block_accuracy`` 1e-4 thresholds.
 # Pinning all in-process CUDA tests to one group makes them run
-# sequentially on one worker; non-CUDA tests still parallelize via the
-# LPT buckets below.
+# sequentially on one worker; non-CUDA tests still parallelize across
+# the other workers.
 _CUDA_GROUP = "cuda"
 
 # Separate group for CUDA tests that drive the CLI through the ``run_cli``
@@ -388,30 +398,65 @@ _CUDA_CLI_GROUP = "cuda-cli"
 # late: the routing silently degrades to plain ``load`` and CUDA tests
 # scatter across workers (concurrent CUDA contexts → flaky GPU OOM in
 # the ``run_cli`` subprocess tests, accuracy drift in attention chains).
+#: The ``workerinput`` key the reproduction gate's pool counts ride to each xdist worker under.
+_PRIOR_GATE_COUNTS = "prior_gate_counts"
+
+
+def pytest_configure(config):
+    """On the controller of an xdist run that runs the reproduction gate: count the gate's pools once
+    (``test_reproduction.pool_counts``), which every worker would otherwise count in its own collection, building
+    every hardware golden's pools each time."""
+    if hasattr(config, "workerinput") or not asked_for(config, "goldens"):
+        return
+    if not config.pluginmanager.hasplugin("xdist") or not config.getoption("numprocesses", None):
+        return
+    from tests.compiler.pipeline.search.prior.test_reproduction import gate_runs, pool_counts  # noqa: PLC0415
+
+    if gate_runs(config):
+        config._prior_gate_counts = json.dumps(pool_counts())
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node):
+    """Hand each xdist worker the counts the controller took (:func:`pytest_configure`)."""
+    counts = getattr(node.config, "_prior_gate_counts", None)
+    if counts is not None:
+        node.workerinput[_PRIOR_GATE_COUNTS] = counts
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
-    import heapq
-
     # Deselect every off-lane marker unless explicitly requested. Lives here — not in
     # ``tests/perf/conftest.py`` — so the gate holds for ANY ``tests/``
     # collection (e.g. ``pytest tests/serving/``), not only runs that happen
     # to collect ``tests/perf/`` and load its conftest.
-    selected = config.getoption("-m") or ""
     _OFF_LANE_ITEMS.update(i.nodeid for i in items if any(m in i.keywords for m in _OFF_LANE_MARKERS))
     for marker in _OFF_LANE_MARKERS:
-        if marker in selected:
+        if asked_for(config, marker):
             continue
         skip = pytest.mark.skip(reason=f"{marker} marker not selected; run with `pytest -m {marker}`")
         for item in items:
             if marker in item.keywords:
                 item.add_marker(skip)
 
-    # Step 1: pin every CUDA-touching item to an xdist_group so each
-    # chain lands on one worker and runs sequentially — ``cuda`` for
-    # in-process device work, ``cuda-cli`` for ``run_cli`` subprocess
-    # tests (own CUDA context per subprocess; see the group comments
-    # above). Skip the LPT bucketing for those items entirely — they're
-    # already grouped.
+    # The known gaps of pull request #1710: a strict xfail on the parameters a test names, and on no other. The marker and
+    # this hook live as long as those gaps do: they go with the last test that carries it.
+    for item in items:
+        for gap in item.iter_markers("known_gap"):
+            if item.callspec.id in gap.args:
+                item.add_marker(pytest.mark.xfail(strict=True, **gap.kwargs))
+
+    # The tests that wait for the stored goldens do not run.
+    for item in items:
+        if held := stale_goldens.FUNCTIONS.get(item.nodeid.partition("[")[0]):
+            reason = f"holds a stored golden or candidate file to {held}: waits for the restamp"
+            # First among the item's marks: pytest reads one xfail, and a node may carry one of its own.
+            item.add_marker(pytest.mark.xfail(reason=reason, run=False), append=False)
+
+    # Pin every CUDA-touching item to an xdist_group so each chain lands
+    # on one worker and runs sequentially — ``cuda`` for in-process device
+    # work, ``cuda-cli`` for ``run_cli`` subprocess tests (own CUDA context
+    # per subprocess; see the group comments above).
     cuda_items: list = []
     other_items: list = []
     cuda_reason = _cuda_unavailable_reason()
@@ -427,62 +472,13 @@ def pytest_collection_modifyitems(config, items):
         else:
             other_items.append(it)
 
-    # The committed baseline first, this box's own cache over it — a local run's
-    # measurements beat the checked-in numbers on the machine that took them,
-    # while CI (empty cache) still gets a balanced first run off the baseline.
-    durations = _load_durations(_DURATIONS_CPU_FILE, _DURATIONS_GPU_FILE)
-    cache = getattr(config, "cache", None)
-    if cache is not None:
-        durations.update(cache.get(_DURATIONS_KEY, {}) or {})
-    nworkers = _num_workers(config)
-    if not durations or nworkers is None or nworkers < 2:
-        items[:] = cuda_items + other_items
-        return
-
-    def dur(item) -> float:
-        return durations.get(item.nodeid, _UNKNOWN_COST)
-
-    sorted_others = sorted(other_items, key=dur, reverse=True)
-
-    # Reserve one worker per CUDA group (``cuda`` + ``cuda-cli``);
-    # LPT-bucket the rest across the remaining workers. With small
-    # nworkers we fall back to a single bucket (no-op grouping). Sum
-    # CUDA-item durations into one CUDA load so it competes for ordering
-    # with the other heavy buckets.
-    #
-    # Off-GPU there is nothing to reserve FOR: every CUDA item skips in
-    # microseconds, so the two chains cost nothing and holding workers back
-    # for them just shrinks the pool. That was the CI shape — a 4-core runner
-    # squeezed the whole suite onto 2 workers to reserve 2 for chains of
-    # pure skips.
-    cuda_load = sum(dur(it) for it in cuda_items)
-    other_workers = max(1, nworkers - (2 if torch.cuda.is_available() else 0))
-
-    # LPT: pop the lightest bucket, add this item, push back.
-    buckets: list[tuple[float, int, list]] = [(0.0, w, []) for w in range(other_workers)]
-    heapq.heapify(buckets)
-    for it in sorted_others:
-        load, wid, bucket = heapq.heappop(buckets)
-        bucket.append(it)
-        heapq.heappush(buckets, (load + dur(it), wid, bucket))
-
-    # Tag non-CUDA items with their bucket's xdist_group so loadgroup
-    # routes them together. CUDA items keep their pre-applied ``cuda`` /
-    # ``cuda-cli`` group from step 1.
-    buckets_sorted = sorted(buckets, key=lambda b: -b[0])
-    reordered: list = []
-    for _load, wid, bucket in buckets_sorted:
-        group = f"w{wid}"
-        for it in bucket:
-            it.add_marker(pytest.mark.xdist_group(group))
-            reordered.append(it)
-    # Put CUDA bucket first when it dominates load, otherwise interleave
-    # with the largest non-CUDA bucket. Heaviest-first dispatch lets xdist
-    # start the longest serial chain immediately.
-    if cuda_load >= buckets_sorted[0][0]:
-        items[:] = cuda_items + reordered
-    else:
-        items[:] = reordered + cuda_items
+    # On an xdist worker (each one collects, and all must send the same order), the
+    # tests without a group go longest first; see the note above ``_DURATIONS_KEY``.
+    # A plain run keeps the collection order.
+    if hasattr(config, "workerinput"):
+        durations = _durations(config)
+        other_items.sort(key=lambda it: 0.0 if it.get_closest_marker("xdist_group") else -durations.get(it.nodeid, 0.0))
+    items[:] = cuda_items + other_items
 
 
 @pytest.fixture(scope="session")

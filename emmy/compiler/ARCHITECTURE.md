@@ -21,10 +21,10 @@ Graph (frontend ops)                        ── Layer 1
 Graph[LoopOp]  (one LoopOp = one kernel)    ── Layer 2
    │  pipeline/passes/tile/{lift,cut,schedule}  (Loop IR → Tile IR)
    │  pipeline/passes/lowering/kernel       (Tile IR → Kernel IR)
-   │  pipeline/passes/lowering/cuda         (Kernel IR → CUDA source)
+   │  pipeline/passes/lowering/cuda         (Kernel IR → PTX, crates/emmy-ptx)
    ▼
 Graph[CudaOp]                               ── Layer 3
-   │  backend/cuda                          (nvcc cubins, launched by the Rust runtime)
+   │  backend/cuda                          (ptxas cubins, launched by the Rust runtime)
    ▼
 GPU
 ```
@@ -82,12 +82,11 @@ into a body: a caller that binds dimensions in one maps its expressions and its 
 module's own functions.
 
 `Context` binds the effective precision decisions when a compile starts. Its key includes those decisions beside
-the target, compiler flags and cache mode, so an independent `FAST_EXP`, `F16_MMA_F32_ACC` or `FP8_MMA` override
-cannot read another regime's timings. Reconstructed contexts take the recorded pins explicitly; later environment
-changes do not alter their keys. The bound decisions are the one carrier of the fast-math decision: the nvcc flag
-string names it only where a context is built from flags alone (`Context.from_target(compile_flags=…)`), and every
-reader — the context key, the `H_fast_math` feature, the tune DB's regime, the dataset's regime key — takes
-`Context.precision_pins()` or the row's `precision`, never the flag string.
+the target and cache mode, so an independent `FAST_EXP`, `F16_MMA_F32_ACC` or `FP8_MMA` override cannot read another
+regime's timings. Reconstructed contexts take the recorded pins explicitly; later environment changes do not alter
+their keys. The bound decisions are the one carrier of the fast-math decision: every reader — the context key, the
+`H_fast_math` feature, the tune DB's regime, the dataset's regime key — takes `Context.precision_pins()` or the row's
+`precision`.
 
 ## Module layout
 
@@ -110,8 +109,9 @@ reader — the context key, the `H_fast_math` feature, the tune DB's regime, the
 
 - **Layer 1** — no GPU, no CUDA, no backend imports. Dialect ops
   implement `infer_output_shape(input_shapes)` and a numpy `forward()`.
-- **Layer 2** — operates on `Graph` + Loop IR only. Every `LoopOp` body is normalized at construction
-  (`normalize_body`, the `emmy-ir` crate's `normalize` module).
+- **Layer 2** — operates on `Graph` + Loop IR only. Every `LoopOp` body is normalized at construction (`normalize_body`,
+  the `emmy-ir` crate's `normalize` module). Two kernels are told to be one by their key (the crate's `fingerprint`
+  module).
 - **Layer 3** — backends are the only place GPU specifics live.
 
 ## Shared invariants
@@ -145,10 +145,8 @@ reader — the context key, the `H_fast_math` feature, the tune DB's regime, the
   at any runtime `seq_len` — the grid (`ir/cuda/ir.py` `GridDimSpec` accepts an `Expression` factor, resolved via
   `Expression.eval` at launch) and the guard read the runtime value while the tile shape is tuned for the hint. The
   backend benches a symbolic graph at the hint when no real inputs are supplied (`Graph.symbolic_hints` /
-  `backend/cuda/program.py` `_resolve_symbolic`), so a bench and a compile agree on a hint-sized variant. A symbolic
-  reduce stream takes the cross-CTA split as masked slices (`pipeline/passes/ARCHITECTURE.md`); the masked
-  tensor-core and cooperative tiers for symbolic axes are part of the in-flight tile-IR rebuild — see the tile IR
-  sources for current coverage.
+  `backend/binding.py` `resolve_symbolic`), so a bench and a compile agree on a hint-sized variant. A symbolic
+  reduce stream takes the cross-CTA split as masked slices (`pipeline/passes/ARCHITECTURE.md`).
 - **`ElementwiseOp` inputs must already share the output shape.** The
   decomposition helper
   `pipeline/passes/frontend/decomposition/_broadcast.broadcast_to` wraps
@@ -194,9 +192,13 @@ and a conservative compile can still execute the same graph algebra without sele
 When the declaration specifies static activations instead, `loader.quant.spell_static_fp8_activations` spells the same
 encode, decode and scale round trip at the calibrated per-tensor scale each linear stores beside its weight
 (`activation_scale`, or `input_scale`). There is no amax: the encode saturates to the format's finite range, which is
-the clamp the calibrated scale relies on. Linears reading one activation through equal scales share one round trip,
-as a projection group calibrated together does. Nothing is marked to stay materialized: the codes are an interior
-value of the kernel, and a contraction that wants both multiplicands as FP8 bytes takes a cut at that seam.
+the clamp the calibrated scale relies on. Linears reading one activation through equal scales share one encode, as a
+projection group calibrated together does, and each decodes the shared codes for itself, as the static 4-bit
+activation's consumers do. Loop fusion materializes an activation's fan-out point, so two consumers a kernel boundary
+parts (a Gated DeltaNet layer's `in_proj_qkv` before the recurrence, its `in_proj_z` after it) are handed the codes,
+and the second kernel's contraction reads FP8 bytes; a decoded value shared between them would cross as a 16-bit
+buffer and leave that product off the FP8 tier. Nothing is marked to stay materialized: within one kernel the codes
+are an interior value, and a contraction that wants both multiplicands as FP8 bytes takes a cut at that seam.
 
 **Input-sourced fp8.** When the weights are forward-argument `InputOp`s instead of constants (the MoE serving seam's
 expert programs — one program per layer kind, per-expert 2-D slices fed per launch), the constant speller can never
@@ -211,7 +213,7 @@ ordinary outcome — a fusion-band decision upstream of the tile binding, shared
 holds for an E-stacked bits input the serving slots program gathers by a selector, paged or resident.
 
 **NVFP4 checkpoints.** The dtype layer carries the storage format — `f4e2m1x2` (a uint8 element holding a packed
-pair of e2m1 codes) with its LUT decode `decode_f4x2` and a raw-byte CUDA spelling. `loader/quant.py` recognizes
+pair of e2m1 codes) with its LUT decode `decode_f4x2`, a raw byte in a kernel. `loader/quant.py` recognizes
 both checkpoint config conventions (modelopt, compressed-tensors `nvfp4-pack-quantized`; MXFP4's 32-element blocks
 stay excluded) and dequantizes the packed trio `<key>` + `<key>_scale` (e4m3, read as raw bits) + `<key>_scale_2`
 (f32) for the accuracy twin via `dequantize_nvfp4` — `fuse_nvfp4_scales` collapses the two scale levels into one
@@ -239,16 +241,20 @@ contraction axis, so it does not commute out of the fold. The packed stage's sco
 written for — either copy transport, an N-major weight of 16-value blocks under a 16-bit atom whose K step is that
 same 16; anything else declines to the general reading, which computes the same values. A TMA box deposits its byte
 slab dense where cp.async pads each row, so the two forms differ in slab size and row stride, not in what they drain.
+Neither this stage nor the native fp4 cell below reads the pair table: they decode the bytes as e2m1. The kernel says
+that a byte indexes a table and not what the table holds, so the schedule is offered on the shape, and the
+materializer refuses it unless the program binds that table to a constant of the format's own values
+(`loader.binder.is_f4_pair_table`). A search then moves on to its next row, and a pinned schedule fails with the reason.
 
 A block-scaled fp8 weight (one f32 scale per 128x128 block) takes the same stage one step further. Its scale varies
-along the contraction axis too, so the mul-hoist declines it, and the same reading recognizes its cone as a
-single fp8 byte per element: the stored fp8 load feeds its own decode cast instead of a pair table. Its bytes copy verbatim at a
-quarter of a 16-bit slab's traffic, its scales fill an f32 slab once per block — a block holds whole 16-wide atom
-steps, so every drain step reads one scale — and the fragment loader converts each byte pair with the hardware cvt,
-multiplies by the f32 scale and rounds once to the fragment dtype. That is the compute fill's own arithmetic, so the
-staged form is bit-identical to it. The dynamic activation in front of it is a per-row statistic over each K group;
-fused into the matmul's A fill, it is evaluated once per row at the head of each staged chunk (the seam's per-chunk
-statistic), which requires a chunk that sits inside one group.
+along the contraction axis too, so the mul-hoist declines it, and the same reading recognizes its cone as a single fp8
+byte per element: the stored fp8 load feeds its own decode cast instead of a pair table. Its bytes copy verbatim at a
+quarter of a 16-bit slab's traffic, its scales fill an f32 slab once per block — a block holds whole 16-wide atom steps,
+so every drain step reads one scale — and the fragment loader converts each byte pair with the hardware cvt, multiplies
+by the f32 scale and rounds once to the fragment dtype. That is the compute fill's own arithmetic, so the staged form is
+bit-identical to it. The dynamic activation in front of it is a per-row statistic over each K group; fused into the
+matmul's A fill, it is evaluated once per row at the head of each staged chunk (the seam's per-chunk statistic), which
+requires a chunk that sits inside one group.
 
 **Static 4-bit activations (the declared W4A4 program).** An NVFP4 checkpoint that declares static 4-bit input
 activations and stores per-linear `input_scale` tensors (modelopt's calibrated activation `scale_2`, one f32 =
@@ -381,12 +387,8 @@ Boundary sentinels (`InputOp`/`ConstantOp`) never carry prov: `put` refuses to s
 outputs that land on one (the generic hint merge would otherwise copy prov onto e.g. the ConstantOp produced by the sm_90+
 weight-transpose fold, inflating `totals` so every kernel of that origin read partial coverage).
 
-Consumers: `provenance.name_for` (called from `pipeline/passes/loop/stamp/010_stamp_loop_names.py`, the
-loop-dialect stamp pass) names kernels after the ops they realize (`k_rms_norm` when full, `k_rms_norm_reduce` when partial)
-and stamps the name onto `LoopOp.name`; every subsequent dialect (`TileOp`/`KernelOp`/`CudaOp`) just copies it
-through. Multi-op labels sort dominant-first (descending piece count, lexical tie-break), so the name is independent
-of fusion merge order — the attention kernel is `k_sdpa_linear_reduce`, its QKV-prologue twin `k_linear_sdpa_reduce`.
-Layout/plumbing origins (`_WEAK_KINDS`: transpose / reshape / unsqueeze / cat / slice) label a kernel only when no
-strong op is present — RoPE plumbing fused into attention doesn't pollute the name, while a standalone copy kernel
-still reads `k_cat_…` instead of the node-id fallback. Compiler dumps retain provenance-selected frontend slices in
-memory for tune benchmarking; stable persistence of those programs belongs exclusively to golden files.
+Consumers: the golden trace inventory selects each target's `origins` — the ops a kernel computes whole — from its
+coverage (`golden.working`), and that is what a target's Torch reference slice is cut from. Provenance is a graph
+fact and never part of a kernel's name, which is computed from the kernel's exact identity
+(`pipeline/ARCHITECTURE.md`). Compiler dumps retain provenance-selected frontend slices in memory for tune
+benchmarking; stable persistence of those programs belongs exclusively to golden files.

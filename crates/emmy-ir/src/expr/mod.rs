@@ -3,8 +3,8 @@
 //! An expression is a shared, immutable tree ([`Expression`] is an `Arc`). Its text is its one form: on the wire,
 //! in every listing and as its structural identity ([`Expression::text`] and [`parse`] are exact inverses). The
 //! simplifier ([`Expression::simplify`]) folds literals, drops algebraic identities and decides static comparisons
-//! under the ranges a [`SimplifyCtx`] carries; the affine form ([`affine_form`]) reads an index as anchor plus
-//! integer coefficients.
+//! under the ranges a [`SimplifyCtx`] carries; the affine sum ([`Affine`], [`affine_form`]) reads an index as integer
+//! multiples of coordinates and what is left.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -14,6 +14,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::closed_set;
 use crate::elementwise::{ElementwiseOp, Operation};
+use crate::solver::digits::in_their_digits;
 use crate::{Error, Name, Result};
 
 // --- numbers --------------------------------------------------------------------------------------
@@ -235,6 +236,25 @@ pub fn apply_binop(op: Operation, left: Num, right: Num) -> Result<Num> {
         Operation::Divide if !(left.is_integral() && right.is_integral()) => {
             Ok(Num::Float(left.as_f64() / right.as_f64()))
         }
+        // A floor quotient and a remainder of floats are floats: the quotient floored, and what it leaves, which
+        // has the sign of the divisor.
+        Operation::FloorDivide | Operation::Remainder
+            if !(left.is_integral() && right.is_integral()) =>
+        {
+            let (a, b) = (left.as_f64(), right.as_f64());
+            if b == 0.0 {
+                return Err(Error::ZeroDivision);
+            }
+            let left_over = a % b;
+            let left_over = match left_over != 0.0 && ((left_over < 0.0) != (b < 0.0)) {
+                true => left_over + b,
+                false => left_over,
+            };
+            Ok(Num::Float(match op {
+                Operation::Remainder => left_over,
+                _ => ((a - left_over) / b).round(),
+            }))
+        }
         Operation::Divide | Operation::FloorDivide => {
             Ok(Num::Int(floor_div(left.as_int()?, right.as_int()?)?))
         }
@@ -349,6 +369,9 @@ impl ExprClass {
         }
     }
 }
+
+/// Every whole number below it, of either sign, an `f32` holds exactly.
+const PAST_F32: u64 = 1 << 24;
 
 closed_set! {
     /// The type a literal is spelled in.
@@ -662,14 +685,38 @@ pub fn is_builtin(name: &str) -> bool {
     name.parse::<Builtin>().is_ok()
 }
 
+impl Builtin {
+    /// Every value the hardware allows this built-in, whatever the launch: at most 1024 threads in a block (64 along
+    /// z), 2^31 - 1 blocks along x and 65535 along y and z. A launch narrows it through the simplifier's context.
+    pub fn hardware_range(self) -> Interval {
+        let (lo, hi) = match self {
+            Builtin::ThreadIdxX | Builtin::ThreadIdxY => (0, 1023),
+            Builtin::ThreadIdxZ => (0, 63),
+            Builtin::BlockIdxX => (0, (1 << 31) - 2),
+            Builtin::BlockIdxY | Builtin::BlockIdxZ => (0, 65534),
+            Builtin::BlockDimX | Builtin::BlockDimY => (1, 1024),
+            Builtin::BlockDimZ => (1, 64),
+            Builtin::GridDimX => (1, (1 << 31) - 1),
+            Builtin::GridDimY | Builtin::GridDimZ => (1, 65535),
+            Builtin::WarpSize => (32, 32),
+        };
+        Interval::new(lo, hi)
+    }
+}
+
 /// Names the reader gives a meaning of their own, so a variable of that name is written quoted.
 /// Words the text reader gives a meaning, in an expression or on a statement line, so a name spelled like one is
 /// written between backticks wherever it stands.
-const RESERVED: [&str; 27] = [
-    "true", "false", "inf", "nan", "none", "for", "in", "if", "else", "let", "init", "zero",
+const RESERVED: [&str; 29] = [
+    "true", "false", "inf", "nan", "none", "for", "in", "of", "if", "else", "let", "init", "zero",
     "load", "pre", "select", "when", "over", "seed", "step", "until", "window", "carried",
-    "swizzle", "words", "unroll", "sub", "call",
+    "swizzle", "words", "unroll", "unrolled", "sub", "call",
 ];
+
+/// Whether the text reader gives `name` a meaning, so that unquoted it is no name.
+pub(crate) fn is_reserved(name: &str) -> bool {
+    RESERVED.contains(&name)
+}
 
 pub const PLACEHOLDER_PREFIX: &str = "out_coord_";
 
@@ -764,6 +811,30 @@ impl Expression {
         match &**self {
             Expr::Apply(ElementwiseOp::Known(op), args) => Some((*op, args)),
             _ => None,
+        }
+    }
+
+    /// The test and the two values of a choice, a `?:` or a `where`; `None` for any other node. A choice gives back
+    /// one of its values unchanged: what types it, and what reads it, reads its test as a truth value of any type.
+    pub fn choice(&self) -> Option<(&Expression, [&Expression; 2])> {
+        match (&**self, self.operation()) {
+            (Expr::Ternary(test, one, other), _) => Some((test, [one, other])),
+            (_, Some((Operation::Where, [test, one, other]))) => Some((test, [one, other])),
+            _ => None,
+        }
+    }
+
+    /// The operands of the chain of `op` this node heads, in order: `a`, `b` and `c` of `max(max(a, b), c)`, and the
+    /// node itself where it applies another operation or none. A range spells its start as such a chain of
+    /// `maximum` and its end as one of `minimum`.
+    pub fn chain(&self, op: Operation) -> Vec<Expression> {
+        match self.operation() {
+            Some((found, [left, right])) if found == op => {
+                let mut out = left.chain(op);
+                out.extend(right.chain(op));
+                out
+            }
+            _ => vec![self.clone()],
         }
     }
 
@@ -968,6 +1039,17 @@ impl Expression {
         }
     }
 
+    /// Every subterm that is `held` replaced by `value`.
+    pub fn replacing(&self, held: &Expression, value: &Expression) -> Expression {
+        if self == held {
+            return value.clone();
+        }
+        match &**self {
+            Expr::Var(_) | Expr::Literal(_) | Expr::Builtin(_) => self.clone(),
+            _ => self.map_children(&mut |c| c.replacing(held, value)),
+        }
+    }
+
     /// Every free variable's name mapped through `rename`; a name the function keeps passes through.
     pub fn rename(&self, rename: &mut dyn FnMut(Name) -> Option<Name>) -> Expression {
         match &**self {
@@ -1048,13 +1130,269 @@ impl Expression {
 
     // --- simplification ---------------------------------------------------------------------------
 
-    /// Conservative integer range, `None` when unknown.
+    /// Conservative integer range, `None` when unknown. The range of a select is its exact one where its cases
+    /// tell it ([`Expression::exact_range`]): a subroutine's parameter that stands for the select ranges over just
+    /// that, and what the ranges decide of one they decide of the other.
     pub fn range(&self, ctx: &SimplifyCtx) -> Option<Interval> {
+        let hull = self.spanned(ctx, false)?;
+        Some(match self.selects() {
+            true => self.exact_range(ctx).unwrap_or(hull),
+            false => hull,
+        })
+    }
+
+    /// Whether [`Expression::range`] tells a range, which it does of an integer alone: asked without the case
+    /// analysis an exact range takes.
+    pub fn has_range(&self, ctx: &SimplifyCtx) -> bool {
+        self.spanned(ctx, false).is_some()
+    }
+
+    /// Whether the expression holds a select at any depth.
+    fn selects(&self) -> bool {
+        let mut found = matches!(**self, Expr::Ternary(..));
+        (**self).each_child(&mut |child| found = found || child.selects());
+        found
+    }
+
+    /// [`Expression::range`] where its two ends are values the expression takes, and `None` where the analysis
+    /// cannot tell. `ctx` holds each name's range, which it takes whatever the other names the expression reads
+    /// are: a name of a symbolic size has no such range, and neither have two names where one bounds the other, so
+    /// nothing that reads either is exact.
+    ///
+    /// A select is read case by case. A comparison its test makes splits the range of one name it reads, in halves,
+    /// until the ranges decide the comparison on each part or the part is one value, which then stands for the
+    /// name. Every part is a box of the ranges, so the hull of the parts is exact where each part is. With no
+    /// comparison left, the arithmetic is exact for a name, for a quotient by an integer, for a remainder that
+    /// stays in one block of its divisor or whose operand takes every value of a block, for a product of parts
+    /// that read no name in common, and for a sum or a difference whose parts reach their ends together: they read
+    /// no name in common, or move one way with each name they share (a row's quotient beside its remainder in one
+    /// block). Where that fails beside a remainder that crosses blocks of its divisor, the blocks are the cases.
+    ///
+    /// No count bounds the cases: a test of one name's rising expression costs the halvings that find where it
+    /// turns, and a test of two names a case for each value of one where the other decides nothing.
+    pub fn exact_range(&self, ctx: &SimplifyCtx) -> Option<Interval> {
+        // The analysis is asked of one select under the same ranges again and again, by every statement that reads
+        // it and every pass that simplifies it, and each asking costs the whole case analysis: an answer is kept.
+        let key = (self.clone(), ctx.of(&self.free_vars()));
+        let found = exact_ranges().get_or_try_insert(&key, || {
+            Ok::<_, std::convert::Infallible>(self.exact_range_of_cases(ctx))
+        });
+        found.unwrap_or_else(|never| match never {})
+    }
+
+    /// [`Expression::exact_range`], asked of nothing kept.
+    fn exact_range_of_cases(&self, ctx: &SimplifyCtx) -> Option<Interval> {
+        let names = self.free_vars();
+        if !ctx.independent(&names) {
+            return None;
+        }
+        // A coordinate read through a quotient or a remainder by a number is read in its digits first, each a name
+        // that takes its own range whatever the others are: a test of a digit is settled on a half of the digit's
+        // range, where a test of `x % 80` is settled only inside one block of 80 of the coordinate's.
+        if names.iter().all(|name| ctx.takes_its_range(name)) {
+            let read = in_their_digits(std::slice::from_ref(self), ctx, false);
+            if !read.cut.is_empty() {
+                return read.held[0].exact_range(&read.ctx);
+            }
+        }
+        let simplified = self.simplify(ctx).ok()?;
+        if let Some((comparison, name)) = simplified.undecided_comparison(ctx) {
+            let decided = |part: &SimplifyCtx| {
+                comparison
+                    .simplify(part)
+                    .is_ok_and(|told| told.as_literal().is_some())
+            };
+            return simplified.hull_of_cases(ctx, &decided, name);
+        }
+        if let Some(range) = simplified.spanned(ctx, true) {
+            return Some(range);
+        }
+        let (operand, by, name) = simplified.remainder_across_blocks(ctx)?;
+        let within_a_block = |part: &SimplifyCtx| {
+            operand
+                .range(part)
+                .is_some_and(|held| divisor_blocks(held, by) == 1)
+        };
+        simplified.hull_of_cases(ctx, &within_a_block, name)
+    }
+
+    /// The hull of the exact ranges over the parts of the range of `name`: the range in halves until the ranges
+    /// are `settled` on a part or the part is one value, which then stands for the name. `None` where a part has
+    /// no exact range.
+    fn hull_of_cases(
+        &self,
+        ctx: &SimplifyCtx,
+        settled: &dyn Fn(&SimplifyCtx) -> bool,
+        name: Name,
+    ) -> Option<Interval> {
+        let within = ctx.ranges.get(&name).copied()?;
+        if within.lo == within.hi {
+            let value = Expression::int(i64::try_from(within.lo).ok()?);
+            return self
+                .substitute(&HashMap::from([(name, value)]))
+                .exact_range(ctx);
+        }
+        if settled(ctx) {
+            return self.exact_range(ctx);
+        }
+        let middle = within.lo + (within.hi - within.lo) / 2;
+        let half = |lo: i128, hi: i128| {
+            let mut part = ctx.clone();
+            part.ranges.insert(name, Interval::new(lo, hi));
+            self.hull_of_cases(&part, settled, name)
+        };
+        Some(half(within.lo, middle)?.hull(half(middle + 1, within.hi)?))
+    }
+
+    /// The name of fewest values the expression reads, among those that take every value of a range of more than
+    /// one: what a case analysis splits.
+    fn name_to_split(&self, ctx: &SimplifyCtx) -> Option<Name> {
+        self.free_vars()
+            .into_iter()
+            .filter(|name| ctx.takes_its_range(name))
+            .filter_map(|name| {
+                let held = ctx.ranges.get(&name)?;
+                (held.lo < held.hi).then_some((held.hi - held.lo, name))
+            })
+            .min_by_key(|(span, _)| *span)
+            .map(|(_, name)| name)
+    }
+
+    /// The first comparison a select of the expression tests that reads a name to split, with that name.
+    fn undecided_comparison(&self, ctx: &SimplifyCtx) -> Option<(Expression, Name)> {
+        self.subterms()
+            .iter()
+            .filter_map(|term| match &**term {
+                Expr::Ternary(test, ..) => Some(test.subterms()),
+                _ => None,
+            })
+            .flatten()
+            .filter(|part| part.operation().is_some_and(|(op, _)| op.is_comparison()))
+            .find_map(|comparison| Some((comparison.clone(), comparison.name_to_split(ctx)?)))
+    }
+
+    /// The first remainder by an integer whose operand reaches more than one block of it: the operand, the
+    /// integer, and a name of the operand to split.
+    fn remainder_across_blocks(&self, ctx: &SimplifyCtx) -> Option<(Expression, i128, Name)> {
+        self.subterms().iter().find_map(|term| {
+            let (Operation::Remainder, [operand, by]) = term.operation()? else {
+                return None;
+            };
+            let by = by.int_literal().filter(|by| *by > 0)? as i128;
+            (divisor_blocks(operand.range(ctx)?, by) > 1)
+                .then(|| Some((operand.clone(), by, operand.name_to_split(ctx)?)))?
+        })
+    }
+
+    /// Whether the expression never falls as `name` grows (`up`), or never rises, whatever the other names are. One
+    /// that does not read the name does both.
+    fn monotone(&self, name: Name, up: bool, ctx: &SimplifyCtx) -> bool {
+        if !self.reads(name) {
+            return true;
+        }
+        let Some((op, [left, right])) = self.operation() else {
+            return up && matches!(**self, Expr::Var(_));
+        };
+        match op {
+            Operation::Add => left.monotone(name, up, ctx) && right.monotone(name, up, ctx),
+            Operation::Subtract => left.monotone(name, up, ctx) && right.monotone(name, !up, ctx),
+            Operation::Multiply => match (left.int_literal(), right.int_literal()) {
+                (Some(scale), _) => right.monotone(name, up == (scale >= 0), ctx),
+                (_, Some(scale)) => left.monotone(name, up == (scale >= 0), ctx),
+                _ => false,
+            },
+            Operation::Divide | Operation::FloorDivide => {
+                right.int_literal().is_some_and(|by| by > 0) && left.monotone(name, up, ctx)
+            }
+            Operation::Remainder => {
+                let within_a_block = right.int_literal().filter(|by| *by > 0).is_some_and(|by| {
+                    left.range(ctx)
+                        .is_some_and(|held| divisor_blocks(held, by as i128) == 1)
+                });
+                within_a_block && left.monotone(name, up, ctx)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether two parts reach their ends together, `other` its far end where `opposed` (a difference): they move
+    /// so with every name both read.
+    fn together(&self, other: &Expression, opposed: bool, ctx: &SimplifyCtx) -> bool {
+        let read = other.free_vars();
+        self.free_vars()
+            .into_iter()
+            .filter(|name| read.contains(name))
+            .all(|name| {
+                [true, false].iter().any(|up| {
+                    self.monotone(name, *up, ctx) && other.monotone(name, *up != opposed, ctx)
+                })
+            })
+    }
+
+    /// Whether the expression takes every integer of its exact range: a name, a sum or a difference of such parts
+    /// that read no name in common, a quotient of one by an integer, and a flat index, a multiple of one part plus
+    /// another that takes as many values as the multiple.
+    fn takes_every_value(&self, ctx: &SimplifyCtx) -> bool {
+        let Some((op, [left, right])) = self.operation() else {
+            return matches!(**self, Expr::Var(_)) || self.int_literal().is_some();
+        };
+        let read = left.free_vars();
+        let apart = !right.free_vars().iter().any(|name| read.contains(name));
+        let filled = |digit: &Expression, by: &Expression| {
+            // `by * rows + digit`: the digit fills each step of the multiple.
+            let Some((Operation::Multiply, [a, b])) = by.operation() else {
+                return false;
+            };
+            [(a, b), (b, a)].iter().any(|(scale, rows)| {
+                rows.takes_every_value(ctx)
+                    && digit.takes_every_value(ctx)
+                    && match (scale.int_literal(), digit.spanned(ctx, true)) {
+                        (Some(scale), Some(span)) => {
+                            scale > 0 && span.hi - span.lo + 1 >= scale as i128
+                        }
+                        _ => false,
+                    }
+            })
+        };
+        match op {
+            Operation::Add if apart => {
+                (left.takes_every_value(ctx) && right.takes_every_value(ctx))
+                    || filled(left, right)
+                    || filled(right, left)
+            }
+            Operation::Subtract if apart => {
+                left.takes_every_value(ctx) && right.takes_every_value(ctx)
+            }
+            Operation::Divide | Operation::FloorDivide => {
+                left.takes_every_value(ctx) && right.int_literal().is_some_and(|by| by > 0)
+            }
+            _ => false,
+        }
+    }
+
+    /// The range of the expression: a conservative one, or with `exact` only one whose ends are values it takes,
+    /// which no select has here ([`Expression::exact_range`] reads a select case by case).
+    fn spanned(&self, ctx: &SimplifyCtx, exact: bool) -> Option<Interval> {
         match &**self {
-            Expr::Var(name) => ctx.ranges.get(name).copied(),
+            Expr::Var(name) => ctx
+                .ranges
+                .get(name)
+                .copied()
+                .filter(|_| !exact || ctx.takes_its_range(name)),
+            // A built-in's range is the launch's where the context names it, else what the hardware allows.
+            Expr::Builtin(builtin) => (!exact).then(|| {
+                ctx.ranges
+                    .get(&Name::from(builtin.text()))
+                    .copied()
+                    .unwrap_or_else(|| builtin.hardware_range())
+            }),
             Expr::Literal(lit) => lit.value.int().map(|v| Interval::new(v as i128, v as i128)),
+            Expr::Apply(ElementwiseOp::Known(Operation::Negative), args) => {
+                let of = args[0].spanned(ctx, exact)?;
+                Some(Interval::new(of.hi.checked_neg()?, of.lo.checked_neg()?))
+            }
             Expr::Apply(ElementwiseOp::Known(op), args) if args.len() == 2 => {
-                let (la, lb) = (args[0].range(ctx), args[1].range(ctx));
+                let (la, lb) = (args[0].spanned(ctx, exact), args[1].spanned(ctx, exact));
                 let logical = matches!(
                     op,
                     Operation::Less
@@ -1066,10 +1404,25 @@ impl Expression {
                         | Operation::LogicalAnd
                         | Operation::LogicalOr
                 );
-                let (Some(la), Some(lb)) = (la, lb) else {
-                    return logical.then_some(Interval::new(0, 1));
+                if logical {
+                    return (!exact).then_some(Interval::new(0, 1));
+                }
+                let (la, lb) = (la?, lb?);
+                // Two parts that read one name reach their ends together only where they move so with it:
+                // `a - a / 2` never reaches `-a / 2`.
+                let apart = || {
+                    let read = args[0].free_vars();
+                    !args[1].free_vars().iter().any(|name| read.contains(name))
                 };
                 match op {
+                    Operation::Add if exact && !args[0].together(&args[1], false, ctx) => None,
+                    Operation::Subtract if exact && !args[0].together(&args[1], true, ctx) => None,
+                    Operation::Multiply if exact && !apart() => None,
+                    // The smaller of two is no more than either and the larger no less: each end is that end of
+                    // the two. Both ends are taken where the two do not move with one name.
+                    Operation::Minimum | Operation::Maximum if exact && !apart() => None,
+                    Operation::Minimum => Some(Interval::new(la.lo.min(lb.lo), la.hi.min(lb.hi))),
+                    Operation::Maximum => Some(Interval::new(la.lo.max(lb.lo), la.hi.max(lb.hi))),
                     Operation::Add => Some(Interval::new(
                         la.lo.checked_add(lb.lo)?,
                         la.hi.checked_add(lb.hi)?,
@@ -1092,76 +1445,69 @@ impl Expression {
                     }
                     Operation::Divide | Operation::FloorDivide => (lb.lo == lb.hi && lb.lo > 0)
                         .then(|| Interval::new(la.lo.div_euclid(lb.lo), la.hi.div_euclid(lb.lo))),
-                    Operation::Remainder => {
-                        (lb.lo == lb.hi && lb.lo > 0).then(|| Interval::new(0, lb.lo - 1))
-                    }
-                    _ if logical => Some(Interval::new(0, 1)),
+                    Operation::Remainder if lb.lo != lb.hi || lb.lo <= 0 => None,
+                    // One block of the divisor keeps the order of what is divided.
+                    Operation::Remainder if divisor_blocks(la, lb.lo) == 1 => Some(Interval::new(
+                        la.lo.rem_euclid(lb.lo),
+                        la.hi.rem_euclid(lb.lo),
+                    )),
+                    Operation::Remainder if !exact => Some(Interval::new(0, lb.lo - 1)),
+                    Operation::Remainder => (la.hi - la.lo + 1 >= lb.lo
+                        && args[0].takes_every_value(ctx))
+                    .then(|| Interval::new(0, lb.lo - 1)),
                     _ => None,
                 }
             }
-            // A select's range is left to enumeration (`exact_range`): the hull of its branches is sound but loose
-            // where the condition correlates with a branch (`a >= 3 ? a - 3 : 0` never reaches -3), and the cut
-            // pass lays a workspace out over the exact range.
+            Expr::Ternary(..) if exact => None,
+            // A select's range is the hull of its branches, each under the side of the test it is read on:
+            // `a >= 3 ? a - 3 : 0` never reaches -3, and `a < 4 ? a : 0` stays under 4. A branch no value reaches
+            // adds nothing.
+            Expr::Ternary(cond, if_true, if_false) => {
+                let reached = [(if_true, true), (if_false, false)].map(|(branch, holds)| {
+                    ctx.assuming(cond, holds).map(|under| branch.range(&under))
+                });
+                match reached {
+                    [Some(yes), Some(no)] => {
+                        let (yes, no) = (yes?, no?);
+                        Some(Interval::new(yes.lo.min(no.lo), yes.hi.max(no.hi)))
+                    }
+                    [Some(only), None] | [None, Some(only)] => only,
+                    [None, None] => None,
+                }
+            }
             _ => None,
         }
     }
 
-    /// The exact integer range over the context's ranges, by evaluating every point of the domain: for a coordinate
-    /// interval analysis does not bound (a guarded or padded one). `None` when a free name has no range, or the domain
-    /// holds more than `cap` points; an error where a point does not evaluate.
-    pub fn exact_range(&self, ctx: &SimplifyCtx, cap: u128) -> Result<Option<Interval>> {
-        let mut names = self.free_vars();
-        names.sort();
-        let mut spans = Vec::with_capacity(names.len());
-        let mut points: u128 = 1;
-        for name in &names {
-            let Some(range) = ctx.ranges.get(name) else {
-                return Ok(None);
-            };
-            spans.push((range.lo, range.hi));
-            points = points.saturating_mul((range.hi - range.lo + 1).max(0) as u128);
-            if points > cap {
-                return Ok(None);
-            }
-        }
-        let mut env: HashMap<Name, Num> = names.iter().map(|name| (*name, Num::Int(0))).collect();
-        let mut point: Vec<i128> = spans.iter().map(|(lo, _)| *lo).collect();
-        let (mut lo, mut hi) = (i128::MAX, i128::MIN);
-        loop {
-            for (name, value) in names.iter().zip(&point) {
-                env.insert(*name, Num::Int(*value as i64));
-            }
-            let value = i128::from(self.eval(&env)?.as_int()?);
-            lo = lo.min(value);
-            hi = hi.max(value);
-            // Advance the odometer, last name fastest; done when every digit has wrapped.
-            let mut digit = point.len();
-            loop {
-                if digit == 0 {
-                    return Ok(Some(Interval::new(lo, hi)));
-                }
-                digit -= 1;
-                if point[digit] < spans[digit].1 {
-                    point[digit] += 1;
-                    break;
-                }
-                point[digit] = spans[digit].0;
-            }
-        }
+    /// Bottom-up rewrite of an index: constant-fold literals, drop algebraic identities, collapse static
+    /// comparisons, and the integer rules of [`Expression::simplify_as`]. Pure and idempotent.
+    pub fn simplify(&self, ctx: &SimplifyCtx) -> Result<Expression> {
+        self.simplify_as(ctx, ExprClass::Index)
     }
 
-    /// Bottom-up rewrite: constant-fold literals, drop algebraic identities, collapse static comparisons. Pure and
-    /// idempotent.
-    pub fn simplify(&self, ctx: &SimplifyCtx) -> Result<Expression> {
+    /// Bottom-up rewrite of an expression of `class`. Both classes fold literals, drop algebraic identities and
+    /// decide comparisons the ranges decide. A quotient or a remainder by a number, and a sum that holds one, is what
+    /// its quasi-affine sum reads it as ([`QuasiAffine`]) where the ranges prove its operands integer: a name with no
+    /// range may be a float, whose quotient does not floor, and a sum over one only puts a quotient back together
+    /// with what it leaves. Factor cancellation and a remainder below its divisor
+    /// hold over an index's operands, and a value's only where the ranges prove them integer (a predicate over
+    /// coordinates). A buffer index inside a value is an index. Pure and idempotent.
+    pub fn simplify_as(&self, ctx: &SimplifyCtx, class: ExprClass) -> Result<Expression> {
         match &**self {
-            Expr::Var(_) | Expr::Literal(_) | Expr::Builtin(_) => Ok(self.clone()),
+            // A built-in the launch pins to one value is that value: the CTA index of a one-CTA grid is 0.
+            Expr::Builtin(_) => Ok(match self.range(ctx) {
+                Some(span) if span.lo == span.hi => Expression::int(span.lo as i64),
+                _ => self.clone(),
+            }),
+            Expr::Var(_) | Expr::Literal(_) => Ok(self.clone()),
             Expr::Apply(ElementwiseOp::Known(op), args)
                 if op.infix().is_some() && args.len() == 2 =>
             {
-                simplify_binary(self, *op, &args[0], &args[1], ctx)
+                simplify_binary(self, *op, &args[0], &args[1], ctx, class)
             }
             Expr::Apply(name, args) => {
-                let new: Result<Vec<Expression>> = args.iter().map(|a| a.simplify(ctx)).collect();
+                let new: Result<Vec<Expression>> =
+                    args.iter().map(|a| a.simplify_as(ctx, class)).collect();
                 let new = new?;
                 // A copy of a value is the value: the cast a copy stood for is the definition's dtype.
                 if let ElementwiseOp::Known(op) = name
@@ -1170,9 +1516,48 @@ impl Expression {
                 {
                     return Ok(operand.clone());
                 }
+                if let ElementwiseOp::Known(op) = name
+                    && let Some(floor) = op.floored()
+                    && let [x, y] = &new[..]
+                    && [x, y].iter().all(|e| simplify::non_negative(e, ctx))
+                {
+                    return Expression::binary(floor, x.clone(), y.clone()).simplify_as(ctx, class);
+                }
+                // A minimum or maximum that the ranges decide is the operand they pick: the ranges prove both integer.
+                if let ElementwiseOp::Known(op @ (Operation::Minimum | Operation::Maximum)) = name
+                    && let [a, b] = &new[..]
+                    && let (Some(ra), Some(rb)) = (a.range(ctx), b.range(ctx))
+                {
+                    let (a_wins, b_wins) = match op {
+                        Operation::Minimum => (ra.hi <= rb.lo, rb.hi <= ra.lo),
+                        _ => (ra.lo >= rb.hi, rb.lo >= ra.hi),
+                    };
+                    if a_wins {
+                        return Ok(a.clone());
+                    }
+                    if b_wins {
+                        return Ok(b.clone());
+                    }
+                    // And one that is never past the other, whatever their ranges.
+                    let (low, high) = match op {
+                        Operation::Minimum => (a, b),
+                        _ => (b, a),
+                    };
+                    let never_past = |one: &Expression, other: &Expression| {
+                        let test =
+                            Expression::binary(Operation::LessEqual, one.clone(), other.clone());
+                        presburger::decided(&test, ctx) == Some(true)
+                    };
+                    if never_past(low, high) {
+                        return Ok(a.clone());
+                    }
+                    if never_past(high, low) {
+                        return Ok(b.clone());
+                    }
+                }
                 // An operation an index may hold (`maximum(1, 2)`, integer arithmetic) over integer literals is the
                 // integer the host computes — an index admits no float — except a quotient, whose inexact case is the
-                // field's class's to fold (`simplify_binary`).
+                // field's class's to fold (`simplify_binary`), and one of a number an `f32` may not hold.
                 if let ElementwiseOp::Known(op) = name
                     && *op != Operation::Divide
                     && ExprClass::Index.admits_operation(*op)
@@ -1187,6 +1572,8 @@ impl Expression {
                     && let Some(value) =
                         op.evaluate_f32(&values.iter().map(|v| *v as f32).collect::<Vec<f32>>())
                     && value.fract() == 0.0
+                    && values.iter().map(|v| v.unsigned_abs()).max() < Some(PAST_F32)
+                    && value.abs() < PAST_F32 as f32
                 {
                     return Ok(Expression::int(value as i64));
                 }
@@ -1224,15 +1611,49 @@ impl Expression {
                 }
             }
             Expr::Ternary(cond, if_true, if_false) => {
-                let cond = cond.simplify(ctx)?;
+                let cond = cond.simplify_as(ctx, class)?;
                 if cond.is_truthy() {
-                    return if_true.simplify(ctx);
+                    return if_true.simplify_as(ctx, class);
                 }
                 if cond.is_falsy() {
-                    return if_false.simplify(ctx);
+                    return if_false.simplify_as(ctx, class);
                 }
-                let a = if_true.simplify(ctx)?;
-                let b = if_false.simplify(ctx)?;
+                if let Some(opposite) = cond.opposite_of_a_guard(ctx) {
+                    let (one, other) = (if_false.clone(), if_true.clone());
+                    return Expression::new(Expr::Ternary(opposite, one, other))
+                        .simplify_as(ctx, class);
+                }
+                // Each side is read where its test holds or fails: what that pins to a number is that number there,
+                // and the ranges it leaves decide the tests and the remainders of the side.
+                let mut held = if_true.clone();
+                for conjunct in cond.chain(Operation::LogicalAnd) {
+                    if let Some((Operation::Equal, [left, right])) = conjunct.operation() {
+                        match (left.int_literal(), right.int_literal()) {
+                            (Some(_), None) => held = held.replacing(right, left),
+                            (None, Some(_)) => held = held.replacing(left, right),
+                            _ => {}
+                        }
+                    }
+                }
+                // A choice that is one of its sides wherever the other is taken is that side.
+                let same = Expression::binary(Operation::Equal, if_true.clone(), if_false.clone());
+                let fails = Expression::binary(Operation::LogicalOr, cond.clone(), same.clone());
+                if presburger::decided(&fails, ctx) == Some(true) {
+                    return if_true.simplify_as(ctx, class);
+                }
+                let holds = Expression::new(Expr::Ternary(cond.clone(), same, Expression::int(1)));
+                if presburger::decided(&holds, ctx) == Some(true) {
+                    return if_false.simplify_as(ctx, class);
+                }
+                let reached = (ctx.assuming(&cond, true), ctx.assuming(&cond, false));
+                let (here, there) = match reached {
+                    (Some(here), Some(there)) => (here, there),
+                    (None, _) => return if_false.simplify_as(ctx, class),
+                    (_, None) => return held.simplify_as(ctx, class),
+                };
+                let (pins, left) = (ctx.pinned_in(&here), ctx.pinned_in(&there));
+                let a = held.substitute(&pins).simplify_as(&here, class)?;
+                let b = if_false.substitute(&left).simplify_as(&there, class)?;
                 if a == b {
                     return Ok(a);
                 }
@@ -1245,7 +1666,7 @@ impl Expression {
                 Ok(Expression::new(Expr::Ternary(cond, a, b)))
             }
             Expr::Cast(dtype, inner) => {
-                let new = inner.simplify(ctx)?;
+                let new = inner.simplify_as(ctx, class)?;
                 if let Some(lit) = new.as_literal()
                     && dtype.is(LitType::Int)
                 {
@@ -1293,7 +1714,7 @@ fn is_identifier(name: &str) -> bool {
 /// `name` as the reader reads a name back: bare when it is an identifier with no other meaning, else between
 /// backticks (a `$0` port, a name that is also a built-in or a keyword).
 pub fn spell_name(name: &str) -> Result<String> {
-    if is_identifier(name) && !is_builtin(name) && !RESERVED.contains(&name) {
+    if is_identifier(name) && !is_builtin(name) && !is_reserved(name) {
         return Ok(name.to_string());
     }
     if name.contains('`') || name.contains('\n') {
@@ -1355,16 +1776,43 @@ pub fn python_repr(text: &str) -> String {
     out
 }
 
+pub mod affine;
+pub mod digits;
 pub mod parse;
+pub mod polyhedron;
+pub mod presburger;
+pub mod quasi_affine;
 pub mod simplify;
 
+pub use affine::{Affine, IndexForm, IntegerSum, affine_form};
+pub use digits::{Digit, Digits};
 pub use parse::*;
+pub use polyhedron::{Constraint, IntegerPolyhedron};
+pub use quasi_affine::{QuasiAffine, Term};
 pub use simplify::*;
+
+/// What tells one asking for an exact range from another: the expression, and what the ranges say of the names it
+/// reads ([`SimplifyCtx::of`]).
+type Ranged = (
+    Expression,
+    Vec<(Name, Option<Interval>, Option<Expression>)>,
+);
+
+/// The exact ranges found in this process ([`Expression::exact_range`]), each entry weighing the names it reads.
+pub(crate) fn exact_ranges() -> &'static crate::memo::Memo<Ranged, Option<Interval>> {
+    static RANGES: OnceLock<crate::memo::Memo<Ranged, Option<Interval>>> = OnceLock::new();
+    RANGES.get_or_init(|| crate::memo::Memo::weighted(2_000_000, |key, _| 1 + key.1.len() as u64))
+}
+
+/// How many blocks of `by` values the range `held` reaches into: one where every value of it has one quotient by
+/// `by`.
+fn divisor_blocks(held: Interval, by: i128) -> i128 {
+    held.hi.div_euclid(by) - held.lo.div_euclid(by) + 1
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::normalize::testing::eval_int;
 
     #[test]
     fn the_built_ins_and_operators_spell_as_they_always_did() {
@@ -1459,204 +1907,6 @@ mod tests {
         assert!(parse(&format!("{}a{}", "(".repeat(50), ")".repeat(50))).is_ok());
     }
 
-    fn int(text: &str) -> Expression {
-        parse(text).unwrap()
-    }
-
-    /// `n*K + k` over the packed-weight ranges: the unpacked element offset the packed address is built from.
-    const K: i64 = 4096;
-    const N: i64 = 12288;
-    const BLOCK: i64 = 16;
-
-    fn packed_ctx(k_hi: i64) -> SimplifyCtx {
-        SimplifyCtx::empty()
-            .extend("n", Interval::new(0, i128::from(N) - 1), None)
-            .extend("k", Interval::new(0, i128::from(k_hi)), None)
-    }
-
-    fn same_value(a: &Expression, b: &Expression, what: &str) {
-        for nv in [0, 1, 7, 1023, N - 1] {
-            for kv in [0, 1, 2, 15, 16, 4095] {
-                let env = [("n", nv), ("k", kv)];
-                assert_eq!(
-                    eval_int(a, &env),
-                    eval_int(b, &env),
-                    "{what}: mismatch at n={nv} k={kv}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn constant_quotient_chains_have_one_normal_form() {
-        let ctx = SimplifyCtx::empty().extend("k", Interval::new(0, 16383), None);
-        let direct = int("k / 256").simplify(&ctx).unwrap();
-        for (outer, inner) in [("/", "/"), ("//", "/"), ("/", "//"), ("//", "//")] {
-            let nested = int(&format!("(k {inner} 128) {outer} 2"));
-            assert_eq!(nested.simplify(&ctx).unwrap(), direct);
-            for k in [0, 127, 128, 255, 256, 257, 16383] {
-                assert_eq!(
-                    eval_int(&nested, &[("k", k)]),
-                    eval_int(&direct, &[("k", k)])
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_quotient_chain_does_not_assume_unknown_operands_are_integer_indices() {
-        let nested = int("(value / 128) / 2");
-        assert_eq!(nested.simplify(&SimplifyCtx::empty()).unwrap(), nested);
-    }
-
-    #[test]
-    fn the_packed_modulo_drops_the_row_axis() {
-        // `((n*K + k) / 2) % (K/2)` is `k/2`: the row axis leaves the expression entirely.
-        let e = int(&format!("((n * {K} + k) / 2) % {}", K / 2));
-        let s = e.simplify(&packed_ctx(K - 1)).unwrap();
-        assert!(
-            !s.free_vars().iter().any(|v| &**v == "n"),
-            "row axis survived: {}",
-            s.text()
-        );
-        same_value(&e, &s, "packed modulo");
-    }
-
-    #[test]
-    fn the_packed_quotient_is_the_row_axis() {
-        let e = int(&format!("((n * {K} + k) / 2) / {}", K / 2));
-        assert_eq!(
-            e.simplify(&packed_ctx(K - 1)).unwrap(),
-            Expression::var("n")
-        );
-    }
-
-    #[test]
-    fn the_scale_block_index_drops_the_row_axis() {
-        let e = int(&format!("((n * {K} + k) / {BLOCK}) % {}", K / BLOCK));
-        let s = e.simplify(&packed_ctx(K - 1)).unwrap();
-        assert!(
-            !s.free_vars().iter().any(|v| &**v == "n"),
-            "row axis survived: {}",
-            s.text()
-        );
-        same_value(&e, &s, "block-scale index");
-    }
-
-    #[test]
-    fn a_row_major_flatten_of_the_packed_load_loses_its_residue() {
-        // `n*(K/2) + ((n*K + k)/2) % (K/2)`: no division holds the row axis afterwards.
-        let flat = int(&format!("n * {} + ((n * {K} + k) / 2) % {}", K / 2, K / 2));
-        let s = flat.simplify(&packed_ctx(K - 1)).unwrap();
-        assert!(!s.text().contains('%'), "residue survived: {}", s.text());
-        same_value(&flat, &s, "row-major flatten");
-    }
-
-    #[test]
-    fn no_range_does_not_fold_the_packed_address() {
-        // Without a range the operands are not provably non-negative: the fold declines rather than commit to a
-        // rounding direction it cannot justify.
-        let e = int(&format!("((n * {K} + k) / 2) % {}", K / 2));
-        assert_eq!(e.simplify(&SimplifyCtx::empty()).unwrap(), e);
-    }
-
-    #[test]
-    fn a_signed_row_axis_does_not_fold() {
-        let e = int(&format!("((n * {K} + k) / 2) % {}", K / 2));
-        let signed = SimplifyCtx::empty()
-            .extend("n", Interval::new(-1, i128::from(N) - 1), None)
-            .extend("k", Interval::new(0, i128::from(K) - 1), None);
-        assert_eq!(e.simplify(&signed).unwrap(), e);
-    }
-
-    #[test]
-    fn a_wider_reduce_range_stays_value_exact() {
-        let e = int(&format!("((n * {K} + k) / 2) % {}", K / 2));
-        for k_hi in [K - 1, K, K + 7, 3 * K] {
-            let s = e.simplify(&packed_ctx(k_hi)).unwrap();
-            for nv in [0, 1, 2, 37] {
-                for kv in [0, 1, (K - 1).min(k_hi), k_hi] {
-                    let env = [("n", nv), ("k", kv)];
-                    assert_eq!(
-                        eval_int(&e, &env),
-                        eval_int(&s, &env),
-                        "k_hi={k_hi}: n={nv} k={kv}: {}",
-                        s.text()
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_bare_divmod_pair_recomposes() {
-        let e = int("(f // 512) * 512 + f % 512");
-        assert_eq!(
-            e.simplify(&SimplifyCtx::empty()).unwrap(),
-            Expression::var("f")
-        );
-    }
-
-    #[test]
-    fn a_scaled_divmod_pair_preserves_its_value() {
-        // `(f/c)*(c*k) + (f%c)*k` folds to `f*k`.
-        for (c, k) in [(512, 1), (64, 2), (24, 512), (8, 8)] {
-            let rem = if k == 1 {
-                format!("f % {c}")
-            } else {
-                format!("(f % {c}) * {k}")
-            };
-            let e = int(&format!("(f // {c}) * {} + {rem}", c * k));
-            let s = e.simplify(&SimplifyCtx::empty()).unwrap();
-            let spelled = s.text();
-            assert!(
-                !spelled.contains('%') && !spelled.contains('/'),
-                "{spelled}"
-            );
-            for v in 0..(4 * c + 3) {
-                assert_eq!(
-                    eval_int(&e, &[("f", v)]),
-                    eval_int(&s, &[("f", v)]),
-                    "mismatch at f={v}: {spelled}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_divmod_pair_inside_a_longer_chain_recomposes() {
-        let e = int("row * 12288 + (f // 512) * 512 + f % 512");
-        let s = e.simplify(&SimplifyCtx::empty()).unwrap();
-        assert!(!s.text().contains('%'));
-        for (fv, rv) in [(0, 0), (511, 1), (513, 3), (12287, 7)] {
-            let env = [("f", fv), ("row", rv)];
-            assert_eq!(eval_int(&e, &env), eval_int(&s, &env));
-        }
-    }
-
-    #[test]
-    fn mismatched_divmod_pairs_do_not_recompose() {
-        for (text, values) in [
-            ("(f // 512) * 512 + f % 256", vec![0, 255, 256, 511, 513]),
-            ("(f // 512) * 500 + f % 512", vec![0, 511, 512, 1025]),
-        ] {
-            let e = int(text);
-            let s = e.simplify(&SimplifyCtx::empty()).unwrap();
-            for v in values {
-                assert_eq!(eval_int(&e, &[("f", v)]), eval_int(&s, &[("f", v)]));
-            }
-            assert!(
-                s.text().contains('%'),
-                "{text} must not recompose: {}",
-                s.text()
-            );
-        }
-        let s = int("(f // 64) * 64 + g % 64")
-            .simplify(&SimplifyCtx::empty())
-            .unwrap();
-        assert!(s.text().contains('%'));
-    }
-
     #[test]
     fn the_constant_fold_refuses_what_overflows_an_integer() {
         let least = Num::Int(i64::MIN);
@@ -1712,95 +1962,6 @@ mod tests {
     }
 
     #[test]
-    fn text_reads_back() {
-        for text in [
-            "a5 / 128 * 128 + a6",
-            "(a0 + 1) * 4",
-            "x < 2 ? y : z",
-            "(int)in0",
-            "(int)(a + 1)",
-            "`model.layers.0.weight`[a0, a1]",
-            "exp(a0 - 1) + -1",
-            "-inf",
-            "true",
-            "thread_idx.x * 2",
-            "(float)(-1)",
-        ] {
-            let e = parse(text).unwrap_or_else(|err| panic!("{text}: {err}"));
-            assert_eq!(e.text(), text);
-        }
-    }
-
-    #[test]
-    fn literals_fold() {
-        let ctx = SimplifyCtx::empty();
-        let e = parse("(3 + 4) * 2 - 1").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "13");
-        // An inexact quotient of integers is the field's class's to fold (an index floors it, a value makes it a
-        // float), so the simplifier, which knows no class, leaves it; an exact one is the integer.
-        let e = parse("7 / 2").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "7 / 2");
-        let e = parse("8 / 2").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "4");
-        let e = parse("1.5 + 1").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "2.5");
-        let e = parse("3 < 4").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "1");
-    }
-
-    #[test]
-    fn ranges_decide_comparisons_and_divisions() {
-        let ctx = SimplifyCtx::empty()
-            .extend("i", Interval::new(0, 7), None)
-            .extend("k", Interval::new(0, 1), None);
-        let e = parse("i < 8").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "1");
-        let e = parse("(i * 2 + k) / 2").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "i");
-        let e = parse("(i * 2 + k) % 2").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "k");
-        let e = parse("i / 2 * 2 + i % 2").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "i");
-    }
-
-    #[test]
-    fn the_exact_range_enumerates_what_interval_analysis_does_not_bound() {
-        let ctx = SimplifyCtx::empty()
-            .extend("a", Interval::new(0, 7), None)
-            .extend("b", Interval::new(0, 15), None);
-        // A guarded coordinate: the hull of the branches would say [-3, 12], the points say [0, 12].
-        let guarded = parse("a >= 3 ? a - 3 + b : 0").unwrap();
-        assert_eq!(guarded.range(&ctx), None);
-        assert_eq!(
-            guarded.exact_range(&ctx, 1 << 20).unwrap(),
-            Some(Interval::new(0, 19))
-        );
-        let padded = parse("(a < 4 ? b : 0) * 3 + a % 2").unwrap();
-        assert_eq!(
-            padded.exact_range(&ctx, 1 << 20).unwrap(),
-            Some(Interval::new(0, 46))
-        );
-        // Past the cap, or with a name no range covers, nothing is claimed.
-        assert_eq!(padded.exact_range(&ctx, 4).unwrap(), None);
-        assert_eq!(
-            parse("a < 4 ? c : 0")
-                .unwrap()
-                .exact_range(&ctx, 1 << 20)
-                .unwrap(),
-            None
-        );
-        // A domain that starts below zero is walked from its start.
-        let signed = SimplifyCtx::empty().extend("n", Interval::new(-2, 2), None);
-        assert_eq!(
-            parse("n < 0 ? 0 - n : n")
-                .unwrap()
-                .exact_range(&signed, 1 << 20)
-                .unwrap(),
-            Some(Interval::new(0, 2))
-        );
-    }
-
-    #[test]
     fn a_name_holding_a_backtick_has_no_text() {
         let err = Expression::var("a`b").try_text().unwrap_err();
         assert!(
@@ -1809,81 +1970,20 @@ mod tests {
         );
     }
 
-    fn var_name(e: &Expression) -> Option<&str> {
-        e.as_var().map(|name| &**name)
-    }
-
-    /// The mapping that sends the placeholder of axis `d` to the variable `to`.
-    fn placeholder_to(d: usize, to: &str) -> HashMap<Name, Expression> {
-        HashMap::from([(
-            Name::from(format!("{PLACEHOLDER_PREFIX}{d}")),
-            Expression::var(to),
-        )])
-    }
-
     #[test]
-    fn a_placeholder_is_named_by_the_prefix() {
-        assert_eq!(
-            var_name(&Expression::placeholder(0)),
-            Some(format!("{PLACEHOLDER_PREFIX}0").as_str())
-        );
-        assert_eq!(
-            var_name(&Expression::placeholder(3)),
-            Some(format!("{PLACEHOLDER_PREFIX}3").as_str())
-        );
-    }
-
-    #[test]
-    fn substitute_replaces_a_variable() {
-        let result = Expression::placeholder(0).substitute(&placeholder_to(0, "row"));
-        assert_eq!(var_name(&result), Some("row"));
-    }
-
-    #[test]
-    fn substitute_passes_an_unmapped_variable() {
-        let result = Expression::placeholder(1).substitute(&placeholder_to(0, "row"));
-        assert_eq!(
-            var_name(&result),
-            Some(format!("{PLACEHOLDER_PREFIX}1").as_str())
-        );
-    }
-
-    #[test]
-    fn substitute_leaves_a_literal_alone() {
-        let e = Expression::int(5);
-        assert_eq!(e.substitute(&HashMap::new()), e);
-    }
-
-    #[test]
-    fn substitute_rewrites_a_binary_expression() {
-        let e = Expression::binary(
-            Operation::Add,
-            Expression::placeholder(0),
-            Expression::int(7),
-        );
-        let result = e.substitute(&placeholder_to(0, "row"));
-        let Some((op, left, right)) = result.as_binary() else {
-            panic!("not a binary expression: {result}");
-        };
-        assert_eq!(op, Operation::Add);
-        assert_eq!(var_name(left), Some("row"));
-        assert_eq!(right.literal_value(), Some(Num::Int(7)));
-    }
-
-    #[test]
-    fn substitute_rewrites_a_ternary() {
-        let p0 = Expression::placeholder(0);
-        let cond = Expression::binary(Operation::Less, p0.clone(), Expression::int(64));
-        let wrapped = Expression::binary(Operation::Subtract, p0.clone(), Expression::int(64));
-        let e = Expression::new(Expr::Ternary(cond, p0, wrapped));
-        let result = e.substitute(&placeholder_to(0, "col"));
-        let Expr::Ternary(_, if_true, if_false) = &*result else {
-            panic!("not a ternary: {result}");
-        };
-        assert_eq!(var_name(if_true), Some("col"));
-        assert!(
-            matches!(if_false.as_binary(), Some((Operation::Subtract, ..))),
-            "{if_false}"
-        );
+    fn substitution_rewrites_the_variables_it_maps() {
+        let axis = Expression::placeholder(0).text();
+        assert_eq!(axis, format!("{PLACEHOLDER_PREFIX}0"));
+        let row = HashMap::from([(Name::from(axis.as_str()), Expression::var("row"))]);
+        for (given, result) in [
+            ("@", "row"),
+            ("other", "other"),
+            ("5", "5"),
+            ("@ + 7", "row + 7"),
+            ("@ < 64 ? @ : @ - 64", "row < 64 ? row : row - 64"),
+        ] {
+            let given = parse(&given.replace('@', &axis)).unwrap();
+            assert_eq!(given.substitute(&row).text(), result);
+        }
     }
 }

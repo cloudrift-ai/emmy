@@ -1,0 +1,154 @@
+import NormalForm.Core.RepeatsExamples
+import NormalForm.Core.Roll
+
+/-!
+# Copies that roll, and copies that do not
+
+`X` is buffer 0, `P` holds the seed, and the state is `S`, buffer 2. A rolled body is run by writing its loads out.
+-/
+
+namespace NormalForm.Core.Roll
+open Hash
+
+def told (T : Linked) : List (Cell × Tree) := Hash.written (fun _ => false) T
+
+/-! ### Copies as statements -/
+
+/-- `O[at_ i] = f i X[at_ i]` for `i` below `n`, each a statement. -/
+def out (n : ℕ) (f : ℕ → Expr Name → Expr Name) (at_ : ℕ → ℕ := id) : Kernel := kernel [(0, [16])] [(3, [16])] do
+  for i in List.range n do emit (.write 3 [.lit (at_ i)] (f i (← load 0 [.lit (at_ i)])))
+/-- The loop over `n` copies from `start`, with `cells` copies in each trip. -/
+def expLoop (start n : ℕ) (cells : List ℤ := [0]) (stride : ℤ := 1) : Linked :=
+  loop (fun _ => cells) (fun t x => strided ⟨3, [start + x]⟩ [stride] t) (fun t (c : Cell) => strided c [stride] t)
+    (fun _ x => .call .exp (.leaf (came ⟨0, [start + x]⟩))) (List.range n)
+def sinAt (i : ℤ) : Linked := [(⟨3, [i]⟩, .call .sin (.leaf (came ⟨0, [i]⟩)))]
+def but (k : ℕ) (i : ℕ) (x : Expr Name) : Expr Name := .call (if i = k then .sin else .exp) x
+-- **They roll.** So does a grid of 2 by 3, whose inner loop is in the step of the outer one.
+#guard told (expLoop 0 6) = NormalForm.table (out 6 (but 9)) ∧ told (expLoop 0 2 [0, 1, 2] 3) = NormalForm.table (out 6 (but 9))
+-- **An end that differs** is no part of the loop. **One in the middle** leaves two loops.
+#guard told (expLoop 1 4 ++ sinAt 0) = NormalForm.table (out 5 (but 0)) ∧ told (expLoop 0 5) ≠ NormalForm.table (out 5 (but 2))
+#guard told (expLoop 0 2 ++ sinAt 2 ++ expLoop 3 2) = NormalForm.table (out 5 (but 2))
+-- **Two strides:** the copies are at 0, 1 and 3.
+#guard told (expLoop 0 3) ≠ NormalForm.table (out 3 (but 9) fun i => i + i / 2)
+-- **A test on a loaded value** in one copy: the four are one computation where it holds, and not in the other run.
+#guard [true, false].map (fun t => decide (told (expLoop 0 4) = NormalForm.table (out 4 (but (if t then 9 else 2))))) = [true, false]
+
+/-! ### Copies as operands -/
+
+/-- `O[0] = exp((A[0] + ... + A[7]) / 8)`, as a loop or written out. -/
+def mean (rolled : Bool) : Kernel := kernel [(0, [8])] [(3, [1])] do
+  let sum ← if rolled then reduce .add 8 fun i => load 0 [i] else (List.range 8).foldlM (fun v k => return v + (← load 0 [.lit k])) 0
+  emit (.write 3 [0] (.call .exp (.lit (1 / 8) * sum)))
+-- One table, and as they are written two keys with every trip free. So the roll comes ahead of the key.
+#guard NormalForm.table (mean true) = NormalForm.table (mean false) ∧
+  (FreeTrips.keyOf (mean true)).map (· (↑)) ≠ (FreeTrips.keyOf (mean false)).map (· (↑))
+
+/-! ### Copies in a chain -/
+
+/-- The state after `t` steps, at `x`. -/
+def S (t : ℕ) (x : List ℤ) : Cell := ⟨2, t :: x⟩
+def X (i : ℤ) (stride : ℤ := 1) : Expr (Arg (List ℤ)) := .leaf (.along (came ⟨0, [i]⟩) [stride])
+def s (x : List ℤ := []) : Expr (Arg (List ℤ)) := .leaf (.state x)
+def P : Term := .leaf (came ⟨1, [0]⟩)
+/-- A rolled body with one cell of state, whose step can depend on the trip, or is the same at each. -/
+def rollAt (step : ℕ → Expr (Arg (List ℤ))) (n : ℕ) (seed : Term := P) : Linked :=
+  rows S (fun _ => [[]]) (fun _ => seed) (fun t _ => step t) (List.range n)
+def roll (step : Expr (Arg (List ℤ))) (n : ℕ) (seed : Term := P) := rollAt (fun _ => step) n seed
+/-- The chain as written: `S[0] = P[0]`, and each step takes the result of the one before by its name. It loads `X[at_ t]`. -/
+def chain (n : ℕ) (f : ℕ → Expr Name → Expr Name → Expr Name) (at_ : ℕ → ℕ := id) (read : Option ℕ := none) : Kernel :=
+    kernel [(0, [16]), (1, [1])] [(2, [n + 1]), (3, [1])] do
+  let seed ← load 1 [0]; emit (.write 2 [0] seed)
+  discard <| (List.range n).foldlM (init := seed) fun v t => do
+    let v ← give (.assign · (f t v (← load 0 [.lit (at_ t)]))); emit (.write 2 [.lit (t + 1)] v)
+    if read = some (t + 1) then emit (.write 3 [0] (2 * v))
+    return v
+def expStep (_ : ℕ) (v x : Expr Name) : Expr Name := .call .exp (v + x)
+def expRoll : Expr (Arg (List ℤ)) := .call .exp (.add s (X 0))
+
+-- **It rolls,** at every size from 1.
+#guard [1, 2, 5].all fun n => told (roll expRoll n) = NormalForm.table (chain n expStep)
+-- **One step differs:** the third is a sine. The first two roll, and the four do not.
+def odd (t : ℕ) (v x : Expr Name) : Expr Name := if t = 2 then .call .sin (v + x) else expStep t v x
+#guard told (roll expRoll 4) ≠ NormalForm.table (chain 4 odd) ∧ told (roll expRoll 2) = NormalForm.table (chain 2 odd)
+-- **Two strides:** the steps load `X[0]`, `X[1]` and `X[3]`. With one stride of 2 it rolls.
+#guard told (roll expRoll 3) ≠ NormalForm.table (chain 3 expStep fun t => t + t / 2)
+#guard told (roll (.call .exp (.add s (X 0 2))) 3) = NormalForm.table (chain 3 expStep (2 * ·))
+-- **A result that something else reads,** here `O[0] = 2 * s` after step 2 of 4: a load of its cell.
+#guard told (roll expRoll 4 ++ [(⟨3, [0]⟩, .mul (.lit 2) (.leaf (back (S 2 []))))]) = NormalForm.table (chain 4 expStep id (some 2))
+
+/-! ### A trip in other places than an index -/
+
+/-- `O[t, x] = exp(X[x])` for `x` below `t + 2`, and `P[t]` the exponential of the sum of these, each `t` written out. -/
+def triangle : Kernel := kernel [(0, [16])] [(2, [3]), (3, [3, 4])] do
+  for t in List.range 3 do
+    Hash.loop (t + 2) fun x => do emit (.write 3 [.lit t, x] (.call .exp (← load 0 [x])))
+    emit (.write 2 [.lit t] (.call .exp (← reduce .add (t + 2) fun x => load 0 [x])))
+/-- One loop over `t`, with `t + 2` trips in the loop inside. -/
+def triangleLoop (extent : ℕ → ℕ) : Linked :=
+  let X (x : ℕ) : Term := .leaf (came ⟨0, [(x : ℤ)]⟩)
+  loop (fun t => none :: (List.range (extent t)).map some) (fun t x => x.elim ⟨2, [t]⟩ fun x => ⟨3, [t, x]⟩) (fun _ => id)
+    (fun t x => .call .exp (x.elim ((List.range (extent t)).foldl (fun v x => .add v (X x)) (.lit 0)) X)) (List.range 3)
+-- **An extent that grows** with the trip is one loop.
+#guard told (triangleLoop (· + 2)) = NormalForm.table triangle ∧ told (triangleLoop fun _ => 2) ≠ NormalForm.table triangle
+/-- `S[t + 1, x] = x <= t ? exp(S[t, x] + X[t]) : S[t, x] / 2` for 4 cells `x`, from 1. Each of the `n` steps is written out, and names its trip. -/
+def tested (n : ℕ) : Kernel := kernel [(0, [16])] [(2, [n + 1, 4])] do Hash.loop 4 fun x => do
+  emit (.write 2 [0, x] 1)
+  discard <| (List.range n).foldlM (init := 1) fun v t => do
+    let v ← give (.choose · x (.lit t) (.call .exp (v + (← load 0 [.lit t]))) (.lit (1 / 2) * v))
+    emit (.write 2 [.lit (t + 1), x] v); return v
+/-- One step, with the test `x <= last t`. -/
+def testedRoll (n : ℕ) (last : ℕ → ℤ) : Linked := rows S (fun _ => [[0], [1], [2], [3]]) (fun _ => .lit 1) (fun t x =>
+  if x.headD 0 ≤ last t then .call .exp (.add (s x) (X 0)) else .mul (.lit (1 / 2)) (s x)) (List.range n)
+-- **A test on the trip** in a chain. With the test of the first step at every step it is another table. The last two of five steps
+-- have no test left, since it holds for every cell. They are still trips.
+#guard [3, 5].all fun n => told (testedRoll n (↑·)) = NormalForm.table (tested n) ∧ told (testedRoll n fun _ => 0) ≠ NormalForm.table (tested n)
+
+/-! ### Prefix sums -/
+
+/-- `S[i] = start + X[0] + ... + X[i - 1]` for `i` up to `n`, each from the start. -/
+def prefixes (n : ℕ) (op : Expr Name → Expr Name → Expr Name) (start : ℚ) : Kernel := kernel [(0, [16])] [(2, [n + 1])] do
+  for i in List.range (n + 1) do
+    emit (.write 2 [.lit i] (← (List.range i).foldlM (fun v k => return op v (← load 0 [.lit k])) (.lit start)))
+#guard [1, 4].all fun n => told (roll (.add s (X 0)) n (.lit 0)) = NormalForm.table (prefixes n .add 0) ∧
+  told (roll (.mul s (X 0)) n (.lit 1)) = NormalForm.table (prefixes n .mul 1) ∧
+  told (roll (.max s (X 0)) n (.lit maximumStart)) = NormalForm.table (prefixes n .max maximumStart)
+-- **A multiple** at each step, `s = s / 2 + x`, is a state. In the table it is spread over the sum, and `φ` of `collected` is `v ↦ v / 2`.
+#guard told (roll (.add (.mul (.lit (1 / 2)) s) (X 0)) 4 (.lit 0)) = NormalForm.table (prefixes 4 (fun v x => .lit (1 / 2) * v + x) 0)
+-- Only a literal is spread. With a loaded factor, here `X[8 + t]`, the value of step 1 stands inside that of step 2.
+#guard [.lit (1 / 2), X 8].map (fun q => match told (roll (.add (.mul q s) (X 0)) 2) with
+  | [_, one, two] => decide (one.2 ∈ Repeats.places two.2)
+  | _ => false) = [false, true]
+
+/-! ### One step at a time, or two -/
+
+-- **Two at a time** give every second value of the same chain.
+#guard (told (roll (several 2 (fun _ _ => expRoll) 0 2 []) 2)).map (·.2) =
+  ((told (roll expRoll 4)).filter fun e => (e.1.place.headD 0) % 2 = 0).map (·.2)
+
+/-! ### A few steps -/
+
+/-- The short fingerprint of such a body. -/
+def shortAt (step : ℕ → Expr (Arg (List ℤ))) (n : ℕ) (seed : Term := P) : ℚ :=
+  short model 2 (fun n v => word 810 (n :: list v)) (fun c v => (mix 600 ((c.buffer : ℚ) :: c.place.map Int.cast ++ list v) : ℚ))
+    (fun c => word 820 ((c.buffer : ℚ) :: c.place.map Int.cast)) S (fun _ => [[]]) (fun _ => seed) (fun t _ => step t) n
+def shortOf (step : Expr (Arg (List ℤ))) (n : ℕ) (seed : Term := P) := shortAt (fun _ => step) n seed
+-- The text of the step is free, up to the laws. One step more, and another seed, are seen.
+#guard shortOf expRoll 100 = shortOf (.call .exp (.add (X 0) s)) 100 ∧ shortOf expRoll 100 ≠ shortOf expRoll 101
+#guard shortOf expRoll 100 ≠ shortOf expRoll 100 (.lit 0)
+-- **A multiple at each step** is cut like any other state: `s / 2 + x`, and `(2 * x + s) / 2`.
+#guard shortOf (.add (.mul (.lit (1 / 2)) s) (X 0)) 100 = shortOf (.mul (.lit (1 / 2)) (.add (.mul (.lit 2) (X 0)) s)) 100
+-- **One table, two forms:** from the seed 0 a product is 0 at every step, whatever it loads.
+#guard told (roll (.mul s (X 0)) 5 (.lit 0)) = told (roll (.mul s (X 3)) 5 (.lit 0)) ∧
+  shortOf (.mul s (X 0)) 5 (.lit 0) ≠ shortOf (.mul s (X 3)) 5 (.lit 0)
+/-- Two cells of state, the second twice the first at every step. The second reads itself, or the first. -/
+def twice (own : Bool) : Linked := rows S (fun _ => [[0], [1]]) (fun x => if x = [0] then P else .mul (.lit 2) P)
+  (fun _ x => if x = [0] then .add (s [0]) (X 0) else .add (if own then s [1] else .mul (.lit 2) (s [0])) (.mul (.lit 2) (X 0))) (List.range 4)
+#guard told (twice true) = told (twice false) ∧ twice true ≠ twice false
+-- **A miss:** `s + (X[t] - X[0]) * (X[t] - X[1]) * (X[t] - X[4]) * (X[t] - X[5])` is `s` at the 4 steps that are kept of 6.
+def hidden : Expr (Arg (List ℤ)) := .add s ([0, 1, 4, 5].foldl (fun v i => .mul v (.sub (X 0) (X i 0))) (.lit 1))
+#guard shortOf hidden 6 = shortOf s 6 ∧ told (roll hidden 6) ≠ told (roll s 6)
+-- **A test on a trip that is not kept** is such a miss as well: step 3 of 6 is a sine.
+def sineAt (k t : ℕ) : Expr (Arg (List ℤ)) := .call (if t = k then .sin else .exp) (.add s (X 0))
+#guard shortAt (sineAt 3) 6 = shortOf expRoll 6 ∧ shortAt (sineAt 1) 6 ≠ shortOf expRoll 6 ∧ told (rollAt (sineAt 3) 6) ≠ told (roll expRoll 6)
+
+end NormalForm.Core.Roll

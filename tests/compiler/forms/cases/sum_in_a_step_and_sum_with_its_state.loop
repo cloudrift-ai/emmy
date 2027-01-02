@@ -1,0 +1,34 @@
+# The step of a recurrence adds a load to a product of the state before it, and the kernel adds the state to the same
+# product. A state is no buffer a call is bound to, so the two sums are not one sum over other buffers. The product
+# both read is the one value of the step: the step calls it, and the kernel calls it naming the recurrence.
+# body
+sub state(t in 0..3, i in 0..4) -> s seed 0.5:
+  a = load A[t, i]
+  back = recur(t - 1, i)
+  u = a * back
+  b = load B[t, i]
+  s = u + b
+for t in 0..3:
+  for i in 0..4:
+    a = load A[t, i]
+    back = call state[A, B](t - 1, i)
+    u = a * back
+    s = call state[A, B](t, i)
+    o = u + s
+    out[t, i] = o
+# form
+sub s_833633adb7a3(p0 in 0..3, p1 in 0..4) -> v2 seed 0.5:
+  in0 = load A[p0, p1]
+  in1 = load B[p0, p1]
+  v0 = recur(p0 - 1, p1)
+  v1 = in0 * v0
+  v2 = in1 + v1
+sub s_2898dbecff9b(p0 in 0..3, p1 in 0..4) -> v3:
+  v0 = call s_833633adb7a3[A, B](p0 - 1, p1)
+  v1 = call s_833633adb7a3[A, B](p0, p1)
+  in0 = load A[p0, p1]
+  v2 = in0 * v0
+  v3 = v1 + v2
+for a0 in 0..12:
+  v0 = call s_2898dbecff9b[A, B](a0 / 4, a0 % 4)
+  out[a0 / 4, a0 % 4] = v0

@@ -149,3 +149,30 @@ def test_a_cell_varying_operand_cannot_share_a_staged_slab() -> None:
     c = contraction(_K, a, (_b_load(), "acc"))
     inputs = {"A": Tensor("A", (8, 4, 8), dtype=F32), "B": Tensor("B", (4, 8), dtype=F32)}
     assert resolve_scalar_stage(c, _PLAN.at(_M, _N), Stage(depth=1, transport="smem"), inputs, 48 * 1024, _K) is None
+
+
+def test_a_tma_box_needs_an_operand_that_reads_its_tile_axis() -> None:
+    """A TMA box deposits one gmem row per slab row. An operand that does not read its tile axis is one row every
+    cell of the tile shares, so a box of more rows would deposit the rows after it under the other cells: the kernel
+    of a walk over rows reads the keys of the row its step takes, whatever row a thread stores, and under a
+    sixteen-by-eight work split every thread but the first row's read a later key. The copies that address each slab
+    cell broadcast the row, and keep the operand."""
+    from emmy.compiler.dtype import F32  # noqa: PLC0415
+    from emmy.compiler.ir.schedule import Stage  # noqa: PLC0415
+    from emmy.compiler.ir.schedule.staging import resolve_scalar_stage  # noqa: PLC0415
+    from emmy.compiler.tensor import Tensor  # noqa: PLC0415
+
+    m, n, k = Axis("m", 64), Axis("n", 64), Axis("k", 16)
+    inputs = {"A": Tensor("A", (64, 16), dtype=F32), "B": Tensor("B", (16, 64), dtype=F32)}
+    [own], [shared] = parse_body("a = load A[m, k]"), parse_body("a = load A[3, k]")
+
+    def resolves(a: Load, units: tuple[int, int], transport: str) -> bool:
+        c = contraction(k, a, (_b_load(), "acc"))
+        plan = Tile(units=units, regs=(1, 1)).at(m, n)
+        return resolve_scalar_stage(c, plan, Stage(depth=1, transport=transport), inputs, 48 * 1024, k) is not None
+
+    assert resolves(own, (16, 8), "smem-tma")
+    assert not resolves(shared, (16, 8), "smem-tma")
+    assert resolves(shared, (16, 8), "smem-async") and resolves(shared, (16, 8), "smem")
+    # One cell of the tile axis a block: the box is the one row.
+    assert resolves(shared, (1, 64), "smem-tma")

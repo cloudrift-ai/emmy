@@ -117,9 +117,9 @@ def test_label_contains_op_name_and_shape():
     mul_line = next(line for line in dot.splitlines() if line.lstrip().startswith('"m" '))
     assert "multiply" in mul_line
     assert "(4,8)" in mul_line
-    # ReduceOp(sum) — label shows "sum"
+    # ReduceOp(sum) — the label shows the combine, "add"
     sum_line = next(line for line in dot.splitlines() if line.lstrip().startswith('"r" '))
-    assert "sum" in sum_line
+    assert "add" in sum_line
 
 
 # ---------- CompilerDump: per-kernel Torch reproducer ----------
@@ -189,7 +189,7 @@ def test_repro_keeps_constant_derived_boundaries(tmp_path):
     g = Graph()
     g.add_node(InputOp(), [], Tensor("x", (4, 8)), node_id="x")
     # Constant-derived feed: scalar exponent → broadcast.
-    g.add_node(ConstantOp(name="exp_c", value=2.0), [], Tensor("exp_c", (1,), value=2.0, constant=True), node_id="exp_c")
+    g.add_node(ConstantOp(name="exp_c", value=2.0), [], Tensor("exp_c", (1,)), node_id="exp_c")
     g.add_node(
         IndexMapOp(out_shape=(4, 8), sources=(IndexSource(input_idx=0, coord_map=(placeholder(0),)),)),
         ["exp_c"],

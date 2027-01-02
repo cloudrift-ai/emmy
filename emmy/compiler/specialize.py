@@ -9,7 +9,7 @@ from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var
 from emmy.compiler.ir.frontend.ir import ReshapeOp, SliceOp
-from emmy.compiler.ir.stmt import Body
+from emmy.compiler.ir.stmt import Body, Subroutine
 from emmy.compiler.wire import rewrite
 
 
@@ -23,10 +23,21 @@ def _rewrite_graph(graph: Graph, fn: Callable[[object], object | None]) -> Graph
 
 
 def _rewrite_body(body: Body, fn: Callable[[object], object | None]) -> Body:
-    """``body`` with ``fn`` applied to every expression and inside every loop axis: what the rewrite reaches in a
-    body, which is no wire object's fields but the statement module's own."""
-    mapped = body.map(lambda stmt: stmt.map_expressions(lambda expression: rewrite(expression, fn)))
-    return Body(stmt.rewrite(lambda name: name, axis_fn=lambda axis: rewrite(axis, fn)) for stmt in mapped)
+    """``body`` with ``fn`` applied to every expression and inside every loop axis, in its own statements and in
+    every subroutine it reaches: what the rewrite reaches in a body, which is no wire object's fields but the
+    statement module's own. A body or a subroutine nothing changed in is kept as it is, like every object the rewrite
+    reaches: a call names its subroutine by the object, so one built again is another body, whose op takes its normal
+    form again."""
+
+    def own(stmts: Body) -> Body:
+        mapped = stmts.map(lambda stmt: stmt.map_expressions(lambda expression: rewrite(expression, fn)))
+        mapped = [stmt.rewrite(lambda name: name, axis_fn=lambda axis: rewrite(axis, fn)) for stmt in mapped]
+        return stmts if all(new is old for new, old in zip(mapped, stmts, strict=True)) else Body(mapped)
+
+    def over(target: Subroutine) -> Subroutine:
+        return target.with_body(own(target.body), axes=rewrite(target.axes, fn))
+
+    return own(body.map_reached(over))
 
 
 def _bound_expression(expression: Expression, bindings: Mapping[str, int], *, extent: bool) -> Expression:

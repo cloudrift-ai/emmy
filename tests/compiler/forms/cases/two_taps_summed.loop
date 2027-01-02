@@ -1,0 +1,37 @@
+# Two taps of a padded row, the second the first one step on, summed into one output. Their sum is a reduction over
+# the two taps, cut where the padding ends: the taps that read the row and the taps that read the history are a sum
+# each, and the two are added. No value is repeated work, and the kernel has no subroutine.
+# body
+for t in 0..12:
+  for c in 0..16:
+    a = load H[c, t < 3 ? t + 1 : 0]
+    b = load X[c, t < 3 ? 0 : t - 3]
+    s = select:
+      a when t < 3
+      b when true
+    d = load H[c, t < 2 ? t + 2 : 0]
+    e = load X[c, t < 2 ? 0 : t - 2]
+    u = select:
+      d when t < 2
+      e when true
+    w = load P[c, 0]
+    y = load P[c, 1]
+    f = w * s
+    g = y * u
+    v = f + g
+    out[t, c] = v
+# form
+for a0 in 0..12:
+  for a1 in 0..16:
+    for a2 in maximum(0, -a0 + 3)..2:
+      in0 = load P[a1, a2]
+      in1 = load X[a1, a0 + a2 - 3]
+      v0 = in0 * in1
+      acc0 <- add(acc0, v0) over a2
+    for a3 in 0..minimum(2, -a0 + 3) of 2:
+      in2 = load P[a1, a3]
+      in3 = load H[a1, a0 + a3 + 1]
+      v1 = in2 * in3
+      acc1 <- add(acc1, v1) over a3
+    v2 = acc0 + acc1
+    out[a0, a1] = v2

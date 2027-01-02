@@ -1,0 +1,28 @@
+# Two taps of a window, each reading the history at the row shifted and the rows before it padded. The shifted row
+# tells the row, so one subroutine over the nine rows the two read between them computes the padded one, called at the
+# row and one on, however each tap spells its test: the first row's is an equality.
+# body
+for i in 0..8:
+  for k in 0..16:
+    h = load H[i + 3, k]
+    t = load T[i < 1 ? 0 : i - 1, k]
+    y = h * t
+    s <- add(s, y) over k
+    g = load H[i + 2, k]
+    u = load T[i < 2 ? 0 : i - 2, k]
+    z = g * u
+    r <- add(r, z) over k
+  v = s * r
+  out[i] = v
+# form
+sub s_b803ba709f27(p0 in 0..9) -> acc0:
+  for a0 in 0..16:
+    in0 = load H[p0 + 2, a0]
+    in1 = load T[p0 < 2 ? 0 : p0 - 2, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..8:
+  v0 = call s_b803ba709f27[H, T](a0)
+  v1 = call s_b803ba709f27[H, T](a0 + 1)
+  v2 = v0 * v1
+  out[a0] = v2

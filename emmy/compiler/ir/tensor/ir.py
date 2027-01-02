@@ -36,7 +36,7 @@ from emmy.compiler.dim import Dim, to_dim
 from emmy.compiler.dtype import get as get_dtype
 from emmy.compiler.ir.base import Op, _keepdim_axis
 from emmy.compiler.ir.elementwise import _REDUCE_SPELLING, ElementwiseImpl
-from emmy.compiler.ir.expression import Expression
+from emmy.compiler.ir.expression import PLACEHOLDER_PREFIX, Expression
 from emmy.compiler.wire import Wire
 
 # ---------------------------------------------------------------------------
@@ -196,15 +196,15 @@ class ElementwiseOp(_ElementwiseImplOp):
 
 @dataclass(frozen=True)
 class ReduceLikeOp(_ElementwiseImplOp):
-    """Shared base for the axis-folding ops (``ReduceOp`` / ``ScanOp``): a ``sum``-default
+    """Shared base for the axis-folding ops (``ReduceOp`` / ``ScanOp``): an ``add``-default
     ``ElementwiseImpl`` combine over one ``axis``, resolved to its numpy spelling."""
 
-    op: ElementwiseImpl = field(default_factory=lambda: ElementwiseImpl("sum"))
+    op: ElementwiseImpl = field(default_factory=lambda: ElementwiseImpl("add"))
     axis: int | str = 0
 
     def _spelling(self):
         """The ``ReduceSpelling`` for this combine, or raise if it has none."""
-        spelling = _REDUCE_SPELLING.get(self.op.reduce_canon)
+        spelling = _REDUCE_SPELLING.get(self.op.name)
         if spelling is None:
             raise NotImplementedError(f"{type(self).__name__}.forward: unknown fn {self.op.name!r}")
         return spelling
@@ -214,11 +214,17 @@ class ReduceLikeOp(_ElementwiseImplOp):
 class ReduceOp(ReduceLikeOp):
     """Collapse one or more dimensions via an associative binary op.
 
-    ``op`` is the combine (``sum`` / ``max`` / ``prod`` / …); ``axis`` is
+    ``op`` is the combine (``add`` / ``maximum`` / ``multiply`` / …); ``axis`` is
     the reduced dimension (concrete int or symbolic name).
+
+    ``range`` is the part of ``axis`` the reduction walks, a start and an exclusive end over the other coordinates
+    of the input, each spelled as the placeholder of its dimension: a causal attention folds key ``j`` of row ``i``
+    over ``0 .. i + 1``. ``None`` walks the whole axis. A position outside the range folds nothing.
     """
 
     wire_tag = "tensor.reduce"
+
+    range: tuple[Expression, Expression] | None = None
 
     @property
     def identity(self) -> float:
@@ -227,8 +233,22 @@ class ReduceOp(ReduceLikeOp):
     def infer_output_shape(self, input_shapes: list[tuple]) -> tuple:
         return _keepdim_axis(input_shapes[0], self.axis)
 
+    def inside(self, shape: tuple[int, ...]):
+        """Where the reduction folds, as a boolean array over an input of ``shape``; ``None`` without a range."""
+        if self.range is None:
+            return None
+        grids = np.indices(shape)
+        at = {f"{PLACEHOLDER_PREFIX}{dim}": grid for dim, grid in enumerate(grids)}
+        start, end = (np.asarray(bound.eval(at)) for bound in self.range)
+        position = grids[self.axis]
+        return (start <= position) & (position < end)
+
     def forward(self, *inputs):
-        return self._spelling().np_reduce(inputs[0], axis=self.axis, keepdims=True)
+        (x,) = inputs
+        inside = self.inside(np.shape(x))
+        if inside is not None:
+            x = np.where(inside, x, self.identity)
+        return self._spelling().np_reduce(x, axis=self.axis, keepdims=True)
 
 
 @dataclass(frozen=True)

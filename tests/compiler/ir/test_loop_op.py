@@ -9,11 +9,13 @@ from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import Literal, Var, apply
 from emmy.compiler.ir.loop import Assign, Axis, Loop, LoopOp, Select
 from emmy.compiler.ir.stmt import normalize_body, parse_body
+from tests.compiler.helpers import same_computation
 
 
 def _loop(text: str) -> LoopOp:
-    """A Loop op over the body ``text`` states."""
-    return LoopOp(body=parse_body(text))
+    """The Loop op over the body ``text`` states, as a reader of its statements takes it: written out, its loop in
+    its digits. The kernel itself holds a subroutine where a value is repeated work or stored, and one loop a nest."""
+    return LoopOp(body=parse_body(text)).written_out()
 
 
 # ---------------------------------------------------------------------------
@@ -43,8 +45,9 @@ def test_load_stmt_binding():
         """
     )
     loads = k.body.loads
-    # rename_ssa_sequential canonicalizes Load names to in0, in1, ...
-    assert len(loads) == 1 and loads[0].name == "in0" and loads[0].input == "src_0"
+    assert [load.input for load in loads] == ["src_0"]
+    [negation] = [s for s in k.body[0].body if isinstance(s, Assign)]
+    assert negation.value.free_vars() == {loads[0].name}
     assert len(tuple(k.inputs)) == 1
 
 
@@ -72,7 +75,7 @@ O[] = z
 
 
 def test_injective_buffer_rename_preserves_normal_form_cache() -> None:
-    op = _loop(_SUM_OF_TWO)
+    op = LoopOp(body=parse_body(_SUM_OF_TWO))  # the kernel itself: its body is the normal form
 
     rename = {"X": "z_input", "Y": "a_input", "O": "renamed_output"}
     renamed = op.rename_buffers(rename)
@@ -82,11 +85,13 @@ def test_injective_buffer_rename_preserves_normal_form_cache() -> None:
     assert renamed.identity_key() == op.identity_key()
 
 
-def test_aliasing_buffer_rename_does_not_preserve_normal_form_cache() -> None:
+def test_a_buffer_rename_that_makes_two_inputs_one_is_another_kernel() -> None:
     op = _loop(_SUM_OF_TWO)
 
     renamed = op.rename_buffers({"X": "input", "Y": "input"})
-    assert normalize_body(renamed.body) is not renamed.body
+    assert tuple(LoopOp(body=renamed.body).inputs) == ("input",)
+    assert same_computation(normalize_body(renamed.body), parse_body("x = load input[]\nz = multiply(2.0, x)\nO[] = z"))
+    assert renamed.identity_key() != op.identity_key()
 
 
 def test_update_synthesizes_accum_decl():
@@ -102,8 +107,7 @@ def test_update_synthesizes_accum_decl():
             out_0[row] = acc
         """
     )
-    # rename_ssa_sequential canonicalizes Accum names to acc0, acc1, ...
-    assert len(k.body.accums) == 1 and k.body.accums[0].name == "acc0"
+    assert len(k.body.accums) == 1 and k.writes[0].values == (k.body.accums[0].name,)
     assert k.body.accums[0].op.name == "add"
     assert isinstance(k.body.accums[0].init, Literal) and k.body.accums[0].init.value == 0.0
 
@@ -202,9 +206,8 @@ def test_kernel_softmax_two_accumulators():
             out_1[a0] = sm
         """
     )
-    # rename_ssa_sequential renames Accums to acc0, acc1 in definition order.
-    assert any(lb.name == "acc0" for lb in k.body.accums)
-    assert any(lb.name == "acc1" for lb in k.body.accums)
+    folds = {accum.name: accum.op.name for accum in k.body.accums}
+    assert {write.output: folds[write.values[0]] for write in k.writes} == {"out_0": "maximum", "out_1": "add"}
 
 
 def test_kernel_unary_chain():
@@ -255,8 +258,8 @@ def test_ssa_rejects_undefined_arg():
 
 
 def test_two_lexical_bindings_of_one_name_are_two_values():
-    """A name bound twice in one scope (the second reading the first) is two values: the normal form renames them
-    apart, one definition each."""
+    """A name bound twice in one scope (the second reading the first) is two values: each read takes the binding
+    before it."""
     k = _loop(
         """
         for a0 in 0..4:
@@ -266,13 +269,13 @@ def test_two_lexical_bindings_of_one_name_are_two_values():
             out_0[a0] = y
         """
     )
-    assert [str(s.value) for s in k.body[0].body if isinstance(s, Assign)] == ["exp(in0)", "-v0"]
+    meant = "for i in 0..4:\n    x = load src_0[i]\n    e = exp(x)\n    n = negative(e)\n    out_0[i] = n"
+    assert same_computation(k.body, parse_body(meant))
 
 
-def test_ssa_topo_sorts_forward_reference():
-    """A body with a forward SSA reference is silently reordered by
-    ``topological_sort`` in ``normalize_body`` so the def precedes its
-    use. Validation only rejects truly undefined names / cycles."""
+def test_a_name_read_ahead_of_its_one_definition_is_that_definition():
+    """A name that one statement binds is its value wherever it is read. Validation only rejects truly undefined
+    names / cycles."""
     k = _loop(
         """
         for a0 in 0..4:
@@ -282,9 +285,8 @@ def test_ssa_topo_sorts_forward_reference():
             out_0[a0] = a
         """
     )
-    # After normalization the ``exp`` (originally "b") is defined ahead of the sum that reads it.
-    values = [str(s.value) for s in k.body[0].body if isinstance(s, Assign)]
-    assert values == ["exp(in0)", "in0 + v0"], values
+    meant = "for i in 0..4:\n    x = load src_0[i]\n    e = exp(x)\n    y = add(x, e)\n    out_0[i] = y"
+    assert same_computation(k.body, parse_body(meant))
 
 
 def test_ssa_allows_input_name_reuse_in_multiple_args():
@@ -298,8 +300,8 @@ def test_ssa_allows_input_name_reuse_in_multiple_args():
             out_0[a0] = c
         """
     )
-    # 1 Load + the exp, and the sum with the negation (one affine region) + 1 Write.
-    assert sum(1 for s in k if not isinstance(s, Loop)) == 4
+    meant = "for i in 0..4:\n    x = load src_0[i]\n    e = exp(x)\n    y = subtract(e, x)\n    out_0[i] = y"
+    assert same_computation(k.body, parse_body(meant))
 
 
 def test_update_op_conflict_rejected():
@@ -338,7 +340,7 @@ def test_loop_stmt_basic():
     assert loop.body[0].axis.name == "a0"
 
 
-def test_loop_op_orders_free_axes_by_output_storage() -> None:
+def test_the_order_the_free_loops_are_given_in_is_no_part_of_the_computation() -> None:
     op = _loop(
         """
         for d in 0..16:
@@ -349,7 +351,16 @@ def test_loop_op_orders_free_axes_by_output_storage() -> None:
         """
     )
 
-    assert op.writes[0].index == tuple(Var(axis.name) for axis in op.axes)
+    stored = """
+for h in 0..4:
+    for m in 0..8:
+        for d in 0..16:
+            value = load x[h, m, d]
+            out[h, m, d] = value
+"""
+    assert set(op.writes[0].index) == {Var(axis.name) for axis in op.axes}
+    assert same_computation(op.body, parse_body(stored))
+    assert not same_computation(op.body, parse_body(stored.replace("load x[h, m, d]", "load x[h, m, 15 - d]")))
 
 
 def test_loop_axis_sibling_same_name_allowed():
@@ -432,8 +443,8 @@ def test_execute_loop_op_handles_nested_body():
 
 
 def test_structural_key_is_the_same_bare_and_through_a_loop_op() -> None:
-    """Identity keys the executable normal form: hoisting a loop-invariant read at Loop op
-    construction must not key the op apart from the bare body it was built from."""
+    """What Loop op construction does to a body must not key the op apart from the bare body it was built from, and a
+    loop-invariant read may stand in the loop or ahead of it."""
     raw = parse_body(
         """
         for i in 0..8:
@@ -444,8 +455,9 @@ def test_structural_key_is_the_same_bare_and_through_a_loop_op() -> None:
         """
     )
     op = LoopOp(body=raw)
-    assert op.body != raw, "the invariant read hoists"
     assert op.body.structural_key() == raw.structural_key()
+    ahead = "s = load S[]\nfor i in 0..8:\n    x = load X[i]\n    y = multiply(x, s)\n    O[i] = y"
+    assert same_computation(op.body, parse_body(ahead))
 
 
 def test_identity_binds_buffer_types_to_roles() -> None:

@@ -1,20 +1,12 @@
-//! The memos: what a process remembers across bodies. Two caches, the normal forms (`normalize::normal_forms`) and the
-//! identities (`identity::identities`), each bounded by the statements its entries hold between them and keyed by a
-//! body's exact form (`body::MemoKey`), never its text. The caches are `quick_cache`'s: sharded, locked per shard and
-//! never across a computation (a second asker of a key waits for the first's value instead of computing it again),
-//! evicting by its one policy (S3-FIFO: a probation queue ahead of the main one and a ghost list of what left, so an
-//! entry met once does not push out one met many times). [`clear_all`] forgets both: what a test worker does to start
-//! clean.
+//! A memo: what a process remembers of a value it computed, bounded by the weight its entries hold between them. The cache
+//! is `quick_cache`'s: sharded, locked per shard and never across a computation (a second asker of a key waits for the
+//! first's value instead of computing it again), evicting by its one policy (S3-FIFO: a probation queue ahead of the main
+//! one and a ghost list of what left, so an entry met once does not push out one met many times).
 
 use std::hash::Hash;
 
 use quick_cache::Weighter;
 use quick_cache::sync::Cache;
-
-/// How many statements the body-keyed memos keep between them, each body weighing its statement count: a cut's arms
-/// lower the same pieces again and again, and a whole-layer body is thousands of statements, so the bound is on what
-/// the memo holds rather than on how many bodies.
-pub const BODY_MEMO_WEIGHT: u64 = 1_000_000;
 
 /// The weight of an entry: a function of its key and value, so a memo is bounded by what it holds.
 pub struct Weigh<K, V>(pub fn(&K, &V) -> u64);
@@ -29,6 +21,12 @@ impl<K, V> Weighter<K, V> for Weigh<K, V> {
     fn weight(&self, key: &K, val: &V) -> u64 {
         (self.0)(key, val)
     }
+}
+
+/// Empty every memo: a value met again is computed again, and what only a memo kept alive is freed.
+pub fn clear_all() {
+    crate::expr::exact_ranges().clear();
+    crate::expr::presburger::decisions().clear();
 }
 
 /// A bounded cache: at most `capacity` of weight, each entry weighing what `weigh` says of it.
@@ -48,9 +46,14 @@ impl<K: Eq + Hash + Clone, V: Clone> Memo<K, V> {
     pub fn get_or_try_insert<E>(
         &self,
         key: &K,
-        compute: impl FnOnce() -> Result<V, E>,
-    ) -> Result<V, E> {
+        compute: impl FnOnce() -> std::result::Result<V, E>,
+    ) -> std::result::Result<V, E> {
         self.cache.get_or_insert_with(key, compute)
+    }
+
+    /// Remember `value` under `key`.
+    pub fn insert(&self, key: K, value: V) {
+        self.cache.insert(key, value);
     }
 
     pub fn clear(&self) {
@@ -61,12 +64,6 @@ impl<K: Eq + Hash + Clone, V: Clone> Memo<K, V> {
     pub fn weight(&self) -> u64 {
         self.cache.weight()
     }
-}
-
-/// Forget every memoized normal form and identity.
-pub fn clear_all() {
-    crate::normalize::normal_forms().clear();
-    crate::identity::identities().clear();
 }
 
 #[cfg(test)]

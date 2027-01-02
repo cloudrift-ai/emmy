@@ -3,19 +3,19 @@
 The resulting kernel iterates over the full input shape; the reduce axis is
 kind ``"reduce"`` and contributes an ``Accum`` + ``Accum`` pair. The
 Write index covers only free axes (with size-1 placeholders for keep-dim
-outputs).
+outputs). A reduction that states a range walks it: the reduce loop takes the
+range, its bounds over the free axes.
 """
 
 from __future__ import annotations
 
-from emmy.compiler.graph import Graph, Node, Tensor
-from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.elementwise import ElementwiseImpl, reduce_canon
-from emmy.compiler.ir.expression import Expression, Literal, Var
-from emmy.compiler.ir.loop import Accum, Axis, Load, Loop, LoopOp, Write
+from emmy.compiler.graph import Graph, Node
+from emmy.compiler.ir.expression import PLACEHOLDER_PREFIX, Expression, Literal, Var
+from emmy.compiler.ir.loop import Accum, Axis, Load, Loop, Write
 from emmy.compiler.ir.stmt import Body
 from emmy.compiler.ir.tensor.ir import ReduceOp
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
+from emmy.compiler.pipeline.passes.loop.lowering._kernel import axes_of, lowered
 
 PATTERN = [Pattern("root", ReduceOp)]
 
@@ -42,14 +42,10 @@ def rewrite(match: Match, root: Node) -> Graph | None:
     # / chunk_reduce strategies that need a static trip count gate on
     # ``axis.extent.is_static`` themselves and fall back to a serial reduce.
 
-    axes = tuple(Axis(name=f"a{i}", extent=d) for i, d in enumerate(src_shape))
+    axes = axes_of(src_shape)
     reduce_axis_name = f"a{axis}"
     load_index = tuple(Var(a.name) for a in axes)
 
-    # ReduceOp.fn ("sum"/"maximum"/"minimum"/"prod") canonicalizes to the combine
-    # op ``Accum`` carries (sum→add, prod→multiply). Accum init is derived from
-    # this op by the Loop IR identity table, so no separate init lookup is needed.
-    combine = ElementwiseImpl(reduce_canon(root.op.name))
     write_index = _build_write_index(axes, reduce_axis_name, tuple(root.output.shape))
 
     # Nested body: Loop(reduce_axis, [Load + Accum]) + Write wrapped in
@@ -58,31 +54,20 @@ def rewrite(match: Match, root: Node) -> Graph | None:
     # via ACCUM_IDENTITY, the init value.
     reduce_axis = next(a for a in axes if a.name == reduce_axis_name)
     free_axes = [a for a in axes if a.name != reduce_axis_name]
+    coordinates = {f"{PLACEHOLDER_PREFIX}{i}": Var(a.name) for i, a in enumerate(axes)}
+    walked = None if root.op.range is None else tuple(bound.substitute(coordinates) for bound in root.op.range)
     inner: Body = (
         Loop(
             axis=reduce_axis,
+            range=walked,
             body=(
                 Load(names=("in0",), input=src_id, index=load_index),
-                Accum(name="acc", value="in0", op=combine, axes=(reduce_axis_name,)),
+                Accum(name="acc", value="in0", op=root.op.op, axes=(reduce_axis_name,)),
             ),
         ),
         Write(output=f"loop_{root.id}", index=write_index, values=("acc",)),
     )
-    body: Body = inner
-    for a in reversed(free_axes):
-        body = (Loop(axis=a, body=body),)
-    kernel = LoopOp(body=body)
-
-    frag = Graph()
-    frag.add_node(InputOp(), [], Tensor(src_id, src_shape, src_node.output.dtype), node_id=src_id)
-    out_id = frag.add_node(
-        kernel,
-        list(kernel.inputs),
-        Tensor(root.output.name, root.output.shape, root.output.dtype),
-        node_id=f"loop_{root.id}",
-    )
-    frag.outputs = [out_id]
-    return frag
+    return lowered(graph, root, tuple(free_axes), inner)
 
 
 def _build_write_index(axes: tuple[Axis, ...], reduce_axis_name: str, out_shape: tuple) -> tuple[Expression, ...]:

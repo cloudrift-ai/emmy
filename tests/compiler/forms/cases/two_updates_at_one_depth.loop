@@ -1,0 +1,26 @@
+# Two updates of one fold at one depth, which only their buffers tell apart, in both orders: one form. Updates that
+# commute are a set to the value numbering, each numbered by what it computes, so the buffers' names break the tie.
+# body
+for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    m <- maximum(m, x) over k
+    m <- maximum(m, y) over k
+  O[i] = m
+# body
+for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    m <- maximum(m, y) over k
+    m <- maximum(m, x) over k
+  O[i] = m
+# form
+for a0 in 0..4:
+  for a1 in 0..4:
+    f32 in0 = load X[a0, a1]
+    f32 in1 = load Y[a0, a1]
+    acc0 <- maximum(acc0, in0) over a1
+    acc0 <- maximum(acc0, in1) over a1
+  O[a0] = acc0

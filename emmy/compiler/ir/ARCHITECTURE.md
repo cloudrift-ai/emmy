@@ -14,7 +14,7 @@ top-level layer/pass picture see `compiler/ARCHITECTURE.md`.
 | `loop/ir`         | after fusion                    | `LoopOp` + body types (`Load`, `Assign`, `Accum`, `Write`, `Select`, `Loop`, `Axis`)                  |
 | `tile/ir`         | after `tile/schedule`           | `TileOp` holding the structural root `op`, output specifications, placement, workers, knobs, a typed classic schedule, and its materialization |
 | `kernel/ir`       | after `lowering/kernel`         | `KernelOp` + hardware stmts (`Tile`, `Smem`, `Sync`, `TreeHalve`)                                     |
-| `cuda/ir`         | after `lowering/cuda`           | `CudaOp` (rendered `__global__` source)                                                               |
+| `cuda/ir`         | after `lowering/cuda`           | `CudaOp` (the kernel's PTX)                                                                           |
 
 ## Pure terms vs statements
 
@@ -25,6 +25,9 @@ scope, and — for a carrier — a seed the enclosing scope has to declare. A **
 (`ir/pure/`) denotes a value: it binds names, carries an algebra, substitutes and compares up to
 α-renaming, and has no position at all. `Lambda`, the `Fold` term and the twist recipes (`ir/pure/twist.py` — a
 twisted monoid as data, which `Fold.fuse` fuses a reduce and the reduce it reads into) all live on the term side.
+The terms are the `emmy-pure` crate's (`crates/emmy-pure/ARCHITECTURE.md`): Python holds a handle and asks whole
+questions — a reading, a rewrite, the recipe matching, the tree normalization, the lowering — and never walks a term
+node by node across the boundary. The recipe definitions stay in Python, as data.
 
 **A pure class is never a `Statement` subclass and never occupies a statement position.** When a term
 has to reach the instruction stream it is RENDERED into statements at the point of use — never
@@ -40,39 +43,37 @@ The invariant is what stops facts from acquiring a second home. A term that rend
 no private spelling of anything the statements already carry:
 
 - the neutral elements come from `Accum.op.identity` through the ONE identity placement
-  (`Loop`'s render / `StridedLoop`'s render), so no `identities` field rides on the term and no
+  (`Loop`'s render), so no `identities` field rides on the term and no
   `Init` seed is emitted beside it;
 - the rescale temps arrive as ordinary `Assign`s, so the generic SSA rename, liveness and read
   counters see them with no special `deps()` channel to keep complete.
 
 While that combine travelled as one opaque renderable stmt it needed both, and both were subtly
-wrong: its temps were invisible to `rename_ssa_sequential` (patched by a uniquifying overlay in the
+wrong: its temps were invisible to the renaming of a body's names (patched by a uniquifying overlay in the
 rewrite handler) and its seed was a second placement path that `_lift` stripped. The flash
 cross-CTA finalize was numerically wrong as a result, and became correct when the combine started
 arriving as ordinary statements.
 
 **Derived reads memoize on the immutable term; pickling carries only the stored params.** A term's
-expensive derived reads — the structural key, `Fold.deps`, `Lambda.free_names`, the synthesized
-`loop`, the normalize fixpoint stamp, the codec's spelling tables — ride the instance, which is what
-keeps a walk over a large fused tree linear instead of re-deriving every subtree per ancestor. They
-are declared members: a `cached_property` on the type that owns the value, or a field computed in
-`__post_init__`, per STYLE.md. `__getstate__` strips them: every memo recomputes after transport,
-and an id-keyed cache carried across processes could collide with a fresh object's id. A memo holds
-only values derivable from the term — never decisions, never mutable policy.
-
-The `structural.instance_memo` tables are a holdout predating that rule, not a second sanctioned
-form. STYLE.md forbids the undeclared memo slot they stash into; new derived reads take a declared
-member, and the existing tables are to be converted to one.
+expensive derived reads — a fold's readings, its canonical form, its step, the normalize fixpoint, a lambda's
+canonical form — are memoized on the crate's term, so a structural copy that keeps a subtree keeps its answers and a
+walk over a large fused tree stays linear instead of re-deriving every subtree per ancestor. Transport pickles the
+stored params only: every memo recomputes on the far side. A memo holds only values derivable from the term — never
+decisions, never mutable policy.
 
 **Tile IR stores terms, not statements.** `TileOp` holds the `Fold` term; the typed classic
 schedule, materialization, output specifications, and knobs belong to `TileOp`, not the term. So `Fold` lives in
-`ir/pure/fold.py` and is not a `Statement`.
+`ir/pure` and is not a `Statement`.
 
 **Lambda construction binds every read and orders definitions before uses.** Both checks use the scope-aware
-`free_names` analysis, including coordinates in predicates and indices. `Lambda.closing` appends unbound reads as
+`Body.free` reading, including coordinates in predicates and indices. `Lambda.closing` appends unbound reads as
 parameters; direct construction rejects them. Canonical ordering uses the same dependencies, so a predicate cannot
 move before its definition. The narrower `Body.ssa_uses` query follows statement `deps()` and does not include every
 expression read.
+
+No order inside a lambda follows a name: operands that commute, statements that do not wait on each other and the
+parameters `Lambda.closing` appends stand in the order of what they are and of where they are read. A process spells the
+values of a kernel by what it lowered before, so an order by name would give one kernel two identities.
 
 Coordinate substitution through a `Fold` preserves its iteration and operand-binding parameter prefix. An environment
 parameter replaced by an expression leaves that tail only if the replacements no longer read it. Existing coordinates
@@ -159,12 +160,11 @@ kernel it produced went on to read.
   `ElementwiseOp`, `ReduceOp`, `IndexMapOp`, scan/gather/scatter, plus
   boundaries survive. (The broadcast-explicit invariant for
   `ElementwiseOp` inputs lives in `compiler/ARCHITECTURE.md`.)
-- **Tensor → loop** (after `fusion`): only `LoopOp` + boundaries.
-  Tensor-IR ops survive only *inside* `LoopOp.body` as the operation nodes of
-  `Assign` values and as `Accum.op` (`ElementwiseOp` only — `ReduceOp` is not a valid body
-  op; reductions are `Accum` statements inside a reduce `Loop`). `LoopOp` construction orders a free-loop chain by
-  the row-major coordinate depth in its boundary writes; axis spelling is only the fallback when output storage does
-  not totally order the chain. The resulting geometry, rather than source names, reaches Tile IR placement.
+- **Tensor → loop** (after `fusion`): only `LoopOp` + boundaries. Tensor-IR ops survive only *inside* `LoopOp.body` as
+  the operation nodes of `Assign` values and as `Accum.op` (`ElementwiseOp` only — `ReduceOp` is not a valid body op;
+  reductions are `Accum` statements inside a reduce `Loop`). `LoopOp` construction keeps the loops in the order they
+  came in. The lift orders the grid of a kernel with no contraction as its first store writes, so geometry and not
+  source names reaches Tile IR placement.
 - **Loop → tile** (after the `tile/` passes): `LoopOp` nodes are replaced by
   `TileOp` holding the structural-IR root `op` directly (`tile/ir` — one `Fold` kind), structural
   placement, one accepted site-indexed `Schedule`, and separate `ClassicMaterialization`
@@ -185,31 +185,37 @@ kernel it produced went on to read.
 - **Tile → kernel** (after `lowering/kernel`): `TileOp` materialized to
   `KernelOp` whose body is a `Tile` (the thread-grid decode) over the
   lowered op tree. A cooperative `Reduce` lowers the reduce as a
-  `StridedLoop` (lane-strided fold) + the derived algebra-generic
+  `Loop` with a `step` (lane-strided fold) + the derived algebra-generic
   cross-thread combine (`_factor.emit_combine`, reading the fold node's
   stored combine → `WarpShuffle` /
   `Smem`+`Sync`+`TreeHalve`, multi-component for a twisted fold) +
   the projection (a full-row output sweep distributed across the coop
   lanes, a scalar output guarded to lane 0); the `Tile` gains the coop
   lane axis and `block_threads = coop`. A **symbolic reduce axis**
-  (dynamic `seq_len`) is supported — the `StridedLoop`'s `< seq_len`
+  (dynamic `seq_len`) is supported — the strided `Loop`'s `< seq_len`
   bound is the runtime-extent mask (idle lanes fold the identity; no
   ceil-div / clamp) and the `Dim` name is threaded as a runtime `int`
-  arg. Cross-CTA reduction splits are structural choices in `030_cut`. A symbolic FREE axis
-  (dynamic grid), strided rows, and the tensor-core `warp_tile` are reserved future tiers.
-- **Kernel → CUDA** (after `lowering/cuda`): `KernelOp` replaced by
-  `CudaOp` carrying rendered source.
-- **Every buffer index spells every dim of its buffer**, `0` at a size-one dim. `render_index` flattens it
-  row-major for both the CUDA render and the Loop IR C++ runner, and refuses any other count: without strides the
-  coordinates cannot be summed into an address. A single coordinate is an already-flat address.
+  arg. Cross-CTA reduction splits are structural choices in `030_cut`.
+- **Kernel → PTX** (after `lowering/cuda`): `KernelOp` replaced by `CudaOp` carrying the kernel's PTX, from the
+  Kernel IR to PTX compiler (`kernel/ptx.py`, the Python entry of the `emmy-ptx` crate). A statement or an operation
+  it has no rule for is an error.
+- **Every buffer index spells every dim of its buffer**, `0` at a size-one dim, until it is flattened: one function,
+  `address.flat_index`, sums the coordinates row-major over the buffer's shape (symbolic sizes included, each
+  coordinate widened to 64 bits where the buffer can pass the 32-bit range) and refuses any other count, since
+  without strides the coordinates cannot be summed into an address. A single coordinate is an already-flat address.
+  A `Load`, a `Write` and a `CpAsyncCopy` take their flat index before anything prints them: a kernel body in
+  `lowering/cuda` (`008_flat_indices`, after which the body's optimization simplifies the index under the launch's
+  ranges), a Loop IR body where the runner renders it. The code generators take such an index as it is given. The
+  PTX compiler still flattens for the statements that keep one index per dimension: a paged access, a `Write`
+  under a Volta slab layout, the lane form of a `CpAsyncCopy`, the fragment statements and `TmaLoad`.
 
 Multi-output ABI order always comes from `Node.buffer_names()`: matcher population reorders a body-carrying op's
-input/output maps to the graph ports after body normalization, Loop execution returns outputs in that order,
-`010_lift` copies every port onto Tile IR, and Kernel/CUDA lowering renders every `OutputSpec` and output pointer.
-Independent body placement may reorder sibling writes without changing the ABI.
+input/output maps to the graph ports after body normalization, Loop execution returns outputs in that order, `010_lift`
+copies every port onto Tile IR, and Kernel/CUDA lowering renders every `OutputSpec` and output pointer. The order of
+sibling writes in a body changes no ABI.
 
-`Op.source` is the rewrite-chain predecessor — the engine's
-`_apply_one` stamps it on every 1:1 in-place rebind, so a fully
+`Op.source` is the rewrite-chain predecessor — the engine
+stamps it on every 1:1 in-place rebind, so a fully
 lowered `CudaOp` carries the full chain back to its originating
 `LoopOp` (`cuda.source.source.source`) without any rule needing to
 pass it explicitly. The base-class field is keyword-only and
@@ -222,9 +228,9 @@ along different lowering paths still dedup in the tuning cache.
 `Tile`, `Smem`, `Sync`, `CpAsyncCopy`, `TmaDescriptor`, …) has named read-only fields, compares by content and is
 hashable. To "edit" one, take a copy with `stmt.replace(field=value)`; nothing outside `ir/stmt/` calls
 `dataclasses.replace` on a statement or lists its fields. A statement
-type states its fields to the text reader and the structural form only. A pass that generalizes whole statements (the
-kernel loopify pass, off unless pinned, rolls repeated ones into a loop) reads each field by the name `fields_of` gives
-and rebuilds through `replace`, so it needs no dataclass behind the statement type. Ops, by contrast, are frozen and
+type states its fields to the text reader and the structural form only. A pass that generalizes whole statements
+reads each field by the name `fields_of` gives and rebuilds through `replace`, so it needs no dataclass behind the
+statement type. Ops, by contrast, are frozen and
 unhashable — rewrites replace the op and rebind its graph node. Op fields stored inside statements (`Accum.op`) must be
 lightweight value objects (`ElementwiseImpl`, not `ElementwiseOp`) so the surrounding statement stays hashable.
 
@@ -232,18 +238,17 @@ lightweight value objects (`ElementwiseImpl`, not `ElementwiseOp`) so the surrou
 
 `ir/stmt/` is the vocabulary all three IRs share, so the rest of the compiler uses it through one package and nothing
 else: no submodule path, no private name. The package exports the statement types, `Body` and `OutputSpec`,
-`normalize_body` and `canonicalize_identity`, a few functions over statements (`free_names`, `exposed_defines`,
-`rename_free`, `mask_select_predicate`, `ordering_constraints`, `dtype_promote`), the text form (`pretty_body`,
-`parse_body`), four normalization steps a caller may run on its own (`one_operation_per_definition`,
-`canonical_values`, `simplify_body`, `prepare_body`), the two statement types fusion's body assembly in `ir/loop/`
-builds a region with (`Call`, `Subroutine`), and the names of a statement type's fields (`fields_of`). The statement
-types, `Body`, the protocol, the text, the value numbering and the normalization are implemented in Rust — the
-`emmy-ir` crate, reached through the `emmy.emmy_ir` extension (`crates/emmy-ir/ARCHITECTURE.md`) — and the package is
-the glue over them: `__init__.py` re-exports the names, and `glue.py` writes the few members that take a Python
-function and keep its results (`rename` by a function, `rewrite` under a `Sigma`, `Body.fold`, the identity with its
-typed roles); `Body.map` and `map_expressions` call their function from Rust. The package imports expressions, axes,
-the sigma and the wire form: no op, tensor, graph, backend or pipeline. `tests/architecture/test_layering.py` pins the
-export list and both directions.
+`canonicalize_identity`, a few functions over statements (`free_names`, `exposed_defines`, `ordering_constraints`,
+`dtype_promote`, `check_types`, `check_input`), the text form (`pretty_body`, `parse_body`), the entry points of
+normalization and the steps a caller may run on its own (`_STEPS` in `tests/architecture/test_layering.py` lists them),
+the two statement types fusion's body assembly in `ir/loop/` builds a region with (`Call`, `Subroutine`), and the names
+of a statement type's fields (`fields_of`). The statement types, `Body`, the protocol, the text, the value numbering and
+the normalization are implemented in Rust — the `emmy-ir` crate, reached through the `emmy.emmy_ir` extension
+(`crates/emmy-ir/ARCHITECTURE.md`) — and the package is the glue over them: `__init__.py` re-exports the names, and
+`glue.py` writes the few members that take a Python function and keep its results (`rename` by a function, `rewrite`
+under a `Sigma`, `Body.fold`, the identity with its typed roles); `Body.map` and `map_expressions` call their function
+from Rust. The package imports expressions, axes, the sigma and the wire form: no op, tensor, graph, backend or
+pipeline. `tests/architecture/test_layering.py` pins the export list and both directions.
 
 **The statement protocol** is what a statement type owes, all of it methods on the statement type. No statement type
 writes them: the shared statement types are declared (below), and a layer adds a statement type of its own by declaring
@@ -251,7 +256,7 @@ it, and nothing else:
 
 | Group | Members |
 | --- | --- |
-| Traits | `pure`, `deps_deep`, `has_side_effects` |
+| Traits | `pure` |
 | Reads and writes | `deps`, `defines`, `external_reads`, `external_writes`, `local_decls`, `bound_axes`, `binds_axes` |
 | Structure | `nested` with `with_bodies`; `expressions` with `map_expressions` |
 | Rebuilding | `_rewrite` (behind `rewrite`, `rename` and `substitute`), `rename_buffers`, `replace` |
@@ -279,50 +284,58 @@ and their buffers, expressions and free reads are its own, a name one of them de
 hidden. A term (`term`: a `RegStore`'s epilogue) keeps its statements' names private: a rename reaches only the
 coordinates its expressions read. An expression field that is also a `reads` field is read through: the names its
 expressions mention are names the statement reads (a `Load`'s index, a `Select`'s predicates, a `Cond`'s condition). A
-number where a name, a buffer or an expression is expected is plain data (a constant stride, a literal seed).
+number where an expression is expected is plain data (a constant stride).
 
 The shared statement types and the Kernel IR statement types are all declared, in one list. A statement type whose
-member the roles cannot give is a missing role, not a hand-written member; the shared statement types state four, which
-`test_protocol.py` pins: an `Accum`'s reduced axes follow a substitution that splits an axis, a `Let` and a `Call` read
-buffers their fields do not name (inside an expression, through the subroutine), and a `StridedLoop` with an `end` binds
-one more name than its axis.
+member the roles cannot give is a missing role, not a hand-written member; the shared statement types state three, which
+`test_protocol.py` pins: an `Accum`'s reduced axes follow a substitution that splits an axis, and a `Let` and a `Call`
+read buffers their fields do not name (inside an expression, through the subroutine).
 
-Behaviour that is not on this list lives outside the module as a function over statements. CUDA rendering is the
-main case: `ir/render.py` holds the render context, the index flattening and one render function per statement type,
-dispatched on the statement's type; Kernel IR registers its own statement types beside their classes.
+Behaviour that is not on this list lives outside the module as a function over statements. The Loop IR runner's
+host C++ is the main case: `ir/loop/render.py` holds the render context, the index flattening and one render
+function per shared statement type, dispatched on the statement's type. A Kernel IR statement has no host
+rendering; its code is the PTX compiler's.
 
 **`Body`** is an immutable sequence of statements, built from any iterable. A slice or a sum of bodies is a `Body`;
 two bodies with equal statements are equal and hash alike; a statement placed in a body is the same object every
 time it is read, which passes rely on when they key side tables by statement; it survives the wire form and
 pickling. It is not a `tuple` and equals none: of a sequence it has a length, iteration, indexing and slicing, and a
 field that holds one defaults to a `Body`. Its identity reads an axis's window, which equality leaves out: two bodies
-may be equal and key apart. Its executable normal form is cached on that `Body`; the memos shared across bodies (the
-normal forms, the identities) are keyed by the body's exact form, which reads the windows, hints and the bits of every
-number, never by equality or by text.
+may be equal and key apart.
 Callers use its walks (`iter`, `map`, `fold`, `iter_of_type`,
 `loads`, `writes`, `carries`, `accums`, `loops`), its def-use readings (`definitions`, `ssa_uses`, `axis_names`,
-`axis_dependencies`, `backward_cone`), its orders (`topological_order`, `coalesce`), `rename_buffers`, and its
-identity (`identity`, `structural_key`). The names a body defines are the keys of `definitions`; the names one
-statement makes visible are `exposed_defines`.
+`axis_dependencies`, `backward_cone`, `pruned`, `defined`, `free`), its buffers (`buffers`), its orders
+(`topological_order`, `coalesce`), `rename_buffers`, and its identity (`identity`, `structural_key`).
+
+A name question is asked of a scope, so a body answers it once and keeps the answer: `defined` is every name a
+statement of it defines at any depth, `free` every name it reads from outside — SSA reads and coordinates — less what
+it defines or binds, `buffers` the external buffers it reads and writes, kernel-local declarations left out, and
+`pruned(roots)` the body cut to what the roots need, nested bodies cut too. A name the body defines anywhere is not
+free, wherever it is read. One statement's answers, `free_names` and `exposed_defines`, are built from its nested
+bodies' kept answers, so asking costs the statement's own fields, not a walk of its subtree.
 
 **A body has one text**, which is also its wire form. `str(body)` is it and `parse_body` reads it back to an equal
 body, so the text says
 everything a statement holds and nothing derived from it: a field at its default is left out, an axis carries its
-window and a symbolic extent its hint. One statement is one line, a block's statements sit indented under its
-header, and expressions are in their own text:
+window and a symbolic extent its hint. One statement is one line, a block's statements sit indented two spaces under
+its header, and expressions are in their own text:
 
 ```
 let f32 v0 = 0.125
 for a0 in 0..4:
-    for a1 in 0..seq~128:
-        in0 = load x[a0, a1]
-        v1 = 2*in0 - v0 + 1
-        acc0 <- add(acc0, v1) over a1
-    y[a0] = acc0
+  for a1 in 0..seq~128:
+    in0 = load x[a0, a1]
+    v1 = 2*in0 - v0 + 1
+    acc0 <- add(acc0, v1) over a1
+  y[a0] = acc0
 ```
 
 A subroutine a call names is defined once, ahead of the statements, and the call spells the buffers it binds. Since
-subroutines compare by object, what a text read back keeps is which calls share one.
+subroutines compare by object, what a text read back keeps is which calls share one. The text does not say that a
+subroutine is the canonical form of its content, so a pickle carries that beside the text: a body, a statement or a
+subroutine a worker process hands back calls the canonical objects again, the ones a kernel formed in this process
+calls. A reader that tells two calls of one subroutine by the object (the cut, grouping the stores that share a value)
+then reads a copied kernel as it reads the kernel it was copied from.
 
 The printer and the reader sit side by side in one file of the crate, one clause per shared statement type, and its
 documentation is the grammar. A statement type of another layer (the Kernel IR's thirty) prints and reads through its
@@ -334,9 +347,11 @@ of every statement type, and `tests/compiler/ir/stmt/test_text.py` over every co
 corpus lowerings.
 
 The tests under `tests/compiler/ir/stmt/` state what goes into the module and what comes out, and hold for any
-implementation of it. The ones under `tests/compiler/ir/stmt/implementation/` read this implementation's own
-summaries and memo and leave with it. The inner steps of normalization are tested beside their Rust, in
-`crates/emmy-ir` (`cargo test -p emmy-ir`); the extension exports the driver and the steps a pass calls, no other.
+implementation of it. Normalization and the key are held under `tests/compiler/forms/`, as data: the computations that
+were decided, the bodies that must settle, the kernels held to their values, the kernels that are one, the Kernel IR
+bodies the optimizing steps read and the expressions the crate simplifies (see its `ARCHITECTURE.md`). The crate keeps
+the tests no such case can hold: one step's own result, an error, the memo (`cargo test -p emmy-ir`). The extension
+exports the driver and the steps a pass calls, no other.
 
 ## `base.py`
 
@@ -354,7 +369,7 @@ them.
 
 Shared expression sublanguage used by every IR layer: `Load.index`,
 `Write.index`, `SelectBranch.select`, `IndexMapOp.coord_map`,
-`StridedLoop.start`/`step`, `Cond.cond`, etc. Imports nothing from
+`Loop.range`/`step`, `Cond.cond`, etc. Imports nothing from
 other IR files.
 
 An expression has one text, `str(expression)`, and `parse` reads it back to an equal expression: C-like, parenthesized
@@ -369,7 +384,11 @@ expressions among other things is read by a subclass of `Parser`, which takes ea
 | `Expression`                                                                       | The base class. Its text is its wire form and its structural form; `repr` is the constructor form the graph's dict form reads back. |
 | `PLACEHOLDER_PREFIX`, `placeholder`                                          | Convention for output-coord placeholders in coord maps.                  |
 | `affine_terms`, `affine_sum`, `affine_node`                                  | The crate's one affine form: a value's `(coefficient, operand)` terms, offset and whether a float literal fed it, the sum they spell, and whether a node is one of the form (a sum, a difference, a negation, a literal scale or a quotient by a literal). Every reader that takes a sum apart uses these; none carries a list of operation names. |
-| `promoted_dtype`                                                             | The dtype a value computes at: the table's promotion of its named operands, node by node; a literal contributes none. |
+| `IntegerPolyhedron` | The one reading of a condition: the integer points a conjunction of affine comparisons over loop coordinates holds at, built a constraint at a time (GLOSSARY). Every step or pass that asks what a condition says (a range, a pinned coordinate, whether a test follows or cannot hold) asks it; none matches a spelling. |
+| `QuasiAffine` | The one reading of an integer expression with a quotient or a remainder by a number: whole multiples of names, of floored quotients of such sums, and of what it does not read into (GLOSSARY). A remainder is the sum less its quotient, so two spellings of one index read alike. The simplifier writes every such quotient, remainder and sum as this reading spells it, and decides a test by its range; the key asks this reading which numbers a coordinate is divided by, to read a loop in its digits; the form of an index (`IndexForm`) is such a sum, one choice between two, or a sum kept between numbers, a clamp. Python reads it as `ir.expression.QuasiAffine`: the alignment proof of a copy, the split-store reader, the step of a flat address along an axis and the Tile lift's divisors of a coordinate ask it. |
+| `promoted_dtype` | The dtype a value computes at: the table's promotion of its named operands, node by node; a literal contributes none. The rule is the crate's (`types.rs`), which the key asks too. |
+| `assigned_dtype`                                                             | The dtype an assignment that says none computes at: `promoted_dtype`, but f32 for an f16 square or power. The compiler stamps it and the key reads it. |
+| `folded_dtype`                                                               | The dtype a fold by an operation (its name) holds: a max or a min its values' own, any other the widest of their kind (i64 for an integer, f32 for a float). The compiler stamps it, the cut types a reduction's workspace by it, and the key reads it. |
 
 ## `frontend/ir.py`
 
@@ -401,7 +420,7 @@ it replaces the frontend layout ops via `coord_map` expressions.
 | `ElementwiseOp`                      | Per-element scalar function (`add`/`mul`/`where`/`exp`/`sin`/`cos`/…); unary `pad` is the frontend's exact zero-width identity. |
 | `CastOp`, `BitcastOp`                | Numeric conversion and same-width bit reinterpretation.       |
 | `RangeOp`                            | One-dimensional integer sequence, static or of a symbolic length. |
-| `ReduceOp`                           | Collapse one axis via associative binary op.                   |
+| `ReduceOp`                           | Collapse one axis via associative binary op, over the whole axis or the `range` of it the op states. |
 | `ScanOp`                             | Cumulative variant of reduce.                                  |
 | `GatherOp`, `ScatterOp`              | Data-dependent reads / writes.                                 |
 | `IndexMapOp` + `IndexSource`         | Unified layout-only op over `Expression`.                            |
@@ -410,26 +429,22 @@ it replaces the frontend layout ops via `coord_map` expressions.
 consumer is static reconstruction algebra, so `032_fold_constant_subgraphs` removes them before Loop lifting. A
 future runtime consumer may add ordinary lifting for the same semantics without changing checkpoint ingestion.
 
-Op metadata (arity / `commutative` / `associative` / `identity` /
-`has_identity` / `selecting` / `semiring_product`) lives on `ElementwiseImpl` in
-`ir/elementwise.py` — the single source of truth shared across elementwise,
-reduce, scan, and accumulator use sites. The algebraic traits are what
-reassociation gates (split-K, cooperative tree-combine) query instead of matching
-op names. The per-op trait *properties* (`op.semiring_product` — is this op a `⊗`
-in some semiring) and the binary method `⊗.distributes_over(⊕)` (does this product
-distribute over that reduce — the `_SEMIRING` table, only `(+, ×)` today) live on
-`ElementwiseImpl`; the module's op-name-free **role queries** the planner /
-atom-cell matchers ask round them out: `reduce_canon` (alias →
-base combine, `sum` → `add` …) and the `_REDUCE_SPELLING` registry
-(`reduce_spelling`) — the single op-keyed table
-behind the four sites that used to switch on the reduce op name (`Accum`'s render's
-`+=` / `*=` / `fmax` / `fmin`, `kernel/ir._binary_combine_expression`, and
-`ReduceOp.forward` / `ScanOp.forward`'s numpy reductions). `op.selecting` (the
-max/min family) drives the init-placement dtype choice. `op.decodes` names the storage
-dtype an op is the decode cast for (the f8 family today) — the trait the tile binding
-arm's factor hoist queries instead of matching op names.
-Non-ufunc scalar functions whose arity cannot be read from NumPy declare it in the same module; ternary `where` is
-the current example. Its condition and both value operands are explicitly broadcast before the elementwise node.
+Op metadata (arity / `commutative` / `associative` / `identity` / `has_identity` / `selecting` / `semiring_product`)
+lives on `ElementwiseImpl` in `ir/elementwise.py` — the single source of truth shared across elementwise, reduce, scan,
+and accumulator use sites. The algebraic traits are what reassociation gates (split-K, cooperative tree-combine) query
+instead of matching op names. The per-op trait *properties* (`op.semiring_product` — is this op a `⊗` in some semiring)
+and the binary method `⊗.distributes_over(⊕)` (does this product distribute over that reduce — the `_SEMIRING` table,
+only `(+, ×)` today) live on `ElementwiseImpl`; the module's op-name-free **role queries** the planner / atom-cell
+matchers ask round them out with the `_REDUCE_SPELLING` registry (`reduce_spelling`) — the single op-keyed table behind
+the sites that used to switch on the reduce op name (`Accum`'s render and `ReduceOp.forward` / `ScanOp.forward`'s numpy
+reductions). A second name of an operation (`sum` for `add`, `amax` for `maximum`) is read at construction, in Rust
+(`ALIASES`) and through it here, so no other table holds one. Whether a traced name is an elementwise function is asked
+before that: a traced `prod` is a reduction, not a `multiply` of two operands. The host's `maximum` and `minimum` follow
+the card at a NaN: they give the other operand. `op.selecting` (the max/min family) drives the init-placement dtype
+choice. `op.decodes` names the storage dtype an op is the decode cast for (the f8 family today) — the trait the tile
+binding arm's factor hoist queries instead of matching op names. Non-ufunc scalar functions whose arity cannot be read
+from NumPy declare it in the same module; ternary `where` is the current example. Its condition and both value operands
+are explicitly broadcast before the elementwise node.
 
 ## `loop/`
 
@@ -444,21 +459,55 @@ stored `combine`). Commutativity
 is unused — split/reorder legality is a future cooperative-tier concern, recorded
 structurally when it returns.
 
-A recurrence's state is NOT a fold, and has its own two statements. A fold's meaning is its op: ⊕ is a monoid, so
-its steps may run in any order, its seed is the op's identity, and the carrier is one scalar inside the loops over
-the cells. A carried state is the opposite on each count: its steps run in order, its step is any computation, its
-seed is named, and it has cells — a delta rule's step reads OTHER cells of its own state (`k @ S`), which needs the
-loop over the steps OUTSIDE the cells and the state kept across them. `Carry` (`S[i, j] <- next`, with its `seed`)
-defines the NEXT value of one cell, and `Pre` (`v = pre S[k, j]`) reads what the PREVIOUS step left at any cell: the
-seed on the first step, the last step's value once the loop has closed. No read of a step sees what that step
-defines, so the reads and the definition of one step are order-free. Nothing is declared: the state is carried by the
-nearest enclosing loop whose axis the `Carry` index does not read (`carried_cells`), which is therefore a reduce loop
-the free-axis order never sorts under the cells, and its shape is the loops over its cells. The Loop IR rendering
-keeps two slots of the cell shape and commits the second after each step; how many slots survive and where they are
-stored is a schedule's question, not the statement's. The Tile lift keeps the state in the term: a `Fold` whose ⊕ is
-the action `next`, with the `Carry` index as its `cells` and a `Pre` as a carrier-read slab (`ir/tile/ARCHITECTURE.md`).
-The classic schedule realizes the loop as a serial launch axis over a state buffer; the register schedule retains the
-state inside a CTA and realizes the same axis as a loop.
+A recurrence's state is NOT a fold: it is a subroutine with a seed. A fold's meaning is its op: ⊕ is a monoid, so its
+steps may run in any order, its seed is the op's identity, and the carrier is one scalar inside the loops over the
+cells. A carried state is the opposite on each count: its steps run in order, its step is any computation, its seed is
+named, and it has cells — a delta rule's step reads OTHER cells of its own state (`k @ S`), which needs the loop over
+the steps OUTSIDE the cells and the state kept across them. A recurrence spells that as a `Subroutine` whose first
+parameter is the step and the rest the cell, and whose body reads itself one step back with `Recur`
+(`v = recur(p0 - 1, k, p2)`), at any cell; its `seed` is a subroutine over the cells, the value before the first step
+(`sub S(...) -> v seed T[b]:`, the buffers the seed reads), or one number (`seed 0.0`): a read before the first step
+binds the number. A `Recur` names no target, so a subroutine never holds itself. The body around it reads the recurrence
+at a step with a `Call` like any subroutine. A recurrence's own body holds every operation (`recurrence` in
+`loop/assembly` writes it from a body that stores the state at its step and reads it one step back). Several states are
+one recurrence each, and a recurrence may be called from inside the step of another: its state starts from its seed at
+every call. A fused kernel holds every recurrence of its region: one a reader calls at any step, one called from
+another's step or seed, a seed a producer computes (`recurrences` lists them in dependency order). The Tile lift holds
+them all (`pipeline/passes/ARCHITECTURE.md`).
+
+Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`, which reads every
+other subroutine written out): the one writer of a subroutine's storing kernel, `cut_subroutines`, run in place, stores
+the recurrence's value at its step and cell into a buffer the subroutine names, and a `Recur` becomes a load of that
+buffer one step back. The step is the buffer's first coordinate. The cells follow in the order the kernel's walk reaches
+them (`walk_orders`, the layout every stored value has: each argument of the call by the innermost loop it reads, the
+slower ahead), which is no order of the recurrence's parameters: where a cell stands in a state's store is a layout, and
+a layout follows the kernel that reads the value. The seed is handed out over the cells in that same order, and every
+reader finds a cell by what the step does with it, never by its place. The steps of every recurrence are one nest of
+their own, the step outermost and the cells inside it, and every call of it reads the state there, a call at the step's
+own coordinates too. So the steps never stand inside a loop over cells they mix. The nests are given in no order
+(`storing_nests`). The storing kernel puts each behind what it reads before it is written out: normalization refuses a
+kernel that loads a cell ahead of its store, and moves no statement. It then gives the steps of a state the loop its
+readers share. A read of the cell its scope has just stored is the value stored there. The seed comes back beside the
+body. A kernel that runs the steps itself stores the seed in the state's own buffer, in a slot ahead of the first step
+(`seeded`, over the nests as `storing_nests` hands them out): a step loads the slot at its own coordinate and stores the
+next one, which is how the host runner and the lift read such a kernel. The Tile lift keeps that form for every kernel.
+Where the loop of the step is outermost and reads the state one step back, the classic schedule may launch the kernel
+once a step instead, along a serial axis (`ir/tile/ARCHITECTURE.md`): the term is then one step, and the state a buffer
+in global memory or register fragments. Kept in one launch, the state is in global or shared memory.
+
+**A loop may walk a range.** A `Loop` states where its axis walks when that is not all of it: a start and an exclusive
+end (`axis::Range`), each an integer of the coordinates around the loop and the symbolic dims. Its text is
+`for a4 in 0..a0 + 2 of 62:`. The values lie inside `0..extent`, so the extent stays the bound every index is analysed
+under, and the range says how many trips the loop takes. A condition on a coordinate is a select in a body or a range on
+a loop. A select decides what a cell computes and every trip evaluates it. A range says which trips there are. Three
+writers state ranges: the cross-CTA split (each block of the stream), the roll (a loop that grows with the step) and the
+attention decomposition (the keys a row folds). Normalization turns no select into a range: a sum that folds nothing
+outside a test of its trip stays as it was written, and where the test is of numbers the key reads it as the sum over
+the range. The `Fold` term keeps the range of the axis it binds as a stored part, the lift and `Fold.lower` carry it,
+and the Loop IR runner and the CPU code generator walk it. The classic schedule and the kernel lowering read the kernel
+through `TileOp.scheduled`, in which every term keeps its range and a kernel tier reads it (`ir/tile/ARCHITECTURE.md`).
+A loop may also state a `step`, how far its axis moves each trip: a kernel loop takes one where the threads of a block
+stride through an axis, and a Loop IR body states none.
 
 **The algebra is in the term, not a tag.** There is no stored / derived `AlgebraKind` and no op-tree node zoo. The
 stored tile IR has exactly **ONE node kind**, `Fold` — `reduce(⊕) ∘ map(f)` in the λ-foldMap spelling:
@@ -502,20 +551,22 @@ there is no type to dispatch on and no second place for a fact to live.
 
 `Fold.lower(bound, stores)` flattens the term to the loop nest: a plain loop for every free coordinate the caller left
 unbound, outermost the one the most terms share, the reduce loop of each term innermost, every term placed at the
-shallowest scope binding its free coordinates, and each boundary store right after the term defining its value. A value
-of the tree a term or a store reads by name, such as the expert a gathered row belongs to, counts as the coordinates of
-the term that defines it, since no loop binds a value. A term's coordinates there are those its own step reads, directly
-or through the operands it reads: an operand it only carries to a store — a multi-output root's per-page and per-slot
-results beside a count — takes its own loop beside the others, never one nested in another's. Loops carry NO algebra and
-no annotation, so the derived nest depends only on what is stored, which is what makes every identity of the term a
-digest of its lowered body — there is no separate term hasher. The `TileOp`'s body identity is the canonical digest of
-the nest `lower()` derives (the body is the term's normal form); the variant key (`identity_key(with_io=True,
-with_knobs=True)`) folds the schedule-free body identity with the knobs; and the deploy join key (the deploy identity
-(`identity_key(with_io=True)`), over `TileOp.loop_body`) types the roles the body reads its buffers through, so term
-re-spellings and cluster-sibling ops that lower alike share schedule evidence. A read walk STOPS at a statement whose
-**`deps_deep` trait** is set (a `Statement`-protocol member beside `pure`, conservative `False` default; `Call` opts
-in): its `deps()` already answers for the whole subtree, scope-correctly, so the walk does not re-walk `nested()`,
-whose flat namespace cannot see the subroutine's own params.
+shallowest scope binding its free coordinates, and each boundary store right after the term defining its value. A term
+read under a loop it does not depend on is defined again there, and its stores stay at its own scope: a cell is stored
+once, and a term lifted from a kernel lowers back to the loops of that kernel. A value of the tree a term or a store
+reads by name, such as the expert a gathered row belongs to, counts as the coordinates of the term that defines it,
+since no loop binds a value. A term's coordinates there are those its own step reads, directly or through the operands
+it reads: an operand it only carries to a store — a multi-output root's per-page and per-slot results beside a count —
+takes its own loop beside the others, never one nested in another's. Loops carry NO algebra and no annotation, so the
+derived nest depends only on what is stored, which is what makes every identity of the term a digest of its lowered body
+— there is no separate term hasher. The `TileOp`'s body identity is the canonical digest of the nest `lower()` derives
+(a term has no other key); the variant key (`identity_key(with_io=True, with_knobs=True)`) folds the schedule-free body
+identity with the knobs; and the deploy join key (the deploy identity (`identity_key(with_io=True)`), over
+`TileOp.loop_body`) types the roles the body reads its buffers through, so term re-spellings and cluster-sibling ops
+that lower alike share schedule evidence. A read walk STOPS at a statement whose **`deps_deep` flag** is set (a protocol
+flag the crate keeps beside `pure`, unset by default; `Call` sets it): its `deps()` already answers for the whole
+subtree, scope-correctly, so the walk does not re-walk `nested()`, whose flat namespace cannot see the subroutine's own
+params.
 
 A reduce is a contraction not by "two loads" but by the genuine algebra — the lift ⊗
 **distributes over** the fold ⊕ (`multiply` over `add`; *not* `add` over `add`, a sum of two
@@ -551,14 +602,18 @@ conjugated by a bijection ψ gives the twisted combine `x ⊕ y = ψ(ψ⁻¹(x) 
 monoid is. A **recipe** (`ir/pure/twist.py`) states exactly that — the base's componentwise ⊕ per state, its
 per-element lift, ψ and ψ⁻¹ — and beside the definition stores what conjugation does not give stably: one pattern per
 channel (the per-element map a dependent reduce's lift must spell, over ROLES — `exp(s − g)` for a denominator,
-`exp(s − g)·v` for an expectation, `(s − g·c)²` for Welford's deviation), what each state is at the singleton (`1`,
-`v`, `0`), any state the two-pass form never had (Welford's count and running mean), and the fused ⊕ in its stable
-spelling: two lambdas over roles for an open channel count (softmax's pivot advance and the one-sided scale each
-channel takes to the advanced pivot, the two sides then joined by the channels' shared ⊕ — one recipe for softmax
-and flash attention alike) or one lambda over every state pair (Welford's fixed carrier
+`exp(s − g)·v` for an expectation, `(s − g/N)²` for Welford's deviation, where `N` is the literal static extent of
+the fold and nothing else: normalization spells the division as the product by `1/N` where that is exact, so one
+pattern matches a traced mean of any width, and a load or any other number declines), what each state is at the
+singleton (`1`, `v`, `0`), any state the two-pass form never had (Welford's count and running mean), and the fused ⊕
+in its stable spelling: two lambdas over roles for an open channel count (softmax's pivot advance and the one-sided
+scale each channel takes to the advanced pivot, the two sides then joined by the channels' shared ⊕ — one recipe for
+softmax and flash attention alike) or one lambda over every state pair (Welford's fixed carrier
 `(sum, count, mean, M2)`). `Recipe.program(states)` instantiates either over a fold's state names by renaming, and
 the definition certifies the data: the program is the conjugate of the base on random states, the seeds are the base
-identities under ψ⁻¹, the injections are the lift seen through ψ. `Fold.fuse(recipe)`
+identities under ψ⁻¹, the injections are the lift seen through ψ, and the seed merged with itself is the seed
+(cooperating threads past a short extent hold it, so Welford's merge keeps its divisor at one or more).
+`Fold.fuse(recipe)`
 fuses a reduce onto the reduce it reads, found among its operands, and the fused fold stores the recipe in its
 `twist` field so the stable ⊕ derives rather than being baked in: the pivot's state is the lift param bound to it,
 the score is the sub-cone of the lift equal to the pivot's own per-element map, through each projection's components.
@@ -572,55 +627,50 @@ carried state only when its channel, seed and injected value agree under the act
 definitions of one state name are an error. **Example** — the online-softmax carrier: state `(m, d)`, partial
 `(score, 1)`, identity `(−inf, 0)`, merge `m_new=max(m,s); d=d·exp(m−m_new)+exp(s−m_new); m=m_new`.
 
-**The λ-foldMap primitives** (`ir/pure/lam.py`) — the finished algebra vocabulary the tile IR
-stores against (see the tile-lowering ARCHITECTURE for the storage story). `Lambda(params, body, results)` is the ONE
-binder kind over the reused stmt vocabulary — a `Body` of PURE stmts only (ANF ≙ a let-chain), validated in
-`__post_init__` via the **`Statement.pure` trait** (declared on the `Statement` interface, conservative `False` default;
-`Load`/`Assign`/`Select` and the structural `Fold` node opt in; `Accum`/`Write`/`Init`/`Loop`
-never do — no
-isinstance whitelist), with results-defined checked there too and α-invariance by canonical renumbering
-(`Lambda.canonical` — free names never renumbered). A term is closed over its coordinates by construction — values
-arrive through operand edges, and only the enclosing iteration axes are read from outside — so `Fold.canonical`
-(and `Lambda.canonical` for a lambda) is the one cross-scope equivalence the Tile canonical forms and the lowering
-passes (cone sharing, twisted-pair recognition, seam value clustering) all consult.
-`Lambda.__post_init__` installs a
-dependency-safe body order and commutative argument order, so these context-independent storage invariants do not
-belong to `Fold`, `TileOp`, or the structural-key path. Contraction operand roles live on Fold edges, so sorting a
-commutative product's arguments does not change them. Formation is strict: a kernel's writes ride
-`TileOp.output_specs`, and synthesized split-reduce loops remain Loop IR until the new kernel re-enters total lift. A
-result
-may be a bare
-`float` literal — ι is spelled in the lift (softmax's singleton
-is `(x, 1)`). The monoid is the `(init, base)` pair stored directly on the `Fold` beside the optional `twist`
-recipe (the `Monoid` wrapper class dissolved at 1r) — `base : S × S → S` a pure `Lambda`, always the componentwise ⊕
-that `Lambda.componentwise` builds, whose results carry the fold's REAL accumulator names. The ⊕ the fold folds with
-is DERIVED from that pair (`Fold.combine` — `base` itself when `twist` is `None`, the recipe's stable conjugate
-`psi(psi_inv(x) base psi_inv(y))` otherwise), and the serial streaming step is derived from it in turn (combine
-specialized at the singleton), so there is one stored spelling of the algebra and update-vs-combine consistency holds
-by construction. A `Fold` carries NO
-precision: accumulator dtype is a KERNEL-IR fact, stamped on the lowered `Accum` by the Init-placement pass, and a
-reduce `Loop` arriving with a typed `Accum` is not canonical input to total lift. A twisted monoid's combine is the
-recipe's program, reached by NAMING the recipe the fold instantiates rather than by restating it; the fusion that
-names it recognizes the pair by canonical form (`Fold.fuse`), never by a stored family name;
-`tests/compiler/ir/pure/test_twist.py` pins its associativity on random states.
+**The λ-foldMap primitives** (`ir/pure/lam.py`) — the finished algebra vocabulary the tile IR stores against (see the
+tile-lowering ARCHITECTURE for the storage story). `Lambda(params, body, results)` is the ONE binder kind over the
+reused stmt vocabulary — a `Body` of PURE stmts only (ANF ≙ a let-chain), validated at construction via the
+**`Statement.pure` trait** (declared on the `Statement` interface, conservative `False` default;
+`Load`/`Assign`/`Select` and the structural `Fold` node opt in; `Accum`/`Write`/`Init`/`Loop` never do — no isinstance
+whitelist), with results-defined checked there too and α-invariance by canonical renumbering (`Lambda.canonical` — free
+names never renumbered). A term is closed over its coordinates by construction — values arrive through operand edges,
+and only the enclosing iteration axes are read from outside. `Fold.canonical` renumbers the values of a term and keeps
+every coordinate's name, the reduce axis too: a load of row `i` and a load of row `j` are two values, and so are two
+sums over loops of other lengths, which the axis table alone tells apart. Two terms of one kernel with equal canonical
+forms are one value, which is what the cone sharing and the lift's product operands ask. `Lambda.__post_init__` installs
+the canonical body order (the crate's `fragment_order`: the canonical order's ranking with the names kept, a read of a
+parameter ahead of the body's rebinding of it reading the parameter, a body whose statements wait on each other an
+error) and commutative argument order, so these context-independent storage invariants do not belong to `Fold`,
+`TileOp`, or the structural-key path. Contraction operand roles live on Fold edges, so sorting a commutative product's
+arguments does not change them. Formation is strict: a kernel's writes ride `TileOp.output_specs`, and synthesized
+split-reduce loops remain Loop IR until the new kernel re-enters total lift. A result may be a bare `float` literal — ι
+is spelled in the lift (softmax's singleton is `(x, 1)`). The monoid is the `(init, base)` pair stored directly on the
+`Fold` beside the optional `twist` recipe (the `Monoid` wrapper class dissolved at 1r) — `base : S × S → S` a pure
+`Lambda`, always the componentwise ⊕ that `Lambda.componentwise` builds, whose results carry the fold's REAL accumulator
+names. The ⊕ the fold folds with is DERIVED from that pair (`Fold.combine` — `base` itself when `twist` is `None`, the
+recipe's stable conjugate `psi(psi_inv(x) base psi_inv(y))` otherwise), and the serial streaming step is derived from it
+in turn (combine specialized at the singleton), so there is one stored spelling of the algebra and update-vs-combine
+consistency holds by construction. A `Fold` carries NO precision: accumulator dtype is a KERNEL-IR fact, stamped on the
+lowered `Accum` by the Init-placement pass, and a reduce `Loop` arriving with a typed `Accum` is not canonical input to
+total lift. A twisted monoid's combine is the recipe's program, reached by NAMING the recipe the fold instantiates
+rather than by restating it; the fusion that names it recognizes the pair by canonical form (`Fold.fuse`), never by a
+stored family name; `tests/compiler/ir/pure/test_twist.py` pins its associativity on random states.
 
 ### `loop/ir.py` — LoopOp types
 
 | Symbol                       | Role                                                                                                              |
 |------------------------------|-------------------------------------------------------------------------------------------------------------------|
-| `Axis`                       | Named iteration variable (`name`, `extent`). Defined in `ir/axis.py`, re-exported here. Carries an optional `window` (`Window` — the `parent` axis this one is a slice of, and whether the slice is a cross-CTA `partition`; its `base` / `bound` are declared but unused, kept only because recorded split identities spell them): the ONE windowing concept, and never a range — a loop's data-independent `start` / `end` is the kernel loop's own (`StridedLoop`), derived where it opens; `source_axis` is the derived compat read (`window.parent`). Excluded from equality / hashing. |
+| `Axis`                       | Named iteration variable (`name`, `extent`). Defined in `ir/axis.py`, re-exported here. Carries an optional `window` (`Window` — the `parent` axis this one is a slice of, and whether the slice is a cross-CTA `partition`): the ONE windowing concept, and never a range — a reduce states the range it walks on its own loop or fold, and a kernel loop its own range and step, derived where it opens; `source_axis` is the derived compat read (`window.parent`). Excluded from equality / hashing. |
 | `LoopOp`                     | One kernel. Stored field: `body` (nested `Loop` tree). Computed: `axes`, `loads`, `accums`.                       |
 | `Load`                       | Body-form external read: `name = load(input)[index...]`. `input` matches the producing graph node's id.           |
 | `Assign`                     | The one scalar definition: `name = value`, `value` one operation over names and literals (`exp(x)`, `2 * x - y`: an affine region is one node), with an optional `dtype`. |
 | `Accum`                      | Reduce accumulator: `name = op(name, value)` inside a reduce `Loop`. Initialized to its op's identity. ``axes`` lists the reduction axis names — propagated through Sigma renames (including σ-splits via `Expression.free_vars()`); the escape-analysis helper derives cross-thread cooperativity from ``axes ∩ enclosing ThreadTile.axes``. |
-| `Carry`                      | The next value of one cell of a carried state: `name[index...] <- value`, holding `seed` before the first step. No op: a state folds nothing. |
-| `Pre`                        | Read of one cell of a carried state: `name = pre carrier[index...]`, the previous step's value inside the loop that carries it. |
+| `Recur`                      | A recurrence's read of itself at `args`: `name = recur(args)`, the step first. Before the first step it reads the recurrence's seed at the cell, at every step before the first: a source with more than one starting value would need a seed per step back, which the roll would have to carry. The roll writes reads one step back alone. It names no target: the subroutine whose body holds it. |
 | `Init`                       | Explicit `<dtype> name = identity;` seed at this scope (`name` + scalar `identity` + `dtype`). Used for a carried state's seed (one per component), emitted above the streaming `Loop`. Scope-bound (never hoisted); shadows a deeper same-named `Accum` init. |
 | `Let`                        | Pure binding of one `Expression` to a name: a scalar literal (the twisted carrier's injected `1`), a precomputed integer index, a `FlatIndex` offset. Scoped like an `Assign`; legal inside a stored `Lambda`. |
 | `Write`                      | Write an SSA value to output at `index`.                                                                          |
 | `Select` + `SelectBranch`    | Coord-predicated binding (replaces the old Mux).                                                                  |
-| `Loop`                       | Serial iteration block: `axis` + nested `body`.                                                                   |
-| `StridedLoop`                | Strided iteration (`start`, `step`) — cooperative thread-stride loop reused by Tile/Kernel IR.                    |
+| `Loop`                       | Iteration block: `axis` + nested `body`, the `range` the axis walks when that is not `0..extent`, and the `step` it takes when that is not one (a kernel's lane-strided or chunked loop). `seed` says that it starts every sum its body holds, beside itself; one with `seed=false` goes on with a sum that started further out. |
 | `Cond`                       | If/else block over an `Expression` predicate.                                                                           |
 | `Statement`                       | Base class — every body statement subclasses it. Leaves and control-flow nodes live in `ir/stmt/`.               |
 
@@ -630,22 +680,65 @@ Body walkers: `iter_body(body)` (pre-order; powers `for s in loop_op`),
 `str(stmt)` (the statement's text, the lines kernel dumps show; block stmts
 recurse via `pretty_body`).
 
-CUDA scalar rendering goes through `op_to_expression` in `ir/render.py`. Boolean masks retain the historical f32 SSA
-convention, so Torch's `bitwise_not` spelling renders as logical zero-test (`mask == 0`); explicitly bool-stamped values
-use the same semantics. Integer complement is not inferred from that name and fails closed until it has a typed
-consumer. The target-aware render of an `Assign` is responsible for conversions such as `__half2float` when an
-argument's stamped dtype differs from the result dtype.
+Host scalar rendering goes through `op_to_expression` in `ir/loop/render.py`. A value of a loop kernel holds one of
+these operations, and an expression over them stands for any other: `add`, `multiply`, `maximum` and `divide`; `less`,
+`less_equal`, `equal` and `where`; `floor`, `trunc` and `rint`; `floor_divide`, `remainder` and `trunc_divide`;
+`minimum` and `abs`; the two shifts, `bitwise_and`, `bitwise_or`, `bitwise_xor` and `bitwise_count`; `exp`, `log`,
+`sqrt`, `rsqrt`, `sin`, `cos`, `tanh`, `erf` and `pow`; `copy` and `bitcast`; and the two conversions of a 4-bit float.
+That is 35. A difference and a sign are spellings of a sum, and the four 8-bit conversions and `divide_rn_f32` are held
+too (`ElementwiseImpl.in_loop`). An index, a range and a test keep their own words (`>`, `!=`, `&&`, …). The frontend
+writes the text of an operation outside the set, with the type of each step (`020_operation_texts`). An approximate
+instruction is an operation a kernel body names (`exp_fast`, `divide_fast`, `reciprocal_fast`, `sqrt_fast`,
+`log_fast`, …, picked by `130_approximate_math`): the PTX compiler writes the hardware's approximate instruction,
+with `.ftz` when the kernel flushes to zero, and the host reference computes it exactly.
 
-`Select` uses the common dtype of its branch values, and type propagation gives its consumers that same dtype.
-Selecting between two FP16 values must preserve the rounding of a subsequent FP16 product; promoting the selection
-to FP32 would silently change the computation.
+No code generator decides a type. A body reaches it typed in full by `ir/types.py`, the one place the conversion rules
+live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives each `Load` and `Write` its dtype by
+promotion, each `Accum` the type its fold holds (`folded_dtype`: a max or a min its values' own, any other fold the
+widest of their kind, i64 for an integer and f32 for a float, as torch sums), and each `Assign` by the crate's rule for
+an assignment (`assigned_dtype`): the promotion, but f32 for an f16 square or power, which the key reads as well. A call
+has the type of the value its subroutine returns (`Subroutine.dtype`), a recurrence the promotion of its seed and its
+step. The tile lift alone reads the promotion of a square, to type the values a cut stores. `explicit_conversions` then
+makes every operation take its operands at the dtype it computes at: natively at f16 where the target has the operation
+there (`target.native_f16_ops`) and every operand is f16, as integers where the operation has an integer meaning and
+every operand is a whole number (the crate's `dtype::promote`: a maximum, an abs, a bitwise not, a truth value in a sum,
+a quotient or a remainder rounded either way; a true division and a float literal make it a float one; an integer
+rounded is the integer itself), else in f32 with the result converted once. Integer algebra declared a wider integer
+computes at that width; declared a narrower one, or a bitwise not, it computes at its operands' type and converts, as
+torch does. A value read at another dtype gets a definition of its own, `name = (dtype)source`, a `CastExpression` whose
+target is the dtype's name; a `Write`, an `Accum` and the branches of a `Select` read names already at their dtype, so
+`Write.value_dtype` is also the buffer's element type. A comparison defines a truth value (`bool`): declared another
+dtype, a mask kept as a number, it is converted once. A literal operand is spelled at its operation's dtype. A name the
+body only reads (an axis, a symbolic size, a thread coordinate) is an integer. The nodes of one affine region compute at
+one dtype and stay one definition; a sum of whole numbers inside a sum of another type computes at its own type, where a
+byte wraps, and normalization joins no definition into its reader. `check_types` (the crate's `types` module, exported
+by the statement package) is the same property as a check that names the first statement leaving a type or a conversion
+out. A `FragmentLoad` says the element type of its source and of its fragment, and a `RegFragment` its own. A `RegStore`
+epilogue is a body of its own, typed by `epilogue_conversions` over the f32 elements of its accumulators (a float load
+widened to f32 by a conversion, a select at f32) and checked like any. Two kinds of statement are exempt until they are
+typed too, and the check lists them: the cross-thread combine programs (`TreeHalve`, `WarpShuffle`, `WarpBroadcast`),
+and a `FragmentApply` operand's conversion to f32, which the PTX compiler types where it compiles it, because its
+operands are register elements only the compiler names; a combine takes the type its states are held at. An index `Let`
+with no dtype is an integer whose width the compiler takes from its expression. `check_input` (the crate's `input`
+module) is what `lowering/cuda` asks of every kernel before it compiles one: `check_types`, one flat index on every
+`Load`, `Write` and `CpAsyncCopy` that its dimensions do not define, no loop left asking for unrolling, and a layout and
+a role the lane-to-element table has on every fragment statement.
+
+A choice gives back one of its values unchanged, so it has their type: a `Select`, a `?:` and a `where` take the
+common dtype of their values, and type propagation gives their consumers that same dtype. A test gives a choice no
+type, and is read as a truth value at whatever dtype holds it, never converted; a `where`'s test that is no name is a
+truth value of its own. A `where` of two f16 values is f16 under any test, and computes there natively. Selecting
+between two FP16 values must preserve the rounding of a subsequent FP16 product; promoting the selection to FP32
+would silently change the computation.
 
 A typed `Let` also declares its value's dtype. Operand-edge and cone-statistic readers preserve that declaration,
 including when a static scalar load becomes a literal binding. An untyped binding remains unknown; the readers do
 not infer a storage dtype from the Python literal. Cuts and schedules consume these facts without changing policy.
-Fragment epilogues retain these bindings through the shared statement renderer, including their coordinate
-substitution and storage dtype. An atomic split's projection may use a binding independent of the carried state;
+Fragment epilogues retain these bindings through the PTX compiler, including their coordinate substitution and
+storage dtype. An atomic split's projection may use a binding independent of the carried state;
 binding a state-dependent expression does not by itself prove that the projection distributes over addition.
+A conversion of the state to a whole number does not distribute: the parts, each cut to one, do not add up to the
+sum cut to one.
 
 Dependence cones: `Body.backward_cone(roots)` builds a `Cone` —
 the subset of the body's immediate stmts closed under SSA dependence (a wrapper joins as a unit; internally-bound
@@ -686,201 +779,52 @@ both maps renames it twice — and if the two passes form a chain (e.g.
 `x → in5` and a pre-existing `in5 → in26`) the double application
 collapses it transitively, silently wiring a gather to the wrong row.
 
-`rewrite` is also **not scope-aware**: it descends into every nested body and maps a stmt's own bindings as well as
-its reads, while `Assign` / `Load` / `Select` names bound inside a `Loop` / `Cond` body are scoped to that body. The
-two are safe together only for a whole-subtree renumbering (`rename_ssa_sequential`). When the rename instead comes
-from *dropping* a binding — load dedup, CSE — an inner scope that merely re-uses the dropped name's spelling is a
-different variable, and renaming it both redeclares the survivor inside the scope and rewires the inner arithmetic to
-the outer value. `passes.rename_free(stmt, alias)` is the hygienic form: it prunes the alias of whatever each child
-scope re-binds before descending. It rewrites the wrapper with empty child bodies, then visits each child once;
-rewriting the full subtree first would repeat and discard work at every enclosing level.
-If an alias's destination is shadowed, the local binding is renamed before substitution to prevent capture.
-`Body.local_defs` distinguishes bindings at this scope from definitions in deeper scopes; a deeper shadow must not
-hide an available enclosing value. Copy elimination and CSE both use the hygienic rewrite.
-`normalize.place_values` threads its own per-scope availability. σ has the same hazard with axis names, which collide
-across a tree by design (a cone statistic's axis may spell the same as the enclosing contraction's):
-`fold.subst_free(stmt, sigma)` is σ's hygienic form — it stops at
-a `Loop` / reducing `Fold` binder that re-binds a substituted name, and is what the smem compute fill substitutes
-cell coordinates through.
+`rewrite` is also **not scope-aware**: it descends into every nested body and maps a stmt's own bindings as well as its
+reads, while `Assign` / `Load` / `Select` names bound inside a `Loop` / `Cond` body are scoped to that body. The two are
+safe together only for a whole-subtree renumbering. When the rename instead comes from *dropping* a binding — load
+dedup, CSE — an inner scope that merely re-uses the dropped name's spelling is a different variable, and renaming it
+both redeclares the survivor inside the scope and rewires the inner arithmetic to the outer value. σ has the same hazard
+with axis names, which collide across a tree by design (a cone statistic's axis may spell the same as the enclosing
+contraction's).
 
 ### Body normalization — `emmy-ir`'s `normalize/`
 
-Normalization is a canonical form, not a pipeline pass. It runs the same on every body, at construction and inside
-every identity digest, and answers to no knob, pin or evidence; nothing under `ir/` imports the pipeline that holds
-them. Every function in the module runs inside `normalize_body`. A body → body transform that something decides — a
-knob the search sets, a pin, a pass stage — is a pipeline pass and lives in the pass file owning that decision, even
-when another pass could reuse it from here. A pass may call a normalization step (kernel lowering's
-`040_split_invariant_divides` owns the hoist it applies); normalization never calls a pass.
-`tests/architecture/test_layering.py` holds the module to one exported entry point, to no transform that no
-normalization step calls, and `ir/` to no pipeline import.
+A Loop IR body is written out at construction (`normalize_body`): a chain of values that are one step is one recurrence,
+every other call is expanded, a loop of one trip is that trip, and every expression is simplified. What is owed is that
+the body stores what the kernel stores, that it is a function of its input, and that every load stands behind the store
+of its cell. A kernel that fails the last is refused by name, and nothing mends it. No particular body is owed: loops,
+statements and sums stay as they came, and two spellings of one computation may be two bodies.
+`crates/emmy-ir/ARCHITECTURE.md` owns the steps, the roll and the bound on writing out.
 
-Pure `body → body` passes run from `LoopOp.__post_init__` so every
-constructed `LoopOp` (including intermediate fusion results) is
-canonicalized before validation:
+A kernel holds no subroutine but its recurrences and what their steps call. A reader that wants another reading takes
+it: the cut the kernel with its reductions and its repeated work as subroutines (`reductions_outlined`), the Tile lift
+the kernel with every loop shared that may be (`loops_shared`), which also puts a value outside the loops it does not
+read, and a schedule each load of a buffer the kernel stores at the index its uses have (`read_where_used`). A loop
+over a size may take no trip, and a value that loads leaves it only where it loads nothing then either: a row's sum
+leaves the loop over the cells of that row. None is stored. The lift builds the tile from the shared loops, so the
+kernel's exact identity follows them; its key is meant not to.
 
-While it builds a region, fusion holds a compact body containing scalar `Call` statements. Each references one
-read-only `Subroutine` with explicit coordinate parameters and captured input buffers. A symbolic dim an index names
-is no coordinate, so the definition reads it free, as it reads a buffer. Fusion runs `prepare_body` on the compact
-body: ordering, placement and coordinate simplification operate on the calls, and on each shared definition once.
-Identical calls to the same definition share by argument structure without searching their bodies. Fusion then
-expands the calls with the demand reconstruction that built the region. Independent reductions with equal extents
-and reduction depths share axes; coordinate substitutions keep different arguments distinct. Terminal values also
-seed expansion, so a body without output writes expands too. The expanded body is the only form that leaves fusion:
-normalization refuses a body that holds a call, so validation, executable identity, serialization and Tile IR
-lifting never meet one. Placement then shares common producers across definitions, and operation clustering starts
-from that CSE form. Subroutine boundaries never limit fusion.
+### Value numbering — `emmy-ir`'s `numbering/`
 
-- `topological_sort` — stable Kahn reorder so SSA defs precede their uses
-  within each body (fixes splicer-produced use-before-def).
-- `drop_size_one_free_axes` — inline extent-1 free Loops.
-- `drop_size_one_reduce_axes` — collapse a canonical extent-1 reduction to its single monoid update. This includes
-  decode-softmax values that fusion hoists into the enclosing scope; copy-alias elimination then removes the identity
-  update before total reduction lifting.
-- `canonicalize_free_axis_order` — sort outer free Loops by their row-major position in boundary writes, so output
-  storage geometry rather than axis spelling decides the nest. When the writes cannot totally order the chain, axis
-  roles and the least complete alpha-renamed form decide the order. Role expressions use a fixed coordinate order,
-  independent of the current nest, so affine expression ordering cannot make the loops swap on every round.
-  A cross-CTA partition coordinate occupies the workspace's leading index, so the same rule keeps it outside the axes
-  it partitions without a naming convention.
+The numbering orders the statements of a pure fragment (`fragment_order`), the body of a `Lambda`, and says whether two
+subroutines are one. A statement's number is its type and payload over its operands' numbers, with every maximal
+coordinate-only index expression a parameter. It has no part in a kernel's identity or in its key.
 
-- `fold_constants` — an operation whose operands are all literals (a literal is a `Let` binding a number at the
-  default precision) becomes the `Let` of the value it computes, at the statement's own dtype, so a rounding the
-  program performed still happens where it did and nothing computes past it; an untyped integer constant stays
-  untyped (the integer `0` of `x - x`), a float one is f32. With `x - x → 0` from the affine fold, the one-key
-  softmax weight `exp(s - s) / exp(s - s)` is the literal `1.0` and the product by it is `1.0 * v`.
-- `fold_trivial_selects` — a `Select` whose branches all bind one value is a copy of it.
-- `drop_unread_values` — a pure statement whose values nothing reads is dropped, and a loop or branch left with
-  no statement goes with it: the work reached no output. The one-key softmax weight leaves its whole score behind
-  this way, the dot product that fed it and the loop that summed it included: a dropped value leaves its operands
-  unread in turn, and one call drops the whole chain. A body that stores nothing is a fragment whose values are all
-  its reader's, so nothing is dropped from it.
-- `one_operation_per_definition` — every definition is one operation over names and literals: a nested node of an
-  `Assign`'s value that is no name, literal or node of the value's own affine region (a comparison, a select, a cast,
-  any operation) is a definition of its own ahead of its reader, and an `Accum` sums a name or a literal. An affine
-  region is one node, as a sum is one operation: `canonicalize_expressions` spells every expression in affine form
-  — like terms summed, zero terms dropped, the constant last, in the coefficient domain of its field's class (an index
-  folds integer literals alone and keeps a quotient a term, a value folds any literal and a division by a float
-  literal into the product by its reciprocal) — and this step joins an affine definition read exactly once, inside an
-  affine reader, into the reader's region, so `x + x`, `2 * x` and `t = 3 * x; s = t + x; o = s - x` are one body,
-  `x / 2.0` and `0.5 * x` another, and `x - x` is `0`. The affine form reassociates a sum and rounds a reciprocal
-  once, which every reduce schedule and fast-math division do already. A chain of named temps and one tree are one
-  body up to the single-reader guard — a sum two statements read stays a definition — so the readers of the normal
-  form (the tile lift, the kernel passes, the renderer) read one operation per statement; the renderer spells a nested
-  value a kernel pass built as temps of its own.
-- `merge_sibling_reduce_loops` — unify sibling reduce axes whose Load positions overlap, then merge matching Loops
-  before descending into their children. A parent merge therefore exposes child reductions to the same walk.
-  Overlapping reductions share one canonical axis name (softmax's max + sum sweeps; the two matmul reductions in
-  `silu(x@Wg) * (x@Wu)` that both index `x` at the same K slot). A position is `(source, dim, anchor, coefficient)`,
-  read through `affine_form`: a blocked reduce indexes its stream at `o·B + i` and still walks that dimension, while
-  the anchor keeps `o·B + i` apart from `o·B + 32 + j`, which walk different halves. Union-find groups all
-  transitively-overlapping Loops at one scope.
-  Sibling reduce Loops that share `axis.name` / `extent` concatenate into one Loop body.
-  Every gate is phrased over what the second Loop reads from its ENCLOSING scope (`free_names` — what it uses and does
-  not bind itself): it must read no name the first body defines (blocking softmax-style sequential reduces where
-  sum-exp reads `acc_max`). A statement between the loops that the incoming Loop waits on, directly or through other
-  statements between them (`ordering_constraints`: names, a buffer's version, accumulator and carried state, protocols),
-  moves above the first Loop, unless it waits on the first Loop itself — the form must not depend on where a value was
-  spelled. An edge from the incoming Loop to the first that is not a name (the first writes a buffer the second
-  loads) is a dependence too, and keeps them apart. Names both bodies merely happen to bind are a COLLISION, not a
-  dependence — two alpha-equal copies of one cone always share every spelling — so the incoming body's copies rename
-  apart. Only a name the incoming Loop still binds after it closes (its immediate carriers, which `Loop`'s render
-  declares ahead of the loop) refuses, because the rename cannot reach that name's readers outside. Eliminates the
-  duplicate K traversal in patterns like `silu(x@Wg) * (x@Wu)`, and the duplicate score pass between the channels of a
-  blocked twisted carrier; subsequent normalization collapses the duplicate loads, and the lowering passes stage both
-  weight tensors symmetrically.
-- `place_values` — every pure value once, at the shallowest loop scope on its consumers' path that binds its
-  coordinates and holds its operands. Values are told apart by number (the value numbering below): the same function
-  of the same coordinate expressions is one value whatever it is called, so a second computation a scope can already see
-  reads the first, a copy aliases its source, and a block without a side effect moves with everything it still holds.
-  This one step is loop-invariant motion, load and expression dedup, copy-alias elimination and common-branch motion:
-  a value both branches of a condition compute moves ahead of the condition, a branch alone never speculates. A read of
-  a buffer or carried state the body writes carries the version it read — the writes before it on its path, with a
-  loop's write counted on the back edge and a branch's not — so it never merges with a read of another version nor
-  moves above the write that made its own, and everything computed from it inherits the version. Stores, reductions,
-  seeds and carried updates stay where they are, an ordered execution protocol holds everything after it behind it,
-  and a binding rebound later represents no other value. Two seeded reductions of one value in one loop, each updated
-  once and read only after the loop, are one reduction. Division keeps its own rounding even when its denominator is
-  invariant; reciprocal multiplication is not a normalization. Names are distinct across scopes when it runs, as the
-  sequential renaming leaves them.
-- `rename_ssa_sequential` — `Load` names become `in0, in1, …`, accumulator state becomes `acc0, …`, and
-  every other definition becomes `v0, v1, …`, in lexical definition order. Names stay globally unique while each
-  nested body tracks its own binders, so sibling scopes may reuse the same source spelling without collapsing. Scalar
-  accumulators bind beside their own reduction loop, without exporting a nested loop's private state into its
-  ancestors. Conditions and unseeded loops preserve the state they update, including an explicit enclosing seed.
-  Axis renames reach conditions, reduction metadata, and `Window` parent/base/bound metadata as well as indices; a
-  reduction's axis tuple is canonicalized as a set. SSA values travel only through the rename channel, never `sigma`,
-  so indirect indices cannot be renamed twice. The order reads a scope lexically: two bindings of one name, which
-  motion can produce, keep their source order and a read binds the one before it (or the first, where none precedes:
-  a scope is order-free); an accumulator is read where it stands — ahead of its update the step before, behind it the
-  updated value — so the online softmax's rescale reads the old maximum beside the new one; a carried state orders
-  nothing within its step, since a `Pre` reads the step before wherever it sits, while the loop that carries the state
-  produces it. A scope whose bindings and reads wait on each other has no reading, and normalization refuses it.
-- Normalization runs its steps once and checks nothing. The steps that feed each other run to their own fixed
-  point where they sit: a value placed outside its loop can expose a sibling merge, two reads placement made one can
-  leave a predicate constant, and a merge exposes values to place, so the merge, the expression simplification and
-  placement run until the first two leave a placed body alone. The split feeds the steps ahead of it — a definition
-  it makes can be placed, and a region it joins can leave a value unread — so the steps run again after a split that
-  changed the body, and only then. The order runs last, once, with one exception: the unread-value drop reads by
-  name, and a cut can splice one cone twice under the same names, so a value only its namesake's readers kept alive
-  is unread only once the order has given every binding its own name. A body the order left such a value in goes
-  through the steps again. What keeps this honest is a test, not a loop: the normal form of every kernel a repository
-  golden or the realization corpus stores is one normalization leaves alone
-  (`tests/compiler/ir/stmt/implementation/test_normal_form_is_final.py`). A form that was not final would give two
-  spellings of one body two texts, and no error.
-- Legal motion and merging expose availability; equality alone never moves a value across a scope or an effect. This
-  is scoped placement, not general partial redundancy elimination: separately executed sibling scopes and equality
-  through mutable loop-carried state may remain, and loads are invalidated by writes to any element of their buffer.
-  Affine integer expressions over bound loop coordinates have a unique coefficient form in lexical axis order; for
-  proven nonnegative indices, positive constant quotient chains collapse to one divisor, and `/` and `//` share that
-  spelling. Unsupported expressions compare structurally after these rewrites.
-- The canonical order comes from the value numbering. Within a scope, blocks without a side effect come first, then
-  leaves, then blocks with one, each group by statement type; ties break by the value — a leaf by its number and its
-  coordinates spelled by binding depth, a block by the hash of its scope tree — with every buffer spelled by the role
-  the body gives it (`values.roles`: the rank of its cell of use), so renaming buffers moves nothing unless it renames
-  two the body cannot tell apart, which then order by name. Dependency and effect constraints
-  (`order.ordering_constraints`) bound the order; a heap-based Kahn sort takes the least-priority ready statement.
-  Names are then given sequentially, a commutative operation lists its operands by value and then by those names, and
-  a final axis unification restores shared reduction dimensions without merging dependent loops. The order is final
-  on its own output because nothing it sorts by reads what it decides: a statement's shape and a block's spelled
-  subtree read a sum's coefficients sorted and the block's children already ordered, and no number reads a name.
+### A kernel's identity and its key — `emmy-ir`'s `identity.rs` and `fingerprint/`
 
-### Value numbering — `emmy-ir`'s `numbering/values.rs`
+A kernel has an **exact identity** and a **key**, and they answer two questions.
 
-A statement's number is its statement type and payload (op, dtype, resource) over its operands' numbers, with every
-maximal coordinate-only index expression a parameter numbered by first appearance across the statement and its operands
-and spelled by the depth of the loop that binds it. A statement is thereby a function of coordinate expressions: a
-weight read at `(h / 384) * 128 + d` in one nest and at a grid axis in another number alike, as do the same cone inlined
-under two consumers. A reduce binds the parameters that mention its axis, retains their bound index expressions in its
-number, and keeps the free coordinates those parameters read. Offsets and strides still distinguish reduced walks.
-Commutative operands order by number, and operands tied on number by the layout and then the parameter order their
-arrangement gives, so neither the source order nor the spelling reaches a number. A carried state an operation reads
-ahead of its update — the previous step's value — is keyed by use, like every other read of a state; only a name free in
-the body is spelled. The same number applied to the same coordinate expressions in one scope is one instance — what
-placement computes once.
+The exact identity (`Body.identity`, `Op.identity_key`) names a kernel. It is a hash of the body's text, every name
+replaced by the order it is first met in, without the size hints and with the types of the buffers. It is cheap and
+every kernel has one. Two spellings of one kernel have two.
 
-### Structural identity — `emmy-ir`'s `identity.rs`
-
-`Body.identity()` takes the executable normal form (`normalize_body`) and keys its scope tree (`values.digest`):
-every block a node described by its statement type and its extent or predicate, every leaf an instance with its
-coordinates spelled by binding depth, each scope's members sorted, and an effect order two members must keep riding the
-later member — so neither spelling nor dependency-valid order reaches the key. Clear external argument names remain on
-executable bodies; the key is digest material. One normal form serves both, so a body keys the same whether it was held
-bare or constructed as a Loop op.
-
-- External buffers and carried states are keyed by use, never by spelling: colored by type (`identity_key(with_io=True)`)
-  and by everything downstream of them, refined until the cells stop splitting. Two in one cell are told apart by
-  individualizing each in turn and ranking first the one whose tree hashes smaller; two whose trees hash alike are
-  interchangeable. The ranks are the roles `b0, b1, …`: two kernels whose typed argument lists read alike in
-  declaration order but assign the types to different roles key apart, and declaring the same roles in another order
-  keys the same. The identity material names which buffer fills each role (`Op.canonical_buffers`), which is how the
-  kernel cache rebinds a hit.
-- Optional operation clustering replaces each elementwise operation with its compute-unit representative before
-  numbering. It is the only operation rewrite owned by identity; all executable canonicalization stays in
-  `normalize_body`.
-
-The exact and compute-unit-clustered forms are cached on each immutable `Body`. Two bodies that differ only by SSA or
-axis names, argument spelling and discovery order, dependency-valid statement order, or equivalent commutative and
-affine expression spelling therefore share a structural key. Use it when deduplicating candidate bodies in search.
+The key says that two kernels are one. It is the text of what the kernel stores, each value written on symbols with
+every trip and every named size left free, so it follows no name, no order of statements, and no way of writing a loop,
+a sum or a choice that it has a law for. It also gives the matching: a label for each buffer and an order of the sizes.
+Its text decides, and a hash of the text finds it in a store. A kernel it cannot tell has none (`NotTold`), and is
+matched to no other. A match may be lost, where it has no law for a spelling; two kernels are never joined that store
+different values. The key also names a cut (`pipeline/passes/ARCHITECTURE.md`) and finds a stored kernel
+(`pipeline/ARCHITECTURE.md`). `crates/emmy-ir/ARCHITECTURE.md` says how it reads each thing.
 
 ### `ir/expression.py` — Expression simplification
 
@@ -891,54 +835,73 @@ track integer ranges from axis extents (`axis.extend_simplify_ctx` pushes
 each loop axis into the ctx). `SimplifyCtx.bounds` additionally tracks a
 *symbolic* exclusive upper bound per var (`i < seq_len`) so a modulo by a
 non-literal divisor folds — `i % seq_len → i` when `i`'s loop extent is
-`seq_len` (`_mod_below_divisor`). This collapses the delinearized seq
+`seq_len` (`mod_below_divisor`). This collapses the delinearized seq
 coordinate `((i*stride + feat) / stride) % seq_len` that compose-indexmaps
-emits back to `i`, the symbolic-shape counterpart of the literal-divisor
-`_div_mod_decompose` cleanup (a static `seq_len` already constant-folds it).
+emits back to `i`, the symbolic-shape counterpart of what the quasi-affine sum
+does for a literal divisor (a static `seq_len` already constant-folds it).
 Symbolic-extent axes get `[0, sentinel]` ranges (non-negativity for the inner
 `(i*c + …)//c → i` div fold) instead of being dropped.
 
-`_div_mod_decompose` also sees through a division standing in its way (`A / d`
-decomposes by `n` once `A` decomposes by `n·d`), and through a sum whose one
-addend is a clean multiple of the divisor (the partner then owns the whole
-remainder, so restating it as `n·(x/n) + x%n` suffices). Together those separate
-a sub-byte-packed operand address: an NVFP4 weight spells `((row·K + k)/2) %
-(K/2)`, holding the row axis inside a division, and the decomposition puts the
-row on the quotient side where a consumer asking "does this index still mention
+**A range says where it is exact.** `Expression::range` is conservative: the hull of what the parts can take.
+`Expression::exact_range` is that range where both ends are values the expression takes, and nothing where it cannot
+tell. Arithmetic is exact for a name that takes its range (no symbolic size bounds it, and the expression does not
+also read a coordinate that bounds it), a quotient by an integer, a remainder whose operand stays between two
+multiples of the divisor, a product of parts that share no name, and a sum or a difference whose parts reach their
+ends together (they share no name, or move one way with each name they share). A select, and a remainder
+whose operand crosses a multiple, is read case by case: the range of one name is split in halves until each part
+decides the test, stays between two multiples, or is one value. Each part is a box of the ranges, so the hull of the
+parts is exact where each part is. No count bounds the cases: a test of two names costs a case for each value of one.
+`range` of an expression that holds a select is its exact range where the cases tell it, so a subroutine's parameter
+that stands for a clamp ranges over what the clamp takes, and a kernel written out again is the kernel it was.
+
+The quasi-affine sum reads through a division standing in the way of a remainder (a
+quotient of a quotient is one quotient), and takes the whole multiples of a divisor
+out of a sum. Together those separate a sub-byte-packed operand address: an NVFP4
+weight spells `((row·K + k)/2) % (K/2)`, holding the row axis inside a division, and
+the reading puts the row outside the quotient where a consumer asking "does this index still mention
 the row outside a div/mod" can see it. The free-axis re-fusion every kernel forms through
 is that consumer, and its answer decides whether a packed matmul binds a
 contraction at all.
 
 ### `loop/splicer.py` — LoopOp merger
 
-The machinery `pipeline/passes/loop/fusion/010_merge_loop_ops.py` calls to splice a DAG of `LoopOp` nodes. `Sigma`
-(from `ir/sigma.py`) is the axis-substitution bookkeeping threaded through the merge.
+The machinery `pipeline/passes/loop/fusion/010_merge_loop_ops.py` calls to splice a DAG of `LoopOp` nodes.
 
 `splice_graph` resolves each internal Load through `Graph.producer(buffer)`, so primary and secondary output buffers
-use the same path. Every graph output supplies an explicit `(loop tag, Write.output)` root. Separate terminal loops
-therefore seed one worklist; its one binding table shares equal upstream demands across output ports instead of
-inlining a shared producer per consumer. The single-sink convenience form still derives the unique terminal loop and
-selects all its Writes. Every `NotSupported` carries a reason string, logged at DEBUG by `splice_loops` —
-`compile -vv` shows which pattern a rejected edge hit.
+use the same path. Every graph output supplies an explicit `(loop tag, Write.output)` root. The single-sink
+convenience form still derives the unique terminal loop and selects all its Writes. Every `NotSupported` carries a
+reason string, logged at DEBUG by `splice_loops` — `compile -vv` shows which pattern a rejected edge hit.
 
-The splicer forms one subroutine per demanded source reduction, with nested reductions represented by calls to their
-own shared definitions. Equal calls reuse the same demand before expanding their bodies; different coordinates retain
-distinct calls. `compile -vv` prints this intermediate form as `sub name(buffers, coordinates):` and one-line calls.
-The final Loop IR listing is expanded and fully CSE'd, as are all persisted kernels.
+**A region is joined, not written out** (`joined` in `loop/assembly.py`). The value each loop of the region stores is a
+subroutine over the coordinates it reads, and a load of a buffer another loop of the region stores is a call of it at
+the cell the load names, in the loop's own statements and in the subroutines it holds (a recurrence's step and seed).
+Each root loop stands in the body as it is, side by side with the others, its values spelled apart from theirs. Which
+loops the roots share is the Tile lift's reading (`loops_shared`). Fusion writes nothing out at a read: normalization
+does, and leaves the recurrences. The Loop IR listing and a persisted kernel print what stays:
+`sub name(buffers, coordinates):` ahead of the statements, and one-line calls.
 
-Body analysis, mutable construction and demand reconstruction are fusion's body assembly (`loop/assembly.py`). It
-consumes bodies and splice edges, and uses the statement module through its exported interface. The splicer chooses
-graph regions and wraps the reconstructed body in a validated `LoopOp`. The same engine expands the subroutine calls
-before the body leaves, sharing equal demands before constructing duplicate cones. Fresh names and coordinate
-substitution prevent capture; equal reduction depth keeps a reduction that reads another's finalized value in a
-separate sweep. Every legal fusion region is still built whole; subroutine boundaries do not affect final CSE.
+Normalization cuts no loop where an index bends. A choice, a minimum or a maximum of coordinates in an index stays in
+the index, so a padded read is one loop with its clamp, a kernel stores a buffer from one loop, and the join reads one
+store a buffer (`stored_value`). Cutting a loop by region is a schedule's to choose.
 
-Before dependency reconstruction, `splice_graph` finds output equivalence clusters: single-owner copy chains ending
+The join reads a loop as it stands: each entry of its store is a loop or a number, and a store at anything else is no
+subroutine over its cells.
+
+Body analysis and the join are fusion's body assembly (`loop/assembly.py`). It consumes bodies and splice edges, and
+uses the statement module through its exported interface. The splicer chooses graph regions and wraps the joined body
+in a validated `LoopOp`. Every legal fusion region is still built whole.
+
+**One walk maps the subroutines a body reaches** (`Body.map_reached`, in the crate). It gives each of them, through
+calls and seeds, to a function once, after the ones it reads and reading what became of them. So the join, the types a
+region's loads take, a bound size and the cut's codes each say what they change in one scope's statements, and a body
+or a subroutine nothing changed in stays the object it was. `Body.reached` lists them in that order.
+
+Before the join, `splice_graph` finds output equivalence clusters: single-owner copy chains ending
 at a terminal graph output, with the same dtype and element count and an exact symbolic proof that the source and
 destination coordinates are related by a reshape and axis permutation. Equal element count alone is insufficient;
 slices, broadcasts, and conversions remain ordinary edges. The proof compares each source coordinate with one
 mixed-radix digit of the destination's dense flat address, then composes those inverse layouts across the chain. The
-splicer retargets the computed source's `Write` through that inverse and removes the copy roots from reconstruction.
+splicer retargets the computed source's `Write` through that inverse and removes the copy roots from the join.
 This preserves the producer's loop geometry through terminal reshape/transpose chains without enumerating the output
 domain. A leading dimension both shapes share as the same symbol (the token axis of a serving prefill program) has
 no dense flat address to digitize; the proof strips it, proves the static trailing shapes, and the retarget carries
@@ -946,32 +909,39 @@ the source's leading index through unchanged. Without that the symbolic prefill 
 ordinary edges, and the fused half took a different form from its static twins — projections recomputed under
 every per-column statistic.
 
-A `Write` that observes an `Accum` inside that accumulator's own reduce scope is an ordered prefix output. The
-splicer refuses that shape whether it is the merged root or a producer edge: dependency reconstruction would freshen
-the reduce loop and move the `Write` after it, changing every prefix value into the final reduction. Such an
-effectful inner loop is not valid input to total lift.
+Normalization does not do this in the rule's stead. `out[8 * h + m]` over `h` and `m`, and `out[r]` over `r` with reads
+at `r / 8` and `r % 8`, are one computation over two iteration spaces. Both stay as written, and the key reads both
+alike. Cutting every such coordinate would split the rows of each product over a weight packed in blocks; joining every
+such pair would hide a batch inside the rows. A copy at a graph output has no reader, so the rule gives it the loops of
+the kernel that computes it.
+
+A `Write` that observes an `Accum` inside that accumulator's own reduce scope is an ordered prefix output. The join
+refuses that shape whether it is the merged root or a producer edge: no merged body keeps its order, and every prefix
+value would become the final reduction. No Loop pass writes it: a running sum is a recurrence over its own axis, its
+step the sum one step back plus the element (`025_lower_scan`), which the join calls as any recurrence. Only the Tile
+lift writes the observed form, for a running sum the kernel calls at its own steps alone and no other reduction of
+the loop reads (`running_sums`).
 
 Before splicing, `loop/lowering/090_spell_store_rounding` turns a public store that narrows an `Accum` into an ordinary
-typed `copy` statement. A decomposition may route that accumulator through one transient, shape-only buffer before a
-pass-through LoopOp writes the public buffer; that direct load retains the accumulator's implicit f32 dtype, so the
-same rule spells its public conversion. An actual `Assign` computation over private reduction state remains untyped:
-normalization and softmax therefore retain f32 internal state rather than narrowing it at an inferred projection edge.
-`splice_graph` then preserves the explicit conversion through its ordinary statement path and reconstructs no dtype
-boundary from source provenance or graph topology.
+typed `copy` statement. It reads the kernel written out: the kernel's own store reads a call of the subroutine of what
+it stores, and written out a reduction that is stored stands as its accumulator. A decomposition may route that
+accumulator through one transient, shape-only buffer before a pass-through LoopOp writes the public buffer; that direct
+load retains the accumulator's implicit f32 dtype, so the same rule spells its public conversion. An actual `Assign`
+computation over private reduction state remains untyped: normalization and softmax therefore retain f32 internal state
+rather than narrowing it at an inferred projection edge. `splice_graph` then preserves the explicit conversion through
+its ordinary statement path and reconstructs no dtype boundary from source provenance or graph topology.
 
-Construction is bounded as a ratio: the dedup table shares each `(stmt, emit scope, σ)` binding, and a legitimate
-splice emits a few bindings per source statement at most (a value read at several offsets takes one each). A
-recurrence left unrolled — each stage re-demanded under compositions of σs, DeepSeek-V4's 20-iteration Sinkhorn chain
-being the live case — multiplies bindings per stage instead of deduplicating, and such a merge cannot be constructed
-at any budget. The first binding past `_BINDING_RATIO` times the region's statement count raises `UnfusableStmt`,
-which names the loop. Fusion never catches it: its regions are decided before any is spliced, so a region that
-multiplies is a recurrence for `loop/fusion/005_roll_recurrence` to roll, not a region to shrink — shrinking made the
-kernel set depend on the order the producers were visited in. This is a termination bound, not a fusion-quality gate:
+Writing a region out is bounded as a ratio (`written_out`, in the crate): a body written out may hold 256 statements for
+each statement of the kernel and of the subroutines it reaches, a long place a subroutine is called at counting as
+statements too. A subroutine read at several cells is written out once per cell, so a chain of such subroutines doubles
+at every link: DeepSeek-V4's 20-iteration Sinkhorn chain and the delta rule's chain are the live cases. Such a chain
+is one step taken again, and the roll makes it one recurrence, whose size does not grow with the steps
+(`crates/emmy-ir/ARCHITECTURE.md` says which chains it takes). A body that passes the bound even so raises, which the
+join reports as `UnfusableStmt`. Fusion never catches it: its regions are decided before any is joined, so a region
+that multiplies is a recurrence the roll did not find, a compiler bug to fix, not a region to shrink: shrinking made
+the kernel set depend on the order the producers were visited in. This is a termination bound, not a fusion-quality
+gate:
 placement still owns every cut on a merge that CAN be built.
-
-Each splice memoizes `Expression.free_vars()` by expression identity while placing dependencies. Sigma expressions
-remain live for the splice, and identity avoids both repeated coordinate-tree walks and the recursive structural hashing
-a global cache would require; the memo is discarded with the splicer.
 
 `Sigma` computes canonical expression text once for each initial substitution. Derived substitutions created by
 `extend` and `restrict` retain the applicable canonical entries from their parent, so dependency placement neither
@@ -979,22 +949,15 @@ reformats deep coordinate trees nor retains duplicate canonical strings.
 
 ### `loop/runner.py` — C++ JIT executor
 
-`execute_loop_op_cpp(loop, input_arrays, out_shapes)` renders the LoopOp body to a C++ source string and JIT-compiles
+`execute_loop_op_cpp(loop, input_arrays, out_shapes)` types the LoopOp body in full (`ir/types.py`, with no operation
+native at f16: the reference computes every float in f32), renders it to a C++ source string and JIT-compiles
 it in-process via cppyy / Cling (cached by the rendered source), then calls it with raw pointers to the input and every
 output array. One output returns an array; multiple outputs return a tuple in the operation's graph-populated ABI
 order. Each Write's own scope determines its output shape, so independent sibling nests may reuse axis names with
 different extents. This powers `LoopOp.forward`, so post-fusion graphs run through the default `Backend.run` topo-walk
-like any pre-fusion graph.
-
-### `loop/builder.py` — body construction
-
-`BodyBuilder` constructs bodies for fusion and subroutine expansion without spelling out every `Loop(Axis(…))`
-nest. Construction is mutable — descent is a dict lookup per scope level and a prepend is an append to a
-reverse-ordered list — and the immutable body is materialized once by `finish()`. Rebuilding the tuple tree per
-insert is quadratic in program size and re-runs each level's `Loop` construction normalization per insert, which is
-invisible on small graphs and decisive on large ones. Fresh SSA names retain the lowest available deterministic
-suffix while a per-hint monotonic cursor ensures each occupied suffix is tested at most once; the used-name set
-remains authoritative when another hint claims a future suffix.
+like any pre-fusion graph. A fold starts from its operation's identity as its type holds it (`ElementwiseImpl.seed`): an
+integer type holds no infinity and no stand-in for one, so an integer maximum starts from the type's lowest value and a
+minimum from its highest, as a scan's seed and the PTX compiler's integer states do.
 
 ## `tile/`
 
@@ -1037,42 +1000,45 @@ beside the statement type's render function, never a member attached to the clas
 closed set — strings, numbers, booleans, expressions, axes, dtypes, elementwise ops, bodies, statements, records of such
 fields (`FragmentArg`, one operand of a `FragmentApply`), and tuples and optionals of those — which is the set the
 crate's `Field` trait is implemented for. A fragment layout is therefore named, not held: the statement stores the
-atom's layout name and rendering looks the geometry up. `tests/architecture/test_layering.py` guards the members.
+atom's layout name and its role, and whatever needs the geometry reads that row of the crate's lane-to-element table
+(`fragment_table`: the lane coordinates, each element's row and column offset as an expression over them, the
+row-reduce masks). The table also counts a fragment's registers, so no statement and no atom carries a count.
+`tests/architecture/test_layering.py` guards the members.
 
 | Symbol             | Role                                                              |
 |--------------------|-------------------------------------------------------------------|
 | `KernelOp`         | Graph-op wrapper around a `Tile`-rooted body. One per kernel.     |
-| `Smem`             | `__shared__` array allocation (name + dtype + extents + optional `align`). Swizzled TMA operand slabs align to their full swizzle atom (`8 × swizzle_width` B: B128→1024, B64→512, B32→256) — the coordinate-only `ldmatrix` XOR only reproduces the hardware's absolute-address swizzle when the base zeroes the swizzle's source-address bits; non-swizzled TMA keeps 128 B, fp16 16 B. `pack_smem` (the shared pool packer used by `smem_bytes` and the renderer) pads each buffer to `max(sizeof(dtype), align)` so the static-vs-dynamic gate and the launch-time dynamic-pool size agree. |
+| `Grid`             | A `Tile` with its decode spelled out, which the CUDA stage turns it into (`decode_tile`): it binds the same axes, each to an expression over `thread_idx.x` and `block_idx.x`, launches `ceil(∏extents / block_threads)` CTAs of `block_threads + aux_threads` threads, and masks the cells past the count with a `Cond` in its body where the launch overshoots. A thread's lane and warp, where the body reads them, are a `Let` each at the top of its body. It states its launch's ranges of the built-ins, which the simplifier reads for its decode and its body. |
+| `Smem`             | Shared array allocation (name + dtype + extents + optional `align`). Swizzled TMA operand slabs align to their full swizzle atom (`8 × swizzle_width` B: B128→1024, B64→512, B32→256) — the coordinate-only `ldmatrix` XOR only reproduces the hardware's absolute-address swizzle when the base zeroes the swizzle's source-address bits; non-swizzled TMA keeps 128 B, fp16 16 B. `pack_smem` (the shared pool packer used by `smem_bytes` and the renderer) pads each buffer to `max(sizeof(dtype), align)` so the static-vs-dynamic gate and the launch-time dynamic-pool size agree. |
 | `Let` (a `stmt/` leaf) | Pure binding of one expression to an SSA name: a scalar literal, an integer index bound once outside a nested hot loop, or a flattened buffer coordinate (`FlatIndex`) reused across a copy's trips. |
-| `Sync`             | Thread barrier: CTA-wide `__syncthreads()`, warp-scope `__syncwarp()`, or a named `bar.sync` over a thread subset inside a warp-specialized branch. |
-| `TreeHalve`        | Cross-thread tree reduction over a smem buffer.                   |
+| `Sync`             | Thread barrier: CTA-wide `bar.sync 0`, warp-scope `bar.warp.sync`, or a named `bar.sync` over a thread subset inside a warp-specialized branch. |
+| `TreeHalve`        | Cross-thread tree reduction over a smem buffer. With `lane` set the buffer holds one partial per warp, and warp 0 folds it in registers behind one barrier. |
 | `WarpShuffle`      | Lane butterfly reduction or inclusive prefix scan over an aligned lane group. |
 | `WarpBroadcast`    | Broadcast the last lane's scan state within each aligned lane group. |
-| `RegFragment`      | Per-thread `mma.sync` register array declaration, zero-initialized for C. The established m16n8k16 layout uses A/B/C counts 4/2/4 for f16/f16/f32; the Volta m8n8k4 layout carries explicit A/B counts 2/2 and C counts 8 f32 or 4 packed f16 because one instruction realizes four PTX cells arranged as one logical 16×16 tile. Carries instruction shape, dtype, and an optional explicit register count. The opaque `nvcuda::wmma` nodes remain retired. |
-| `LdmatrixLoad`     | Load one operand into a `RegFragment`. The m16n8k16 layout can use `ldmatrix.sync.aligned.m8n8.x{4,trans}.b16` from shared memory or a global-memory-direct gather with the same lane map. SM70 has no `ldmatrix`, so gmem-direct and unpaired staged Volta paths use cooperative gathers. A materialized canonical-B tile with even M/N fragment counts instead derives paired crosswise-A and B-congruous shared layouts; each 128-bit load drains two logical fragments. Its four computation groups duplicate the appropriate A or B quadrant. `b_trans=True` marks a `[N, K]` weight and selects the corresponding transposed gather. Guards clamp M/N lanes and zero masked K elements in both layouts. A 1-byte staged slab (`byte_slab=True`) has no `ldmatrix` below sm_100a and drains through the cooperative gather too; when it also carries a `scale_buffer` the slab holds a weight stored as bytes with one scale per k block in that companion slab — PACKED PAIRS (an NVFP4 weight: one byte, two K elements, decoded through the value table) or fp8 bytes (one element each, converted by the hardware cvt and multiplied by an f32 scale before the round to the fragment). |
-| `MmaSyncPtx`       | Inline PTX for either `mma.sync.aligned.m8n8k4.row.{col,row}.{f32,f16}.f16.f16.{f32,f16}` on the Volta fragment layout or the established `mma.sync.aligned.m16n8k16.row.col.{f32,f16}.{f16,bf16}.{f16,bf16}.{f32,f16}` family. Paired B-congruous loads select row/row; the other Volta paths retain row/col. The renderer includes only the selected family's prelude, so SM70 never parses newer `ldmatrix` or m16n8k16 assembly. The BLOCK-SCALED fp4 form (`m16n8k64`, `kind::mxf4nvf4`) additionally carries `sfa_frag` / `sfb_frag`: both multiplicands are packed e2m1 pairs and the instruction applies one ue4m3 scale per 16 K elements itself, so the call passes those two scale registers where the others repeat the accumulator. Its data fragments reuse the fp8 byte loaders — the k64 4-bit lane map is the k32 8-bit one, over a row of K/2 bytes — leaving only the scale loaders new. It assembles only for the arch-suffixed consumer-Blackwell target, which the plan requests through `KernelSpec.arch_specific` (the flag TMA also sets). |
-| `WgmmaDescriptor`  | The 64-bit shared-memory matrix descriptor a `wgmma` operand is read through: start address, leading and stride byte offsets and the swizzle mode, built by `emmy_wgmma_desc` from the slab address the same swizzled TMA or cp.async fill deposited. |
-| `WgmmaMma`         | One `wgmma.mma_async.sync.aligned.m64nNk16` cell over N/8 of the per-warp 16×8 C fragments (instruction register d[4j+k] is fragment j, register k); A from a descriptor or a 4-register fragment, B always from a descriptor; the transpose bits are template arguments of the generated wrapper. |
-| `WgmmaFence` / `WgmmaCommit` / `WgmmaWait` | The asynchronous discipline around a chunk of `WgmmaMma` cells: fence before the first cell after the accumulators were touched, commit after the chunk, wait before any accumulator read and before the ring slot is released. |
-| `FragmentPromote`  | Fold a packed f16-accumulate C fragment into its f32 shadow fragment and rezero it (`emmy_mma_promote_f16acc`: PTX `cvt.f32.f16` + add per element, with warp shuffles on Volta to align its distinct f16 and f32 C layouts) — the chunked-accumulation promote pairing the f16-acc `MmaSyncPtx`. The mma chain accumulates in f16 at full rate; each K chunk (the staged bk slab, every `_F16ACC_STEPS` gmem-direct atom steps) folds into the f32 shadow, bounding the f16 rounding to one chunk while the store/epilogue read f32. |
-| `FragmentApply`    | The one pointwise node over a C fragment. Each argument resides in another fragment, a per-row register pair, a cell-uniform scalar, a predicate over the element's absolute coordinates (`COORD`), or a global-memory load template at those coordinates (`GMEM`). A coordinate mask is a `where` over a `COORD` predicate — the masked branch takes the carrier's finite identity, avoiding `-inf - -inf` in an all-masked chunk, and an additive mask applies its keep op first; an additive bias is an `add` of a `GMEM` operand. The atom's fragment-layout descriptor supplies the element count and row mapping, so the same leaf serves m16n8k16 and Volta m8n8k4. |
-| `FragmentRowReduce` | Fold one warp's C fragments along the atom's N direction, per ROW: in-lane columns combine first, then the layout's `__shfl_xor` masks combine the column-group lanes. The resulting register pair is what a `FragmentApply` broadcasts as a `ROW` operand. The chunk tier's pivot and summed channel partials are exactly this, which is why the tier needs the chunk inside one warp column. |
+| `RegFragment`      | Declaration of one fragment, the registers each lane of a warp holds for an operand or an accumulator: its role (`a`, `b`, `c`, or `sfa` / `sfb` for a lane's register of block scales), its element dtype and its layout. The register count is its row of the lane-to-element table: 4/2/4 for the m16n8k16 A/B/C at 16-bit operands and a float accumulator (2 for packed halves; bytes pack four a register, so the k32 and k64 operands are 4/2 too), 2/2 for Volta's A/B and 8 floats or 4 packed registers for its C, because one instruction realizes four PTX cells arranged as one logical 16×16 tile. An accumulator is zero at its declaration. The opaque `nvcuda::wmma` nodes remain retired. |
+| `LdmatrixLoad`     | `ldmatrix.sync.aligned.m8n8.x{2,4}[.trans].shared.b16`: one operand fragment, or two B fragments side by side (`pair_frag`, set by `096_pair_ldmatrix_loads`), read from a shared slab of 16-bit elements by one instruction. Each lane addresses one row of eight elements at the tile base plus its own offset, through the slab's `swizzle`; `ldm` is the slab's row stride. `role`, `b_trans` (an N-major slab, which is the product's column-major B) and `pair_frag` pick the form: `x4` for A, `x2.trans` for B, `x2` for a transposed B, `x4` or `x4.trans` for a pair. |
+| `FragmentLoad`     | One operand fragment gathered element by element, where `ldmatrix` does not apply: each lane reads the elements its row of the lane-to-element table gives it, converts each from `src_dtype` to `dtype` and packs them. From global memory, `clamp` holds the lanes past a masked M or N bound on the last element in range and `k_zero` zero-fills the K elements past theirs; `ldm` is the source's row stride, `None` for the extent of its last dimension. From a staged slab (`staged`): a slab of bytes, which `ldmatrix` has no form for below sm_100a, and every slab under Volta's layout, since SM70 has no `ldmatrix`. A materialized canonical-B Volta tile with even M/N fragment counts stores its slabs under the paired crosswise-A and B-congruous layouts (`slab_layout`), and each 128-bit load drains two logical fragments (`pair_frag`). A slab of bytes with a `scale_buffer` holds a weight stored as bytes with one scale per K block in that companion slab — PACKED PAIRS (an NVFP4 weight: one byte, two K elements, decoded through the value table) or fp8 bytes (one element each, converted by the hardware cvt and multiplied by an f32 scale before the round to the fragment). `b_trans=True` marks a `[N, K]` source. The PTX compiler expands it per lane from the table. |
+| `MmaSyncPtx`       | The PTX instruction for either `mma.sync.aligned.m8n8k4.row.{col,row}.{f32,f16}.f16.f16.{f32,f16}` on the Volta fragment layout or the established `mma.sync.aligned.m16n8k16.row.col.{f32,f16}.{f16,bf16}.{f16,bf16}.{f32,f16}` family. Paired B-congruous loads select row/row; the other Volta paths retain row/col. The BLOCK-SCALED fp4 form (`m16n8k64`, `kind::mxf4nvf4`) additionally carries `sfa_frag` / `sfb_frag`: both multiplicands are packed e2m1 pairs and the instruction applies one ue4m3 scale per 16 K elements itself, so the call passes those two scale registers where the others repeat the accumulator. Its data fragments reuse the fp8 byte loaders — the k64 4-bit lane map is the k32 8-bit one, over a row of K/2 bytes — leaving only the scale loaders new. It assembles only for the arch-suffixed consumer-Blackwell target, which the PTX compiler writes as the module's target. |
+| `WgmmaDescriptor`  | The 64-bit shared-memory matrix descriptor a `wgmma` operand is read through: start address, leading and stride byte offsets and the swizzle mode, built from the slab address the same swizzled TMA or cp.async fill deposited. |
+| `WgmmaMma`         | One `wgmma.mma_async.sync.aligned.m64nNk{16,32}` cell (32 at e4m3) over N/8 of the per-warp 16×8 C fragments (instruction register d[4j+k] is fragment j, register k); A from a descriptor or a 4-register fragment, B always from a descriptor; the transpose bits are immediates of the instruction, which the e4m3 form has not. |
+| `WgmmaFence` / `WgmmaCommit` / `WgmmaWait` | The asynchronous discipline around a chunk of `WgmmaMma` cells: fence before the first cell after the accumulators were touched, commit after the chunk, wait before any accumulator read and before the ring slot is released. The fence orders registers alone. |
+| `ProxyFence`       | `fence.proxy.async`: orders a thread's earlier stores and `cp.async` copies into shared memory before later accesses through the asynchronous proxy, which `wgmma` reads its slabs through (`112_fence_wgmma_slabs`). |
+| `FragmentPromote`  | Fold a packed f16-accumulate C fragment into its f32 shadow fragment and rezero it (PTX `cvt.f32.f16` + add per element, with warp shuffles on Volta to align its distinct f16 and f32 C layouts) — the chunked-accumulation promote pairing the f16-acc `MmaSyncPtx`. The mma chain accumulates in f16 at full rate; each K chunk (the staged bk slab, every `_F16ACC_STEPS` gmem-direct atom steps) folds into the f32 shadow, bounding the f16 rounding to one chunk while the store/epilogue read f32. |
+| `FragmentApply`    | The one pointwise node over a C fragment. Each argument resides in another fragment, a per-row register pair, a cell-uniform scalar, a predicate over the element's absolute coordinates (`COORD`), or a global-memory load template at those coordinates (`GMEM`). A coordinate mask is a `where` over a `COORD` predicate, one for each bound of a carrier's range — the element outside the range takes the carrier's finite identity, avoiding `-inf - -inf` in a chunk wholly outside it; an additive bias is an `add` of a `GMEM` operand. The atom's fragment-layout descriptor supplies the element count and row mapping, so the same leaf serves m16n8k16 and Volta m8n8k4. |
+| `FragmentRowReduce` | Fold one warp's C fragments along the atom's N direction, per ROW: in-lane columns combine first, then the layout's `shfl.sync.bfly` masks combine the column-group lanes. The resulting register pair is what a `FragmentApply` broadcasts as a `ROW` operand. The chunk tier's pivot and summed channel partials are exactly this, which is why the tier needs the chunk inside one warp column. |
 | `FragmentRepack`   | Convert C fragments into a 16-bit operand in registers. The m16n8k16 f16 B form exchanges packed column pairs across the warp; the A form uses the existing lane layout. m16n8k16 consumes two adjacent fragments; Volta m8n8k4 selects a four-column A slice or four-row B slice from one logical 16×16 C fragment with warp shuffles of packed FP16 pairs. |
-| `RegStore`         | Layout-aware per-lane epilogue store: four C elements for m16n8k16 or eight elements covering the four Volta output quadrants for m8n8k4. A paired Volta tile derives the matching interleaved 32×32 accumulator map from its cell position; it is not a schedule field. Adjacent elements leave as one packed pair when N is contiguous, including under an M-only tail guard; an N guard or strided physical orientation keeps scalar stores. Stores f32 directly or downconverts to f16. An optional epilogue is a pure term over the projection tail's own `Load` / `Assign` / `Select` stmts, stored as its body with the names bound to the store's fragments and the name of the stored value; it is evaluated at each element's own coordinates. Floating loads widen to f32, while integer loads stay typed so shifts and bitwise operations on packed codes render as integer CUDA expressions. `run` holds the next three N-adjacent cells of a 16-bit `wgmma` output: the quad's lanes exchange packed column pairs so each lane stores one cell's eight columns of a row as one 16-byte store (`097_widen_fragment_stores`). |
-| Shared from `tile` | `Tile` (launch geometry); from `ir/stmt/`: `Loop`, `StridedLoop`, `Load`, `Assign`, `Accum`, `Init`, `Let`, `Write`, `Select`, `Cond`, `ZeroPrologue`. |
+| `RegStore`         | Layout-aware per-lane epilogue store: four C elements for m16n8k16 or eight elements covering the four Volta output quadrants for m8n8k4. A paired Volta tile derives the matching interleaved 32×32 accumulator map from its cell position; it is not a schedule field. Adjacent elements leave as one packed pair when N is contiguous, including under an M-only tail guard; an N guard or strided physical orientation keeps scalar stores. Stores f32 directly or downconverts to f16. An optional epilogue is a pure term over the projection tail's own `Load` / `Assign` / `Select` stmts, stored as its body with the names bound to the store's fragments and the name of the stored value; it is evaluated at each element's own coordinates. The type pass types it over f32 params: a floating load widens to f32 by a conversion of its own, while an integer load keeps its type so shifts and bitwise operations on packed codes stay integer operations. `run` holds the next three N-adjacent cells of a 16-bit `wgmma` output: the quad's lanes exchange packed column pairs so each lane stores one cell's eight columns of a row as one 16-byte store (`097_widen_fragment_stores`). |
+| Shared from `tile` | `Tile` (launch geometry); from `ir/stmt/`: `Loop`, `Load`, `Assign`, `Accum`, `Init`, `Let`, `Write`, `Select`, `Cond`, `ZeroPrologue`. |
 
-Volta direct A and transposed-B loads use the shared four-value loader when the flattened base and row stride
-are provably four-element aligned and K needs no mask. FP16 uses one 64-bit load. FP32 uses two 64-bit loads,
-each coupled to FP16 conversion in inline PTX, keeping temporary float lifetimes inside the packed load. The
-alignment proof reuses the expression-divisibility check used by swizzled addresses. M/N clamps preserve aligned
-rows; K tails, unknown alignment, other source types, and strided canonical B retain the scalar gather. No schedule
-field or model-specific choice is involved.
+A fragment load reads the elements of a register in one access where they stand in memory in a row, as the register
+holds them, and the address is provably aligned; otherwise it gathers them one by one. The PTX compiler decides this
+from the statement alone. No schedule field or model-specific choice is involved.
 
 ## `cuda/ir.py`
 
 | Symbol    | Role                                                                        |
 |-----------|-----------------------------------------------------------------------------|
-| `CudaOp`  | Graph-op carrying `kernel_source`, `kernel_name`, `arg_order`, `grid`, `block`, `smem_bytes`, `zero_outputs`, `comment`. Produced by `pipeline/passes/lowering/cuda` (renders the `KernelOp` body to a `__global__` source string). |
+| `CudaOp`  | Graph-op carrying `kernel_source`, `kernel_name`, `arg_order`, `grid`, `block`, `smem_bytes`, `zero_outputs`, `comment`. Produced by `pipeline/passes/lowering/cuda` (compiles the `KernelOp` body to PTX). |
 
 ## Graph as the single program form
 

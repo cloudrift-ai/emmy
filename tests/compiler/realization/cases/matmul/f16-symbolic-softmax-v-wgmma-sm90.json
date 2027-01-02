@@ -1,0 +1,45 @@
+{"compute_cap": [9, 0],
+ "note": "Softmax@V with a symbolic sequence length on the Hopper warp-group cell: the probabilities arrive as a stored input, so the chunk tier gathers its score fragments and the warp-group expectation reads the value through a descriptor. The carrier has no query, so there is no query slab to fill ahead of the chunk loop; the lowering asked for one and failed. The query rows stay symbolic, so the 64-row tile overhangs them.",
+ "programs": [
+  {"inputs":["scores","v"],"outputs":["o"],"nodes":[
+   {"id":"scores","op":"input","outputs":[["scores","f16",[16,{"sym":"seq_len","hint":512},{"sym":"seq_len","hint":512}]]]},
+   {"id":"probs","op":"torch.softmax","inputs":["scores"],"outputs":[["probs","f16",[16,{"sym":"seq_len","hint":512},{"sym":"seq_len","hint":512}]]]},
+   {"id":"v","op":"input","outputs":[["v","f16",[16,{"sym":"seq_len","hint":512},128]]]},
+   {"id":"o","op":"torch.matmul","inputs":["probs","v"],"outputs":[["o","f16",[16,{"sym":"seq_len","hint":512},128]]]}
+  ]}
+ ],
+ "kernels": [
+  {"loop_ir":{"inputs":["scores","v"],"outputs":["o"],"nodes":[
+   {"id":"scores","op":"input","outputs":[["scores","f16",[16,{"sym":"seq_len","hint":512},{"sym":"seq_len","hint":512}]]]},
+   {"id":"v","op":"input","outputs":[["v","f16",[16,{"sym":"seq_len","hint":512},128]]]},
+   {"id":"o","op":"loop","attrs":{"body":[
+    "for a0 in 0..16:",
+    "  for a1 in 0..seq_len:",
+    "    for a2 in 0..128:",
+    "      for a2__c2 in 0..seq_len:",
+    "        f16 in0__2__c8 = load scores[a0, a1, a2__c2]",
+    "        for a2__c11 in 0..seq_len:",
+    "          f16 in0__0__c10 = load scores[a0, a1, a2__c11]",
+    "          in1__2__c9 <- maximum(in1__2__c9, in0__0__c10) over a2__c11",
+    "        in0__3__c7 = in0__2__c8 - in1__2__c9",
+    "        in0__6__c5 = exp(in0__3__c7)",
+    "        for a2__c13 in 0..seq_len:",
+    "          f16 in0__2__c15 = load scores[a0, a1, a2__c13]",
+    "          in0__3__c14 = in0__2__c15 - in1__2__c9",
+    "          in0__4__c12 = exp(in0__3__c14)",
+    "          in1__6__c6 <- add(in1__6__c6, in0__4__c12) over a2__c13",
+    "        in0__9__c3 = in0__6__c5 / in1__6__c6",
+    "        f16 in1__9__c4 = load v[a0, a2__c2, a2]",
+    "        f32 in0__10__c1 = in0__9__c3 * in1__9__c4",
+    "        in0__11 <- add(in0__11, in0__10__c1) over a2__c2",
+    "      o[a0, a1, a2] = in0__11"
+   ]},"inputs":["scores","v"],"outputs":[["o","f16",[16,{"sym":"seq_len","hint":512},128]]]}
+  ]},"formed":true,"traced":0,"origins":["o","probs"]}
+ ],
+ "rows": [
+  {"name":"k_matmul_softmax_reduce_60ce07",
+   "kernel":0,
+   "bindings":{"seq_len":512},
+   "pins":{"FAST_MATH":false},
+   "knobs":{"WORK":"w4x1","RASTER":"","TILE":"wgmma_m64n64k16_f16_f32/f1x16/k4","STAGE":"d1/smem-tma"}}
+ ]}

@@ -50,6 +50,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 from emmy.compiler.ir.atom import ATOM_REGISTRY
+from emmy.gpu import MAX_THREADS_PER_BLOCK, WARP_SIZE
 
 from . import Reduce, Stage, Tile
 
@@ -169,12 +170,9 @@ class Space:
         yield from walk(0, {}, tuple(b.coeff for b in self.bounds))
 
 
-MAX_BLOCK_THREADS = 1024
-WARP_LANES = 32
 MAX_FRAGMENT_CELLS = 32
 MAX_FRAGMENT_REGISTERS = 128
 MAX_REGISTERS_PER_THREAD = 255
-MAX_REGISTERS_PER_CTA = 64 * 1024
 
 _SCALAR_REGISTER_SPACE = Space(
     dims=(
@@ -192,7 +190,7 @@ _SCALAR_PARALLEL_TILE_SPACE = Space(
         Dimension("reg_n", (1, 2, 4, 26)),
         Dimension("reg_m", (1, 2, 4, 6, 8, 10, 12, 14, 26)),
     ),
-    bounds=(Bound(("par_n", "par_m"), limit=MAX_BLOCK_THREADS),),
+    bounds=(Bound(("par_n", "par_m"), limit=MAX_THREADS_PER_BLOCK),),
 )
 
 
@@ -225,38 +223,45 @@ def map_tile_moves() -> list[Tile]:
 # at head_dim 256 the score's seam allows exactly one warp column there, so the 32 atoms are the only
 # spelling of it. Both are still bounded by ``MAX_FRAGMENT_CELLS`` and, per atom, by
 # ``MAX_FRAGMENT_REGISTERS`` below — the wide points are grid gaps under those limits, not a raise.
-_WARP_TILE_SPACE = Space(
-    dims=(
-        Dimension("wm", (1, 2, 4, 8, 16)),
-        Dimension("wn", (1, 2, 4, 8, 16)),
-        Dimension("fm", (1, 2, 3, 4, 8)),
-        Dimension("fn", (1, 2, 4, 8, 16, 32)),
-        Dimension("bk", (1, 2, 4, 8, 16, 32)),
-    ),
-    bounds=(
-        Bound(("wm", "wn"), limit=MAX_BLOCK_THREADS, coeff=WARP_LANES),
-        Bound(("fm", "fn"), limit=MAX_FRAGMENT_CELLS),
-    ),
-)
+def _warp_space(fn: tuple[int, ...]) -> Space:
+    return Space(
+        dims=(
+            Dimension("wm", (1, 2, 4, 8, 16)),
+            Dimension("wn", (1, 2, 4, 8, 16)),
+            Dimension("fm", (1, 2, 3, 4, 8)),
+            Dimension("fn", fn),
+            Dimension("bk", (1, 2, 4, 8, 16, 32)),
+        ),
+        bounds=(
+            Bound(("wm", "wn"), limit=MAX_THREADS_PER_BLOCK, coeff=WARP_SIZE),
+            Bound(("fm", "fn"), limit=MAX_FRAGMENT_CELLS),
+        ),
+    )
 
 
-def warp_tile_moves(atom_names: tuple[str, ...]) -> list[Tile]:
-    """Return the finite warp tile domain for the supplied atom families."""
-    moves = []
-    for name in atom_names:
-        atom = ATOM_REGISTRY[name]
-        moves.extend(
-            Tile(
-                atom=atom,
-                units=(point["wm"], point["wn"]),
-                regs=(point["fm"], point["fn"]),
-                bk=point["bk"],
-            )
-            for point in _WARP_TILE_SPACE
-            if point["fm"] * point["fn"] * atom.accumulator_registers_per_lane <= MAX_FRAGMENT_REGISTERS
-            and _chunk_in_catalog(atom, point["bk"])
+_WARP_TILE_SPACE = _warp_space((1, 2, 4, 8, 16, 32))
+#: What a row may name: every ``fn`` the budgets hold, since the widths :func:`fitted_columns` adds follow the output.
+_NAMED_WARP_TILE_SPACE = _warp_space(tuple(range(1, MAX_FRAGMENT_CELLS + 1)))
+
+
+@functools.cache
+def warp_tile_moves(atom_names: tuple[str, ...]) -> tuple[Tile, ...]:
+    """Return the finite warp tile domain for the supplied atom families — the same for every site that asks, so
+    kept: a pool's schedule tree asks once per site and per row it is narrowed to. An atom whose instruction covers
+    several register columns takes whole instructions, and one column, from which :func:`fitted_columns` finds the rest."""
+    return tuple(
+        Tile(
+            atom=ATOM_REGISTRY[name],
+            units=(point["wm"], point["wn"]),
+            regs=(point["fm"], point["fn"]),
+            bk=point["bk"],
         )
-    return moves
+        for name in atom_names
+        for point in _WARP_TILE_SPACE
+        if point["fm"] * point["fn"] * ATOM_REGISTRY[name].accumulator_registers_per_lane <= MAX_FRAGMENT_REGISTERS
+        and _chunk_in_catalog(ATOM_REGISTRY[name], point["bk"])
+        and (point["fn"] == 1 or point["fn"] % ATOM_REGISTRY[name].cells_per_instruction == 0)
+    )
 
 
 #: The widest K chunk a stage carries, in elements: what the 16-deep atoms reach at ``bk`` 8. A shallower atom (Volta's
@@ -271,12 +276,38 @@ def _chunk_in_catalog(atom, bk: int) -> bool:
     return bk <= 8 or atom.atom_k * bk <= MAX_CHUNK_ELEMS
 
 
+#: Two register columns ride one load of a staged B: ``ldmatrix.x4`` fills two fragments, as Volta's 16-byte load does. A
+#: tile of nine columns therefore loads as much as one of ten.
+COLUMNS_PER_LOAD = 2
+#: A ``wgmma`` tile loads no fragment, and its lanes store four cells of a row as one 16-byte row
+#: (``097_widen_fragment_stores``).
+CELLS_PER_ROW_STORE = 4
+
+
+def fitted_columns(blocks: int, columns: int, cores: int, step: int) -> tuple[int, ...]:
+    """The ``fn``, a multiple of ``step``, that make an output's blocks fill the card, where no power of two does. The
+    output is ``columns`` units of ``fn`` wide, one row of blocks across it stands ``blocks`` times, and a card of
+    ``cores`` SMs runs all of them in whole passes, so its busiest SM computes ``passes · fn`` units a row. Of the
+    widths that take the same number of passes the narrowest leaves that SM the least work. Such a width is worth a
+    row where no wider one leaves it less; a narrower one that leaves it more only copies more of the weight for each
+    cell."""
+    fits: dict[int, int] = {}
+    for fn in range(MAX_FRAGMENT_CELLS // step * step, 0, -step):
+        fits[-(-blocks * -(-columns // fn) // cores)] = fn
+    kept, least = [], None
+    for passes, fn in fits.items():
+        if least is None or passes * fn <= least:
+            least = passes * fn
+            kept.append(fn)
+    return tuple(fn for fn in kept if fn & (fn - 1))
+
+
 def warp_tile_in_catalog(plan: Tile) -> bool:
-    """Whether a parsed warp plan is a point of the warp tile domain — the same grid and budgets
-    :func:`warp_tile_moves` enumerates, asked of one value instead of walked."""
+    """Whether a parsed warp plan is a point of the warp tile domain: the grid and budgets :func:`warp_tile_moves`
+    enumerates, at any ``fn`` they hold, asked of one value instead of walked."""
     point = {"wm": plan.units[0], "wn": plan.units[1], "fm": plan.regs[0], "fn": plan.regs[1], "bk": plan.bk}
     return (
-        _WARP_TILE_SPACE.contains(point)
+        _NAMED_WARP_TILE_SPACE.contains(point)
         and plan.regs[0] * plan.regs[1] * plan.atom.accumulator_registers_per_lane <= MAX_FRAGMENT_REGISTERS
         and _chunk_in_catalog(plan.atom, plan.bk)
     )
@@ -357,16 +388,16 @@ def coop_reduce_moves(*, transposed_lanes: tuple[int, ...] = (32,)) -> list[Redu
 
 __all__ = [
     "Bound",
+    "CELLS_PER_ROW_STORE",
+    "COLUMNS_PER_LOAD",
     "Dimension",
-    "MAX_BLOCK_THREADS",
     "MAX_FRAGMENT_CELLS",
     "MAX_FRAGMENT_REGISTERS",
-    "MAX_REGISTERS_PER_CTA",
     "MAX_REGISTERS_PER_THREAD",
     "SPLITK_WIDTHS",
     "Space",
-    "WARP_LANES",
     "coop_reduce_moves",
+    "fitted_columns",
     "producer_band_moves",
     "raster_moves",
     "scalar_tile_moves",

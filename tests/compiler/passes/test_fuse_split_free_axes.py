@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.axis import Axis
@@ -28,6 +30,7 @@ from emmy.compiler.ir.stmt import Body, Load, Loop, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.passes.tile import _free_axes as _SPLIT
+from tests.compiler.helpers import key, same_computation
 
 M, H, D, K = 8, 3, 4, 16  # N = H*D = 12
 
@@ -69,7 +72,7 @@ def _free_chain(op: LoopOp) -> list[Loop]:
 def _run(g: Graph) -> LoopOp:
     """The ``out`` kernel's loop op with its free coordinates canonical, as the tile lift leaves them."""
     node = g.nodes["out"]
-    op = node.op.with_io(g, node)
+    op = node.op.with_io(g, node).written_out()
     body = _SPLIT.canonical_free_axes(op.body, {name: t.shape for name, t in {**op.inputs, **op.outputs}.items()})
     return op if body is None else replace(op, body=body)
 
@@ -107,7 +110,7 @@ def test_flattened_row_head_restores_separate_operand_axes():
 
 def test_flattened_row_head_with_partial_last_head_stays_flat():
     graph = _mixed_row_head_graph(M * H - 1)
-    before = graph.nodes["out"].op
+    before = graph.nodes["out"].op.written_out()  # the kernel as the lift reads it, before the canonicalization
     assert _run(graph).body == before.body
 
 
@@ -236,13 +239,12 @@ def test_axis_addressed_alone_declines():
     assert [ln.axis.extent for ln in _free_chain(op)] == [Dim(M), Dim(H), Dim(D)], "the pair must decline"
 
 
-def test_permuted_split_store_keeps_the_axes_separate():
-    """Output-storage order is canonical, so a transposed ``[d, h]`` store keeps the pair split."""
-    op = _run(_graph(_split_n_body("0, a0, a2, a1"), (1, M, D, H)))
-    chain = _free_chain(op)
-    assert [ln.axis.extent for ln in chain] == [Dim(M), Dim(D), Dim(H)]
-    wr = next(s for s in op.body.iter() if isinstance(s, Write))
-    assert wr.index == (Literal(0, "int"), *(Var(loop.axis.name) for loop in chain))
+def test_permuted_split_store_computes_what_the_split_pair_does():
+    """A transposed ``[d, h]`` store may keep the pair split or store at the two digits of one axis: either is a right
+    body, and it is the kernel as given."""
+    body = _split_n_body("0, a0, a2, a1")
+    op = _run(_graph(body, (1, M, D, H)))
+    assert same_computation(op.body, body) and key(op.body) == key(body)
 
 
 def _transposed_body() -> Body:
@@ -471,12 +473,12 @@ def test_bilinear_does_not_reorder_a_noncommutative_product():
 
 
 # The quotient split: a free coordinate read through ``/ Q`` and ``% Q`` splits into its two factors,
-# unless every reduction that reads those factors also reads the coordinate whole — a packed int4
-# weight reads its channel whole beside the zero-point's ``n / 8`` and the shift's ``n % 8``.
+# unless every computation that reads it holds it whole in an operand — a packed int4 weight reads
+# its channel whole beside the zero-point's ``n / 8`` and the shift's ``n % 8``.
 
 
 def _split(text: str) -> bool:
-    return _SPLIT._split_once(parse_body(text), frozenset({"n", "k", "j"})) is not None
+    return _SPLIT._split_once(parse_body(text), frozenset({"n", "k", "j"}), {}) is not None
 
 
 def test_a_coordinate_read_only_through_its_factors_splits():
@@ -498,6 +500,45 @@ def test_a_coordinate_read_only_through_its_factors_splits():
                 s = load shift[n % 8]
                 acc_k <- add(acc_k, z) over k
             g = load gate[n]
+        """
+    )
+
+
+@pytest.mark.parametrize(
+    ("index", "heads", "columns"), (("n + 256 * (n / 256) + 256", 24, 256), ("n + 5 * (n / 5)", 3, 5), ("n + 7 * (n / 8)", 4, 8))
+)
+def test_a_coordinate_read_beside_its_quotient_splits(index: str, heads: int, columns: int) -> None:
+    """``n + c * (n / b)`` is ``(b + c) * (n / b) + n % b``: the coordinate beside its own quotient is both of its digits,
+    whatever ``c`` is. Every other head of a weight is read so. Split, the columns read adjacent cells."""
+    graph = _graph(
+        parse_body(
+            f"""
+            for n in 0..{heads * columns}:
+                for k in 0..{K}:
+                    xv = load x[0, 0, k]
+                    wv = load w[{index}, k]
+                    prod = multiply(xv, wv)
+                    acc <- add(acc, prod) over k
+                out[n] = acc
+            """
+        ),
+        (heads * columns,),
+    )
+    before, op = graph.nodes["out"].op.written_out(), _run(graph)
+    assert [loop.axis.extent.as_static() for loop in _free_chain(op)] == [heads, columns]
+    (weight,) = (load for load in op.loads if load.input == "w")
+    assert not any(isinstance(each, BinaryExpression) and each.op in ("/", "//", "%") for each in weight.index[0].subterms())
+    assert same_computation(before.body, op.body)
+
+
+def test_a_coordinate_of_program_size_read_beside_its_quotient_stays_one_axis():
+    """Of an extent that is a size nothing says that the digits fill it."""
+    assert not _split(
+        """
+        for n in 0..size:
+            for k in 0..16:
+                w = load weights[n + 256 * (n / 256), k]
+                acc_k <- add(acc_k, w) over k
         """
     )
 

@@ -13,8 +13,6 @@ signature rather than trusting the hint.
 
 from __future__ import annotations
 
-import re
-
 import numpy as np
 import pytest
 
@@ -92,13 +90,15 @@ def _kernels(compiled):
     return [node.op for node in compiled.nodes.values() if getattr(node.op, "kernel_source", None)]
 
 
-def _signature(kernel) -> str:
-    return re.search(r'extern "C" __global__[^{]*', kernel.kernel_source).group(0)
+def _page_reads(kernel) -> int:
+    """How many addresses of a page the kernel reads from a table: a 64-bit load each."""
+    return kernel.kernel_source.count("ld.global.u64")
 
 
 def test_paged_hint_reaches_the_kernel_abi(monkeypatch):
     """The marked buffers take a page table in place of a pointer, the launcher binds that table
-    by name, and every read of them goes through it — codegen only, so no GPU is needed."""
+    by name, and every read of them goes through it, reading its page's address from the table —
+    codegen only, so no GPU is needed."""
     pytest.importorskip("torch")
     from emmy.compiler.backend.plan import PLAN_FORMAT_PAGED, plan_from_graph, plan_to_dict
 
@@ -108,12 +108,9 @@ def test_paged_hint_reaches_the_kernel_abi(monkeypatch):
     compiled = _compile_read(paged=True)
     (kernel,) = _kernels(compiled)
 
-    signature = _signature(kernel)
     for name in ("k", "v"):
-        assert f"const float* const* {name}__pages" in signature, signature
-        assert not re.search(rf"const float\* {name}\b", signature), signature
-        assert f"{name}__pages[" in kernel.kernel_source
-    assert "k__pages" in kernel.arg_order and "k" not in kernel.arg_order
+        assert f"{name}__pages" in kernel.arg_order and name not in kernel.arg_order
+    assert _page_reads(kernel) >= 2
     # The table is a runtime contract of its own: a plan carrying one serializes as the paged format.
     assert plan_to_dict(plan_from_graph(compiled))["format"] == PLAN_FORMAT_PAGED
 
@@ -126,7 +123,7 @@ def test_unpaged_build_is_byte_identical_to_before(monkeypatch):
     monkeypatch.setenv("EMMY_REDUCE", "")
     (kernel,) = _kernels(_compile_read(paged=False))
 
-    assert "__pages" not in kernel.kernel_source
+    assert _page_reads(kernel) == 0
     assert kernel.arg_order == tuple(dict.fromkeys(kernel.arg_order))
     assert "k" in kernel.arg_order and "v" in kernel.arg_order
 
@@ -141,11 +138,9 @@ def test_a_paged_output_stored_over_its_cache_writes_through_the_table_at_its_in
     (kernel,) = _kernels(compiled)
     name = compiled.outputs[0]
 
-    signature = _signature(kernel)
-    assert f"float* const* {name}__pages" in signature, signature
-    assert "const long long* __restrict__ past" in signature and not kernel.runtime_args, signature
-    page = kernel.kernel_source.split(f"{name}__pages[", 1)[1].split("]", 1)[0]
-    assert f"/ {PAGE}" in page and "past" in kernel.kernel_source, page  # the page of a value computed from ``past``, not an axis
+    # ``past`` is a buffer the kernel reads, never a launch argument, and each store reads its page's address.
+    assert "past" in kernel.arg_order and not kernel.runtime_args
+    assert _page_reads(kernel) >= 1
     assert f"{name}__pages" in kernel.arg_order and name not in kernel.arg_order
     assert compiled.buffer(name).alias == "cache"
 
@@ -165,11 +160,42 @@ def test_one_page_buffer_resolves_its_base_once(monkeypatch):
     graph.hints.set("cuda.paged_buffers", (("k", 2, SEQ), ("v", 2, SEQ)))
     (kernel,) = _kernels(CudaBackend().compile(graph))
 
-    signature = _signature(kernel)
     for name in ("k", "v"):
-        assert f"const float* const* {name}__pages" in signature, signature
-        assert f"const float* {name} = {name}__pages[0];" in kernel.kernel_source
-    assert kernel.kernel_source.count("__pages[") == 2
+        assert f"{name}__pages" in kernel.arg_order and name not in kernel.arg_order
+    # Each buffer's one page address is read once, where the kernel starts.
+    assert _page_reads(kernel) == 2
+
+
+def test_a_symbolic_extent_is_one_page_when_its_bound_fits_the_page(monkeypatch):
+    """A windowed cache's extent is symbolic, so only the bound its declaration carries — the most the runtime sets
+    the window to — says whether one page holds it. Bounded by the page, it is one page: its base is read once and
+    the kernel keeps the name it has flat, so paging re-keys nothing. Bounded past the page, every access resolves
+    its page."""
+    import torch
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.dim import Dim, spans_one_page
+    from emmy.compiler.trace.torch import trace_module
+
+    monkeypatch.setenv("EMMY_PLACE", "fuse")
+    monkeypatch.setenv("EMMY_REDUCE", "")
+    window = torch.export.Dim("cache_tokens", max=SEQ)
+    shapes = {"q": {2: window}, "k": {2: window}, "v": {2: window}, "mask": {2: window, 3: window}}
+
+    def kernel(*entries):
+        graph = trace_module(_attention(), _inputs(), dynamic_shapes=shapes)
+        if entries:
+            graph.hints.set("cuda.paged_buffers", entries)
+        (op,) = _kernels(CudaBackend().compile(graph))
+        return op
+
+    flat = kernel()
+    whole = kernel(*((name, 2, SEQ, 0, SEQ) for name in ("k", "v")))
+    split = kernel(*((name, 2, PAGE, 0, SEQ) for name in ("k", "v")))
+    assert whole.kernel_name == flat.kernel_name == split.kernel_name
+    assert _page_reads(flat) == 0 and _page_reads(whole) == 2 and _page_reads(split) > 2
+    shape = (1, KV_HEADS, Dim("cache_tokens"), HEAD_DIM)
+    assert not spans_one_page(shape, 2, SEQ) and spans_one_page(shape, 2, SEQ, SEQ) and not spans_one_page(shape, 2, PAGE, SEQ)
 
 
 def test_a_paged_weight_is_one_page_in_the_layout_its_kernel_reads():

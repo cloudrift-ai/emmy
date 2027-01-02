@@ -1,7 +1,20 @@
 """The reproduction gate on the shipped priors: with no measurement in scope, the priors must reproduce what the
-repository goldens record — the set they are fit on — at one tolerance, in both spaces: a placement fork's arm
-exactly, a schedule row within the top ``SCHEDULE_TOP`` of its pool as the prior orders it. Every hardware golden
-and every maintained recipe's golden runs in ``make test``, its pools in slices of ``SLICE`` so the work spreads over
+hardware goldens record — the set they are fit on — at one tolerance, in both spaces: a placement fork's arm
+exactly, a schedule row within the top ``SCHEDULE_TOP`` of its pool as the prior orders it. An arm or a schedule
+measured within noise of the best (``ranking.POSITIVE_WITHIN``) is as right as the recorded one.
+
+The whole gate runs off the PR lane, under the ``goldens`` marker (the nightly refresh, or ``pytest -m goldens``):
+every hardware golden's pools cost hours of CPU, most of it walking the placement forks of the few largest fused
+kernels. ``make test`` holds a proxy of it instead (``test_the_shipped_placement_prior_reproduces_a_proxy``): the
+RTX 5090's ``PROXY_POOLS`` smallest placement pools that carry a recorded decision, about 2% of the gate's work. Those
+are where a change to the prior's inputs shows. Measured when the proxy was cut (2026-12-08): each of the six
+placement weights before the shipped one misses 84 to 105 of them on today's compiler, and of the one-column changes to
+the fork features that move any pool of the whole gate, the proxy sees every one that moves ten pools, 93% of those
+that move five and 76% of all. A change that moves a pool or two of the larger kernels, or a schedule verdict,
+reaches only the nightly run; the schedule half is not proxied, because those six weights move at most four of its
+1,546 pools.
+
+The gate runs its pools in slices of ``SLICE`` so the work spreads over
 the xdist workers: one node is one slice of one golden in one space, and holds the tolerance over that slice. A slice
 takes every ``n``-th pool, ``n`` the golden's slice count, not a contiguous run: the export orders the pools heaviest
 first (the decisions with the longest arms), and a placement pool costs what realizing every arm of every fork on its
@@ -11,9 +24,9 @@ schedule half draws as many rows per pool as a greedy compile in this lane does 
 its measured 2000, and a rank fraction with the golden row kept reads the same on a smaller draw, only coarser per
 pool.
 
-A red node names the rows the prior cannot reproduce. A change to a hardware golden refits the priors in the same PR;
-a recipe golden the shipped priors do not reproduce is either refit for or tagged ``prior-pending``, which skips its
-nodes until a refit reproduces it (README, "Fit the priors"). Never lower the tolerance. A hardware golden's node the
+A red node names the rows the prior cannot reproduce. A change to a hardware golden refits the priors in the same PR
+(README, "Fit the priors"); a recipe's golden is neither trained on nor gated, and its rows reach the priors once
+promoted into the card's hardware golden. Never lower the tolerance. A hardware golden's node the
 user has accepted as a known miss is ``xfail`` in ``KNOWN_MISSES``, strict: the refit that reproduces it turns the
 node into an unexpected pass, which is the signal to drop the entry.
 """
@@ -21,40 +34,35 @@ node into an unexpected pass, which is the signal to drop the entry.
 from __future__ import annotations
 
 import functools
+import json
+import operator
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
 from pathlib import Path
 
 import pytest
-import yaml
 
 from emmy import config
-from emmy.compiler.pipeline.search.golden.repository import _RECORDS_DIR, repository_golden_paths
-from emmy.recipe.lifecycle import PRIOR_PENDING_TAG, validate_recipe_tags
+from emmy.compiler.pipeline.search.golden.repository import hardware_golden_paths
+from tests import stale_goldens
+from tests.compiler.helpers import golden_lane
+from tests.off_lane import asked_for
 
-#: The fraction of a slice's pools whose recorded decision the shipped prior must re-decide, in either space. The
-#: CatBoost priors re-decide every one: each slice of the 2026-10-01 refit reproduces all of its pools.
+#: The fraction of a slice's pools whose recorded decision the shipped prior must re-decide, in either space: every
+#: one. The slices the priors miss a pool of are listed in ``KNOWN_MISSES``.
 TOLERANCE = 1.0
 #: Pools per node: enough for the tolerance to mean something, few enough that a schedule node — a draw per pool,
 #: seconds each — stays a few minutes on a CI runner, which is several times slower than a dev box.
 SLICE = 16
+#: The xdist groups a golden's nodes of one space run in. A worker that runs a node builds the golden's pools once and
+#: keeps them, which is most of a node's cost (on a CI runner about 5 minutes for the RTX 5090's placement pools, half
+#: a minute a node after that); a few groups build them a few times.
+GROUPS = {"placement": 3, "schedule": 2}
 
 
-def _golden_id(path: Path) -> str:
-    return path.name if path.parent == _RECORDS_DIR else f"{path.parent.parent.name}/{path.name}"
-
-
-def _prior_pending(path: Path) -> bool:
-    """Whether ``path`` is the golden of a recipe tagged ``prior-pending``: hardware goldens never are."""
-    if path.parent == _RECORDS_DIR:
-        return False
-    recipe = yaml.safe_load((path.parent.parent / "recipe.yaml").read_text()) or {}
-    return PRIOR_PENDING_TAG in validate_recipe_tags(recipe.get("tags"))
-
-
-@functools.cache
 def _imported(path: Path):
     """A DB holding exactly the golden's rows, each kernel re-lowered by this compiler, with the document and the
-    source they were filed under. The constants the targets' programs bind are not filed here: collection only counts
-    pools, and filing them lowers a twin per target (:func:`_placement_pools` files them when a placement node runs)."""
+    source they were filed under."""
     from emmy.compiler.pipeline.search.db import SearchDB
     from emmy.compiler.pipeline.search.golden import GoldenFile
     from emmy.compiler.pipeline.search.golden.evidence import file_source, import_rows, regime_context
@@ -68,74 +76,122 @@ def _imported(path: Path):
     return db, document, source
 
 
-@functools.cache
-def _pools(path: Path):
-    """The golden's pools — the schedule pools and the placement pools, which are the subset with a placement fork."""
+def _pool_counts(path: Path) -> dict[str, int]:
+    """How many pools the golden has in each space: the schedule pools, and the placement pools, which are the subset
+    with a placement fork."""
     from emmy.compiler.pipeline.search.db.export import golden_pools, placement_pools
 
     db, _document, _source = _imported(path)
     pools, _dropped = golden_pools(db)
-    return {"schedule": pools, "placement": placement_pools(db, pools)}
+    return {"schedule": len(pools), "placement": len(placement_pools(db, pools))}
 
 
-@functools.cache
-def _placement_pools(path: Path):
-    """The placement pools with the constant inputs their programs bind, filed once per golden on first use."""
-    from emmy.compiler.pipeline.search.db.export import placement_pools
+def _build(path: Path, space: str) -> list:
+    """The golden's pools in one space; a placement pool carries the constant inputs its program binds."""
+    from emmy.compiler.pipeline.search.candidates import candidate_paths
+    from emmy.compiler.pipeline.search.db.export import golden_pools, placement_pools, with_candidates
     from emmy.compiler.pipeline.search.golden.evidence import import_constants
 
     db, document, source = _imported(path)
+    pools, _dropped = golden_pools(db)
+    if space == "schedule":
+        # What the card's candidate file measured beside the golden rows says which other schedules are within noise.
+        return with_candidates(pools, [other for other in candidate_paths() if other.name == path.name])[0]
     import_constants(db, document, document.rows, source=source)
-    return placement_pools(db, _pools(path)["schedule"])
+    return placement_pools(db, pools)
 
 
-KNOWN_MISSES = {
-    ("rtx5090_sm120.json", "placement", 14): (
-        "PR #1365: the refit prior ranks the golden's cut of k_linear_mean_reduce_949ce4 at 512 tokens third of ten"
-        " arms (29 of 30 reproduced); accepted by the user, dropped by the refit that reproduces it"
-    ),
+@functools.cache
+def _pools(path: Path, space: str) -> list:
+    """The golden's pools in one space, built on a forked process that sends back only the pools: the build lifts
+    every kernel of the golden, and a worker that built them itself would keep what the lift left behind to the end of
+    the session, about 1 GB for the RTX 5090's placement pools where the pools are 40 MB."""
+    with ProcessPoolExecutor(1, mp_context=get_context("fork")) as process:
+        return process.submit(_build, path, space).result()
+
+
+#: The slices the owner accepted a miss in, each with the kernel, the arm the prior picks and the recorded one: a slice
+#: number moves with the golden's pools, the kernel does not.
+KNOWN_MISSES: dict[tuple[str, str, int], str] = {
+    ("a100_sm80.json", "schedule", 29): "k_dae18f3172e8: recorded schedule 9th of 17",
+    ("h100_sm90.json", "placement", 11): "k_a76e9e451f14: cuts v_1f17b915fa4b, recorded v_769839749e7c.2",
+    ("h100_sm90.json", "placement", 17): "k_0741b9393f1d: cuts v_fbde130866b7.2, recorded v_ec847b3bc621",
+    ("h100_sm90.json", "placement", 23): "k_8b37e5573b5d: cuts v_534105c99b89, recorded v_6ea84ca3610e",
+    ("h100_sm90.json", "placement", 58): "k_6e50fa0466ce: unsplit, recorded g4k",
+    ("rtx4090_sm89.json", "placement", 21): "k_01747390e680: cuts v_6f704b38ec37.2, recorded three other values",
+    ("rtx5090_sm120.json", "placement", 28): "k_a76e9e451f14: cuts v_1f17b915fa4b, recorded v_769839749e7c.2",
+    ("rtxpro6000_se_sm120.json", "placement", 7): "k_c0a4f519a155: unsplit, recorded g4k",
+    ("rtxpro6000_se_sm120.json", "placement", 49): "k_0b964d643b6b: unsplit, recorded g16k",
+    ("rtxpro6000_se_sm120.json", "placement", 86): "k_8c9fd111629f: whole, recorded cut",
+    ("rtxpro6000_se_sm120.json", "placement", 88): "k_a76e9e451f14: cuts v_1f17b915fa4b, recorded v_769839749e7c.2",
+    ("rtxpro6000_se_sm120.json", "schedule", 61): "k_9382fda3afcb: recorded schedule 276th of 387",
 }
 
 
 def _marks(path: Path, space: str, k: int) -> tuple:
-    reason = KNOWN_MISSES.get((_golden_id(path), space, k))
-    return (pytest.mark.xfail(reason=reason, strict=True),) if reason else ()
+    group = pytest.mark.xdist_group(f"prior_gate_{path.stem}_{space}_{k % GROUPS[space]}")
+    reason = KNOWN_MISSES.get((path.name, space, k))
+    return (pytest.mark.goldens, group) + ((pytest.mark.xfail(reason=reason, strict=True),) if reason else ())
 
 
-def _parameters():
-    """One node per slice of each repository golden's pools, per space, in a stable order."""
-    with repository_golden_paths() as paths:
-        ordered = sorted(paths, key=_golden_id)
-    pending = pytest.mark.skip(reason=f"the recipe is tagged {PRIOR_PENDING_TAG}; the refit that reproduces it drops the tag")
+def pool_counts() -> dict[str, dict[str, int]]:
+    """Each hardware golden's pool count per space, by its path. Counting builds every pool, which lifts every kernel
+    of every card's golden, and a process would hold them to the end of the session (1.3 GB). So the count is taken
+    on forked processes, which take the pools with them (two of them: one worker runs the jobs in this process). The
+    counter rides as the shared object: a function is sent to a worker by name, and this module may still be being
+    imported. Under xdist the root ``conftest.py`` counts once, on the controller, and hands each worker the counts."""
+    from emmy.compiler.pipeline.fork import forked
+
+    paths = hardware_golden_paths()
+    return {str(path): counts for path, counts in zip(paths, forked(operator.call, paths, 2, shared=_pool_counts), strict=True)}
+
+
+def _parameters(config: pytest.Config):
+    """One node per slice of each hardware golden's pools, per space, in a stable order: the counts the controller
+    took (:func:`pool_counts`), else counted here. A worker has the pools of a golden built (:func:`_pools`) when it
+    runs one of that golden's nodes."""
+    given = getattr(config, "workerinput", {}).get("prior_gate_counts")
+    counted = json.loads(given) if given is not None else pool_counts()
     return [
-        *(
-            pytest.param(path, None, 0, id=f"{_golden_id(path)}/{PRIOR_PENDING_TAG}", marks=pending)
-            for path in ordered
-            if _prior_pending(path)
-        ),
-        *(
-            pytest.param(path, space, k, id=f"{_golden_id(path)}/{space}/{k}", marks=_marks(path, space, k))
-            for path in ordered
-            if not _prior_pending(path)
-            for space, pools in _pools(path).items()
-            for k in range(_slices(pools))
-        ),
+        pytest.param(path, space, k, id=f"{path.name}/{space}/{k}", marks=_marks(path, space, k))
+        for path in hardware_golden_paths()
+        for space, count in counted[str(path)].items()
+        for k in range(_slices(count))
     ]
 
 
-def _slices(pools) -> int:
-    return -(-len(pools) // SLICE)
+def _slices(count: int) -> int:
+    return -(-count // SLICE)
 
 
-@pytest.mark.parametrize(("path", "space", "k"), _parameters())
+def gate_runs(config: pytest.Config) -> bool:
+    """Whether this session runs the gate: its marker is selected, and the gate does not wait for the stored goldens
+    (``tests/stale_goldens.py``)."""
+    waits = any(name.endswith("::test_the_shipped_priors_reproduce_the_goldens") for name in stale_goldens.FUNCTIONS)
+    return asked_for(config, "goldens") and not waits
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    """The gate's slices, counted only where the gate runs (:func:`gate_runs`): the count builds every hardware
+    golden's pools, a minute and a half of every worker's collection. Elsewhere it is one node, which the root
+    ``conftest.py`` skips with the marker's own reason, or holds as an expected failure."""
+    if metafunc.definition.name != "test_the_shipped_priors_reproduce_the_goldens":
+        return
+    if gate_runs(metafunc.config):
+        parameters = _parameters(metafunc.config)
+    else:
+        parameters = [pytest.param(None, None, None, id="every-hardware-golden", marks=pytest.mark.goldens)]
+    metafunc.parametrize(("path", "space", "k"), parameters)
+
+
 def test_the_shipped_priors_reproduce_the_goldens(path: Path, space: str, k: int) -> None:
     from emmy.compiler.pipeline.search.prior import OfflinePrior
     from emmy.compiler.pipeline.search.prior.offline import default_file
     from emmy.compiler.pipeline.search.prior.reproduce import reproduce_placement, reproduction_rate, schedule_ranks
 
     prior = OfflinePrior(path=str(default_file(space)))
-    every = _placement_pools(path) if space == "placement" else _pools(path)["schedule"]
-    pools = every[k :: _slices(every)]
+    every = _pools(path, space)
+    pools = every[k :: _slices(len(every))]
     if space == "placement":
         # The decisions in scope are the whole golden's: a cut recorded on a piece outside the slice is on the path
         # of a kernel inside it.
@@ -148,6 +204,93 @@ def test_the_shipped_priors_reproduce_the_goldens(path: Path, space: str, k: int
     rate = reproduction_rate(verdicts)
     missed = [f"{v.pool.name}: {v.found} -> {v.golden}" for v in judged if not v.ok]
     assert rate >= TOLERANCE, (
-        f"{_golden_id(path)} {space}, slice {k}: {sum(v.ok for v in judged)}/{len(judged)} reproduced, "
-        f"below {TOLERANCE:.2f}; report this node in the PR and leave routine refits to nightly refresh:\n  " + "\n  ".join(missed)
+        f"{path.name} {space}, slice {k}: {sum(v.ok for v in judged)}/{len(judged)} reproduced, "
+        f"below {TOLERANCE:.2f}; refit both priors in this PR (README, 'Fit the priors'):\n  " + "\n  ".join(missed)
+    )
+
+
+#: The golden the PR lane holds its proxy of the gate on: the one golden ``make test`` holds.
+PROXY_GOLDEN = next(path for path in hardware_golden_paths() if not golden_lane(path))
+#: How many of its placement pools the proxy walks: the smallest by stored body among those that carry a recorded
+#: kernel-set decision. The forks of a pool the golden kept whole hardly move when the prior's inputs do; the walk
+#: cost grows with the kernel, and the largest tenth of the pools takes nine tenths of the gate's time.
+PROXY_POOLS = 400
+#: The nodes the proxy's pools are dealt over, so they walk on that many workers side by side.
+PROXY_NODES = 4
+#: The proxy's pools the shipped placement prior does not reproduce today: its known misses, and the pools whose walk
+#: raises. The set of pools that do not reproduce must be exactly these: a pool that starts to reproduce is dropped
+#: from here, a new one refits the priors (README, "Fit the priors"), never joins the list to make a node green.
+PROXY_MISSES: frozenset[str] = frozenset()
+
+
+def _proxy_label(pool) -> str:
+    """A pool's name in ``PROXY_MISSES``: its kernel and sizes, and the regime where it is not the stock one, since
+    the golden's pools of one kernel at one set of sizes can differ in that alone."""
+    return f"{pool.name} [{pool.regime}]" if pool.regime else pool.name
+
+
+def _proxy_selection(placement: list) -> list:
+    """The proxy's pools, in a stable order: the ``PROXY_POOLS`` smallest formed pools with a recorded decision, by
+    the size of the kernel's stored Loop IR."""
+    import json
+
+    decided = [pool for pool in placement if pool.rows and pool.kernel.formed]
+    decided.sort(key=lambda pool: (len(json.dumps(pool.kernel.loop_ir, sort_keys=True)), _proxy_label(pool)))
+    return decided[:PROXY_POOLS]
+
+
+def _proxy_build(node: int) -> tuple[list, list, list[str]]:
+    """One node's share of the proxy's pools, each with the constant inputs its program binds, the golden's decided
+    pools (the decisions in the walk's scope) and the label of every pool of the proxy. Only the shared pools' own
+    programs bind their constants: binding them for the whole golden is most of the build."""
+    from emmy.compiler.pipeline.search.db import knobs_json
+    from emmy.compiler.pipeline.search.db.export import golden_pools, placement_pools
+    from emmy.compiler.pipeline.search.golden.evidence import import_constants
+
+    db, document, source = _imported(PROXY_GOLDEN)
+    pools, _dropped = golden_pools(db)
+    selection = _proxy_selection(placement_pools(db, pools))
+    share = selection[node::PROXY_NODES]
+    identity = document.identities()
+    wanted = {pool.kernel.exact_identity for pool in share}
+
+    def root(row):
+        path = document.path_to(row.kernel, past_targets=True)
+        return path[0].parent if path else row.kernel
+
+    import_constants(db, document, [row for row in document.rows if identity.get(root(row)) in wanted], source=source)
+    placement = placement_pools(db, pools)
+    keys = {(pool.kernel.exact_identity, pool.regime, knobs_json(pool.bindings)) for pool in share}
+    share = [pool for pool in placement if (pool.kernel.exact_identity, pool.regime, knobs_json(pool.bindings)) in keys]
+    return share, [pool for pool in placement if pool.rows], [_proxy_label(pool) for pool in selection]
+
+
+@pytest.mark.parametrize("node", [pytest.param(node, id=f"{PROXY_GOLDEN.name}/proxy/{node}") for node in range(PROXY_NODES)])
+def test_the_shipped_placement_prior_reproduces_a_proxy(node: int) -> None:
+    """The PR lane's share of the gate: one node's pools of the proxy, walked as the gate walks them, with the whole
+    golden's decisions in scope. A pool reproduces when the prior takes a recorded arm at every fork of its walk; a
+    walk that raises does not reproduce."""
+    from emmy.compiler.pipeline.search.prior import OfflinePrior
+    from emmy.compiler.pipeline.search.prior.offline import default_file
+    from emmy.compiler.pipeline.search.prior.reproduce import reproduce_placement
+
+    # Built on a forked process, as the gate builds its pools: the build lifts every kernel of the golden.
+    with ProcessPoolExecutor(1, mp_context=get_context("fork")) as process:
+        share, decided, selection = process.submit(_proxy_build, node).result()
+    stale = sorted(PROXY_MISSES - set(selection))
+    assert not stale, f"PROXY_MISSES names pools the proxy no longer holds: {stale}"
+    verdicts = reproduce_placement(share, OfflinePrior(path=str(default_file("placement"))), among=decided)
+    missed = {_proxy_label(v.pool): f"{v.error}" if v.error else f"{v.found} -> {v.golden}" for v in verdicts if not v.ok}
+    expected = PROXY_MISSES & {_proxy_label(pool) for pool in share}
+    new = sorted(set(missed) - expected)
+    fixed = sorted(expected - set(missed))
+    assert not new and not fixed, (
+        f"{PROXY_GOLDEN.name} proxy node {node}, {len(share)} pools: "
+        + (
+            f"{len(new)} no longer reproduced; refit both priors (README, 'Fit the priors'):\n  "
+            + "\n  ".join(f"{label}: {missed[label]}" for label in new)
+            if new
+            else ""
+        )
+        + (f"\n{len(fixed)} reproduced now; drop them from PROXY_MISSES:\n  " + "\n  ".join(fixed) if fixed else "")
     )

@@ -7,11 +7,16 @@ use pyo3::types::{PyDict, PyFrozenSet};
 mod body;
 mod convert;
 mod expression;
+mod fold;
+mod fragment;
+mod lambda;
+mod loops;
+mod ptx;
 mod statement;
 
 /// The elementwise tables the Python `ElementwiseImpl` reads, each a view of the operations' properties.
 fn elementwise_tables(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    use emmy_ir::elementwise::{ALIASES, Operation, OperationInfo};
+    use emmy_ir::elementwise::{ALIASES, Operation, OperationInfo, Place};
     let py = m.py();
     fn texts(keep: fn(&OperationInfo) -> bool) -> Vec<&'static str> {
         Operation::ALL
@@ -21,6 +26,10 @@ fn elementwise_tables(m: &Bound<'_, PyModule>) -> PyResult<()> {
             .map(Operation::text)
             .collect()
     }
+    m.add(
+        "LOOP_OPS",
+        PyFrozenSet::new(py, texts(|info| info.place == Place::Loop))?,
+    )?;
     m.add(
         "COMMUTATIVE_OPS",
         PyFrozenSet::new(py, texts(|info| info.commutative))?,
@@ -41,13 +50,6 @@ fn elementwise_tables(m: &Bound<'_, PyModule>) -> PyResult<()> {
         }
     }
     m.add("OP_IDENTITY", identity)?;
-    let clusters = PyDict::new(py);
-    for op in Operation::ALL {
-        if let Some(representative) = op.info().cluster {
-            clusters.set_item(op.text(), representative.text())?;
-        }
-    }
-    m.add("OP_CLUSTERS", clusters)?;
     let aliases = PyDict::new(py);
     for (alias, canonical) in ALIASES {
         aliases.set_item(alias, canonical.text())?;
@@ -66,6 +68,12 @@ fn emmy_ir_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     statement::register_statement_types(m)?;
     m.add_function(wrap_pyfunction!(statement::_statement_from_text, m)?)?;
     body::register(m)?;
+    fragment::register(m)?;
+    lambda::register(m)?;
+    loops::register(m)?;
+    fold::register(m)?;
+    ptx::register(m)?;
+    m.add("NotTold", m.py().get_type::<convert::NotTold>())?;
     elementwise_tables(m)?;
     Ok(())
 }

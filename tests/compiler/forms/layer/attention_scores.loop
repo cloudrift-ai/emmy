@@ -1,0 +1,13 @@
+# Attention scores: each query of 4 heads with each key of 2 key heads, one key head for a group of 2, scaled by one over
+# the root of the head size. A sequence of 3, a head of 6.
+# body
+for h in 0..4:
+  for i in 0..3:
+    for j in 0..3:
+      for p in 0..6:
+        f32 q = load Q[h, i, p]
+        f32 k = load K[h / 2, j, p]
+        m = q * k
+        s <- add(s, m) over p
+      z = 0.40824830532073975 * s
+      O[h, i, j] = z

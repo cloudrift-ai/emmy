@@ -1,0 +1,24 @@
+# One nest walks i then j, the other j then i, both over X[i, j]: one nest, one load of X.
+# body, kernels
+for i in 0..8:
+  for j in 0..4:
+    f32 x = load X[i, j]
+    p = x * 2
+    P[i, j] = p
+for j in 0..4:
+  for i in 0..8:
+    f32 x = load X[i, j]
+    q = x + 1
+    Q[i, j] = q
+# form
+sub s_4b97ddd75e8b(p0 in 0..8, p1 in 0..4) -> v0:
+  f32 in0 = load X[p0, p1]
+  v0 = 2.0 * in0
+sub s_96533df166ba(p0 in 0..8, p1 in 0..4) -> v0:
+  f32 in0 = load X[p0, p1]
+  v0 = in0 + 1.0
+for a0 in 0..32:
+  v0 = call s_4b97ddd75e8b[X](a0 / 4, a0 % 4)
+  v1 = call s_96533df166ba[X](a0 / 4, a0 % 4)
+  P[a0 / 4, a0 % 4] = v0
+  Q[a0 / 4, a0 % 4] = v1

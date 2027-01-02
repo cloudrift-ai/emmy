@@ -27,8 +27,13 @@ Preparation bundles `tokenizer.json` and the checkpoint's actual `chat_template.
 exists. Checkpoint tests compare rendered text and token IDs against Transformers for multilingual input, whitespace,
 special tokens, and multi-turn assistant history. Incremental decoding retains incomplete Unicode bytes. Final decode
 flushes incomplete output consistently with the checkpoint decoder, including genuine replacement characters.
+The text module owns each response's incremental decoder, token count, EOS and stop handling, and final flush. The
+worker validates the prepared prompt's context budget, starts generation, and drives GPU steps and bounded output.
 
 ## API contract
+
+The handler validates and admits requests, submits worker jobs, and waits for prompt preparation. A completion owns
+the response metadata and formats either SSE events or collected JSON; the streaming body owns the output receiver.
 
 The API exposes `/health`, `/v1/models`, `/v1/completions`, and `/v1/chat/completions`. Completions accept one text
 prompt; chat accepts system, user, and assistant messages, their content text or OpenAI parts, text and, for a pack that
@@ -71,18 +76,38 @@ patch order, the interpolation and the positions to hand cases; on the two probe
 resized transparent one, the token IDs, patch rows (bit for bit), corners, rotary rows and M-RoPE positions equal
 transformers' processor's.
 
-## Admission, cancellation, and failures
+## Admission, scheduling, cancellation, and failures
 
-One owned semaphore permit travels with each worker job. Additional requests receive HTTP 429. The output channel
-holds eight events; a slow client stops further GPU submission when it fills. Dropping either a streaming body or a
-non-streaming handler closes the receiver. The worker checks that cancellation signal before each GPU step and while
-waiting for output capacity. It stops future submissions, waits for the current step, and only then releases admission.
-No unbounded request queue or background drain defeats backpressure.
+`--max-num-seqs` (one by default) owned semaphore permits bound the accepted requests; one travels with each worker job,
+and a request above them receives HTTP 429. The worker thread is the scheduler of the [native
+design](../../emmy/serving/native/ARCHITECTURE.md) ("Concurrent requests"). A thread of its own prepares each arrived
+prompt in arrival order and reports it started, so a slow preparation, an image URL's download (30 s at most), holds
+back only the requests after it, never a running one. The scheduler admits waiting requests in arrival order while the
+request memory holds the oldest one's region, so a request never passes an older one; a request leaves the queue only
+once admitted. Each turn it runs the oldest running request's own step (a prefill chunk, a step of a prompt with an
+image, or a step whose verify reach no longer fits the request's region), or one batched turn of every other running
+request, batched verify steps where the pack drafts, alternating while both wait. At one request this is the single
+request's chunks, then its decode or verify steps.
+
+The request memory is one region of the whole context at `--max-num-seqs 1`, today's footprint, and
+`--kv-cache-memory-bytes` is refused there. Above one it is what `--gpu-memory-utilization` (0.9 by default) of the
+device leaves after the programs load, the fraction this instance's own (other processes' memory is not counted), or
+`--kv-cache-memory-bytes`, both vLLM's flags with vLLM's meaning; the server refuses to start if that cannot hold the
+window and one request's state blocks.
+
+The output channel holds eight events. A request whose channel is full holds its next outputs and sits out the turns
+until its client reads, so a slow client stops its own GPU work, not the others'. Dropping either a streaming body or a
+non-streaming handler closes the receiver. The worker checks that signal before each turn: a cancelled request is
+retired, its region freed, and only then is its admission released. A finished request's region is freed at once, and
+its admission when its last outputs are sent. No unbounded request queue or background drain defeats backpressure.
 
 The generator synchronizes each step at its CPU observation boundary. Execution or decoding failures make readiness
 false, release device state while admission is still held, report an error, and retire the execution thread. There is
 no automatic retry or context recreation. A failed or panicking worker requires process restart. Invalid requests
 fail before GPU submission and do not retire a healthy runtime.
+
+A failure ends every running and waiting request with the same error, each sent once its channel has room, so a
+client that does not read holds back no other's.
 
 Readiness remains false during load. SIGINT or SIGTERM makes it false, cancels active generation, drains HTTP tasks,
 and joins the execution thread. A 30-second shutdown deadline retires the process if GPU completion or transport
@@ -92,10 +117,13 @@ cannot finish. This does not promise recovery from a hung GPU inside the same pr
 
 `make native-dist` packages `emmy-server` and `emmy-runtime-worker` from the same locked workspace build in one
 platform-specific archive named with the source revision. Install both in the launcher's PATH. Server startup never
-invokes Cargo. A compatible NVIDIA driver is required; a prepared artifact needs neither Python nor NVCC on PATH.
+invokes Cargo. A compatible NVIDIA driver is required; a prepared artifact needs neither Python nor ptxas on PATH.
 
-Cargo tests cover HTTP validation, SSE, usage, failure visibility, admission, bounded output, and disconnect behavior.
+Cargo tests cover HTTP validation, SSE, usage, failure visibility, admission, bounded output, disconnect behavior, and
+the scheduler's choice of turn. The GPU tests of batched steps (`tests/serving/native/test_batch_gpu.py`) also run the
+real server on tiny surrogates at 8 and 32 requests ("Concurrent requests" in the native design records what they
+check).
 Opt-in Python tests accept `--native-checkpoint` for tokenizer/template parity and `--native-artifact` for HTTP GPU
-qualification. The latter starts the real server with Python and NVCC absent from PATH and checks seeded replay,
+qualification. The latter starts the real server with Python and ptxas absent from PATH and checks seeded replay,
 streaming parity, stop strings, limits, busy responses, cancellation recovery, and clean shutdown. These functionality
 checks establish neither a serving speedup nor production throughput.

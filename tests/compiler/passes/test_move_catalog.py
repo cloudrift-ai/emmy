@@ -22,7 +22,6 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.frontend.ir import MatmulOp
 from emmy.compiler.ir.schedule import Reduce, Tile, Work, derive_workers, resolve_site_tile
-from emmy.compiler.ir.schedule.catalog import MAX_BLOCK_THREADS as _MAX_BLOCK_THREADS
 from emmy.compiler.ir.schedule.catalog import coop_reduce_moves, scalar_tile_moves
 from emmy.compiler.ir.schedule.classic.schedule import packed_works
 from emmy.compiler.ir.stmt import parse_body
@@ -32,6 +31,7 @@ from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.knob import axis_of, complete_kernel_row, family_of, family_value, is_off_value
 from emmy.compiler.pipeline.passes.tile._fromloop import fold_from_loop
 from emmy.compiler.pipeline.pipeline import Run
+from emmy.gpu import MAX_THREADS_PER_BLOCK as _MAX_BLOCK_THREADS
 from tests.compiler.terms import contraction, projection
 
 # The hand-computed legal products as explicit literals — the per-cell tile, one-dimensional thread
@@ -250,7 +250,7 @@ def _rows_of(tile, ctx=None) -> list[dict]:
     from importlib import import_module
 
     classic_forks = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").classic_forks
-    out = classic_forks(tile, "k", {}, ctx or Context.from_target((12, 0)))
+    out = classic_forks(tile, {}, ctx or Context.from_target((12, 0)))
     return [dict(leaf.knobs) for leaf in iter_leaves(out)]
 
 
@@ -313,7 +313,11 @@ def test_matmul_leaf_set_equals_the_scalar_catalog(monkeypatch):
     assert rows, "the term enumerated nothing"
     serial = [r for r in rows if not str(family_value(r, "REDUCE") or "")]
     offered = {(str(family_value(r, "TILE") or ""), str(r.get("WORK", ""))) for r in serial}
-    assert offered == {_stored(p) for p in scalar_tile_moves()}
+    # A product of two f32 operands also offers the tiles of its tensor-core cells, beside the scalar ones: the
+    # TF32 cell, and the bf16 cells that round its operands.
+    tf32 = {pair for pair in offered if pair[0].startswith("mma_m16n8k8_tf32_f32/")}
+    rounded = {pair for pair in offered if pair[0].startswith(("mma_m16n8k16_bf16_f32/", "wgmma_"))}
+    assert tf32 and rounded and offered - tf32 - rounded == {_stored(p) for p in scalar_tile_moves()}
 
 
 def test_f32_computed_a_contraction_offers_a_tiled_scalar_row():
@@ -414,20 +418,19 @@ def _gemv_tile(ctx):
 
 
 def test_a_kernel_pin_with_no_split_keeps_its_piece_unsplit(monkeypatch):
-    """``REDUCE@place_<token>=coop-t`` names the piece by the token its name carries: the split fork
+    """``REDUCE@<name>=coop-t`` names the piece by its name: the split fork
     reads it like a bare pin with no ``g`` half and offers the unsplit tree alone, where it used to miss
     the pin and offer every split."""
-    from dataclasses import replace
     from types import SimpleNamespace
 
     from emmy.compiler.pipeline.passes.tile._split import split_forks
 
     for var in ("EMMY_REDUCE", "EMMY_WORK"):
         monkeypatch.delenv(var, raising=False)
-    root = SimpleNamespace(op=replace(_gemv_tile(Context.from_target((9, 0))), name="k_x__place_ab12"), id="add_7__place_ab12_0")
+    root = SimpleNamespace(op=_gemv_tile(Context.from_target((9, 0))), id="add_7__place_ab12_0")
     assert len(split_forks(None, root)) > 1, "unpinned, the GEMV offers its splits"
-    monkeypatch.setenv("EMMY_WORK@place_ab12", "t128")
-    monkeypatch.setenv("EMMY_REDUCE@place_ab12", "coop-t")
+    monkeypatch.setenv(f"EMMY_WORK@{root.op.name}", "t128")
+    monkeypatch.setenv(f"EMMY_REDUCE@{root.op.name}", "coop-t")
     assert len(split_forks(None, root)) == 1
 
 

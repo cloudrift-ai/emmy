@@ -29,7 +29,7 @@ tests/compiler/passes/
 ├── test_optimization_rules.py      # optimization rules (structural + correctness)
 ├── test_fusion_rules.py            # maximal/multi-output fusion structure and Loop-runner correctness
 ├── test_matcher.py                 # Pattern matcher unit tests
-├── test_maximal_fusion.py          # maximal fusion: every kernel boundary is a correctness boundary (golden programs too)
+├── test_maximal_fusion.py          # maximal fusion: every kernel boundary is a correctness boundary (golden programs too); each region joined once
 ├── test_twisted_rewrite.py         # general exp-family Tile rewrite: softmax and masked/unmasked SDPA
 ├── test_matmul_rules.py            # matmul-specific rewrite rules
 ├── test_reduction_rules.py         # reduction-pattern rewrite rules
@@ -38,21 +38,25 @@ tests/compiler/passes/
 ├── test_partition_planner_forks.py # partition-planner fork generation
 ├── test_launch_geometry_rules.py   # launch-geometry pass
 ├── test_move_catalog.py           # schedule catalogs, site trees, and independent-root compatibility
-├── test_cut_forks.py              # fused/cut Fold-edge offers and pinned CUDA lowering
+├── test_cut_forks.py              # fused/cut offers over a kernel's subroutines and pinned CUDA lowering
+├── test_cut_pieces.py             # output regions, composed cuts, piece pins, recorded routes and their restamp
+├── test_kept_value.py             # a value of a step kept in its kernel: the seam, the kept kernel, every backend
 ├── test_placement_routing.py       # frontend placement pins, routing rows, and MIMO preservation
 ├── test_layout_forks.py            # transposed constant layout, measured choice, pins, and golden body
 ├── test_split_fresh_kernels.py    # generic cross-CTA Fold splitting and fresh-piece invariants
 ├── test_batched_matvec_unit_row.py # per-batch matvec MMA and numerical parity
 ├── test_masked_tile.py             # masked-tile pass (dynamic-shape boundary guard)
 ├── test_chunk_early_stop.py        # the chunk tier's stream bounds, read off the coordinate masks where the loop opens
+├── test_chunk_loop.py              # an unrolled loop over chunks fuses into one copy of its work, and matches eager
 ├── test_grouped_decode_attention.py # native decode attention: one cache read per key-value group, split over partials
+├── test_one_form_per_computation.py # 21 spellings of a causal convolution are one computation with one key, at 2 to 9 tokens
 ├── test_stage_inputs_classify.py   # Stage-input classifier
 ├── test_lowering_accuracy.py       # 040 / 060 / 070 + TMA end-to-end CUDA accuracy
 ├── test_knob_pinning.py            # EMMY_KNOBS-pinned regression configs (article-reproduction tile/transport sweep)
 ├── test_warp_specialize_deadlock.py # WS=1 stranded-TMA deadlock (Qwen3 k_linear_mean_reduce) regressions
 ├── test_tile_naming.py             # provenance-driven k_<op>_<suffix> kernel naming
 ├── test_shared_constant_cone.py    # one broadcast constant, two sibling cones — one declaration per scope
-├── test_cut_workspace_boundary_store.py # a cut re-spells the consumer's boundary stores, not only its term
+├── test_cut_workspace_boundary_store.py # every store of a cut's pieces reads a value its piece defines
 └── test_pipeline_semantics.py      # full pass chain (decompose → opt → fuse) vs numpy
 ```
 
@@ -72,7 +76,7 @@ entry. `tests/compiler/conftest.py` owns the `run_graph` parametrized fixture.
 | `008_conv_transpose1d.py` | `ConvTranspose1dOp` | —          | ✓ (polyphase, ± padding) |
 | `009_conv2d.py`    | `Conv2dOp`              | —          | ✓ (± padding)     |
 | `010_sdpa.py`      | `SdpaOp`                | ✓          | ✓                 |
-| `020_silu.py`      | `ElementwiseOp("silu")` | ✓ (f16/bf16 opmath; f32/f64 controls) | ✓                 |
+| `020_operation_texts.py` | every operation Loop IR does not hold | ✓ (types, PTX) | ✓ (against torch, at f16, bf16 and f32) |
 | `030_pow.py`       | `ElementwiseOp("pow")`  | ✓          | ✓                 |
 | `040_linear.py`    | `LinearOp`              | ✓          | ✓ (± bias)        |
 | `070_matmul.py`    | `MatmulOp`              | ✓          | ✓ (± bias)        |
@@ -92,13 +96,20 @@ entry. `tests/compiler/conftest.py` owns the `run_graph` parametrized fixture.
 ### Lowering to loops and fusion (`passes/loop/lowering/` + `passes/loop/fusion/`)
 
 Lowering wraps each surviving tensor primitive (elementwise / reduce / scan / indexmap / gather) in a single-op
-`LoopOp`. Fusion takes a maximal downstream region; separate terminal branches become output ports, and
-one splicer worklist inlines common producers once across all roots. `test_fusion_rules.py` runs lowering followed by
-fusion as a single pass; `tests/compiler/ir/loop/test_splicer.py` covers the multi-root worklist and scope rules
-and output equivalence clusters directly, while the pass tests exercise the resulting graph through Loop and CUDA
-lowering.
-`test_roll_recurrence.py` keeps a chain that re-derives no state when fused (`x * x * x`, `tanh(tanh(x))`) in that
-fused region, while chains that read their state at another cell, or whose states are read outside the chain, roll.
+`LoopOp`. Fusion takes a maximal downstream region; separate terminal branches become output ports, and the join makes
+each loop's stored value a subroutine and each read of it a call, so a producer two roots read is one value.
+`test_fusion_rules.py` runs lowering followed by fusion as a single pass; `tests/compiler/ir/loop/test_splicer.py`
+covers several roots, the scope rules and output equivalence clusters directly, while the pass tests exercise the
+resulting graph through Loop and CUDA lowering. A fused kernel is written out but for its recurrences;
+`tests/compiler/ir/loop/test_subroutine.py` holds two projections against one operand, each read once, to one reduction
+and no subroutine, and `test_subroutine_seams.py` holds a kernel to its stored definition, calls and all.
+`test_maximal_fusion.py` holds the partition itself: every join's kernel is a kernel of the fused graph, the pass read
+again on its own result joins nothing, and three graphs built by hand on which two legal choices exclude each other fuse
+into the same kernels under five hash seeds. `test_roll_recurrence.py` keeps a chain that re-derives no state when fused
+(`x * x * x`, `tanh(tanh(x))`) in that fused region, while chains that read their state at another cell, or whose states
+are read outside the chain, roll. `test_chunk_loop.py` holds a Python loop over chunks to one copy of its work: the
+fused kernel of a loop with no state, written out, has the same statements at 4 and at 8 chunks, and so does the chunked
+gated delta rule's, and both match eager on the host runner.
 
 | Rule file                                    | Op                                     | Tested via                                                                         |
 |----------------------------------------------|----------------------------------------|------------------------------------------------------------------------------------|
@@ -109,6 +120,7 @@ fused region, while chains that read their state at another cell, or whose state
 | `loop/lowering/040_lower_gather.py`          | `GatherOp` → `LoopOp`                  | `test_torch_ops.py::test_gather`                                                   |
 | `loop/lowering/090_spell_store_rounding.py` | public narrowing boundary → typed copy | `test_spell_store_rounding.py`                                                     |
 | `loop/fusion/010_merge_loop_ops.py`          | `LoopOp` → `LoopOp` (splice)           | `test_fusion_rules.py` (fixpoint)                                                  |
+| `loop/fusion/020_type_loads.py`              | `LoopOp` → `LoopOp` (loads typed)      | `test_range_is_a_coordinate.py` (the fold), `test_subroutine_seams.py` (the seams) |
 
 Numerical correctness for lowered and merged kernels runs through the
 numpy backends in three places:
@@ -127,17 +139,19 @@ numpy backends in three places:
 
 ### Tile lowering (`passes/tile/`)
 
-Independent equal-domain output sweeps have structural and numerical reform checks. Flat and rectangular output
-views become one shared-input contraction, and both results are compared with NumPy. Transposed output domains
-prove one or two shared input coordinates across differently named reduction axes, with distinct row/channel values
-and preserved output index order. Equal single-axis symbolic domains and windows stay intact. Unequal domains or
-windows, incompatible or repeated input coordinates, cross-coordinate dependencies, variable capture, scalar
-coordinate uses, and repeated output buffers retain their existing form. Separate Fold tests hold expression
+Independent equal-domain output sweeps have structural and numerical reform checks. Equal flat sweeps become one
+shared-input contraction, and both results are compared with NumPy. Sweeps whose axes do not pair one to one stay
+apart: a rectangular sweep flattened onto a flat one, or the axes a transposed domain leaves beside its shared input
+coordinates, would be read as digits of the other's loop, which the merge of sibling nests matches to no whole loop.
+Equal single-axis symbolic domains and windows stay intact. Unequal domains or windows, incompatible or repeated input
+coordinates, cross-coordinate dependencies, variable capture, scalar coordinate uses, and repeated output buffers
+retain their existing form. Separate Fold tests hold expression
 substitution to its parameter-binding and closure contracts.
 
 `test_twisted_rewrite.py` traces softmax, SDPA, and causal SDPA through total lift and the same `020_twisted` rule,
 then checks the resulting carrier arity, the derived contraction sites, and that plain and causal SDPA reach both MMA
-sites through the CUDA pipeline. The direct projection boundary exhaustively compares its production rows with the
+sites through the CUDA pipeline. It also runs pairs over one row and over two rows of a buffer on the host: only the
+first fuse, and every kernel computes what it did before the rewrite. The direct projection boundary exhaustively compares its production rows with the
 literal compatible subset of the independent Cartesian product before checking materialization. The plain-reduction
 boundary also compares the production set with that literal reference: its independent product contains mismatched
 node and kernel worker choices that only the compatibility relation may reject. `test_schedule_walk.py` pins the
@@ -179,32 +193,14 @@ sharing, hit equality, read-only payloads, and the keying that holds pin states,
 sample apart. `test_move_catalog.py` checks that independent
 roots with reversed M/N readings combine only when their tile
 widths and unit counts match on the physical output axes, and that f32 computed-A contractions retain scalar
-output-tile rows when no MMA atom applies. `test_cut_forks.py` proves that `040_schedule` does not call the schedule
-enumerator while an undecided cuttable seam remains, and calls it once placement is decided. It also checks fused and
-closed Fold-edge choices for SDPA score
-production, causal SDPA, and multi-output roots, then pins each representative cut through CUDA lowering, and proves
-that a named child can consume successive placement pins, including a site exposed by the first cut, while an unknown
-later pin remains unmatched. It also checks
-child-identity schedule receipts round-trip: under a pinned cut each child's stored identity decodes only its own
-kernel's schedule rows and keys its evidence row by that identity, including when target-boundary drift makes the
-regenerated
-Loop target contain several kernels and the stored identity must select one. Direct
-contraction-operand cuts remain strict xfails until Tile IR represents their materialized workspace dtype.
-The row-address tests check that one block workspace feeds packed-pair readers, that an out-of-bounds pair stays
-separate, and that a CUDA cut matches independent matrix and reshape results.
-The output-owning cut has its own group there: which seams own an output, that realizing one leaves single-output
-pieces whose placements gain a grid axis, that a piece takes the projection statements its own store reads, and that
-independent outputs remain cuttable when their grids agree. Shared epilogue statements prevent output ownership. The
-shared-epilogue shape is spelled in Python rather than taken from a case: both corpus shapes join their branches with
-an empty root body, so the body-splitting half of the ownership rule has no case to exercise it.
-This group is the ONLY coverage the output-owning cut has, and the corpus deliberately carries none. A case's
-`offered` stage materializes the complete row set of the kernel set it pins, and the cut's whole point is to give a
-multi-root kernel a real grid — the NVFP4 encode's packed-code piece then has six contraction roots offering ~1400
-rows each, and their composition is past enumerating. Pinning the contraction seams beside it shrinks every piece to
-at most two roots and does enumerate, and a route spelled on the parent's tree replays from evidence since the cut
-pass offers the composed arm a measured route row names (`attention/rmsnorm-qk-sdpa-composed-cut.json` closed that
-gap). So the numerics of a cut kernel set stay unproven on hardware until the first holds; the tests here prove the
-structure only.
+output-tile rows when no MMA atom applies. `test_cut_forks.py` covers the placement fork over a kernel's subroutines:
+which values are seams, that one producer serves every reader of a value read at several coordinates, the dtype a
+workspace holds, that the pieces of a cut compute what the fused kernel computes when run on the host, and each
+representative cut pinned through CUDA lowering. `test_cut_pieces.py` covers what a cut leaves: the output regions and
+the full-projection cut, a named piece consuming successive placement pins while an unknown pin stays unmatched,
+recorded routes and their restamp onto fresh pieces, and the cross-CTA splits of a cut kernel set.
+`test_subroutine_seams.py` covers a stored kernel holding no call, the outlined body its seams are read from, and
+their spelling.
 The recipe program's monoid laws are covered
 independently by `tests/compiler/ir/pure/test_twist.py`; end-to-end softmax and attention accuracy remain covered by
 the e2e suites.

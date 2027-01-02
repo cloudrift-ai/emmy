@@ -4,11 +4,12 @@ A case file is a golden with one traced program and one target kernel; its rows 
 compiler is expected to realize — one per kernel of the set the target compiles to — and its routing rows the
 kernel-set decisions that mint the pieces. ``realized``, ``built`` and ``correct`` ask the whole set of the compile
 the way a deploy would: the case is the compile's only evidence, strict, and no hand pin rides beside it
-(:func:`evidence_scope`). Everything here is GPU-free except :func:`built` and :func:`correct`.
+(:func:`evidence_scope`). Everything here is GPU-free except :func:`correct`; :func:`built` needs ptxas.
 """
 
 from __future__ import annotations
 
+import functools
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -86,9 +87,15 @@ class Case:
         return tuple(self.document.compute_cap)
 
     def context(self) -> Context:
-        """The case's own context — its declared capability, never the live card's. This is what makes the GPU-free
-        stages machine-independent, so an sm_70 lockout is exercised on any box."""
-        return Context.from_target(self.compute_cap)
+        """The case's own context — its declared capability and its regime, never the live ones. This is what makes the
+        GPU-free stages machine-independent, so an sm_70 lockout is exercised on any box."""
+        return Context.from_target(self.compute_cap, precision=self.regime)
+
+    def live_context(self) -> Context:
+        """This machine's card under the case's regime. A context keeps the regime of the moment it is made, and a row
+        is found under its own alone, so one made under the process's setting finds none of the case's."""
+        with pinned_knobs(self.regime):
+            return Context.probe()
 
     def program(self):
         """The target kernel as a standalone program, its weights bound beside its twin's — what every stage starts from."""
@@ -184,11 +191,13 @@ def complete(
     """The document with a row for every kernel of each target's set and a routing row for every decision that
     mints one.
 
-    Each target is compiled with the document as its evidence; a kernel no row schedules gets a row of its own — that
-    kernel, the input regime, and the schedule row the compile realized on it (a traced-only row of it takes that
-    row); each kernel-set decision the compile took is recorded as the splice watcher reports it. A row naming a
-    kernel the set does not run — one a decision cuts, or one the compiler no longer mints — is dropped, and the
-    kernel standing in its place gets a fresh row. Strict evidence then has a row at every fork, each kernel's own.
+    Each traced program is compiled as the compiler receives it, with the document as its evidence: a kernel lowered
+    from its stored body instead may come in another order of statements, and a row is read in its own order alone. A
+    kernel no row schedules gets a row of its own — that kernel, the input regime, and the schedule row the compile
+    realized on it (a traced-only row of it takes that row); each kernel-set decision the compile took is recorded as
+    the splice watcher reports it. A row naming a kernel the set does not run — one a decision cuts, or one the
+    compiler no longer mints — is dropped, and the kernel standing in its place gets a fresh row. Strict evidence then
+    has a row at every fork, each kernel's own.
     ``settled`` maps a row name's prefix before the first ``.`` — the captured graph's key (``g000`` …) — to the weight
     layouts that program compiled with in its runner (``settled_layouts``), so the set completed is the set serving
     runs. ``pins`` maps the same prefix to the kernel-set pins that program was captured under, which its compile
@@ -200,14 +209,11 @@ def complete(
     from emmy.compiler.pipeline.search.golden import evidence_scope  # noqa: PLC0415
     from emmy.compiler.wire import kernel_bindings, kernel_tile  # noqa: PLC0415
 
-    ctx = Context.from_target(tuple(document.compute_cap))
     ran: set[str] = set()
-    for target in document.targets():
-        seed = next((row for row in document.rows if row.kernel == target.ref), None)
-        seed = seed or next(
-            row
-            for row in document.rows
-            if (document.path_to(row.kernel) or [None])[0] and document.path_to(row.kernel)[0].parent == target.ref
+    traced = {target.ref: target.traced for target in document.targets()}
+    for program in dict.fromkeys(traced.values()):
+        seed = next(
+            row for row in document.rows if traced.get(path[0].parent if (path := document.path_to(row.kernel)) else row.kernel) == program
         )
         regime = {str(name): value for name, value in seed.pins.items() if family_of(str(name)) not in KERNEL_DECISION_FAMILIES}
         taken: list = []
@@ -215,16 +221,17 @@ def complete(
         layouts = (settled or {}).get(seed.name.split(".", 1)[0], {})
         cuts = (pins or {}).get(seed.name.split(".", 1)[0], {})
         with evidence_scope([_measured(document)]), pinned_knobs({**regime, **cuts}), settled_layouts(layouts):
-            graph = Pipeline.build(CUDA_PASSES).with_strategies(watcher).run(target.program({}), ctx=ctx, db=None)
+            ctx = Context.from_target(tuple(document.compute_cap))
+            graph = Pipeline.build(CUDA_PASSES).with_strategies(watcher).run(document.program(program), ctx=ctx, db=None)
         for parent, arm, pieces in taken:
-            stored = document.add_kernel(definition(parent, parent.name))
-            children = [document.add_kernel(definition(piece, piece.name)) for piece in pieces]
+            stored = document.add_kernel(definition(parent))
+            children = [document.add_kernel(definition(piece)) for piece in pieces]
             arm = {str(k): str(v) for k, v in arm.items()}
             document.add_routing(RoutingRow(stored.ref, arm, tuple(c.ref for c in children)))
         for node in graph.nodes.values():
             if not isinstance(node.op, CudaOp) or (tile := kernel_tile(node.op)) is None:
                 continue
-            stored = document.add_kernel(definition(tile, node.op.kernel_name))
+            stored = document.add_kernel(definition(tile))
             ran.add(stored.ref)
             realized = dict(schedule_row_key(dict(node.op.knobs or {})))
             existing = [index for index, row in enumerate(document.rows) if row.kernel == stored.ref and row.pins == regime]
@@ -233,7 +240,7 @@ def complete(
             if existing:
                 document.rows[existing[0]] = replace(document.rows[existing[0]], knobs=realized)
                 continue
-            name = seed.name if seed.kernel == stored.ref else f"{seed.name}.{stored.exact_identity[:12]}"
+            name = seed.name if seed.kernel == stored.ref else f"{seed.name}.{stored.name}"
             document.rows.append(Row(name=name, kernel=stored.ref, bindings=kernel_bindings(tile), pins=dict(regime), knobs=realized))
     document.rows[:] = [row for row in document.rows if row.kernel in ran]
     return document
@@ -305,6 +312,22 @@ def realized(case: Case) -> str | None:
     return None
 
 
+def unformed(case: Case) -> list[str]:
+    """The case's rows whose kernel its compile never forms: no kernel the lowered graph launches is the stored one, by
+    its exact identity or by its key, the two a pick finds a stored kernel by. Such a row decides nothing. The
+    compile's strict evidence never asks for it, so ``realized`` does not miss it, and a case that lost the kernel it
+    was written for still passes."""
+    from emmy.compiler.ir.cuda.ir import CudaOp  # noqa: PLC0415
+    from emmy.compiler.wire import kernel_tile  # noqa: PLC0415
+
+    graph, _taken = lowered(case, case.context())
+    tiles = (kernel_tile(node.op) for node in graph.nodes.values() if isinstance(node.op, CudaOp))
+    formed = [definition(tile) for tile in tiles if tile is not None]
+    exact, keys = {kernel.exact_identity for kernel in formed}, {kernel.key.text for kernel in formed} - {None}
+    stored = ((row, case.document.kernel(row.kernel)) for row in case.rows)
+    return [row.name for row, kernel in stored if kernel.exact_identity not in exact and kernel.key.text not in keys]
+
+
 def _untaken_decisions(case: Case, taken: list[dict[str, str]]) -> list[str]:
     """The kernel-set decisions the case records that no splice of the compile carried: each ``PLACE`` key marked
     ``cut`` (a bare one is any cut), and each ``REDUCE`` value with a cross-CTA ``g<n>`` half (matched on that half
@@ -330,24 +353,52 @@ def _unstamped_families(knobs: dict, rows: list[dict]) -> set[str]:
     return wanted - stamped
 
 
-def built(case: Case):
-    """Stage 2 — nvcc accepts the kernel the evidence picks. Returns the compiled graph, raising on refusal."""
-    from emmy.compiler.backend.cuda.program import CompiledProgram  # noqa: PLC0415
-    from emmy.compiler.backend.gpu_lock import gpu_lock  # noqa: PLC0415
+@functools.cache
+def assembles(compute_cap: tuple[int, int]) -> bool:
+    """Whether the installed ptxas assembles code for a card of ``compute_cap``: the one of CUDA 13 no longer takes
+    ``sm_70``, which an older toolkit's does."""
+    import subprocess  # noqa: PLC0415
+    import tempfile  # noqa: PLC0415
 
-    graph, _taken = lowered(case, Context.probe())
-    with gpu_lock():
-        CompiledProgram.build(graph, seeded_inputs(case.program()))
+    from emmy.emmy_ir import compile_ptx, parse_body  # noqa: PLC0415
+
+    from emmy.compiler.backend.cuda import ptxas  # noqa: PLC0415
+    from emmy.compiler.dtype import F32  # noqa: PLC0415
+    from emmy.compiler.ir.kernel.interface import Interface, Param  # noqa: PLC0415
+
+    major, minor = compute_cap
+    body = "Grid(axes=(i in 0..256), decode=(thread_idx.x), block_threads=256):\n    f32 x = load a[i]\n    f32 o[i] = x"
+    interface = Interface((Param("a", "input", F32, "a"), Param("o", "output", F32, "o")), {}, 0)
+    probe, _ = compile_ptx("probe", parse_body(body), interface, sm=major * 10 + minor)
+    with tempfile.TemporaryDirectory() as scratch:
+        text = Path(scratch) / "probe.ptx"
+        text.write_text(probe)
+        command = [ptxas.ptxas_path(), f"-arch=sm_{major}{minor}", "-o", str(Path(scratch) / "probe.cubin"), str(text)]
+        return subprocess.run(command, capture_output=True).returncode == 0
+
+
+def built(case: Case):
+    """Stage 2 — ptxas assembles every kernel the evidence picks, for the case's declared card. GPU-free: the code is
+    the case's at its declared capability, as :func:`realized` lowers it. Returns the lowered graph, raising on a
+    refusal."""
+    from emmy.compiler.backend.cuda import ptxas  # noqa: PLC0415
+    from emmy.compiler.ir.cuda.ir import CudaOp  # noqa: PLC0415
+
+    graph, _taken = lowered(case, case.context())
+    for node in graph.nodes.values():
+        if isinstance(node.op, CudaOp):
+            ptxas.compile_to_cubin(node.op.kernel_source, node.op.kernel_name)
     return graph
 
 
-def correct(case: Case, compiled) -> None:
-    """Stage 3 — the kernel the evidence picks computes the reference answer: the kernel's traced ops run on the
-    numpy backend (``GoldenFile.reference_program``); a kernel with no exact frontend twin compares against the
-    same-input greedy execution of the same program."""
+def correct(case: Case) -> None:
+    """Stage 3 — the kernel the evidence picks computes the reference answer on the card: the kernel's traced ops run
+    on the numpy backend (``GoldenFile.reference_program``); a kernel with no exact frontend twin compares against
+    the same-input greedy execution of the same program."""
     from emmy.compiler.backend.cuda.backend import CudaBackend  # noqa: PLC0415
     from emmy.compiler.backend.numpy import NumpyBackend  # noqa: PLC0415
 
+    compiled, _taken = lowered(case, case.live_context())
     program = case.program()
     sources = {}
     feed = seeded_inputs(program, sources=sources)
@@ -361,22 +412,39 @@ def correct(case: Case, compiled) -> None:
         want, _ = reference.run(reference.compile(specialize_program(twin, bindings)), input_data=twin_feed)
     else:
         greedy = CudaBackend()
-        want, _ = greedy.run(greedy.compile(program.copy()), input_data=dict(feed))
+        with pinned_knobs(case.regime):
+            want, _ = greedy.run(greedy.compile(program.copy()), input_data=dict(feed))
     narrow = _has_narrow_operand(program)
     for name in program.outputs:
-        got, reference = _comparable(program, name, np.asarray(result.outputs[name]), np.asarray(want.outputs[name]))
-        np.testing.assert_allclose(got, reference, err_msg=f"{case.id}: output {name}", **_tolerance(narrow, reference))
+        got, reference = np.asarray(result.outputs[name]), np.asarray(want.outputs[name])
+        if (dtype := program.buffer(name).dtype.name) in _CODE_DTYPES:
+            got, reference = _code_steps(got, dtype), _code_steps(reference, dtype)
+            # A comparison an all-zero output passes checks nothing: the case's inputs leave the reference at zero.
+            assert np.any(reference != 0), f"{case.id}: output {name} is zero in the reference"
+            off = np.abs(got - reference)
+            assert off.max() <= 1 and off.mean() <= CODE_FLIPS, f"{case.id}: output {name}: {np.count_nonzero(off)} codes off"
+            continue
+        tolerance = _tolerance(narrow, reference)
+        assert not np.allclose(np.zeros_like(reference), reference, **tolerance), f"{case.id}: output {name} is zero in the reference"
+        np.testing.assert_allclose(got, reference, err_msg=f"{case.id}: output {name}", **tolerance)
 
 
-def _comparable(program, name: str, got: np.ndarray, reference: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The two sides of one output as the VALUES they stand for. A packed-pair output (two e2m1 codes to the byte)
-    is decoded first: its bytes are not values, and the same value has two spellings at zero."""
-    from emmy.compiler.dtype import decode_f4x2  # noqa: PLC0415
+#: Outputs stored as fp8 or fp4 codes. Re-encoding a value turns a drift far under the tolerance into a flip to the
+#: next code wherever the value sits at a rounding boundary, so these compare by code: no code more than one step
+#: from the reference's, and at most ``CODE_FLIPS`` of them one step away. A wrong kernel moves far more of them.
+_CODE_DTYPES = ("f8e4m3", "f8e5m2", "f4e2m1x2")
+CODE_FLIPS = 0.01
 
-    tensor = program.buffer(name)
-    if tensor is not None and tensor.dtype.logical_elems == 2 and got.dtype == np.uint8 and reference.dtype == np.uint8:
-        return decode_f4x2(got), decode_f4x2(reference)
-    return got, reference
+
+def _code_steps(codes: np.ndarray, dtype: str) -> np.ndarray:
+    """Each code as its signed position on its dtype's grid, so adjacent values are one apart. A sign-magnitude code
+    orders its magnitude bits; a byte of e2m1 pairs holds two codes, and zero has two spellings."""
+    codes = codes.astype(np.int64)
+    if dtype == "f4e2m1x2":
+        codes, sign = np.stack([codes & 0xF, codes >> 4], axis=-1), 0x8
+    else:
+        sign = 0x80
+    return np.where(codes & sign, -(codes & (sign - 1)), codes & (sign - 1))
 
 
 def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> dict[str, np.ndarray]:
@@ -384,6 +452,7 @@ def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> d
     not saturate. A symbolic axis resolves to its own ``Dim`` hint — the size ``emmy run`` already resolves a
     symbolic reproducer to. An input is a BUFFER name, not a node id."""
     from emmy.compiler.dim import DEFAULT_SEQ_HINT, Dim  # noqa: PLC0415
+    from emmy.compiler.dtype import encode_f8  # noqa: PLC0415
     from emmy.compiler.ir.base import ConstantOp  # noqa: PLC0415
     from emmy.compiler.loader.binder import bind_constants  # noqa: PLC0415
 
@@ -395,7 +464,19 @@ def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> d
         shape = tuple(dim.as_static() if dim.is_static else (dim.hint or DEFAULT_SEQ_HINT) for dim in dims)
         return (rng.standard_normal(shape) * 0.05).astype(np.float32)
 
-    feed: dict[str, np.ndarray] = {name: seeded(program.buffer(name).shape) for name in program.inputs}
+    def stored(dims, dtype) -> np.ndarray:  # noqa: ANN001
+        """Seeded values held in ``dtype``. A float array cast to a byte carrier would be all zeros, so an fp8 buffer
+        holds the codes of unit-sized non-negative values (a block scale's size and sign: smaller ones underflow its
+        codes, and the block-scaled mma reads them unsigned), and a buffer of e2m1 pairs, every byte of which is two
+        values, random bytes."""
+        values = seeded(dims)
+        if dtype.name in ("f8e4m3", "f8e5m2"):
+            return encode_f8(np.abs(values) * 20, dtype.name)
+        if dtype.logical_elems == 2 and dtype.np == np.uint8:
+            return rng.integers(0, 256, values.shape, dtype=np.uint8)
+        return values
+
+    feed: dict[str, np.ndarray] = {name: stored(program.buffer(name).shape, program.buffer(name).dtype) for name in program.inputs}
     for node_id, node in program.nodes.items():
         # A constant the runtime derives from a symbolic extent (a dynamic mean's count) is the backend's to fill.
         if not isinstance(node.op, ConstantOp) or node_id in feed or node.op.context_value is not None:
@@ -404,7 +485,11 @@ def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> d
         parts = op.source_parts or (((op.source_path, op.source_shape or node.output.shape),) if op.source_path else ())
         for path, shape in parts:
             if path not in sources:
-                sources[path] = seeded(shape)
+                sources[path] = stored(shape, node.output.dtype)
+                if sources[path].size == 1 and sources[path].dtype == np.float32:
+                    # A checkpoint's one-number constant is a quantizer's scale: positive, and of one size whatever the
+                    # draw, so no block scale taken against it changes sign or falls under the smallest fp8 code.
+                    sources[path] = (0.05 + 0.05 * np.abs(np.tanh(20 * sources[path]))).astype(np.float32)
         if not parts:
             feed[node_id] = np.array([op.value], dtype=np.float32) if op.value is not None else seeded(node.output.shape)
     # Both graphs bind the same source weights through their own transpose / reshape chains.
@@ -413,7 +498,7 @@ def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> d
 
 
 #: Dtypes narrow enough that rounding the OPERANDS dominates the comparison.
-_NARROW_DTYPES = ("f16", "bf16", "e4m3", "e5m2")
+_NARROW_DTYPES = ("f16", "bf16", "f8e4m3", "f8e5m2", "f4e2m1x2")
 
 
 def _has_narrow_operand(program) -> bool:
@@ -429,19 +514,18 @@ def _has_narrow_operand(program) -> bool:
 def _tolerance(narrow: bool, reference: np.ndarray) -> dict[str, float]:
     """Comparison bounds, scaled by the reference's own peak when an operand is narrow: the drift bound is roughly K
     times the peak times the operand epsilon, so a constant either fails the long case or stops asserting anything
-    about the short one."""
+    about the short one, and a floor under the peak would pass a kernel that writes zeros."""
     if not narrow:
         return {"rtol": 1e-4, "atol": 1e-5}
     peak = float(np.max(np.abs(reference))) if reference.size else 0.0
-    return {"rtol": 0.05, "atol": max(5e-3, 0.05 * peak)}
+    return {"rtol": 0.05, "atol": 0.05 * peak}
 
 
 # --- latency ------------------------------------------------------------------------------------
 #
 # The stages above answer "can this schedule be realized and is it correct". This answers "and is it still as fast
 # as it was" — the failure a lockout leaves behind when the compiler quietly stops selecting a schedule and falls
-# back to a slower tier. It cannot ride the correctness walker: `make test` compiles at `-Xcicc -O1`, which is not a
-# measurement lane.
+# back to a slower tier. It cannot ride the correctness walker: `make test` never measures.
 
 #: Where a stored latency stops being a match. MEASURED, not guessed: ten estimates per case over four repeats on an
 #: idle RTX 5090, spanning 1.5 us to 579 us, put the best-of-three estimator's own run-to-run spread at a median of
@@ -486,14 +570,13 @@ def bench_command(case: Case, output: Path) -> list[str]:
 
 def measure(case: Case, *, within: float | None = None) -> tuple[list[float], float]:
     """Best-of-N emmy microseconds for the case's own schedule, and the torch.compile number. Stops early once a
-    sample lands at or below ``within``. Deployable optimization is forced: the correctness lane's `-O1` changes
-    runtime performance."""
+    sample lands at or below ``within``."""
     import json  # noqa: PLC0415
     import os  # noqa: PLC0415
     import subprocess  # noqa: PLC0415
     import tempfile  # noqa: PLC0415
 
-    environment = {**os.environ, "EMMY_NVCC_FLAGS": ""}
+    environment = dict(os.environ)
     samples: list[float] = []
     tcompile = 0.0
     with tempfile.TemporaryDirectory(prefix="emmy_corpus_bench_") as directory:

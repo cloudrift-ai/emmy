@@ -2,7 +2,6 @@
 a window) prints as its text and reads back; every stored kernel and lowered Kernel IR round-trips. The text of each
 statement type on its own is the crate's test."""
 
-import json
 from textwrap import dedent
 
 import pytest
@@ -15,19 +14,19 @@ from emmy.compiler.ir.stmt import (
     Accum,
     Assign,
     Body,
-    Carry,
+    Call,
     Cond,
     Init,
     Let,
     Load,
     Loop,
-    Pre,
+    Recur,
     Select,
     SelectBranch,
     Statement,
-    StridedLoop,
     Write,
     ZeroPrologue,
+    normalize_body,
     parse_body,
 )
 from tests.compiler.realization import helpers
@@ -40,7 +39,6 @@ STATEMENTS = [
     (Load(names=("in0", "in1"), input="x", index=(A0,), dtype=F8E4M3), "f8e4m3 in0, in1 = load x[a0]"),
     (Load(("in0",), "x", (A0,), carried="unpack"), "in0 = load x[a0] carried=unpack"),
     (Load(("in0",), "model.layers.0.weight", (A0,)), "in0 = load `model.layers.0.weight`[a0]"),
-    (Pre("p", "state", (A0, Literal(0, "int"))), "p = pre state[a0, 0]"),
     (Assign("v1", apply("multiply", "in0", "in1")), "v1 = in0 * in1"),
     (Assign("v1", apply("exp", "in0"), F16), "f16 v1 = exp(in0)"),
     (Assign("load", Var("for")), "`load` = `for`"),
@@ -53,8 +51,7 @@ STATEMENTS = [
     (Accum("acc0", "v1"), "acc0 <- add(acc0, v1)"),
     (Accum("acc0", "v1", "maximum", F32, ("a1", "a2")), "f32 acc0 <- maximum(acc0, v1) over a1, a2"),
     (Accum("acc0", "v1", base="scaled"), "acc0 <- add(scaled, v1)"),
-    (Carry("state", "v", (A0, A1), 0.0), "state[a0, a1] <- v seed 0"),
-    (Carry("state", "v", (A0,), "state_in", F32), "f32 state[a0] <- v seed state_in"),
+    (Recur("x", (A0 - ONE, A1)), "x = recur(a0 - 1, a1)"),
     (Write("y", (A0, A1), ("v",)), "y[a0, a1] = v"),
     (Write("y", (A0,), values=("v0", "v1"), value_dtype=F16), "f16 y[a0] = (v0, v1)"),
     (Write("y", (A0,), ("v",), atomic=True), "y[a0] += v"),
@@ -64,14 +61,14 @@ STATEMENTS = [
         Select("v3", (SelectBranch("x", A0.lt(ONE)), SelectBranch("y", BinaryExpression(">=", A0, ONE)))),
         """\
         v3 = select:
-            x when a0 < 1
-            y when a0 >= 1""",
+          x when a0 < 1
+          y when a0 >= 1""",
     ),
     (
         Loop(Axis("a0", 4), (Write("y", (A0,), ("v",)),)),
         """\
         for a0 in 0..4:
-            y[a0] = v""",
+          y[a0] = v""",
     ),
     (Loop(Axis("a0", Dim("seq", hint=128)), (), unroll=True, seed=False), "for a0 in 0..seq~128 unroll=true seed=false:"),
     (Loop(Axis("a0", Dim(Var("seq") * Literal(2, "int"), hint=64)), ()), "for a0 in 0..seq * 2~64:"),
@@ -79,25 +76,24 @@ STATEMENTS = [
         Loop(Axis("kb", 16, window=Window(parent=Axis("ko", 32, window=Window(parent=K)), partition=True)), ()),
         "for kb in 0..16 window(parent=ko in 0..32 window(parent=k in 0..64), partition=true):",
     ),
-    (Loop(Axis("kb", 16, window=Window(base=A0, bound=A0 + ONE)), ()), "for kb in 0..16 window(base=a0, bound=a0 + 1):"),
     (Loop(Axis("kb", 16, window=Window()), ()), "for kb in 0..16 window():"),
     (
-        StridedLoop(K, Var("t"), Literal(32, "int"), (Write("y", (Var("k"),), ("v",)),)),
+        Loop.strided(K, Var("t"), Literal(32, "int"), (Write("y", (Var("k"),), ("v",)),)),
         """\
         for k in t..64 step 32:
-            y[k] = v""",
+          y[k] = v""",
     ),
     (
-        StridedLoop(K, Literal(0, "int"), Literal(8, "int"), (), unroll=True, end=Var("k_end")),
-        "for k in 0..64 step 8 until k_end unroll=true:",
+        Loop.strided(K, Literal(0, "int"), Literal(8, "int"), (), unroll=True, end=Var("k_end")),
+        "for k in 0..k_end of 64 step 8 unroll=true:",
     ),
     (
         Cond(A0.lt(ONE), (Write("y", (A0,), ("v",)),), (Write("y", (A0,), ("w",)),)),
         """\
         if a0 < 1:
-            y[a0] = v
+          y[a0] = v
         else:
-            y[a0] = w""",
+          y[a0] = w""",
     ),
     (Cond(A0.lt(ONE), ()), "if a0 < 1:"),
 ]
@@ -105,7 +101,7 @@ STATEMENTS = [
 
 def _exact(body: Body) -> list:
     """Everything the statements hold, including what equality leaves out: an axis's window, a dim's hint."""
-    axes = [stmt.axis for stmt in body.iter() if isinstance(stmt, (Loop, StridedLoop))]
+    axes = [stmt.axis for stmt in body.iter() if isinstance(stmt, Loop)]
     return [list(body.iter()), [(axis.window, axis.extent.hint) for axis in axes]]
 
 
@@ -124,12 +120,21 @@ def _stored_bodies(value) -> list:
 
 
 def test_every_corpus_kernel_reads_back_from_its_text():
-    stored = [Body.from_wire(wire) for path in helpers.case_files() for wire in _stored_bodies(json.loads(path.read_text()))]
+    """A stored kernel's text reads back as the body it was written from. A call compares its subroutine by object,
+    and a subroutine is one object once it is canonical: a kernel stored with its subroutines is compared by the
+    identity of its normal form, whose names are the writer's own."""
+    stored = [Body.from_wire(wire) for path in helpers.case_files() for wire in _stored_bodies(helpers.load_case(path).document.to_wire())]
     assert len(stored) > 200
+    kept = 0
     for body in stored:
         back = parse_body(str(body))
-        assert _exact(back) == _exact(body)
         assert str(back) == str(body)
+        if any(isinstance(stmt, Call) for stmt in body.iter()):
+            kept += 1
+            assert normalize_body(back).identity() == normalize_body(body).identity()
+        else:
+            assert _exact(back) == _exact(body)
+    assert kept, "the corpus holds a kernel stored with its subroutines"
 
 
 #: Six cases whose Kernel IR reaches every statement type the corpus lowers to; ``SetMaxNReg`` is in no corpus kernel.

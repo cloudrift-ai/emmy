@@ -1,7 +1,7 @@
-"""CUDA backend: ``Graph`` → lowered ``Graph[CudaOp]`` → nvcc → GPU.
+"""CUDA backend: ``Graph`` → lowered ``Graph[CudaOp]`` → ptxas → GPU.
 
 The compiled artifact is the lowered ``Graph`` itself — every compute
-node carries a rendered CUDA kernel source plus its launch geometry.
+node carries its kernel's PTX plus its launch geometry.
 """
 
 from __future__ import annotations
@@ -94,10 +94,6 @@ class CudaBackend(Backend):
             await self._async_worker_obj.aclose()
             self._async_worker_obj = None
 
-    async def warm_async_worker(self, *, wall_timeout_s: float = 60.0) -> None:
-        """Initialize the isolated worker before candidate timing begins."""
-        await self._async_worker().warmup(wall_timeout_s=wall_timeout_s)
-
     def compile(self, graph: Graph, *, ctx: Context | None = None) -> Graph:
         """Lower ``Graph`` → ``Graph[LoopOp]`` → ``Graph[TileOp]`` → ``Graph[CudaOp]``."""
         db = None
@@ -158,38 +154,26 @@ class CudaBackend(Backend):
         warmup: int = 5,
         num_iters: int | str = 20,
         on_iter=None,
-        nvcc_flags: str | None = None,
         capture_graphs: bool = True,
         input_data: dict | None = None,
     ) -> BenchmarkResult:
         """The in-process benchmarking entry point for ``CudaBackend`` (``emmy run --bench``).
 
-        ``nvcc_flags`` re-points this one bench's compile at a different opt level without
-        disturbing the ambient flags. ``input_data`` times the program on those inputs (the
+        ``input_data`` times the program on those inputs (the
         run's reference inputs) instead of the synthetic fill. Benches in-process via
         :func:`benchmark_program`: ``on_iter`` interleaves peer torch closures, which share
         torch state with this process and can't cross the subprocess boundary. The blocking
         bench runs directly on the event loop (it is the only work in flight), so ``async``
         here is just the uniform call shape."""
-        with config.nvcc_flags_override(nvcc_flags):
-            result = benchmark_program(
-                compiled,
-                input_data=input_data,
-                warmup=warmup,
-                num_iters=num_iters,
-                on_iter=on_iter,
-                compile_timeout_s=self.bench_compile_timeout_s,
-                run_timeout_s=self.bench_run_timeout_s,
-                capture_graphs=capture_graphs,
-            )
-        return BenchmarkResult(
-            time_ms=result.time_ms,
-            min_ms=result.min_ms,
-            num_launches=result.num_launches,
-            per_launch=result.per_launch,
-            captured=result.captured,
-            e2e_ms=result.e2e_ms,
-            e2e_min_ms=result.e2e_min_ms,
+        return benchmark_program(
+            compiled,
+            input_data=input_data,
+            warmup=warmup,
+            num_iters=num_iters,
+            on_iter=on_iter,
+            compile_timeout_s=self.bench_compile_timeout_s,
+            run_timeout_s=self.bench_run_timeout_s,
+            capture_graphs=capture_graphs,
         )
 
     async def bench_pinned_async(
@@ -236,6 +220,7 @@ class CudaBackend(Backend):
         accuracy: bool = False,
         want_ref: bool = False,
         strict_accuracy: bool = False,
+        ahead: tuple[Graph, ...] = (),
     ) -> dict:
         """``run --bench``'s greedy-row comparison (eager / torch.compile / emmy, plus the
         optional in-child accuracy verdict and wrong-answer reference) through this
@@ -255,4 +240,5 @@ class CudaBackend(Backend):
             accuracy=accuracy,
             want_ref=want_ref,
             strict_accuracy=strict_accuracy,
+            ahead=ahead,
         )

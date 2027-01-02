@@ -162,6 +162,49 @@ def test_multi_output_preserves_declared_order_and_single_output_tensor_contract
     np.testing.assert_allclose(single.numpy(), expected["final"], rtol=1e-4, atol=1e-4)
 
 
+def test_the_module_torch_compile_traces_holds_no_generator_expression():
+    """torch.compile traces the twin this module builds, and Dynamo on torch 2.14 (the last wheel with sm_70 kernels)
+    refused a generator expression in a CUDA twin, so a V100 record had no torch.compile time."""
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(torch_ref))
+    lines = [node.lineno for node in ast.walk(tree) if isinstance(node, ast.GeneratorExp)]
+    assert not lines, f"generator expressions at torch_ref.py lines {lines}"
+
+
+@pytest.mark.parametrize("steps", [4, 32])
+def test_a_result_is_dropped_after_its_last_use(steps):
+    """A chain holds the result it reads and the one it computes, however long it is. A result an output names, or one a
+    later step still reads, stays."""
+    import weakref
+
+    from torch.overrides import TorchFunctionMode
+
+    g = Graph()
+    g.add_node(InputOp(), [], Tensor("x", (3,)), node_id="x")
+    for i in range(steps):
+        g.add_node(ElementwiseOp(op="add"), [f"s{i - 1}" if i else "x", "x"], Tensor(f"s{i}", (3,)), node_id=f"s{i}")
+    g.add_node(ElementwiseOp(op="multiply"), [f"s{steps - 1}", "s0"], Tensor("end", (3,)), node_id="end")
+    g.inputs, g.outputs = ["x"], ["s1", "end"]
+    results, held = [], []
+
+    class Count(TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            out = func(*args, **(kwargs or {}))
+            if torch.is_tensor(out) and not any([r() is out for r in results]):
+                results.append(weakref.ref(out))
+            held.append(sum([r() is not None for r in results]))
+            return out
+
+    fn, inputs = torch_ref.build_callable(g, {"x": torch.ones(3)})
+    with Count():
+        kept, end = fn(*inputs)
+
+    assert kept.tolist() == [3.0] * 3 and end.tolist() == [2.0 * (steps + 1)] * 3
+    assert max(held) <= 4, "s0 and s1, which are read later, beside the step's own operand and result"
+
+
 @pytest.mark.parametrize(("dtype_name", "torch_dtype"), [("f16", torch.float16), ("f32", torch.float32)])
 def test_zero_width_pad_is_runnable_identity(dtype_name, torch_dtype):
     g = Graph()
@@ -188,6 +231,23 @@ def test_source_free_range_is_runnable_on_cpu():
 
     assert inputs == []
     torch.testing.assert_close(fn(), torch.arange(4, dtype=torch.int32), rtol=0, atol=0)
+
+
+def test_a_symbolic_range_takes_its_length_from_the_inputs():
+    """The positions of a cache's keys count to a program size, which the shape of a supplied tensor gives. A causal
+    mask compares them with one position."""
+    from emmy.compiler.dim import Dim
+
+    g = Graph()
+    g.add_node(InputOp(), [], Tensor("keys", ("cache", 2)), node_id="keys")
+    g.add_node(ConstantOp(name="position", value=2), [], Tensor("position", (1,), "i64"), node_id="position")
+    g.add_node(RangeOp(length=Dim("cache")), [], Tensor("at", ("cache",), "i64"), node_id="at")
+    g.add_node(ElementwiseOp(op="less_equal"), ["at", "position"], Tensor("seen", ("cache",), "bool"), node_id="seen")
+    g.inputs, g.outputs = ["keys"], ["seen"]
+
+    fn, inputs = torch_ref.build_callable(g, {"keys": torch.zeros(5, 2)})
+
+    assert fn(*inputs).tolist() == [True, True, True, False, False]
 
 
 def test_scan_sum_is_runnable_and_matches_torch():
@@ -226,6 +286,31 @@ def test_where_preserves_bool_condition_dtype_and_broadcasts():
     assert actual.dtype == torch.float32
     assert actual.shape == (2, 3)
     np.testing.assert_array_equal(actual.numpy(), expected)
+
+
+@pytest.mark.parametrize("dtype_name", ["f32", "i64"])
+@pytest.mark.parametrize("op", ["equal", "not_equal", "greater", "greater_equal", "less", "less_equal"])
+def test_comparisons_match_numpy_and_give_truth_values(op, dtype_name):
+    """A program that masks its keys by a position compares two integers; a comparison with a NaN is false, except
+    ``not_equal``. The operands broadcast."""
+    left, right = np.array([[-1, 0, 2, 7]]), np.array([[0], [2]])
+    dtype = np.dtype({"f32": np.float32, "i64": np.int64}[dtype_name])
+    arrays = {"left": left.astype(dtype), "right": right.astype(dtype)}
+    if dtype_name == "f32":
+        arrays["left"][0, 3] = np.nan
+    g = Graph()
+    g.add_node(InputOp(), [], Tensor("left", (1, 4), dtype_name), node_id="left")
+    g.add_node(InputOp(), [], Tensor("right", (2, 1), dtype_name), node_id="right")
+    g.add_node(ElementwiseOp(op=op), ["left", "right"], Tensor("out", (2, 4), "bool"), node_id="out")
+    g.inputs, g.outputs = ["left", "right"], ["out"]
+    assert torch_ref.is_runnable(g)
+    fn, inputs = torch_ref.build_callable(g, {name: torch.from_numpy(array) for name, array in arrays.items()})
+
+    actual = fn(*inputs)
+
+    assert actual.dtype == torch.bool
+    np.testing.assert_array_equal(actual.numpy(), NumpyBackend().run(g, input_data=arrays)[0].outputs["out"])
+    np.testing.assert_array_equal(actual.numpy(), getattr(np, op)(arrays["left"], arrays["right"]))
 
 
 @pytest.mark.parametrize(("dtype_name", "value", "expected_dtype"), [("bool", 1.0, torch.bool), ("i64", 7.0, torch.int64)])
@@ -367,6 +452,52 @@ def test_dynamic_w8a8_torch_compile_is_fullgraph():
     torch.testing.assert_close(actual, eager, rtol=1e-3, atol=1e-3)
 
 
+def test_a_copy_typed_at_an_fp8_format_encodes_its_value():
+    """A trace spells ``x.to(torch.float8_e4m3fn)`` as a copy whose output is typed FP8, as native serving's key-value
+    cache store is: the row it writes holds the FP8 codes of the values. A cast to the uint8 carrier would truncate
+    each number to an integer, and a negative one to a code that decodes to NaN."""
+    from emmy.compiler.dtype import F8E4M3, F32
+
+    g = Graph()
+    g.add_node(InputOp(), [], Tensor("x", (1, 4), F32), node_id="x")
+    g.add_node(InputOp(), [], Tensor("cache", (3, 4), F8E4M3), node_id="cache")
+    g.add_node(InputOp(), [], Tensor("row", (1,), "i64"), node_id="row")
+    copy = IndexMapOp(out_shape=(1, 4), sources=(IndexSource(input_idx=0, coord_map=(placeholder(0), placeholder(1))),))
+    g.add_node(copy, ["x"], Tensor("bits", (1, 4), F8E4M3), node_id="bits")
+    g.add_node(ScatterOp(axis=0), ["cache", "row", "bits"], Tensor("cache_next", (3, 4), F8E4M3), node_id="cache_next")
+    g.inputs, g.outputs = ["x", "cache", "row"], ["cache_next"]
+
+    x = torch.tensor([[-1.5, 0.375, 2.0, -448.0]])
+    cache = torch.full((3, 4), 1.0).to(torch.float8_e4m3fn).view(torch.uint8)
+    fn, inputs = torch_ref.build_callable(g, {"x": x, "cache": cache, "row": torch.tensor([1])})
+    out = fn(*inputs)
+
+    assert out.dtype == torch.uint8
+    torch.testing.assert_close(out.view(torch.float8_e4m3fn).float(), torch.tensor([[1.0] * 4, x[0].tolist(), [1.0] * 4]), rtol=0, atol=0)
+    exact, _ = torch_ref.build_callable(g, {"x": x, "cache": cache, "row": torch.tensor([1])}, compute_dtype=torch.float64)
+    torch.testing.assert_close(exact(*inputs), out, rtol=0, atol=0)
+
+
+def test_a_copy_of_fp8_cells_typed_at_a_wider_float_decodes_them():
+    """A trace spells ``keys.to(torch.float32)`` of an FP8 cache as a copy whose output is typed f32: it reads the values
+    the codes stand for. A copy that stays FP8 moves the codes."""
+    from emmy.compiler.dtype import F8E4M3, F32, decode_f8
+
+    g = Graph()
+    g.add_node(InputOp(), [], Tensor("keys", (16, 16), F8E4M3), node_id="keys")
+    turn = IndexMapOp(out_shape=(16, 16), sources=(IndexSource(input_idx=0, coord_map=(placeholder(1), placeholder(0))),))
+    g.add_node(turn, ["keys"], Tensor("values", (16, 16), F32), node_id="values")
+    g.add_node(turn, ["keys"], Tensor("codes", (16, 16), F8E4M3), node_id="codes")
+    g.inputs, g.outputs = ["keys"], ["values", "codes"]
+    bits = np.arange(256, dtype=np.uint8).reshape(16, 16)
+
+    fn, inputs = torch_ref.build_callable(g, {"keys": torch.from_numpy(bits)})
+    values, codes = fn(*inputs)
+
+    np.testing.assert_array_equal(values.numpy(), decode_f8(bits, "f8e4m3").T)
+    np.testing.assert_array_equal(codes.numpy(), bits.T)
+
+
 def test_matmul_softmax():
     g = Graph()
     g.add_node(InputOp(), [], Tensor("a", (4, 8)), node_id="a")
@@ -461,6 +592,36 @@ def test_indexmap_broadcast_of_a_sliced_intermediate_compiles(rows):
 
     expected = torch.exp(x)[..., :rows, None].expand(1, 48, 1, rows, rows)
     torch.testing.assert_close(torch.compile(fn, fullgraph=True)(*inputs), expected, rtol=1e-6, atol=1e-6)
+
+
+def test_indexmap_repeat_holds_no_coordinate_the_size_of_its_result():
+    """A cache's key heads repeated for its query heads, 8 to 32: the source axis is a quotient of the output's, no view.
+    Each coordinate takes eight bytes a cell, so held over the whole result they took 22 GiB at 131,072 cached tokens."""
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    heads, quarter = placeholder(0), BinaryExpression("/", placeholder(0), Literal(4, "int"))
+    graph = _imap_graph([(8, 64, 16)], (32, 64, 16), (IndexSource(input_idx=0, coord_map=(quarter, placeholder(1), placeholder(2))),))
+    keys = torch.randn(8, 64, 16)
+    fn, inputs = torch_ref.build_callable(graph, {"in0": keys})
+    made = []
+
+    class Watch(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            out = func(*args, **(kwargs or {}))
+            made.append(out)
+            return out
+
+    with Watch():
+        repeated = fn(*inputs)
+    torch.testing.assert_close(repeated, keys.repeat_interleave(4, dim=0), rtol=0, atol=0)
+    assert max(tensor.numel() for tensor in made if tensor.dtype in (torch.int64, torch.bool)) <= 64
+
+    # Two sources by a predicate over one axis, and a constant for the rest: each cell takes the first that holds.
+    first = IndexSource(input_idx=0, coord_map=(quarter, placeholder(1), placeholder(2)), select=heads.lt(Literal(8, "int")))
+    rest = IndexSource(input_idx=0, coord_map=(Literal(7, "int"), placeholder(1), placeholder(2)))
+    fn, inputs = torch_ref.build_callable(_imap_graph([(8, 64, 16)], (32, 64, 16), (first, rest)), {"in0": keys})
+    expected = torch.cat((keys[:2].repeat_interleave(4, dim=0), keys[7:].expand(24, 64, 16)))
+    torch.testing.assert_close(fn(*inputs), expected, rtol=0, atol=0)
 
 
 def test_indexmap_cat_with_select():
@@ -594,6 +755,27 @@ def test_fp4_rounding_boundaries_and_all_codes():
 def test_fp4_reference_rejects_nan():
     with pytest.raises(RuntimeError, match="NaN"):
         torch_ref._elementwise_callable("to_f4e2m1")([torch.tensor([float("nan")])])
+
+
+def test_fp4_reference_without_validation_encodes_nan_like_the_kernel():
+    # No assert: every midpoint comparison of a NaN is false, so it encodes to the zero code, signed by its sign bit,
+    # which is what the compiled encode (``emmy_to_f4e2m1``) returns.
+    nan = torch.tensor([float("nan")])
+    codes = torch_ref._elementwise_callable("to_f4e2m1", validate=False)([torch.cat([nan, -nan])])
+    torch.testing.assert_close(codes, torch.tensor([0, 8], dtype=torch.uint8), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("validate", [True, False])
+def test_build_callable_states_the_fp4_checks_only_when_validating(monkeypatch, validate):
+    asserts = []
+    monkeypatch.setattr(torch, "_assert_async", lambda *a, **k: asserts.append(a))
+    g = Graph()
+    g.add_node(InputOp(), [], Tensor("x", (4,), "f32"), node_id="x")
+    g.add_node(ElementwiseOp(op="to_f4e2m1"), ["x"], Tensor("codes", (4,), "i32"), node_id="codes")
+    g.inputs, g.outputs = ["x"], ["codes"]
+    fn, inputs = torch_ref.build_callable(g, {"x": torch.tensor([0.5, -1.0, 2.9, 7.0])}, validate=validate)
+    fn(*inputs)
+    assert bool(asserts) is validate
 
 
 def test_packed_fp4_table_lookup():

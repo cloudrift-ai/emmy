@@ -1,20 +1,28 @@
-"""Fuse the Loop subgraph into its regions, one splice each.
+"""Fuse the Loop subgraph into its regions: join each region into one kernel.
 
 A region is the set of ``LoopOp`` nodes one kernel computes, and the graph decides every region
 before any is merged (:func:`regions`): the partition is a function of the graph alone, so the
-kernel set is the same whatever order the producers are visited in. Fusion has only correctness
-boundaries. Neither tile lifting, nor scheduling, nor speed narrows it, and a region the splicer
-cannot build is a compiler bug it raises, never a smaller region.
+kernel set is the same whatever order the producers are visited in. A region is whole when it is
+decided, so each is joined once, from the loops the lowering wrote: a joined kernel is a region of
+its own in the graph its join leaves, and never a member of a later join. Fusion has only
+correctness boundaries. Neither tile lifting, nor scheduling, nor speed narrows it, and a region
+the join cannot build is a compiler bug it raises, never a smaller region.
+
+A region is joined, not written out (``assembly.joined``): the value each loop stores is a subroutine, and a load of
+another loop's buffer a call of it, in a loop's own statements and in a recurrence it holds. Which subroutines stay
+is the kernel's normal form's to say, and so is what an unrolled recurrence becomes: joined, each of its states is a
+subroutine that calls the one before, and the normal form writes such a chain as one recurrence. A kernel that holds
+a recurrence is a member of its region like any other. Which values of the merged kernel are stored, the states
+among them, is the cut's choice at the lift.
 """
 
 from __future__ import annotations
 
 from emmy.compiler.graph import Graph, Node
-from emmy.compiler.ir.loop import LoopOp, observes_running_accumulator
+from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.loop.fusion._region import (
     build_merged_region,
-    carries_state,
     live_outputs_of,
     wrap_multi_output_fragment,
     writes_in_place,
@@ -48,9 +56,7 @@ def _packed(graph: Graph, node: Node) -> bool:
 def regions(graph: Graph) -> dict[str, frozenset[str]]:
     """Every loop's region, by member — the partition of the Loop subgraph fusion merges.
 
-    Some nodes no region holds: a kernel that carries a state (the splice inlines a store into its
-    readers, and a state is stored once per step, not once), an ordered prefix output
-    (:func:`observes_running_accumulator`) and any op that is not a loop. A region also stops at a
+    No region holds an op that is not a loop. A region also stops at a
     packed buffer it computes (:func:`_packed`): the producer stays, its readers begin another. A
     kernel that writes in place (:func:`writes_in_place`) is such a stop too, and so is the producer of
     the buffer it writes over: the output is that buffer's memory with some cells restored, a value no
@@ -61,7 +67,8 @@ def regions(graph: Graph) -> dict[str, frozenset[str]]:
     chain of loop edges joins them. Equal boundaries are what keep a region convex: a path between
     two members through a node outside would put that node, or a boundary past it, upstream of one
     member and not the other, so the merged kernel never depends on a node that depends on it. Two regions a loop
-    edge joins then merge while their union stays convex (:func:`_joined`).
+    edge joins then merge while their union stays convex (:func:`_joined`). Any two regions no path joins then merge
+    too, in the order of the graph (:func:`_joined`): loops that only sit side by side are one kernel.
 
     A cut materializes every buffer crossing it, so a loop whose every reader sits in one other region
     joins it: stored where it is, its value is read once, at whatever shape it happens to have — a
@@ -74,11 +81,7 @@ def regions(graph: Graph) -> dict[str, frozenset[str]]:
     """
     order = graph.topological_order()
     nodes = graph.nodes
-    fusable = {
-        nid
-        for nid in order
-        if isinstance(nodes[nid].op, LoopOp) and not (carries_state(nodes[nid].op) or observes_running_accumulator(nodes[nid].op))
-    }
+    fusable = {nid for nid in order if isinstance(nodes[nid].op, LoopOp)}
     stops = {nid for nid in fusable if _packed(graph, nodes[nid]) or writes_in_place(nodes[nid])}
     stops |= {
         producer.id
@@ -122,7 +125,7 @@ def regions(graph: Graph) -> dict[str, frozenset[str]]:
                 held[region_of[nid]].discard(nid)
                 held[target].add(nid)
                 region_of[nid] = target
-    # A member released from between two others may leave them unconnected: a region is one chain.
+    # A member released from between two others may leave them unconnected: a region an edge joins is one chain.
     member = dict(region_of)
     for nid in fusable:
         member[nid] = nid
@@ -133,8 +136,8 @@ def regions(graph: Graph) -> dict[str, frozenset[str]]:
     grouped: dict[str, set[str]] = {}
     for nid in fusable:
         grouped.setdefault(find(nid), set()).add(nid)
-    groups = list(grouped.values())
-    return {nid: frozenset(members) for members in _joined(graph, order, fusable, stops, clash, downstream, groups) for nid in members}
+    groups = _joined(graph, position, fusable, stops, clash, downstream, list(grouped.values()))
+    return {nid: frozenset(members) for members in groups for nid in members}
 
 
 def _clashes(graph: Graph, fusable: set[str], downstream: dict[str, set[str]]) -> dict[str, set[str]]:
@@ -160,7 +163,7 @@ def _apart(clash: dict[str, set[str]], first: set[str], second: set[str]) -> boo
 
 def _joined(
     graph: Graph,
-    order: list[str],
+    position: dict[str, int],
     fusable: set[str],
     stops: set[str],
     clash: dict[str, set[str]],
@@ -170,19 +173,33 @@ def _joined(
     """``groups`` with every two joined by a loop edge merged while the union stays convex. Equal boundaries part two
     loops one of which reads past a boundary the other does not (a scan feeding only one), though nothing lies between
     them: the union is still one kernel when every node on a path between its members can join it, no member
-    reads past a stop of its own, and no two members clash (:func:`_clashes`)."""
-    upstream: dict[str, set[str]] = {nid: set() for nid in order}
+    reads past a stop of its own, and no two members clash (:func:`_clashes`). A path is one of the graph of regions:
+    it enters a region at one loop and leaves it from any other, so two regions never come to read each other, each
+    convex among the nodes alone.
+
+    Then every two regions no such path joins merge, short of two that clash: their union is convex, and neither needs
+    the other's outputs. The pairs are taken in the order of the graph's first loop of each. One pass is the fixpoint:
+    a merge only adds paths and members, so a pair it refuses stays refused."""
+    upstream: dict[str, set[str]] = {nid: set() for nid in position}
     for nid, below in downstream.items():
         for other in below:
             upstream[other].add(nid)
     group_of = {nid: index for index, members in enumerate(groups) for nid in members}
 
+    def beyond(members: set[str], reach: dict[str, set[str]]) -> set[str]:
+        """Every node a path of the graph of regions leads to from ``members``, along ``reach``."""
+        found = set().union(*(reach[nid] for nid in members))
+        entered: set[int] = set()
+        while fresh := {group_of[nid] for nid in found & fusable} - entered:
+            entered |= fresh
+            found.update(*(groups[index] for index in fresh), *(reach[nid] for index in fresh for nid in groups[index]))
+        return found
+
     def union(first: int, second: int) -> set[int] | None:
         joined = {first, second}
         while True:
             members = set().union(*(groups[index] for index in joined))
-            between = set().union(*(downstream[nid] for nid in members)) & set().union(*(upstream[nid] for nid in members))
-            outside = between - members
+            outside = (beyond(members, downstream) & beyond(members, upstream)) - members
             if not outside:
                 break
             if not outside <= fusable:
@@ -192,21 +209,33 @@ def _joined(
             return None
         return joined
 
+    def side_by_side(first: int, second: int) -> bool:
+        """Whether no path of the graph of regions joins the two regions."""
+        return not (beyond(groups[first], downstream) & groups[second] or beyond(groups[second], downstream) & groups[first])
+
+    def merge(first: int, second: int) -> bool:
+        if first == second or (joined := union(first, second)) is None:
+            return False
+        keep = min(joined)
+        for index in joined - {keep}:
+            groups[keep] |= groups[index]
+            groups[index] = set()
+        group_of.update({member: keep for member in groups[keep]})
+        return True
+
     merged = True
     while merged:
         merged = False
-        for nid in order:
-            for user in graph.users(nid) if nid in fusable else ():
-                if user not in fusable or group_of[user] == group_of[nid]:
-                    continue
-                if (joined := union(group_of[nid], group_of[user])) is None:
-                    continue
-                keep = min(joined)
-                for index in joined - {keep}:
-                    groups[keep] |= groups[index]
-                    groups[index] = set()
-                group_of.update({member: keep for member in groups[keep]})
-                merged = True
+        for nid in position:
+            # Two unions can each be legal and not both: the edges are taken in the order of the graph.
+            for user in sorted(graph.users(nid), key=position.get) if nid in fusable else ():
+                if user in fusable:
+                    merged |= merge(group_of[nid], group_of[user])
+    heads = sorted((min(members, key=position.get) for members in groups if members), key=position.get)
+    for at, head in enumerate(heads):
+        for other in heads[at + 1 :]:
+            if side_by_side(group_of[head], group_of[other]):
+                merge(group_of[head], group_of[other])
     return [members for members in groups if members]
 
 
@@ -215,13 +244,13 @@ def rewrite(match: Match, producer: Node) -> Graph:
     region = regions(graph).get(producer.id)
     if region is None or len(region) < 2:
         raise RuleSkipped("the producer is a region of its own")
-    live_outputs = live_outputs_of(graph, region)
-    if not live_outputs:
+    live = live_outputs_of(graph, region)
+    if not live:
         raise RuleSkipped("nothing reads the region")
-    merged = build_merged_region(graph, region, live_outputs)
+    merged = build_merged_region(graph, region, live)
     if merged is None:
-        raise ValueError(f"fusion cannot splice the region of {producer.id!r}: {sorted(region)}")
-    fragment, output_map = wrap_multi_output_fragment(graph, merged, live_outputs)
+        raise ValueError(f"fusion cannot join the region of {producer.id!r}: {sorted(region)}")
+    fragment, output_map = wrap_multi_output_fragment(graph, merged, live)
     match.consumed = set(region)
-    match.output = live_outputs[0] if len(live_outputs) == 1 else output_map
+    match.output = next(iter(output_map)) if len(output_map) == 1 else output_map
     return fragment

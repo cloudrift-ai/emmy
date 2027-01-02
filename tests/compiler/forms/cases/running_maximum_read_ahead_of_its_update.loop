@@ -1,0 +1,27 @@
+# An accumulator is read where it stands. The online softmax's rescale reads the old maximum ahead of the update and the
+# new one in the same step, and the sum's update reads what reads the sum: no cycle, and each read stays on its side of
+# the update.
+# body
+for i in 0..8:
+  for k in 0..4:
+    x = load X[i, k]
+    m_new = maximum(m, x)
+    scale = exp(m - m_new)
+    p = exp(x - m_new)
+    m <- maximum(m, x) over k
+    s_old = s * scale
+    s <- add(s_old, p) over k
+  O[i] = s
+# form
+for a0 in 0..8:
+  for a1 in 0..4:
+    in0 = load X[a0, a1]
+    v0 = maximum(acc1, in0)
+    v1 = in0 - v0
+    v2 = exp(v1)
+    v3 = acc1 - v0
+    v4 = exp(v3)
+    v5 = acc0 * v4
+    acc0 <- add(v5, v2) over a1
+    acc1 <- maximum(acc1, in0) over a1
+  O[a0] = acc0

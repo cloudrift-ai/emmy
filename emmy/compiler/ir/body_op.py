@@ -6,12 +6,13 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 
 from frozendict import frozendict
 
 from emmy.compiler.dtype import F32
-from emmy.compiler.ir.base import ConstantOp, Op, buffer_types
-from emmy.compiler.ir.stmt import Body, Load, Statement, Write, ZeroPrologue
+from emmy.compiler.ir.base import Op, buffer_types
+from emmy.compiler.ir.stmt import Body, Load, Statement, Write, ZeroPrologue, optimize_body
 from emmy.compiler.ir.stmt import pretty_body as _pretty_body_stmts
 from emmy.compiler.tensor import Tensor
 
@@ -19,11 +20,10 @@ from emmy.compiler.tensor import Tensor
 @dataclass(frozen=True)
 class BodyOp(Op):
     """Shared base for IR ops that carry a structured :class:`Body` of
-    stmts plus a kernel name — ``LoopOp`` (loop IR), ``KernelOp`` (kernel
-    IR). Provides:
+    stmts — ``LoopOp`` (loop IR), ``KernelOp`` (kernel IR). Provides:
 
-    - ``body`` / ``name`` fields, plus a ``__post_init__`` that coerces
-      tuple-bodies to :class:`Body`,
+    - the ``body`` field, plus a ``__post_init__`` that coerces tuple-bodies to :class:`Body`,
+    - ``name``, computed from the kernel's exact identity,
     - ``__iter__`` over the body's deep stmt iterator,
     - ``loads`` / ``writes`` typed iters,
     - a unified ``pretty_body`` returning the indented body listing
@@ -43,13 +43,27 @@ class BodyOp(Op):
     has no Load / Write naming a buffer the dict doesn't cover."""
 
     body: Body = field(default_factory=Body)
-    name: str = ""
+
+    @cached_property
+    def name(self) -> str:
+        """The kernel's name, computed from its exact identity (:func:`~emmy.compiler.wire.kernel_name`)."""
+        from emmy.compiler.wire import kernel_name  # noqa: PLC0415 — the wire module imports the IR
+
+        return kernel_name(self)
 
     def __post_init__(self) -> None:
         Op.__post_init__(self)
-        if not isinstance(self.body, Body):
-            object.__setattr__(self, "body", Body.coerce(self.body))
+        # Seed the positional ABI before the body's form reorders independent reads and writes; the
+        # matcher later refreshes these placeholders in graph order.
+        object.__setattr__(self, "body", Body.coerce(self.body))
         self._seed_io_placeholders()
+        object.__setattr__(self, "body", self._formed(self.body))
+
+    @staticmethod
+    def _formed(body: Body) -> Body:
+        """The form this op's body takes at construction: the optimizing half of the normal form, with the order and
+        the names as its builder wrote them. ``LoopOp`` takes the whole normal form, which its identity reads."""
+        return optimize_body(body)
 
     def _seed_io_placeholders(self) -> None:
         """Populate empty ``inputs`` / ``outputs`` with body-derived names
@@ -62,23 +76,9 @@ class BodyOp(Op):
             object.__setattr__(self, "outputs", frozendict({n: Tensor(n, (), F32) for n in out_names}))
 
     def _derive_io_names(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """Walk the body once; aggregate per-stmt
-        :meth:`Statement.external_reads` / :meth:`Statement.external_writes` and
-        filter out any name covered by some stmt's
-        :meth:`Statement.local_decls` (smem / staged buffers). Returns
+        """The body's external buffers (:attr:`Body.buffers`: kernel-local declarations left out) as
         ``(input_names, output_names)`` in body first-use order."""
-        decls: set[str] = set()
-        for s in self:
-            decls.update(s.local_decls())
-        ins: dict[str, None] = {}
-        outs: dict[str, None] = {}
-        for s in self:
-            for r in s.external_reads():
-                if r not in decls:
-                    ins.setdefault(r, None)
-            for w in s.external_writes():
-                if w not in decls:
-                    outs.setdefault(w, None)
+        ins, outs = self.body.buffers
         # A buffer the body both reads and writes is in place — a recurrence reading its own
         # earlier steps — and is one output param, not an input too.
         return tuple(name for name in ins if name not in outs), tuple(outs)
@@ -120,8 +120,8 @@ class BodyOp(Op):
         # ABI order is graph order. Body normalization may reorder independent
         # sibling nests, so retaining body first-use/write order would swap MIMO
         # arguments even though the buffer keys still match.
-        refreshed_inputs = {name: tensor for name in node.inputs if (tensor := _tensor_for_buffer(graph, name)) is not None}
-        refreshed_outputs = {name: tensor for name in node.buffer_names() if (tensor := _tensor_for_buffer(graph, name)) is not None}
+        refreshed_inputs = {name: tensor for name in node.inputs if (tensor := graph.buffer(name)) is not None}
+        refreshed_outputs = {name: tensor for name in node.buffer_names() if (tensor := graph.buffer(name)) is not None}
         # Keep matcher-known external/delegated buffers that are not graph ports.
         refreshed_inputs.update((name, tensor) for name, tensor in self.inputs.items() if name not in refreshed_inputs)
         refreshed_outputs.update((name, tensor) for name, tensor in self.outputs.items() if name not in refreshed_outputs)
@@ -138,22 +138,6 @@ class BodyOp(Op):
         label themselves; duplicating it here would just rot."""
         return "\n".join(_pretty_body_stmts(self.body, "    "))
 
-    def _body_identity(self, *, structural: bool = True, typed: bool = False):
+    def _body_identity(self, *, typed: bool = False):
         """Override :meth:`Op._body_identity`: the stored body IS this op's Loop-IR body."""
-        return self.body.identity(structural=structural, types=buffer_types(self) if typed else None)
-
-
-def _tensor_for_buffer(graph, name: str) -> Tensor | None:  # noqa: ANN001 — Graph lives in compiler.graph; would cycle to import.
-    """Return the graph tensor traveling under buffer ``name`` (any output
-    slot of its producer), but for ``ConstantOp`` producers stamp
-    ``constant=True`` (and ``value`` for scalar literals) onto a fresh
-    Tensor so downstream consumers can recognize literal-scalar buffers
-    without re-querying the graph for ConstantOp predecessors. ``None``
-    when the buffer isn't a graph buffer (matcher-known external)."""
-    t = graph.buffer(name)
-    if t is None:
-        return None
-    node = graph.producer(name)
-    if isinstance(node.op, ConstantOp):
-        return Tensor(t.name, t.shape, t.dtype, constant=True, value=node.op.value)
-    return t
+        return self.body.identity(types=buffer_types(self, self.body) if typed else None)

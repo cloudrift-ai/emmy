@@ -16,8 +16,6 @@ serial step is the instance at the injected singleton.
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import pytest
 
 from emmy.compiler.dim import Dim
@@ -366,13 +364,12 @@ def test_fusing_a_shared_dependent_reuses_only_an_equal_carried_state(name, conf
     axes = {axis.name: axis for axis in SCOPE}
     pivot = denominator.fuse(SOFTMAX, axes)
     if conflict == "injection":
-        pivot = replace(pivot, lift=replace(pivot.lift, body=parse_body("let one = 2.0")))
-    dependent = replace(
-        denominator,
+        pivot = pivot.replace(lift=pivot.lift.replace(body=parse_body("let one = 2.0")))
+    dependent = denominator.replace(
         operands=(score, pivot),
         init=(1.0,) if conflict == "seed" else (0.0,),
         base=Lambda.componentwise(("add",), (name,)),
-        lift=replace(denominator.lift, params=("k", "score", "maximum", "unused")),
+        lift=denominator.lift.replace(params=("k", "score", "maximum", "unused")),
     )
     if conflict is not None:
         with pytest.raises(ValueError, match="conflicting definitions of twisted state 'd'"):
@@ -403,16 +400,38 @@ def test_shared_twisted_state_equality_compares_bound_operand_values(parameter, 
     )
     axes = {axis.name: axis for axis in SCOPE}
     pivot = expectation.fuse(SOFTMAX, axes)
-    dependent = replace(
-        expectation,
+    dependent = expectation.replace(
         operands=(score, pivot, slab(parameter, buffer, "k", "n")),
-        lift=replace(expectation.lift.rename({"v": parameter}), params=("k", "score", "maximum", "unused", parameter)),
+        lift=expectation.lift.rename({"v": parameter}).replace(params=("k", "score", "maximum", "unused", parameter)),
     )
     if buffer == "second":
         with pytest.raises(ValueError, match="conflicting definitions of twisted state 'o'"):
             dependent.fuse(SOFTMAX, axes)
     else:
         assert dependent.fuse(SOFTMAX, axes) == pivot
+
+
+@pytest.mark.parametrize(("buffer", "fuses"), [("first", True), ("second", False)])
+def test_fusing_compares_the_operand_a_parameter_binds_whatever_its_name(buffer, fuses) -> None:
+    """The lift calls its operand ``u``, the operand calls its value ``x``: the score is still the square of that
+    operand's value, and the square of another buffer's is another score."""
+    maximum = Fold(
+        operands=(slab("x", "first", "m", "k"),),
+        lift=Lambda(("k", "u"), parse_body("squared = u * u"), ("squared",)),
+        init=(-1e30,),
+        base=Lambda.componentwise(("maximum",), ("maximum",)),
+    )
+    denominator = _reduce(
+        (maximum, slab("y", buffer, "m", "k")),
+        """
+        square = y * y
+        shift = square - maximum
+        d__v = exp(shift)
+        """,
+        "d",
+    )
+    renamed = denominator.replace(lift=denominator.lift.rename({"y": "w"}))
+    assert (renamed.fuse(SOFTMAX, {axis.name: axis for axis in SCOPE}) is not None) == fuses
 
 
 def test_twisted_components_cannot_be_pruned_independently() -> None:
@@ -467,8 +486,8 @@ def test_a_componentwise_merge_is_one_accum_per_state() -> None:
     lift = Lambda.closing(("k", "y"), body, ("a0", "a1"))
     fold = Fold(operands=(slab("y", "y", "m", "k"),), lift=lift, init=init, base=combine)
     stmts = fold.merge(("acc0__p", "acc1__p"))
-    assert [(s.name, s.op.name, str(s.value)) for s in stmts] == [("acc0", "add", "acc0__p"), ("acc1", "maximum", "acc1__p")]
-    assert [s.op.identity for s in stmts] == [0.0, -1e30], "the seed the identity placement will emit"
+    assert {(s.name, s.op.name, str(s.value)) for s in stmts} == {("acc0", "add", "acc0__p"), ("acc1", "maximum", "acc1__p")}
+    assert {s.name: s.op.identity for s in stmts} == {"acc0": 0.0, "acc1": -1e30}, "the seed the identity placement will emit"
     assert fold.as_reduction().ops is not None and not fold.as_reduction().twisted
 
 
@@ -522,9 +541,11 @@ def test_the_step_is_the_merge_at_the_injected_singleton() -> None:
 
 def test_lowering_is_memoized_per_binding() -> None:
     mm = _matmul(slab("l", "x", "m", "k"), slab("r", "w", "k", "n"))
-    assert mm.lower(axes=SCOPE) is mm.lower(axes=SCOPE)
-    assert mm.lower(frozenset(), axes=SCOPE) is mm.lower(frozenset(), axes=SCOPE)
-    assert mm.lower(axes=SCOPE) is not mm.lower(frozenset(), axes=SCOPE)
+    # The term answers a repeated request with the body it built: one body, so one object per statement.
+    opened, closed = mm.lower(axes=SCOPE), mm.lower(frozenset(), axes=SCOPE)
+    assert mm.lower(axes=SCOPE)[0] is opened[0]
+    assert mm.lower(frozenset(), axes=SCOPE)[0] is closed[0]
+    assert opened != closed
 
 
 # --- the binding: positional, the consumer's names; rendering spells the operands ---------------- #
@@ -541,7 +562,7 @@ def test_a_consumer_names_what_it_binds_and_rendering_spells_the_operand() -> No
     assert fold.bindings == (("value", y, 0),) and fold.applied.params == ("k", "y")
     (loop,) = fold.lower(axes=SCOPE)
     assert [str(stmt.value) for stmt in loop.body if isinstance(stmt, Assign)] == ["y"]
-    spelled = replace(fold, lift=lift.rename({"value": "y"}))
+    spelled = fold.replace(lift=lift.rename({"value": "y"}))
     assert fold.canonical() == spelled.canonical() and fold.lower(axes=SCOPE) == spelled.lower(axes=SCOPE)
     # A projection passing the state through exposes the state's own name, and its store follows.
     passthrough = Fold(operands=(fold,), lift=Lambda(params=("total",), body=Body(()), results=("total",)))

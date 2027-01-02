@@ -1,0 +1,63 @@
+{"compute_cap": [9, 0],
+ "note": "A warp-group score over 100 query rows: the 64-row tile does not divide them, so the second tile's query slab reaches past the last row. The fill copies the last valid row into the tail and the store guard discards those rows. The lowering refused the overhanging tile before.",
+ "programs": [
+  {"inputs":["x0","x1","x2"],"outputs":["scaled_dot_product_attention"],"nodes":[
+   {"id":"x0","op":"input","outputs":[["x0","f16",[1,2,100,128]]]},
+   {"id":"x1","op":"input","outputs":[["x1","f16",[1,2,256,128]]]},
+   {"id":"x2","op":"input","outputs":[["x2","f16",[1,2,256,128]]]},
+   {"id":"scaled_dot_product_attention","op":"torch.sdpa","inputs":["x0","x1","x2"],"outputs":[["scaled_dot_product_attention","f16",[1,2,100,128]]]}
+  ]}
+ ],
+ "kernels": [
+  {"loop_ir":{"inputs":["x0","x1","x2"],"outputs":["scaled_dot_product_attention"],"nodes":[
+   {"id":"x0","op":"input","outputs":[["x0","f16",[1,2,100,128]]]},
+   {"id":"x1","op":"input","outputs":[["x1","f16",[1,2,256,128]]]},
+   {"id":"x2","op":"input","outputs":[["x2","f16",[1,2,256,128]]]},
+   {"id":"scaled_dot_product_attention","op":"loop","attrs":{"body":[
+    "for a1 in 0..2:",
+    "  for a2 in 0..100:",
+    "    for a4 in 0..128:",
+    "      for a3 in 0..256:",
+    "        for a3__c11 in 0..128:",
+    "          f16 in0__3__c12 = load x0[0, a1, a2, a3__c11]",
+    "          f16 in1__3__c13 = load x1[0, a1, a3, a3__c11]",
+    "          f32 in0__4__c10 = in0__3__c12 * in1__3__c13",
+    "          in0__6__c8 <- add(in0__6__c8, in0__4__c10) over a3__c11",
+    "        let f32 in1__6__c9 = 0.0883883461356163",
+    "        in0__9__c6 = in0__6__c8 * in1__6__c9",
+    "        for a3__c15 in 0..256:",
+    "          for a3__c19 in 0..128:",
+    "            f16 in0__3__c20 = load x0[0, a1, a2, a3__c19]",
+    "            f16 in1__3__c21 = load x1[0, a1, a3__c15, a3__c19]",
+    "            f32 in0__4__c18 = in0__3__c20 * in1__3__c21",
+    "            in0__6__c16 <- add(in0__6__c16, in0__4__c18) over a3__c19",
+    "          let f32 in1__6__c17 = 0.0883883461356163",
+    "          in0__7__c14 = in0__6__c16 * in1__6__c17",
+    "          in1__9__c7 <- maximum(in1__9__c7, in0__7__c14) over a3__c15",
+    "        in0__10__c5 = in0__9__c6 - in1__9__c7",
+    "        in0__13__c3 = exp(in0__10__c5)",
+    "        for a3__c23 in 0..256:",
+    "          for a3__c30 in 0..128:",
+    "            f16 in0__3__c31 = load x0[0, a1, a2, a3__c30]",
+    "            f16 in1__3__c32 = load x1[0, a1, a3__c23, a3__c30]",
+    "            f32 in0__4__c29 = in0__3__c31 * in1__3__c32",
+    "            in0__6__c27 <- add(in0__6__c27, in0__4__c29) over a3__c30",
+    "          let f32 in1__6__c28 = 0.0883883461356163",
+    "          in0__9__c25 = in0__6__c27 * in1__6__c28",
+    "          in0__10__c24 = in0__9__c25 - in1__9__c7",
+    "          in0__11__c22 = exp(in0__10__c24)",
+    "          in1__13__c4 <- add(in1__13__c4, in0__11__c22) over a3__c23",
+    "        in0__16__c1 = in0__13__c3 / in1__13__c4",
+    "        f16 in1__16__c2 = load x2[0, a1, a3, a4]",
+    "        in0__17 = in0__16__c1 * in1__16__c2",
+    "        acc__17 <- add(acc__17, in0__17) over a3",
+    "      scaled_dot_product_attention[0, a1, a2, a4] = acc__17"
+   ]},"inputs":["x0","x1","x2"],"outputs":[["scaled_dot_product_attention","f16",[1,2,100,128]]]}
+  ]},"formed":true,"traced":0,"origins":["scaled_dot_product_attention"]}
+ ],
+ "rows": [
+  {"name":"k_c6df8d7f73e9",
+   "kernel":0,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"TILE@map.1/twist":"wgmma_m64n128k16_f16_f32/f1x16/k4","TILE@map.1/twist.1/inner":"wgmma_m64n64k16_f16_f32/f1x8/k4","REDUCE@map.1/twist":"","STAGE@map.1/twist":"d2/smem-async","WORK":"w4x1","RASTER":""}}
+ ]}

@@ -33,7 +33,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field, replace
 
-from emmy.serving.release import EXPERT_PREFILL_M
+from emmy.serving.release import EXPERT_GROUP, EXPERT_PREFILL_M, SUMMED_SLOT_ROWS, slot_widths
 from emmy.serving.twins import LayoutConflict, LayoutScope, fork_less_weights, plan_layouts
 
 logger = logging.getLogger(__name__)
@@ -134,7 +134,7 @@ class _Program:
             out = self.program.outputs({"num_tokens": t})
         return [out[n] for n in self.output_names]
 
-    def run_device(self, arrays, out=None):
+    def run_device(self, arrays, out=None, *, clone=True):
         """Device-resident captured-replay twin of :meth:`run` for the **static M=bucket** decode
         programs. ``arrays``: torch CUDA tensors aligned to ``input_names`` (each ``[T, …]``,
         ``T <= bucket``). Uploads the ``T`` real rows into the buffer prefix (device-to-device),
@@ -153,7 +153,8 @@ class _Program:
         pointer-stable tensors minted on an uncaptured warmup step (``_rider_dest`` guards)
         and the graph's fixed kernel order runs each half's copy before the other half's
         kernels overwrite the shared output backing. A ``None`` entry returns that output's
-        buffer view uncopied, for a caller that consumes it on the stream before the next run.
+        buffer view uncopied, for a caller that consumes it on the stream before the next run; ``clone=False``
+        returns every output so.
 
         Under an OUTER capture (vLLM's whole-step decode cudagraph — torch's current stream is
         capturing) the program's own graph machinery is illegal (nested stream capture aborts, and
@@ -184,7 +185,7 @@ class _Program:
                 return self._device_outputs(t, out, clone=False)
             self.program.capture_program_graph()  # static graph → one cached entry (empty sym_values)
             self.program.replay_program_graph()
-            return self._device_outputs(t, out, clone=True)
+            return self._device_outputs(t, out, clone=clone)
 
     def _device_outputs(self, t, out, *, clone):
         """The outputs of the run just queued, sliced to ``t`` rows, as :meth:`run_device` returns them: with
@@ -196,7 +197,7 @@ class _Program:
             return [outs.get(n) if o is None else o.copy_(outs[n]) for o, n in zip(out, self.output_names, strict=True)]
         return [None if n not in outs else outs[n].clone() if clone else outs[n] for n in self.output_names]
 
-    def run_device_sym(self, arrays):
+    def run_device_sym(self, arrays, *, clone=True):
         """Device-resident twin of :meth:`run` for the SYMBOLIC (prefill) programs at any width
         ``T`` up to the build capacity: size the launch grids to ``T`` (``set_sym_values`` — no
         re-allocation, the buffers stay at capacity), upload the ``T`` real rows into the buffer
@@ -215,7 +216,8 @@ class _Program:
         instance. ``set_sym_values`` stays capture-safe because vLLM's uncaptured per-size warmup
         has already populated this sym key's TMA descriptor overlay — the descriptor H2D never
         lands inside the capture window. The uncaptured path keeps the clone: there the buffers
-        may be rewritten before the caller consumes the view."""
+        may be rewritten before the caller consumes the view. ``clone=False`` drops it there too, for
+        a caller that consumes the views on the stream before anything rewrites them."""
         import torch
 
         from emmy.compiler.backend.gpu_lock import gpu_lock
@@ -227,9 +229,8 @@ class _Program:
             self.program.upload_prefix_device(feed)
             self.program.run_once()
             outs = self.program.output_prefix_device({"num_tokens": t})
-            if torch.cuda.is_current_stream_capturing():
-                return [outs[n] for n in self.output_names]
-            return [outs[n].clone() for n in self.output_names]
+            clone = clone and not torch.cuda.is_current_stream_capturing()
+            return [outs[n].clone() if clone else outs[n] for n in self.output_names]
 
 
 def combine_routed_experts(xn, gated, run_experts, *, num_experts, accumulate_float32=False):
@@ -238,13 +239,13 @@ def combine_routed_experts(xn, gated, run_experts, *, num_experts, accumulate_fl
     return, whose LAST two entries are ``scores[T, k]`` / ``indices[T, k]``. One
     ``run_experts(xn, take, counts)`` call runs every HIT expert: ``take`` lists the rows of ``xn`` each expert
     gets, contiguously in ascending expert order, ``counts[e]`` how many are expert ``e``'s, and it returns the
-    outputs and, for each entry of ``take``, the output row that holds it; the partials weighted-scatter into a
-    fresh ``[T, H]``.
-    Scores cast to the activation dtype — some HF routers (Mixtral) return fp32 scores, and
-    ``index_add_`` requires matching dtypes. A router whose scaled weights can overflow individual
-    fp16 partials requests ``accumulate_float32``; that lane returns the float32 weighted sum so
-    its caller can combine every marked MoE contribution before one final model-dtype cast.
-    Ordinary routers keep the fp16 hot path.
+    outputs and, for each entry of ``take``, the output row that holds it. Each row's partials are weighted and summed
+    in one pass over the outputs (``embedding_bag``), in its picks' ascending expert order, the products and the sum in
+    float32 and the result rounded once to the activation dtype.
+    Scores cast to the activation dtype — some HF routers (Mixtral) return fp32 scores, and the weighted sum takes
+    the outputs' dtype. A router whose scaled weights can overflow fp16 requests ``accumulate_float32``; that lane
+    returns the float32 weighted sum so its caller can combine every marked MoE contribution before one final
+    model-dtype cast.
 
     On a tensor-parallel rank ``run_experts`` runs that rank's intermediate slice of each expert
     (``slice_routed_experts``): every rank runs the same picks, and the all-reduce the caller issues
@@ -260,39 +261,31 @@ def combine_routed_experts(xn, gated, run_experts, *, num_experts, accumulate_fl
     scores, indices = gated[-2], gated[-1]
     accumulate_dtype = torch.float32 if accumulate_float32 else xn.dtype
     scores = scores.to(accumulate_dtype)
-    out = torch.zeros_like(xn, dtype=accumulate_dtype)
     if indices.shape[0] == 1:
         picks = indices[0].tolist()
         counts = [0] * num_experts
         for e in picks:
             counts[e] += 1
         outputs, at = run_experts(xn, torch.zeros(len(picks), dtype=torch.long, device=xn.device), counts)
-        partials = outputs.index_select(0, at)
-        for row, pos in enumerate(sorted(range(len(picks)), key=picks.__getitem__)):
-            out += partials[row : row + 1].to(accumulate_dtype) * scores[:, pos, None]
-        return out
-    # Every hit expert's rows in one sort and ONE host read of the per-expert counts: a stable
-    # sort of the flattened picks lists each expert's (row, slot) pairs in row order, exactly the
-    # rows a per-expert ``where`` would find — without one device wait per expert. The experts'
-    # outputs come back in one buffer; the weighting and the sum run once per layer.
-    rows, k = indices.shape
-    # Each row's picks in ascending expert order, the order the single-row path adds them in, and a fixed one (one
-    # scattered index_add would leave the order to float atomics).
-    indices, by_expert = indices.sort(dim=1, stable=True)
-    scores = scores.gather(1, by_expert)
-    flat = indices.reshape(-1).long()
-    order = torch.argsort(flat, stable=True)
-    counts = torch.zeros(num_experts, dtype=torch.long, device=flat.device).scatter_add_(0, flat, torch.ones_like(flat))
-    outputs, at = run_experts(xn, order // k, counts.tolist())
-    # Back to pick order, pick-major so that each pick's rows are contiguous: the inverse of ``order`` says where row
-    # ``r``'s ``j``-th pick landed in ``take``, ``at`` which output row holds it. Weighted in place, then summed pick
-    # by pick.
-    weighted = outputs.index_select(0, at[order.argsort()].view(rows, k).t().reshape(-1))
-    weighted = weighted.to(accumulate_dtype).view(k, rows, -1)
-    weighted *= scores.t()[..., None]
-    for pick in range(k):
-        out += weighted[pick]
-    return out
+        # ``take`` lists the picks in ascending expert order.
+        pos, scores = at.view(1, -1), scores[:, sorted(range(len(picks)), key=picks.__getitem__)]
+    else:
+        # Every hit expert's rows in one sort and ONE host read of the per-expert counts: a stable
+        # sort of the flattened picks lists each expert's (row, slot) pairs in row order, exactly the
+        # rows a per-expert ``where`` would find — without one device wait per expert. The experts'
+        # outputs come back in one buffer.
+        rows, k = indices.shape
+        # Each row's picks in ascending expert order, the order the single-row path adds them in.
+        indices, by_expert = indices.sort(dim=1, stable=True)
+        scores = scores.gather(1, by_expert)
+        flat = indices.reshape(-1).long()
+        order = torch.argsort(flat, stable=True)
+        counts = torch.zeros(num_experts, dtype=torch.long, device=flat.device).scatter_add_(0, flat, torch.ones_like(flat))
+        outputs, at = run_experts(xn, order // k, counts.tolist())
+        # The inverse of ``order`` says where row ``r``'s ``j``-th pick landed in ``take``, ``at`` which output row
+        # holds it.
+        pos = at[order.argsort()].view(rows, k)
+    return torch.nn.functional.embedding_bag(pos, outputs.to(accumulate_dtype), per_sample_weights=scores, mode="sum")
 
 
 def _pinned(tensor, nbytes=0):
@@ -865,6 +858,49 @@ def embed_gather_graph(rows, hidden, dtype):
     # The trace reads the table's shape, never its values.
     graph = trace_split(Gather(), (torch.zeros(2, dtype=torch.int64), torch.empty(rows, hidden, dtype=dtype)), ["ids"])
     return rehint_program(graph, {"num_tokens": 1})
+
+
+def query_key_graph(heads, kv_heads, head_dim, rotary_dim, positions, eps, dtype):
+    """The program normalizing and rotating a sparse-attention layer's query and key, any number of tokens, compiled and
+    measured at the decode bucket's eight rows: the hosted ``Qwen4ExpQSAAttention``'s step from its fused projection
+    ``qkv`` (``[T, 2·q + 2·kv]``, each query head beside its gate) to the query, the key and the gate, as the fork's
+    eager modules compute it for text positions: each head's Gemma RMS norm in float32 (``x · (1 + w)``), then the
+    NeoX rotation of its first ``rotary_dim`` channels in ``dtype`` against the rows ``positions`` gathers from the
+    rotary cache. Returns the traced program and its example arguments; ``qk-norm-rope-sym`` is its twin."""
+    import torch
+
+    from emmy.compiler.specialize import rehint_program
+
+    q_size, kv_size = heads * head_dim, kv_heads * head_dim
+
+    def norm(x, weight):
+        x32 = x.float()
+        x32 = x32 * torch.rsqrt(x32.pow(2).mean(dim=-1, keepdim=True) + eps)
+        return (x32 * (1.0 + weight.float())).to(x.dtype)
+
+    def rotate(x, cos, sin):
+        x1, x2 = x[..., : rotary_dim // 2], x[..., rotary_dim // 2 : rotary_dim]
+        return torch.cat((x1 * cos - x2 * sin, x2 * cos + x1 * sin, x[..., rotary_dim:]), dim=-1)
+
+    class QueryKey(torch.nn.Module):
+        def forward(self, qkv, positions, q_weight, k_weight, cos_sin):
+            t = qkv.shape[0]
+            q_gate = qkv[:, : 2 * q_size].reshape(t, heads, 2 * head_dim)
+            key = qkv[:, 2 * q_size : 2 * q_size + kv_size].reshape(t, kv_heads, head_dim)
+            cos, sin = cos_sin[positions].unsqueeze(1).chunk(2, dim=-1)
+            query = rotate(norm(q_gate[..., :head_dim], q_weight), cos, sin)
+            key = rotate(norm(key, k_weight), cos, sin)
+            return query.reshape(t, q_size), key.reshape(t, kv_size), q_gate[..., head_dim:].reshape(t, q_size)
+
+    rows = 8
+    example = (
+        torch.zeros(rows, 2 * q_size + 2 * kv_size, dtype=dtype),
+        torch.zeros(rows, dtype=torch.int64),
+        torch.zeros(head_dim, dtype=dtype),
+        torch.zeros(head_dim, dtype=dtype),
+        torch.empty(positions, rotary_dim, dtype=dtype),
+    )
+    return rehint_program(trace_split(QueryKey(), example, ["qkv", "positions"]), {"num_tokens": rows}), example
 
 
 def _embed_gather_plan(rows, hidden, dtype, slots):
@@ -1585,6 +1621,7 @@ class EmmyGenRunner:
         # arena because the post program's h/xn outputs stay live across every slot launch.
         # One separate arena can safely serve every slot and every expert shape group.
         slot_arena = BufferArena()
+        group_arena = BufferArena()
         moe_meta: list = []  # per-layer: None (dense) or the router + 3-D expert weight tensors
         # ONE expert program set per SHAPE GROUP, shared by every MoE layer in that group
         # (weights are inputs): the symbolic any-width program plus static decode-bucket / M=1
@@ -1683,6 +1720,8 @@ class EmmyGenRunner:
                 "one": None,
                 "m256": None,
                 "slots": None,
+                "slot_rows": {},
+                "group": {},
                 "ind_names": ind_names,
             }
             with torch.device("cpu"):
@@ -1764,40 +1803,105 @@ class EmmyGenRunner:
                         else None,
                         "weight_inputs": ind_names,
                     }
-                    wrapper = build_moe_slots_wrapper(expert_w)
-                    slot_examples = [torch.zeros(1, hidden, dtype=dtype), torch.zeros(moe_top_k, dtype=torch.int64), *stacked_w]
-                    try:
-                        with evidence_reads() as read:
-                            _, slot_plan = _compile_split(
-                                wrapper,
-                                slot_examples,
-                                None,
-                                compiler_dtype,
-                                plan=stored(pre + "slots"),
-                                plan_cache=plan_cache,
-                                paged_inputs=tuple((n, paging[0]) for n in ind_names) if paging is not None else None,
-                                # Only the plan is kept: off the arena, this build's memory goes with it.
-                                **stacked_kw,
+                    # One row's k picks; on experts sliced across ranks (resident, in the ``F.linear`` form) also
+                    # several rows at once, each against its own picks, at every slot width up to the decode bucket: a
+                    # decode step of several tokens then runs one launch set, of the narrowest program that holds it,
+                    # instead of one per row. A Qwen4Exp program of up to ``SUMMED_SLOT_ROWS`` rows also takes the
+                    # router's scores and the shared expert's output and returns the layer's routed sum
+                    # (``ExpertFFN.slots_sum``).
+                    sliced = expert_slices > 1 and paging is None and not transposed
+                    widths = (1, *slot_widths(decode_bucket or 0)) if sliced else (1,)
+                    qwen4_exp = getattr(text_config, "model_type", None) == "qwen4_exp_text"
+                    for rows in widths:
+                        summed = qwen4_exp and rows <= SUMMED_SLOT_ROWS
+                        wrapper = build_moe_slots_wrapper(expert_w, "slots_sum" if summed else "slots")
+                        name = pre + ("slots" if rows == 1 else f"slots{rows}")
+                        picks = (moe_top_k,) if rows == 1 else (rows, moe_top_k)
+                        sums = [torch.zeros(picks, dtype=dtype), torch.zeros(rows, hidden, dtype=dtype)] if summed else []
+                        slot_examples = [torch.zeros(rows, hidden, dtype=dtype), torch.zeros(picks, dtype=torch.int64), *sums, *stacked_w]
+                        try:
+                            with evidence_reads() as read:
+                                _, slot_plan = _compile_split(
+                                    wrapper,
+                                    slot_examples,
+                                    None,
+                                    compiler_dtype,
+                                    plan=stored(name),
+                                    plan_cache=plan_cache,
+                                    paged_inputs=tuple((n, paging[0]) for n in ind_names) if paging is not None else None,
+                                    # Only the plan is kept: off the arena, this build's memory goes with it.
+                                    **stacked_kw,
+                                )
+                            reads[name] = loaded[name].reads if stored(name) is not None else frozenset(read)
+                            tier = {
+                                "wrapper": wrapper,
+                                "plan": slot_plan,
+                                "examples": slot_examples,
+                                "aux_examples": stacked_kw["aux_examples"],
+                                "weight_inputs": ind_names,
+                                "dtype": compiler_dtype,
+                                "arena": slot_arena,
+                                "paged": paging,
+                            }
+                            if rows == 1:
+                                tiers["slots"] = tier
+                            else:
+                                tiers["slot_rows"][rows] = tier
+                            plans[name] = slot_plan
+                        except Exception as ex:  # noqa: BLE001 — any compile failure → routed fallback, loudly
+                            logger.warning(
+                                "[gen_runner] fixed-slot expert program build failed for group %d at %d rows (%s); %s",
+                                g,
+                                rows,
+                                ex,
+                                "single-token decode keeps the routed expert path (eager, no whole-step capture)"
+                                if rows == 1
+                                else "a wider decode step runs the one-row program row by row",
                             )
-                        reads[pre + "slots"] = loaded[pre + "slots"].reads if stored(pre + "slots") is not None else frozenset(read)
-                        tiers["slots"] = {
-                            "wrapper": wrapper,
-                            "plan": slot_plan,
-                            "examples": slot_examples,
-                            "aux_examples": stacked_kw["aux_examples"],
-                            "weight_inputs": ind_names,
-                            "dtype": compiler_dtype,
-                            "arena": slot_arena,
-                            "paged": paging,
-                        }
-                        plans[pre + "slots"] = slot_plan
-                    except Exception as ex:  # noqa: BLE001 — any compile failure → routed fallback, loudly
-                        logger.warning(
-                            "[gen_runner] fixed-slot expert program build failed for group %d (%s); single-token decode keeps the "
-                            "routed expert path (eager, no whole-step capture)",
-                            g,
-                            ex,
-                        )
+                            break
+                    # The grouped prefill programs (``ExpertFFN.blocks``) on the same resident sliced experts: a prefill
+                    # step runs its experts ``EXPERT_GROUP`` at a time, each against blocks of its rows, in place of one
+                    # launch set per expert (:meth:`_launch_experts`): blocks of the decode bucket for the experts routed
+                    # that many rows or fewer, blocks of ``EXPERT_PREFILL_M`` for the rest. A compile failure leaves that
+                    # width's experts on the per-expert tiers.
+                    if expert_slices > 1 and paging is None and not transposed and not static_only and hasattr(expert_w, "blocks"):
+                        for rows in sorted({decode_bucket or 0, EXPERT_PREFILL_M} - {0, 1}):
+                            name = pre + f"group{rows}"
+                            examples = [
+                                torch.zeros(EXPERT_GROUP, rows, hidden, dtype=dtype),
+                                torch.zeros(EXPERT_GROUP, dtype=torch.int64),
+                                *stacked_w,
+                            ]
+                            try:
+                                with evidence_reads() as read:
+                                    _, group_plan = _compile_split(
+                                        build_moe_slots_wrapper(expert_w, "blocks"),
+                                        examples,
+                                        None,
+                                        compiler_dtype,
+                                        plan=stored(name),
+                                        plan_cache=plan_cache,
+                                        **stacked_kw,
+                                    )
+                                reads[name] = loaded[name].reads if stored(name) is not None else frozenset(read)
+                                tiers["group"][rows] = {
+                                    "wrapper": build_moe_slots_wrapper(expert_w, "blocks"),
+                                    "plan": group_plan,
+                                    "examples": examples,
+                                    "aux_examples": stacked_kw["aux_examples"],
+                                    "weight_inputs": ind_names,
+                                    "dtype": compiler_dtype,
+                                    "arena": group_arena,
+                                }
+                                plans[name] = group_plan
+                            except Exception as ex:  # noqa: BLE001 — any compile failure → the per-expert tiers, loudly
+                                logger.warning(
+                                    "[gen_runner] grouped prefill expert program build failed for group %d at %d rows (%s); "
+                                    "prefill keeps one launch set per expert at that width",
+                                    g,
+                                    rows,
+                                    ex,
+                                )
                 if static_only and tiers["bucket"] is None:
                     raise RuntimeError(
                         f"expert group {g} static decode compile failed while bucket {decode_bucket} "
@@ -2290,12 +2394,33 @@ class EmmyGenRunner:
                     lends.append((post, post.output_names[0], dst))
                 if output_gates[j]:
                     post.program.alias_buffer(post.input_names[2], pre.program.buffer_view(pre.output_names[3]))
+        # A hyper-connection model's layer output is placed into the next layer's pre input (``seam_input``) after its
+        # post ran, so in the wider tiers the pre input is the post's residual too. The post writes elsewhere.
+        wide_tiers = {}
+        if carrier != hidden and max_tokens is not None:
+            if not static_only:
+                wide_tiers["sym"] = per_layer(pre_programs), per_layer(post_programs)
+            if use_prefill:
+                wide_tiers["chunk"] = per_layer(pre_prefill), per_layer(post_prefill)
         if lends:
             views = [program.program.buffer_view(name) for program, name, _ in lends]
             hidden_rows = [torch.empty(max(v.numel() for v in views), dtype=views[0].dtype, device=views[0].device) for _ in range(2)]
             for (program, name, k), view in zip(lends, views, strict=True):
                 if view.dtype == hidden_rows[k].dtype:
                     program.program.alias_buffer(name, hidden_rows[k][: view.numel()])
+        for pres, posts in wide_tiers.values():
+            for pre, post in zip(pres, posts, strict=True):
+                if pre is not None:
+                    post.program.alias_buffer(post.input_names[1], pre.program.buffer_view(pre.input_names[0]))
+        # Each tier's first pre and post input at its whole capacity, for ``seam_input`` to hand out: the symbolic
+        # programs' own views shrink to the width last run.
+        seam_inputs = {
+            (tier, site, j): program.program.buffer_view(program.input_names[0]).flatten()
+            for tier, sites in ({"decode": (decode_pre, decode_post), **wide_tiers} if carrier != hidden else {}).items()
+            for site, programs in zip(("pre", "post"), sites, strict=True)
+            for j, program in enumerate(programs)
+            if program is not None
+        }
 
         if plan_cache.hits or plan_cache.misses:
             logger.info(
@@ -2355,6 +2480,7 @@ class EmmyGenRunner:
         # pipeline transport on it, so it must not be re-derived from the config there.
         runner._carrier_size = carrier
         runner._hc_mult = carrier // hidden
+        runner._seam_inputs = seam_inputs
         runner._expert_slices = expert_slices
         runner._lora_rank = lora_rank
         del embed_weight  # the runner holds the table; ``_ensure_device`` may move it off the host
@@ -2618,37 +2744,86 @@ class EmmyGenRunner:
                         raise RuntimeError("fixed-slot expert groups must agree on their output precision")
                     partial_dtype = torch.float32 if slot_precision.pop() else act_dtype
                     self._slot_partials = torch.empty(k, h, dtype=partial_dtype, device="cuda")
-                    for m in self._moe:
+                    # Several rows at once, at the slot widths every group has a program for: one selector and
+                    # partials pair of the widest, shared by every layer as the one-row pair is, and a narrower
+                    # program works on its leading rows.
+                    shared = [(1, self._slot_sel, self._slot_partials)]
+                    widths = set.intersection(*(set(t["slot_rows"]) for t in self._expert_tiers))
+                    # The scores of a program that weights its own picks: one buffer of the widest, as the selector.
+                    self._slot_scores = torch.zeros(max(widths, default=1), k, dtype=act_dtype, device="cuda")
+                    if widths:
+                        self._slot_rows_sel = torch.zeros(max(widths), k, dtype=torch.int64, device="cuda")
+                        self._slot_rows_partials = torch.empty(max(widths), k, h, dtype=partial_dtype, device="cuda")
+                        shared += [(rows, self._slot_rows_sel[:rows], self._slot_rows_partials[:rows]) for rows in sorted(widths)]
+                    for layer, m in enumerate(self._moe):
                         if m is None:
                             continue
-                        slots = self._expert_tiers[m["group"]]["slots"]
-                        # A plan from a serving pack keeps the slots it was compiled with.
-                        if {spec[2] for spec in slots["plan"].paged.values()} != ({m["paging"][0]} if "paging" in m else set()):
-                            raise RuntimeError("the fixed-slot program was compiled for another expert budget than the device holds")
-                        # Unpaged, the instance is built over the layer's own expert tensors: lent at build, they take
-                        # no arena backing, which would otherwise hold a dead copy of one layer's experts.
-                        prog, _ = _compile_split(
-                            slots["wrapper"],
-                            slots["examples"],
-                            None,
-                            slots["dtype"],
-                            plan=slots["plan"],
-                            aux_examples=slots["aux_examples"] if "paging" in m else {**(slots["aux_examples"] or {}), **m["inputs"]},
-                            weight_inputs=slots["weight_inputs"],
-                            arena=slots["arena"],
-                        )
-                        p = prog.program
-                        p.alias_buffer("sel", self._slot_sel)
-                        p.alias_buffer(prog.output_names[0], self._slot_partials)
-                        if "paging" in m:
-                            pager = emmy_runtime.Pager()
-                            for name, (on_device, raw, _) in m["inputs"].items():
-                                homes = (on_device.data_ptr(), raw.data_ptr())
-                                pager.declare(device(), name, homes, (m["num_experts"], m["bytes"][name], *m["paging"]))
-                                pager.bind(p.executor, name)
-                            m["pager"] = pager
-                        m["slots"] = prog
+                        m["slot_rows"] = {}
+                        for rows, sel, partials in shared:
+                            tiers = self._expert_tiers[m["group"]]
+                            slots = tiers["slots"] if rows == 1 else tiers["slot_rows"][rows]
+                            # A plan from a serving pack keeps the slots it was compiled with.
+                            if {spec[2] for spec in slots["plan"].paged.values()} != ({m["paging"][0]} if "paging" in m else set()):
+                                raise RuntimeError("the fixed-slot program was compiled for another expert budget than the device holds")
+                            # Unpaged, the instance is built over the layer's own expert tensors: lent at build, they take
+                            # no arena backing, which would otherwise hold a dead copy of one layer's experts.
+                            prog, _ = _compile_split(
+                                slots["wrapper"],
+                                slots["examples"],
+                                None,
+                                slots["dtype"],
+                                plan=slots["plan"],
+                                aux_examples=slots["aux_examples"] if "paging" in m else {**(slots["aux_examples"] or {}), **m["inputs"]},
+                                weight_inputs=slots["weight_inputs"],
+                                arena=slots["arena"],
+                            )
+                            p = prog.program
+                            p.alias_buffer("sel", sel)
+                            if "scores" not in prog.input_names:
+                                p.alias_buffer(prog.output_names[0], partials)
+                            else:
+                                p.alias_buffer("scores", self._slot_scores[:rows])
+                                if self._post_decode is not None and len((post := self._post_decode[layer]).output_names) == 4:
+                                    # The routed input and the shared expert's output are the post twin's own buffers:
+                                    # under a step's capture the program reads them where the twin wrote them.
+                                    for name, out in (("x", post.output_names[1]), ("shared", post.output_names[3])):
+                                        p.alias_buffer(name, post.program.buffer_view(out)[:rows])
+                            if "paging" in m:
+                                pager = emmy_runtime.Pager()
+                                for name, (on_device, raw, _) in m["inputs"].items():
+                                    homes = (on_device.data_ptr(), raw.data_ptr())
+                                    pager.declare(device(), name, homes, (m["num_experts"], m["bytes"][name], *m["paging"]))
+                                    pager.bind(p.executor, name)
+                                m["pager"] = pager
+                            if rows == 1:
+                                m["slots"] = prog
+                            else:
+                                m["slot_rows"][rows] = prog
                     torch.cuda.empty_cache()
+                # One instance of each grouped prefill program per layer over its own experts, as the fixed-slot ones;
+                # each launch is lent its rows, output and selector (:meth:`_launch_experts`), so the instances share
+                # one arena: the decoded weights of a launch's experts.
+                for m in self._moe:
+                    if m is None:
+                        continue
+                    m["blocks"] = {}
+                    for rows, grouped in self._expert_tiers[m["group"]]["group"].items():
+                        prog, _ = _compile_split(
+                            grouped["wrapper"],
+                            grouped["examples"],
+                            None,
+                            grouped["dtype"],
+                            plan=grouped["plan"],
+                            aux_examples={**(grouped["aux_examples"] or {}), **m["inputs"]},
+                            weight_inputs=grouped["weight_inputs"],
+                            arena=grouped["arena"],
+                        )
+                        if any("_desc" in a for launch in prog.program.plan.launches for a in launch.arg_names):
+                            raise RuntimeError(
+                                "the grouped prefill expert program stages an operand through a descriptor; it cannot be lent its rows"
+                            )
+                        m["blocks"][rows] = prog
+                torch.cuda.empty_cache()
         self._dev_ready = True
 
     def adopt_embed_table(self, weight, *, scale=1.0):
@@ -2867,12 +3042,13 @@ class EmmyGenRunner:
             raise ValueError("LoRA program inputs must match the runner's LoRA configuration")
         ins = [hidden, *lora] if lora else [hidden]
         t = hidden.shape[0]
+        clone = self.hc_mult == 1  # a hyper-connection sublayer reads the one output before any program rewrites it
         if t == 1 and self._pre_m1 is not None:
-            return tuple(self._pre_m1[layer].run_device(ins))
+            return tuple(self._pre_m1[layer].run_device(ins, clone=clone))
         if self._pre_decode is not None and t <= self._decode_bucket:
-            return tuple(self._pre_decode[layer].run_device(ins))
+            return tuple(self._pre_decode[layer].run_device(ins, clone=clone))
         if self._pre_prefill is not None and self._pads_into_chunk(t, lora):
-            return tuple(self._pre_prefill[layer].run_device(ins))
+            return tuple(self._pre_prefill[layer].run_device(ins, clone=clone))
         if lora and self._pre_prefill is not None and t > self._prefill_bucket:
             import torch  # noqa: PLC0415
 
@@ -2904,18 +3080,33 @@ class EmmyGenRunner:
         self._warn_symbolic_decode(t)
         if not self._pre:
             raise RuntimeError(f"token width {t} exceeds static-only capacity {self.prefill_capacity}")
-        return tuple(self._pre[layer].run_device_sym(ins))
+        return tuple(self._pre[layer].run_device_sym(ins, clone=clone))
 
-    def decode_input(self, site, layer, like):
-        """The first input buffer of ``layer``'s ``site`` (``"pre"`` or ``"post"``) decode twin as a ``[T, W]`` view
-        when a step shaped like ``like`` fits that twin, else ``None``. A tensor written there is the program's input
+    def _tier(self, rows):
+        """Which program tier runs pre and post on ``rows`` rows: ``"m1"``, ``"decode"``, ``"chunk"`` or ``"sym"``, or
+        ``None`` for a step that splits over several programs or that no tier covers. Mirrors the routing of
+        :meth:`forward_layer_pre_device` and :meth:`forward_layer_post_device`."""
+        lora = getattr(self, "_lora_rank", None) is not None
+        if rows == 1 and self._post_m1 is not None:
+            return "m1"
+        if self._post_decode is not None and rows <= self._decode_bucket:
+            return "decode"
+        if self._post_prefill is not None and self._pads_into_chunk(rows, lora):
+            return "chunk"
+        if lora and self._post_prefill is not None and rows > self._prefill_bucket:
+            return None  # multiple chunk programs have no single attention-output backing
+        if not lora and 0 < rows - self._prefill_bucket <= self.rider_width:
+            return None  # rider split: two programs, no single contiguous attn_out backing
+        return "sym" if self._prefill_capacity and rows <= self._prefill_capacity else None
+
+    def seam_input(self, site, layer, like):
+        """The first input buffer of ``layer``'s ``site`` (``"pre"`` or ``"post"``) program as a ``[T, W]`` view when one
+        program runs a step shaped like ``like``, else ``None``. A tensor written there is the program's input
         already, so its upload copies nothing."""
-        programs = self._pre_decode if site == "pre" else self._post_decode
-        if programs is None or layer >= len(programs) or programs[layer] is None or like.shape[0] > self._decode_bucket:
+        flat = self._seam_inputs.get((self._tier(like.shape[0]), site, layer))
+        if flat is None or flat.dtype != like.dtype or flat.numel() < like.numel():
             return None
-        p = programs[layer]
-        view = p.program.buffer_view(p.input_names[0])[: like.shape[0]]
-        return view if view.shape == like.shape and view.dtype == like.dtype else None
+        return flat[: like.numel()].view(like.shape)
 
     def forward_layer_post_device(self, layer, attn_out, residual, gate=None, token_ids=None, lora=None):
         """Device twin of :meth:`forward_layer_post`: ``(attn_out, residual[, gate])`` CUDA → ``[T,H]``
@@ -2944,8 +3135,8 @@ class EmmyGenRunner:
             # layer's pre uploads the carrier at the residual dtype.
             mixed = mixed.to(self.residual_dtype)
             xn = xn.to(self._activation_dtype)
-            # Placed straight into the next layer's decode input, which is also that layer's post residual.
-            out = self.decode_input("pre", layer + 1, mixed)
+            # Placed straight into the next layer's input, which is also that layer's post residual.
+            out = self.seam_input("pre", layer + 1, mixed)
             return place_routed_streams(mixed, self._moe_routed(moe, xn, token_ids, *shared), mix, out=out)
         if len(outs) == 3:
             h, xn, shared = outs
@@ -2967,14 +3158,24 @@ class EmmyGenRunner:
         dispatch per expert. A ``shared`` expert output (this rank's slice of it) is added ahead of
         the reduction, so one all-reduce sums both."""
         if xn.shape[0] <= self.moe_slot_width:
-            routed = self._moe_combine_slots(moe, xn, token_ids)
+            routed = self._moe_combine_slots(moe, xn, token_ids, shared)
         else:
             routed = self._moe_combine(moe, xn, token_ids)
-        if shared is not None:
-            routed += shared
+            if shared is not None:
+                routed += shared
         if (reduce_routed := getattr(self, "_reduce_routed", None)) is not None:
             routed = reduce_routed(routed)
         return routed
+
+    def _post_views(self, layer):
+        """Whether a layer's post may hand back buffer views: a hyper-connection MoE layer's, whose outputs the routed
+        experts and the closing placement read before another post run. Not when an expert program copies its rows
+        through the arena the outputs live in: the others write only their scratch and the memory lent to them."""
+        if self.hc_mult == 1 or self._moe is None or (moe := self._moe[layer]) is None:
+            return False
+        tiers = self._expert_tiers[moe["group"]]
+        programs = [tiers[tier] for tier in ("sym", "bucket", "one", "m256") if tiers[tier] is not None]
+        return all(self._expert_swap_safe[id(p)] for p in programs)
 
     def _route_post_device(self, layer, attn_out, residual, gate=None, *, lora=None):
         """Tier-route one post program launch; returns the full output list (1 output for a
@@ -2986,12 +3187,13 @@ class EmmyGenRunner:
         if bool(lora) != (getattr(self, "_lora_rank", None) is not None):
             raise ValueError("LoRA program inputs must match the runner's LoRA configuration")
         ins = [attn_out, residual, *lora] if lora else ([attn_out, residual] if gate is None else [attn_out, residual, gate])
+        clone = not self._post_views(layer)
         if t == 1 and self._post_m1 is not None:
-            return self._post_m1[layer].run_device(ins)
+            return self._post_m1[layer].run_device(ins, clone=clone)
         if self._post_decode is not None and t <= self._decode_bucket:
-            return self._post_decode[layer].run_device(ins)
+            return self._post_decode[layer].run_device(ins, clone=clone)
         if self._post_prefill is not None and self._pads_into_chunk(t, lora):
-            return self._post_prefill[layer].run_device(ins)
+            return self._post_prefill[layer].run_device(ins, clone=clone)
         if lora and self._post_prefill is not None and t > self._prefill_bucket:
             output = torch.empty_like(residual)
             decode = self._post_decode[layer] if self._post_decode is not None else None
@@ -3033,7 +3235,7 @@ class EmmyGenRunner:
             return dests
         if not self._post:
             raise RuntimeError(f"token width {t} exceeds static-only capacity {self.prefill_capacity}")
-        return self._post[layer].run_device_sym(ins)
+        return self._post[layer].run_device_sym(ins, clone=clone)
 
     def _route(self, moe, xn, token_ids):
         """One HF router call. A hash router selects experts by the step's TOKEN IDS (its frozen
@@ -3079,10 +3281,11 @@ class EmmyGenRunner:
                 accumulate_float32=moe.get("accumulate_float32", False),
             )
 
-    def _moe_combine_slots(self, moe, xn, token_ids=None):
+    def _moe_combine_slots(self, moe, xn, token_ids=None, shared=None):
         """Fixed-slot combine for a decode step, one row at a time — the capture-legal twin of
-        :meth:`_moe_combine`. The routing stays data-dependent in VALUES only: one fixed-shape write
-        per row puts its top-k indices into the persistent selector — no ``unique()``, no
+        :meth:`_moe_combine`, with the ``shared`` expert's output added. A program that takes the router's scores
+        weights, sums and adds ``shared`` itself: its output is the routed sum. The routing stays data-dependent in
+        VALUES only: one fixed-shape write per row puts its top-k indices into the persistent selector — no ``unique()``, no
         ``.tolist()``, no host sync — and the layer's fixed-slot program computes the k experts at
         once, gathering their weights by those indices (through the page tables, with the paging
         program ahead of it, when the experts are paged); each row's partials combine through one
@@ -3098,32 +3301,71 @@ class EmmyGenRunner:
         gated = self._route(moe, xn, token_ids)
         scores, indices = gated[-2], gated[-1]  # [T, k] each
         self._record_routing(moe, indices)
-        capturing = torch.cuda.is_current_stream_capturing()
-        stream = torch.cuda.current_stream()
+        t = xn.shape[0]
+        if t > 1 and (width := min((rows for rows in moe.get("slot_rows", ()) if rows >= t), default=0)):
+            # Every row's picks at once through the narrowest slot program that holds the step: the rows past this
+            # step's keep the picks and inputs of an earlier one, whose partials no row reads.
+            slots = moe["slot_rows"][width]
+            with gpu_lock():
+                self._slot_rows_sel[:t].copy_(indices)
+                routed = self._run_slots(slots, xn, scores, shared)
+                if routed is None:
+                    # [T, 1, k] @ [T, k, H] — each row's weighted combine, one batched product.
+                    routed = _combine_slot_partials(
+                        scores.unsqueeze(1),
+                        self._slot_rows_partials[:t],
+                        xn.dtype,
+                        accumulate_float32=moe.get("accumulate_float32", False),
+                    ).squeeze(1)
+                    if shared is not None:
+                        routed += shared
+                return routed
         combined = []
-        p = moe["slots"].program
         with gpu_lock():
             # Row by row through the one selector and partials pair: a row's combine is queued on
             # this stream before the next row's launches overwrite them.
-            for row in range(xn.shape[0]):
+            for row in range(t):
                 self._slot_sel.copy_(indices[row])
-                with p.on_stream(stream):
-                    p.upload_prefix_device({"x": xn[row : row + 1].detach().contiguous()})
-                    if capturing:
-                        p.run_once()
-                    else:
-                        p.capture_program_graph()  # static program → one cached graph per layer
-                        p.replay_program_graph()
-                # [1, k] @ [k, H] — the fixed-shape weighted combine.
-                combined.append(
-                    _combine_slot_partials(
-                        scores[row : row + 1],
-                        self._slot_partials,
-                        xn.dtype,
-                        accumulate_float32=moe.get("accumulate_float32", False),
+                rows = slice(row, row + 1)
+                routed = self._run_slots(moe["slots"], xn[rows], scores[rows], None if shared is None else shared[rows])
+                if routed is None:
+                    # [1, k] @ [k, H] — the fixed-shape weighted combine.
+                    routed = _combine_slot_partials(
+                        scores[rows], self._slot_partials, xn.dtype, accumulate_float32=moe.get("accumulate_float32", False)
                     )
-                )
+                    if shared is not None:
+                        routed += shared[rows]
+                elif t > 1 and torch.cuda.is_current_stream_capturing():
+                    routed = routed.clone()  # the next row's launches overwrite the program's output
+                combined.append(routed)
         return combined[0] if len(combined) == 1 else torch.cat(combined)
+
+    def _run_slots(self, slots, xn, scores, shared):
+        """Run one fixed-slot program on the step's rows ``xn``, its selector already written. Returns the routed sum
+        of a program that takes the router's scores and the shared expert's output, a view of its output under a
+        capture and a copy otherwise; ``None`` for a program that leaves the picks' partials to combine."""
+        import torch
+
+        p = slots.program
+        t = xn.shape[0]
+        summed = "scores" in slots.input_names
+        inputs = {"x": xn.detach().contiguous()}
+        if summed:
+            # One write casts the scores into the buffer the program reads; its upload then only marks them bound.
+            self._slot_scores[:t].copy_(scores)
+            inputs |= {"scores": self._slot_scores[:t], "shared": shared.contiguous()}
+        capturing = torch.cuda.is_current_stream_capturing()
+        with p.on_stream(torch.cuda.current_stream()):
+            p.upload_prefix_device(inputs)
+            if capturing:
+                p.run_once()
+            else:
+                p.capture_program_graph()  # static program → one cached graph per layer
+                p.replay_program_graph()
+        if not summed:
+            return None
+        out = p.buffer_view(slots.output_names[0])[:t]
+        return out if capturing else out.clone()
 
     def _record_routing(self, moe, indices) -> None:
         """Count routed rows per persistent E-leading input slice on the current device.
@@ -3205,9 +3447,13 @@ class EmmyGenRunner:
         output row that holds it. Tier routing mirrors the main programs: M=1 twin, then the
         decode-bucket twin (pad → run; stale padding rows are per-token-independent), then the static
         M=256 prefill twin for row sets up to ``EXPERT_PREFILL_M`` (same pad-up contract), then the
-        symbolic program. Each tier runs its experts in ONE runtime call (``run_each``): per expert it
-        binds the width and points the weight operands at the expert's resident slices (a tier with TMA
-        descriptors, which bake pointers at build, copies the slices in instead). Issuing those calls
+        symbolic program. A layer with the grouped prefill programs instead runs its experts through them: an
+        expert routed up to the decode bucket's rows fills one block of that many, a wider one blocks of
+        ``EXPERT_PREFILL_M``; each program's blocks come first, padded to whole launches of ``EXPERT_GROUP``, and each
+        launch is lent its blocks and their experts' entries of the selector. Each tier runs its experts in ONE
+        runtime call (``run_each``): per expert it binds the width and points the weight operands at the expert's
+        resident slices (a tier with TMA descriptors, which bake pointers at build, copies the slices in instead).
+        Issuing those calls
         from Python, a dozen per expert, kept the GPU idle about three quarters of a routed prefill
         layer on V100. The rows are gathered once into blocks, one per expert, padded to its static
         twin's width, so a tier without descriptors is lent its block of the gathered rows and of the
@@ -3217,38 +3463,59 @@ class EmmyGenRunner:
         all of it: its blocks come last, in the order they run, followed by that span spare, and every
         block is lent with everything after it. Eager only — never under an outer capture (MoE serves
         eager above T=1; see the boot guard)."""
+        import numpy as np
         import torch
 
         tiers = self._expert_tiers[moe["group"]]  # this layer's shape group
+        groups = moe.get("blocks") or {}  # the layer's grouped prefill programs, by block width
+        grouped: dict = {}  # each grouped program's experts, by block width
         blocks = []
         start = 0
         for e, count in enumerate(counts):
             if count:
-                if tiers["m256"] is not None and self._decode_bucket < count <= EXPERT_PREFILL_M:
-                    prog, width = tiers["m256"], EXPERT_PREFILL_M
-                elif count == 1 and tiers["one"] is not None:
-                    prog, width = tiers["one"], 1
-                elif tiers["bucket"] is not None and count <= self._decode_bucket:
-                    prog, width = tiers["bucket"], self._decode_bucket
-                elif (prog := tiers["sym"]) is not None:
-                    width = count
+                if (block_rows := self._decode_bucket if count <= self._decode_bucket else EXPERT_PREFILL_M) in groups:
+                    grouped.setdefault(block_rows, []).append((e, start, count))
                 else:
-                    raise RuntimeError(f"expert row width {count} exceeds the static-only decode bucket {self._decode_bucket}")
-                blocks.append((prog is tiers["sym"], e, prog, start, count, width))
+                    if tiers["m256"] is not None and self._decode_bucket < count <= EXPERT_PREFILL_M:
+                        prog, width = tiers["m256"], EXPERT_PREFILL_M
+                    elif count == 1 and tiers["one"] is not None:
+                        prog, width = tiers["one"], 1
+                    elif tiers["bucket"] is not None and count <= self._decode_bucket:
+                        prog, width = tiers["bucket"], self._decode_bucket
+                    elif (prog := tiers["sym"]) is not None:
+                        width = count
+                    else:
+                        raise RuntimeError(f"expert row width {count} exceeds the static-only decode bucket {self._decode_bucket}")
+                    blocks.append((prog is tiers["sym"], e, prog, start, count, width))
             start += count
-        batches: dict = {}
         offsets = [0] * len(counts)  # each expert's block start less its first entry in ``take``
+        launches = []  # (grouped program, block width, its first row, its first pick, its pick count)
+        picks = []  # the grouped programs' experts, one per block
         block = 0
-        for _, e, prog, first, count, width in sorted(blocks, key=lambda b: b[0]):  # the symbolic program's last
+        # The grouped experts first, each program's blocks padded to whole launches with its last expert; then the
+        # per-expert tiers, the symbolic program's last.
+        for block_rows, experts in sorted(grouped.items()):
+            first, pick = block, len(picks)
+            for e, at_take, count in experts:
+                offsets[e] = block - at_take
+                picks += [e] * -(-count // block_rows)
+                block = first + (len(picks) - pick) * block_rows
+            picks += [picks[-1]] * (-(len(picks) - pick) % EXPERT_GROUP)
+            block = first + (len(picks) - pick) * block_rows
+            launches.append((groups[block_rows], block_rows, first, pick, len(picks) - pick))
+        batches: dict = {}
+        for _, e, prog, first, count, width in sorted(blocks, key=lambda b: b[0]):
             batches.setdefault(prog, []).append((e, block, count))
             offsets[e] = block - first
             block += width
-        count_t, offset_t = torch.tensor([counts, offsets], device=xn.device)
+        # The index lists cross without a blocking copy, which would wait for the stream once per layer and keep the
+        # card idle while it does.
+        count_t, offset_t = torch.from_numpy(np.array([counts, offsets])).to(xn.device, non_blocking=True)
         at = torch.arange(start, device=xn.device) + offset_t.repeat_interleave(count_t, output_size=start)
         source = torch.zeros(block, dtype=torch.long, device=xn.device)
         source[at] = take
-        first_prog = next(iter(batches))
-        like = first_prog.program.buffer_view(first_prog.output_names[0])
+        like_prog = next(iter(batches), launches[0][0] if launches else None)
+        like = like_prog.program.buffer_view(like_prog.output_names[0])
         row_in, row_out = xn.shape[1] * xn.element_size(), like.shape[-1] * like.element_size()
         spare = 0
         if (sym := tiers["sym"]) in batches:
@@ -3258,6 +3525,27 @@ class EmmyGenRunner:
         out = torch.empty((block + spare, like.shape[-1]), dtype=like.dtype, device=xn.device)
         x, o = rows.data_ptr(), out.data_ptr()
         stream = torch.cuda.current_stream()
+        if picks:
+            # One launch per EXPERT_GROUP blocks, each lent its blocks of the rows and of the output and its experts'
+            # entries of the selector; a padding block repeats the program's last expert and lands in rows nothing reads.
+            sel = torch.from_numpy(np.array(picks, dtype=np.int64)).to(xn.device, non_blocking=True)
+            for prog, width, first, pick, n in launches:
+                span, name = EXPERT_GROUP * width, prog.output_names[0]
+                runs = [
+                    (
+                        {},
+                        [
+                            ("x", x + (first + i * width) * row_in, span * row_in),
+                            (name, o + (first + i * width) * row_out, span * row_out),
+                            ("sel", sel.data_ptr() + (pick + i) * sel.element_size(), EXPERT_GROUP * sel.element_size()),
+                        ],
+                        [],
+                        [],
+                    )
+                    for i in range(0, n, EXPERT_GROUP)
+                ]
+                with prog.program.on_stream(stream):
+                    prog.program.run_each(runs)
         for prog, picks in batches.items():
             name, swap = prog.output_names[0], self._expert_swap_safe[id(prog)]
             runs = []
@@ -3284,24 +3572,14 @@ class EmmyGenRunner:
         ``rows`` or the alias cannot be honored — notably RIDER widths: the step splits across
         two programs, and one contiguous attention output cannot alias two buffers.
 
-        The tier routing MUST mirror :meth:`forward_layer_post_device` — a mismatch is still
-        correct (the upload simply copies) but silently loses the skip. The view is CACHED per
+        A tier (:meth:`_tier`) that mismatches the routing is still correct (the upload simply
+        copies) but silently loses the skip. The view is CACHED per
         ``(layer, tier)`` and minted on an uncaptured (warmup) step; an uncached entry asked for
         mid-capture returns ``None`` (the caller falls back to the ordinary copy path)."""
-        if rows == 1 and self._post_m1 is not None:
-            handle, tier = self._post_m1[layer], "m1"
-        elif self._post_decode is not None and rows <= self._decode_bucket:
-            handle, tier = self._post_decode[layer], "decode"
-        elif self._post_prefill is not None and self._pads_into_chunk(rows, getattr(self, "_lora_rank", None) is not None):
-            handle, tier = self._post_prefill[layer], "chunk"
-        elif getattr(self, "_lora_rank", None) is not None and self._post_prefill is not None and rows > self._prefill_bucket:
-            return None  # multiple chunk programs have no single attention-output backing
-        elif getattr(self, "_lora_rank", None) is None and 0 < rows - self._prefill_bucket <= self.rider_width:
-            return None  # rider split: two programs, no single contiguous attn_out backing
-        elif self._prefill_capacity and rows <= self._prefill_capacity:
-            handle, tier = self._post[layer], "sym"
-        else:
+        tier = self._tier(rows)
+        if tier is None:
             return None
+        handle = {"m1": self._post_m1, "decode": self._post_decode, "chunk": self._post_prefill, "sym": self._post}[tier][layer]
         if handle is None:
             return None
         views = getattr(self, "_post_attn_views", None)

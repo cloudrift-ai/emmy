@@ -1,0 +1,17 @@
+# A product of two buffers at a row, and the product of both read backwards, at `7 - i`: one value, the second passing
+# `7 - i` where the first passes the row. From the forms case of the same name.
+# body
+for i in 0..8:
+  xa = load X[i]
+  ya = load Y[i]
+  pa = xa * ya
+  ea = exp(pa)
+  xb = load X[7 - i]
+  yb = load Y[7 - i]
+  pb = xb * yb
+  eb = exp(pb)
+  r = ea / eb
+  out[i] = r
+# same
+ea(i)
+eb(7 - i)

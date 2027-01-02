@@ -136,7 +136,11 @@ def test_an_image_prompt_gives_transformers_logits(tmp_path, monkeypatch, vision
     async def run(image):
         worker = NativeWorker(executable=executable)
         try:
-            await worker.run_job({"op": "load_generation", "root": str(root)}, wall_timeout_s=120)
+            load = {"op": "load_generation", "root": str(root)}
+            await worker.run_job(load, wall_timeout_s=120)
+            # Room for two requests' regions of the whole context.
+            whole = (await worker.run_job({"op": "generation_memory"}, wall_timeout_s=120))["free"]
+            await worker.run_job({**load, "memory": 2 * whole}, wall_timeout_s=120)
             text = prompt if image else list(range(5, 21))
             np.asarray(text, np.int64).tofile(path)
             start = {"op": "start_generation", "prompt": str(path)}
@@ -156,6 +160,12 @@ def test_an_image_prompt_gives_transformers_logits(tmp_path, monkeypatch, vision
                 if len(prefix) >= len(text) + 4:
                     break
             assert len(prefix) >= len(text) + 4
+            if image:
+                # The tower frees its rows when a prompt ends: a second image is admitted beside the first, and a
+                # third, kept beside the second before its prompt has run, is refused.
+                await worker.run_job({**start, "keep": True}, wall_timeout_s=120)
+                with pytest.raises(RuntimeError, match="image is still held"):
+                    await worker.run_job({**start, "keep": True}, wall_timeout_s=120)
         finally:
             await worker.aclose()
 

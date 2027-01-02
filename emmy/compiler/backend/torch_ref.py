@@ -10,6 +10,10 @@ gather over coordinate grids, so HF norms/RoPE (which trace to primitive
 sequences, not fused aten ops) are torch-comparable. ``GatherOp`` supports both
 element selection and table lookup, including packed NVFP4 decode tables;
 ``ScatterOp`` is its mirror, written into a copy of the destination.
+
+The module holds no generator expression: ``torch.compile`` traces this code, and on torch 2.14, the last wheel with
+sm_70 kernels, Dynamo refused one in a CUDA twin ("Attempt to trace generator"), so a V100 record had no
+``torch.compile`` time. A list comprehension traces.
 """
 
 from __future__ import annotations
@@ -81,6 +85,27 @@ def torch_dtype(dtype) -> torch.dtype | None:
     }.get(str(dtype))
 
 
+#: The torch float8 dtype whose bits each graph FP8 format carries.
+_FLOAT8 = {"f8e4m3": "float8_e4m3fn", "f8e5m2": "float8_e5m2"}
+
+
+def _float8_bits(value, float8):
+    """``value`` as the bits of ``float8`` when it is a float; bits already (an input, a ``to_f8*``, a moved cache) as
+    they are."""
+    import torch  # noqa: PLC0415
+
+    return value.to(float8).view(torch.uint8) if torch.is_tensor(value) and value.is_floating_point() else value
+
+
+def _float8_values(moved, float8s):
+    """``moved``, a callable that moves cells, over the values of the inputs whose bits ``float8s`` names a float8 for."""
+    import torch  # noqa: PLC0415
+
+    return lambda ins: moved(
+        [x if f8 is None else x.contiguous().view(getattr(torch, f8)).to(torch.float32) for x, f8 in zip(ins, float8s, strict=True)]
+    )
+
+
 def is_runnable(graph: Graph) -> bool:
     """True if every compute op in ``graph`` has a torch mapping."""
     from emmy.compiler.provenance import is_boundary  # noqa: PLC0415
@@ -95,12 +120,12 @@ def is_runnable(graph: Graph) -> bool:
                 _elementwise_callable(node.op.op.name)
             except NotImplementedError:
                 return False
-        if type(node.op).__name__ == "ScanOp" and node.op.op.name not in ("sum", "add"):
+        if type(node.op).__name__ == "ScanOp" and node.op.op.name != "add":
             return False
     return True
 
 
-def _build_elementwise_table() -> dict[str, Callable]:
+def _build_elementwise_table(validate: bool = True) -> dict[str, Callable]:
     import torch  # noqa: PLC0415
     import torch.nn.functional as F  # noqa: PLC0415
 
@@ -118,7 +143,8 @@ def _build_elementwise_table() -> dict[str, Callable]:
 
     def to_f4(a):
         x = a[0]
-        torch._assert_async(~torch.isnan(x).any(), "e2m1 cannot represent NaN")
+        if validate:
+            torch._assert_async(~torch.isnan(x).any(), "e2m1 cannot represent NaN")
         magnitude = x.abs()
         code = torch.zeros_like(x, dtype=torch.uint8)
         # Midpoints alternate between a lower even code and an upper even code.
@@ -132,21 +158,20 @@ def _build_elementwise_table() -> dict[str, Callable]:
         from emmy.compiler.dtype import F4_VALUES  # noqa: PLC0415
 
         codes = a[0].long()
-        torch._assert_async(((codes >= 0) & (codes < 16)).all(), "e2m1 codes must be in [0, 16)")
+        if validate:
+            torch._assert_async(((codes >= 0) & (codes < 16)).all(), "e2m1 codes must be in [0, 16)")
         return torch.tensor(F4_VALUES, dtype=torch.float32, device=codes.device)[codes]
 
     return {
         "add": lambda a: a[0] + a[1],
-        "sum": lambda a: a[0] + a[1],
         "subtract": lambda a: a[0] - a[1],
-        "sub": lambda a: a[0] - a[1],
         "multiply": lambda a: a[0] * a[1],
-        "prod": lambda a: a[0] * a[1],
         "divide": lambda a: a[0] / a[1],
         "divide_rn_f32": lambda a: a[0].float() / a[1].float(),
-        "true_divide": lambda a: a[0] / a[1],
         "floor_divide": lambda a: torch.floor_divide(a[0], a[1]),
+        "trunc_divide": lambda a: torch.div(a[0], a[1], rounding_mode="trunc"),
         "remainder": lambda a: torch.remainder(a[0], a[1]),
+        "fmod": lambda a: torch.fmod(a[0], a[1]),
         "left_shift": lambda a: torch.bitwise_left_shift(a[0], a[1]),
         "right_shift": lambda a: torch.bitwise_right_shift(a[0], a[1]),
         "bitwise_and": lambda a: torch.bitwise_and(a[0], a[1]),
@@ -155,6 +180,12 @@ def _build_elementwise_table() -> dict[str, Callable]:
         "pow": lambda a: a[0] ** a[1],
         "maximum": lambda a: torch.maximum(a[0], a[1]),
         "minimum": lambda a: torch.minimum(a[0], a[1]),
+        "equal": lambda a: a[0] == a[1],
+        "not_equal": lambda a: a[0] != a[1],
+        "greater": lambda a: a[0] > a[1],
+        "greater_equal": lambda a: a[0] >= a[1],
+        "less": lambda a: a[0] < a[1],
+        "less_equal": lambda a: a[0] <= a[1],
         "where": lambda a: torch.where(a[0], a[1], a[2]),
         "negative": lambda a: -a[0],
         "abs": lambda a: torch.abs(a[0]),
@@ -165,6 +196,8 @@ def _build_elementwise_table() -> dict[str, Callable]:
         "exp": lambda a: torch.exp(a[0]),
         "log": lambda a: torch.log(a[0]),
         "floor": lambda a: torch.floor(a[0]),
+        "ceil": lambda a: torch.ceil(a[0]),
+        "trunc": lambda a: torch.trunc(a[0]),
         "sin": lambda a: torch.sin(a[0]),
         "cos": lambda a: torch.cos(a[0]),
         "tanh": lambda a: torch.tanh(a[0]),
@@ -182,7 +215,6 @@ def _build_elementwise_table() -> dict[str, Callable]:
         "to_f4e2m1": to_f4,
         "from_f4e2m1": from_f4,
         "copy": lambda a: a[0],
-        "pad": lambda a: a[0],
     }
 
 
@@ -190,14 +222,18 @@ def _build_elementwise_table() -> dict[str, Callable]:
 # per-name lookup happens at ``build_callable`` time, not inside the traced ``fn``,
 # so ``torch.compile`` doesn't re-trace per distinct elementwise op (the previous
 # in-trace ``if fn not in table`` was the dominant recompile trigger).
-_ELEMENTWISE_TABLE: dict[str, Callable] | None = None
+# One table per ``validate`` setting, built on first use.
+_ELEMENTWISE_TABLES: dict[bool, dict[str, Callable]] = {}
 
 
-def _elementwise_callable(fn: str) -> Callable:
-    global _ELEMENTWISE_TABLE
-    if _ELEMENTWISE_TABLE is None:
-        _ELEMENTWISE_TABLE = _build_elementwise_table()
-    op = _ELEMENTWISE_TABLE.get(fn)
+def _elementwise_callable(fn: str, validate: bool = True) -> Callable:
+    """The torch callable of elementwise ``fn``. ``validate`` keeps the input checks a reference states (an
+    e2m1 encode of a NaN, a decode of a code outside [0, 16)) as ``torch._assert_async``; without it the
+    callable computes the op alone, as a compiled kernel does."""
+    table = _ELEMENTWISE_TABLES.get(validate)
+    if table is None:
+        table = _ELEMENTWISE_TABLES[validate] = _build_elementwise_table(validate)
+    op = table.get(fn)
     if op is None:
         raise NotImplementedError(f"torch_ref: elementwise {fn!r} unmapped")
     return op
@@ -213,7 +249,7 @@ def _shape_ints(shape, sym_env: dict[str, int]) -> tuple[int, ...]:
     """Resolve a (possibly symbolic) ``Dim`` shape to concrete ints. Symbolic
     dims eval over ``sym_env`` — the name → runtime-extent map read off the
     supplied input tensors in :func:`build_callable`."""
-    return tuple(d.as_static() if d.is_static else int(d.expression.eval(sym_env)) for d in shape)
+    return tuple([d.as_static() if d.is_static else int(d.expression.eval(sym_env)) for d in shape])
 
 
 def _eval(node, ins: list, sym_env: dict[str, int] | None = None, device=None):
@@ -226,12 +262,13 @@ def _eval(node, ins: list, sym_env: dict[str, int] | None = None, device=None):
     if name == "ElementwiseOp":
         return _elementwise(op.op.name, ins)
     if name == "RangeOp":
-        return torch.arange(op.start, op.stop, op.step, dtype=torch_dtype(op.dtype))
+        stop = op.stop if op.length is None else _shape_ints((op.length,), sym_env)[0]
+        return torch.arange(op.start, stop, op.step, dtype=torch_dtype(op.dtype), device=device)
     if name == "GatherOp":
         data, indices = ins[0], ins[1].long()
         axis = op.axis % data.ndim
         indices = torch.where(indices < 0, indices + data.shape[axis], indices)
-        if data.ndim == indices.ndim and all(indices.shape[k] == data.shape[k] for k in range(data.ndim) if k != axis):
+        if data.ndim == indices.ndim and all([indices.shape[k] == data.shape[k] for k in range(data.ndim) if k != axis]):
             return torch.gather(data, axis, indices)
         shape = (*data.shape[:axis], *indices.shape, *data.shape[axis + 1 :])
         return torch.index_select(data, axis, indices.reshape(-1)).reshape(shape)
@@ -254,18 +291,20 @@ def _eval(node, ins: list, sym_env: dict[str, int] | None = None, device=None):
         return padded.narrow(axis, 0, extent)
     if name == "ReduceOp":
         x, ax, fn = ins[0], op.axis, op.op.name
-        if fn in ("sum", "add"):
+        if (inside := op.inside(tuple(x.shape))) is not None:
+            x = torch.where(torch.as_tensor(inside, device=x.device), x, torch.full_like(x, op.identity))
+        if fn == "add":
             return x.sum(dim=ax, keepdim=True)
-        if fn in ("prod", "multiply"):
+        if fn == "multiply":
             return x.prod(dim=ax, keepdim=True)
-        if fn in ("maximum", "amax", "max"):
+        if fn == "maximum":
             return x.amax(dim=ax, keepdim=True)
-        if fn in ("minimum", "amin", "min"):
+        if fn == "minimum":
             return x.amin(dim=ax, keepdim=True)
         raise NotImplementedError(f"torch_ref: reduce {fn!r} unmapped")
     if name == "ScanOp":
         fn = op.op.name
-        if fn in ("sum", "add"):
+        if fn == "add":
             return torch.cumsum(ins[0], dim=op.axis)
         raise NotImplementedError(f"torch_ref: scan {fn!r} unmapped")
     if name == "LinearOp":
@@ -354,7 +393,7 @@ def _eval(node, ins: list, sym_env: dict[str, int] | None = None, device=None):
         return t[tuple(idx)]
     if name == "CatOp":
         tensors = [i for i in ins if isinstance(i, torch.Tensor)]
-        dim = next((int(i) for i in ins if not isinstance(i, torch.Tensor)), -1)
+        dim = next(iter([int(i) for i in ins if not isinstance(i, torch.Tensor)]), -1)
         return torch.cat(tensors, dim=dim)
     if name == "IndexMapOp":
         return _index_map(op, ins, sym_env, device)
@@ -415,7 +454,11 @@ def _index_map(op, ins: list, sym_env: dict[str, int] | None = None, device=None
     For every output cell, the first source whose ``select`` predicate holds
     supplies the value, read from that source at ``coord_map`` (each entry an
     affine ``Expression`` over the output coords). Single-source / ``select=None`` is
-    the common case (broadcast, transpose, reshape, slice)."""
+    the common case (broadcast, transpose, reshape, slice).
+
+    A coordinate is held over the output axes it reads alone and broadcasts over the others. Held over the whole
+    output, the key heads of a cache repeated for its query heads took eight bytes a cell and coordinate for a result
+    of two."""
     import torch  # noqa: PLC0415
 
     from emmy.compiler.ir.expression import PLACEHOLDER_PREFIX  # noqa: PLC0415
@@ -440,10 +483,10 @@ def _index_map(op, ins: list, sym_env: dict[str, int] | None = None, device=None
                 mapped.append(axis)
             else:
                 view = tensor[tuple(index)].permute(tuple(sorted(range(len(mapped)), key=mapped.__getitem__)))
-                return view[tuple(slice(None) if axis in mapped else None for axis in range(len(out_shape)))].expand(out_shape)
+                return view[tuple([slice(None) if axis in mapped else None for axis in range(len(out_shape))])].expand(out_shape)
     # device / dtype from the first tensor-valued source (a source can be a
     # scalar constant — stored as a python float).
-    base = next((ins[s.input_idx] for s in op.sources if torch.is_tensor(ins[s.input_idx])), None)
+    base = next(iter([ins[s.input_idx] for s in op.sources if torch.is_tensor(ins[s.input_idx])]), None)
     # No tensor-valued source (every source is a scalar constant) → fall back to the device the
     # RUN is on, threaded down from ``build_callable``. Guessing from CUDA availability can put an
     # all-constant map on the GPU while the graph's own inputs sit on the CPU.
@@ -452,47 +495,53 @@ def _index_map(op, ins: list, sym_env: dict[str, int] | None = None, device=None
     # Coord / select expressions may reference symbolic extents (e.g. ``coord < seq_len``)
     # besides the output-coordinate placeholders — resolve both from one env.
     env: dict = dict(sym_env or {})
+    single = [1] * len(out_shape)
     for i, d in enumerate(out_shape):
-        shp = [1] * len(out_shape)
-        shp[i] = d
-        env[f"{PLACEHOLDER_PREFIX}{i}"] = torch.arange(d, device=dev, dtype=torch.long).reshape(shp).expand(out_shape)
+        env[f"{PLACEHOLDER_PREFIX}{i}"] = torch.arange(d, device=dev, dtype=torch.long).reshape([*single[:i], d, *single[i + 1 :]])
 
-    result = torch.zeros(out_shape, dtype=dtype, device=dev)
-    filled = torch.zeros(out_shape, dtype=torch.bool, device=dev)
+    result = torch.zeros(single, dtype=dtype, device=dev)
+    filled = torch.zeros(single, dtype=torch.bool, device=dev)
     for src in op.sources:
         s = ins[src.input_idx]
         if not torch.is_tensor(s):  # scalar constant source → broadcast it
-            gathered = torch.full(out_shape, float(s), dtype=dtype, device=dev)
+            gathered = torch.full(single, float(s), dtype=dtype, device=dev)
         else:
             idx = []
             for i, c in enumerate(src.coord_map):
                 if i < s.dim() and s.shape[i] == 1:  # size-1 source dim → index 0 (mirror loop lowering)
-                    idx.append(torch.zeros(out_shape, dtype=torch.long, device=dev))
+                    idx.append(torch.zeros(single, dtype=torch.long, device=dev))
                 else:
                     v = _idx_expression(c, env)
-                    v = v if torch.is_tensor(v) else torch.full(out_shape, int(v), dtype=torch.long, device=dev)
+                    v = v if torch.is_tensor(v) else torch.full(single, int(v), dtype=torch.long, device=dev)
                     # Clamp: the gather runs on every cell, but a source's coord_map
                     # may go out of range where its select is false (those values are
                     # discarded by ``take`` below). Clamp so the gather never OOBs.
-                    idx.append(v.expand(out_shape).long().clamp(0, s.shape[i] - 1))
+                    idx.append(v.long().clamp(0, s.shape[i] - 1))
             gathered = s[tuple(idx)]
-        if src.select is None:
-            sel = torch.ones(out_shape, dtype=torch.bool, device=dev)
-        else:
-            sv = _idx_expression(src.select, env)
-            sel = (sv if torch.is_tensor(sv) else torch.full(out_shape, bool(sv), device=dev)).expand(out_shape).bool()
+        if len(op.sources) == 1 and src.select is None:
+            return gathered.expand(out_shape)
+        sv = True if src.select is None else _idx_expression(src.select, env)
+        sel = sv.bool() if torch.is_tensor(sv) else torch.full(single, bool(sv), device=dev)
         take = sel & ~filled
         result = torch.where(take, gathered, result)
         filled = filled | take
-    return result
+    return result.expand(out_shape)
 
 
-def build_callable(graph: Graph, input_tensors: dict[str, torch.Tensor], *, compute_dtype=None) -> tuple[Callable, list]:
+def build_callable(
+    graph: Graph, input_tensors: dict[str, torch.Tensor], *, compute_dtype=None, validate: bool = True
+) -> tuple[Callable, list]:
     """Build a torch callable for ``graph`` plus its positional input list.
 
     ``compute_dtype`` (e.g. ``torch.float64``) evaluates every floating tensor of the graph in that dtype
     instead of its declared one: the high-precision evaluation a correctness check measures both the
     compiled program and the low-precision reference against.
+
+    ``validate=False`` leaves out the input checks the reference states (``to_f4e2m1`` asserting no NaN,
+    ``from_f4e2m1`` asserting codes in [0, 16)). A check is a global reduction plus a device assert that the
+    compiled program does not run, so a timed eager or ``torch.compile`` reference built with it does more work
+    than the kernel it is compared with: ``torch.compile`` cannot fuse the encode into its matmul epilogue and
+    runs it as a one-block reduction instead. The correctness reference keeps the checks (the default).
 
     The returned ``fn(*tensors)`` runs the frontend ops in topological order and
     returns a tensor for a single-output graph or a tuple following
@@ -539,33 +588,37 @@ def build_callable(graph: Graph, input_tensors: dict[str, torch.Tensor], *, comp
     # everything downstream of a mixed-dtype op at fp32.
     # One device for the whole reference run. Every step that invents a tensor (a range or an
     # all-constant index map) uses the device of the graph's inputs, or CPU when there are none.
-    run_device = next((tensor.device for tensor in input_tensors.values() if torch.is_tensor(tensor)), torch.device("cpu"))
+    run_device = next(iter([tensor.device for tensor in input_tensors.values() if torch.is_tensor(tensor)]), torch.device("cpu"))
     compute_steps: list[tuple[str, Callable, list[str], torch.dtype | None]] = []
     for nid in order:
         node = graph.nodes[nid]
         if is_boundary(node.op):
             continue
         if type(node.op).__name__ == "ElementwiseOp":
-            op_callable = _elementwise_callable(node.op.op.name)
-        elif type(node.op).__name__ == "RangeOp":
-            op_callable = (
-                lambda n, d: (
-                    lambda _ins: torch.arange(
-                        n.op.start,
-                        n.op.stop,
-                        n.op.step,
-                        dtype=torch_dtype(n.op.dtype),
-                        device=d,
-                    )
-                )
-            )(node, run_device)
+            op_callable = _elementwise_callable(node.op.op.name, validate)
         else:
             op_callable = (lambda n, d: lambda ins: _eval(n, ins, sym_env, d))(node, run_device)
         out_dtype = torch_dtype(node.output.dtype)
         if compute_dtype is not None and out_dtype is not None and out_dtype.is_floating_point:
             out_dtype = compute_dtype
+        if (float8 := _FLOAT8.get(str(node.output.dtype))) is not None:
+            # A float value a node declares at an FP8 format (a copy the trace typed ``float8_e4m3fn``) is encoded,
+            # as ``to_f8*`` encodes it: the cast to the uint8 carrier below would truncate the number instead.
+            op_callable = (lambda inner, f8: lambda ins: _float8_bits(inner(ins), f8))(op_callable, getattr(torch, float8))
+        elif type(node.op).__name__ == "IndexMapOp" and out_dtype is not None and out_dtype.is_floating_point:
+            # The other way: a copy typed at a wider float reads the values of FP8 cells. The cast below would read each
+            # code as a whole number.
+            float8s = [_FLOAT8.get(str(graph.buffer(i).dtype)) for i in node.inputs]
+            if any(float8s):
+                op_callable = _float8_values(op_callable, float8s)
         compute_steps.append((nid, op_callable, list(node.inputs), out_dtype))
     out_ids = tuple(graph.outputs)
+    # What each step reads for the last time, dropped after it as eager code lets go of a local: a program's results
+    # together can be many times the memory any one step needs.
+    last_use = {i: nid for nid, _, in_ids, _ in compute_steps for i in [nid, *in_ids] if i not in out_ids}
+    spent: dict[str, list[str]] = {}
+    for i, nid in last_use.items():
+        spent.setdefault(nid, []).append(i)
     tensors = [input_tensors[i] for i in tensor_ids]
     if compute_dtype is not None:
         tensors = [t.to(compute_dtype) if torch.is_tensor(t) and t.is_floating_point() else t for t in tensors]
@@ -576,8 +629,11 @@ def build_callable(graph: Graph, input_tensors: dict[str, torch.Tensor], *, comp
         for nid, op_callable, in_ids, out_dtype in compute_steps:
             v = op_callable([env[i] for i in in_ids])
             env[nid] = v if out_dtype is None else v.to(out_dtype)
+            del v
+            for i in spent.get(nid, ()):
+                del env[i]
         if len(out_ids) == 1:
             return env[out_ids[0]]
-        return tuple(env[out_id] for out_id in out_ids)
+        return tuple([env[out_id] for out_id in out_ids])
 
     return fn, tensors

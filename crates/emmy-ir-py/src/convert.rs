@@ -9,7 +9,7 @@ use emmy_ir::body::Body;
 use emmy_ir::dtype::DType;
 use emmy_ir::elementwise::ElementwiseOp;
 use emmy_ir::expr::{Expression, Num};
-use emmy_ir::field::{Float, Int2, NumOr, Shape3, SubroutineRef};
+use emmy_ir::field::{Float, Int2, Shape3, SubroutineRef};
 use emmy_ir::statement::{FragmentArg, SelectBranch, Statement};
 use emmy_ir::{Error, Name};
 use pyo3::exceptions::{
@@ -26,6 +26,13 @@ use crate::statement::{
     FragmentArg as PyFragmentArg, PyStatement, SelectBranch as PySelectBranch, wrap_statement,
 };
 
+pyo3::create_exception!(
+    emmy_ir,
+    NotTold,
+    PyException,
+    "A question about a kernel that its reader cannot answer, named: neither a yes nor a no."
+);
+
 pub fn translate(error: Error) -> PyErr {
     match error {
         Error::Value(m) => PyValueError::new_err(m),
@@ -34,6 +41,7 @@ pub fn translate(error: Error) -> PyErr {
         Error::ZeroDivision => PyZeroDivisionError::new_err("integer division or modulo by zero"),
         Error::NotImplemented(m) => PyNotImplementedError::new_err(m),
         Error::Recursion(m) => PyRecursionError::new_err(m),
+        Error::NotTold(m) => NotTold::new_err(m),
     }
 }
 
@@ -168,23 +176,11 @@ pub fn axis_from_py(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<Arc<Axis
         None
     } else {
         let parent = window.getattr("parent")?;
-        let base = window.getattr("base")?;
-        let bound = window.getattr("bound")?;
         Some(Window {
             parent: if parent.is_none() {
                 None
             } else {
                 Some(axis_from_py(&parent, depth + 1)?)
-            },
-            base: if base.is_none() {
-                None
-            } else {
-                Some(expression_from_any(&base)?)
-            },
-            bound: if bound.is_none() {
-                None
-            } else {
-                Some(expression_from_any(&bound)?)
             },
             partition: window.getattr("partition")?.extract()?,
         })
@@ -214,22 +210,6 @@ pub fn axis_to_py<'py>(py: Python<'py>, axis: &Axis) -> PyResult<Bound<'py, PyAn
                     .parent
                     .as_ref()
                     .map(|parent| axis_to_py(py, parent))
-                    .transpose()?,
-            )?;
-            kwargs.set_item(
-                "base",
-                window
-                    .base
-                    .as_ref()
-                    .map(|e| PyExpression::wrap(py, e))
-                    .transpose()?,
-            )?;
-            kwargs.set_item(
-                "bound",
-                window
-                    .bound
-                    .as_ref()
-                    .map(|e| PyExpression::wrap(py, e))
                     .transpose()?,
             )?;
             kwargs.set_item("partition", window.partition)?;
@@ -671,25 +651,6 @@ impl PyField for Int2 {
             )),
             _ => Err(PyValueError::new_err("two ints")),
         }
-    }
-}
-
-impl<T: PyField> PyField for NumOr<T> {
-    fn to_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        match self {
-            NumOr::Num(number) => num_to_py(py, *number),
-            NumOr::Value(value) => value.to_py(py),
-        }
-    }
-    fn from_py(value: &Bound<'_, PyAny>) -> PyResult<Extracted<Self>> {
-        if value.is_instance_of::<PyInt>() || value.is_instance_of::<PyFloat>() {
-            return Ok((
-                NumOr::Num(num_from_py(value)?),
-                Some(value.clone().unbind()),
-            ));
-        }
-        let (inner, held) = T::from_py(value)?;
-        Ok((NumOr::Value(inner), held))
     }
 }
 

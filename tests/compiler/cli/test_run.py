@@ -4,16 +4,29 @@ Accuracy failures (``max_diff >= 1.0``) make ``emmy run`` exit
 non-zero, so ``rc == 0`` is the accuracy assertion.
 """
 
+import argparse
 import asyncio
+import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch  # used by test_bind_inputs_preserves_int_dtype
 
+from emmy.commands.compile import CommandError, PinnedRow
+from emmy.compiler.backend.base import BenchmarkResult
 from tests.compiler.helpers import requires_cuda, requires_sm
+
+
+def _run_parser():
+    from emmy.commands.run import register_run_command
+
+    parser = argparse.ArgumentParser()
+    register_run_command(parser.add_subparsers())
+    return parser
 
 
 def _classic_row(*, work: str = "", tile: str = "", reduce: str = "", stage: str = "", raster: str = "") -> dict[str, str]:
@@ -48,7 +61,7 @@ def test_random_input_values_bound_u8_scale_codes_without_changing_adjacent_inpu
     """
     import numpy as np
 
-    from emmy.commands.run import _random_input_values
+    from emmy.compiler.backend.cuda.compare import _random_input_values
     from emmy.compiler.dtype import decode_f8
 
     scales = _random_input_values(np.random.default_rng(7), (1024,), "u8", name="w_gate_up_scale")
@@ -67,10 +80,25 @@ def test_random_input_values_bound_u8_scale_codes_without_changing_adjacent_inpu
     assert fp8.dtype == np.uint8 and np.isfinite(decode_f8(fp8, "f8e4m3")).all()
 
 
+def test_an_fp8_input_no_scale_multiplies_holds_ordinary_values():
+    """The products of two such inputs stay in the range of f16 over thousands of steps, so a strict check compares numbers.
+    Where a scale multiplies the codes, they are drawn over their whole range."""
+    import numpy as np
+
+    from emmy.compiler.backend.cuda.compare import _random_input_values
+    from emmy.compiler.dtype import decode_f8
+
+    rng = np.random.default_rng(7)
+    x, w = (decode_f8(_random_input_values(rng, (16, 5120), "f8e4m3", name=name, scaled=False), "f8e4m3") for name in "xw")
+    assert 0.9 < float(x.std()) < 1.1
+    assert float(np.abs(x.astype(np.float32) @ w.astype(np.float32).T).max()) < 1000
+    assert float(np.abs(decode_f8(_random_input_values(rng, (4096,), "f8e4m3", name="w"), "f8e4m3")).max()) == 448
+
+
 def test_a_native_chunk_is_benched_last_in_the_window_it_is_priced_at():
     """A causal chunk reads keys only up to its rows, and a random draw puts its rows at the cache's start: a bench
     gives native's attention the position of the window's last chunk, so its time is the window's."""
-    from emmy.commands.run import _chunk_position
+    from emmy.compiler.backend.cuda.compare import _chunk_position
     from emmy.compiler.specialize import specialize_program
     from emmy.compiler.trace.torch import trace_module
     from emmy.serving.native.prepare import attend_module
@@ -86,10 +114,64 @@ def test_a_native_chunk_is_benched_last_in_the_window_it_is_priced_at():
     assert _chunk_position(trace_module(torch.nn.ReLU(), (torch.zeros(4),)), static) is None
 
 
+def test_a_piece_that_holds_the_causal_range_is_benched_at_its_programs_position():
+    """A cut gives the scores to one kernel and the masked softmax to another, which reads ``position`` and not the
+    cache. A tune benches that piece as a program of its own: it takes the position its program's bench takes, read
+    off the range the position ends. At a random position it folds a few keys, and its rows price the cut far below
+    what the two kernels take in their program. The same holds for a step of one row, whose range adds a row index
+    a leaf binds to zero."""
+    from emmy.compiler.backend.cuda.compare import _chunk_position, _range_end_inputs
+    from emmy.compiler.context import Context
+    from emmy.compiler.ir.cuda.ir import CudaOp
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
+    from emmy.compiler.pipeline.search.golden.repository import evidence_scope
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+    from emmy.compiler.pipeline.search.slice import single_node_graph
+    from emmy.compiler.specialize import specialize_program
+    from emmy.compiler.trace.torch import trace_module
+    from emmy.serving.native.prepare import attend_module
+
+    window = torch.export.Dim("cache_tokens", min=64, max=1 << 20)
+    sized = {"keys": {0: window}, "values": {0: window}}
+
+    def scores_cut(program) -> dict:
+        """The cut of the scores, as a pin: the one subroutine of the step's kernel that reads the queries and the
+        keys and nothing else."""
+        with evidence_scope([]):
+            lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(program, ctx=Context.from_target((12, 0)), db=None)
+        (node,) = [node for node in lifted.nodes.values() if isinstance(node.op, TileOp)]
+        seams = cuttable_seams(node.op.with_io(lifted, node))
+        (scores,) = [seam for seam in seams if seam.target is not None and set(seam.target.buffers) == {"q", "keys"}]
+        return {scores.spelling: "cut"}
+
+    def holder(rows: int, pins: dict | None = None):
+        """The kernel that holds the range, as a program of its own, of those a compile of the step builds under
+        ``pins``, or under the cut of the scores: the one that reads the values. The prior decides the forks the pins
+        leave open, so how many kernels the others make is not this test's question."""
+        examples = (torch.zeros(rows, 32), torch.zeros(512, 2, 8), torch.zeros(512, 2, 8), torch.zeros(1, dtype=torch.int64))
+        traced = trace_module(attend_module(4, 2, 8, rows, grouped=True), examples, dynamic_shapes=sized)
+        program = specialize_program(traced, {"cache_tokens": 4096})
+        with pinned_knobs(scores_cut(program) if pins is None else pins), evidence_scope([]):
+            lowered = Pipeline.build(CUDA_PASSES).run(program, ctx=Context.from_target((12, 0)), db=None)
+        alone = [single_node_graph(lowered, nid) for nid, node in lowered.nodes.items() if isinstance(node.op, CudaOp)]
+        assert len(alone) >= 2
+        (found,) = [kernel for kernel in alone if "values" in kernel.nodes]
+        return found
+
+    piece = holder(3)
+    assert "keys" not in piece.nodes and _chunk_position(piece, lambda shape: tuple(dim.as_static() for dim in shape)) is None
+    assert _range_end_inputs(piece, {}) == {"position": 4096 - 3}
+    # A key split walks the keys in blocks, each from zero: the value is where the last block's last row ends.
+    assert _range_end_inputs(holder(3, {"REDUCE@map.1/twist": "g4k"}), {}) == {"position": 4096 - 3}
+    assert _range_end_inputs(holder(1), {}) == {"position": 4096 - 1}
+
+
 def test_random_input_values_use_adapter_scale_and_binary_selection():
     import numpy as np
 
-    from emmy.commands.run import _random_input_values
+    from emmy.compiler.backend.cuda.compare import _random_input_values
     from emmy.serving.lora import WEIGHT_INPUTS
 
     assert WEIGHT_INPUTS == {"q_a", "q_b", "k_a", "k_b", "v_a", "v_b", "o_a", "o_b", "gate_a", "gate_b", "up_a", "up_b", "down_a", "down_b"}
@@ -106,13 +188,173 @@ def test_random_input_values_draw_routed_expert_weights_at_weight_scale():
     """An expert program takes its weights as inputs; drawn at unit scale its FP16 projections overflow."""
     import numpy as np
 
-    from emmy.commands.run import _random_input_values
+    from emmy.compiler.backend.cuda.compare import _random_input_values
     from emmy.compiler.trace.huggingface import EXPERT_WEIGHT_INPUTS
 
     for name in EXPERT_WEIGHT_INPUTS:
         values = _random_input_values(np.random.default_rng(7), (1024,), "f16", name=name)
         assert 0.015 < float(values.std()) < 0.025
     assert 0.9 < float(_random_input_values(np.random.default_rng(7), (1024,), "f16", name="x").std()) < 1.1
+
+
+def test_weight_scale_inputs_are_drawn_as_a_checkpoint_scale():
+    """A stored kernel reads an FP8 weight's block scale as an input, and a program reads an NVFP4 expert's per-tensor
+    scale as one. Drawn at unit std, a gated MLP's FP16 output is infinity or zero but for a few elements: the eager
+    reference holds NaN, or two orders of the same FP32 sum disagree on those."""
+    import numpy as np
+
+    from emmy.compiler.backend.cuda.compare import _random_source_values
+    from emmy.compiler.dtype import decode_f8
+    from emmy.compiler.loader.synthesize import scale_input_leaves
+
+    dtypes = {
+        "x": "f16",
+        "p_gate_weight_bits": "f8e4m3",
+        "p_gate_weight_scale": "f32",
+        "x_scale": "f32",
+        "q_bits": "f4e2m1x2",
+        "q_scale": "f16",
+        "w_gate_up": "f4e2m1x2",
+        "w_gate_up_scale": "f8e4m3",
+        "w_gate_up_scale_2": "f32",
+        "w_down": "f8e4m3",
+        "w_down_scale": "f32",
+        "attn_out_static_fp8_scale": "f32",
+    }
+    leaves = scale_input_leaves(dtypes)
+    assert leaves == {
+        "p_gate_weight_scale": "weight_scale_inv",
+        "w_gate_up_scale_2": "weight_scale_2",
+        "w_down_scale": "weight_scale_inv",
+        "attn_out_static_fp8_scale": "activation_scale",
+    }
+    scale = _random_source_values(np.random.default_rng(7), (136, 1, 40, 1), "f32", name=leaves["p_gate_weight_scale"])
+    assert scale.dtype == np.float32
+    assert 0.02 <= float(scale.min()) * 448 and float(scale.max()) * 448 <= 0.08
+    # The largest e2m1 code (6) times an e4m3 block scale (drawn as a checkpoint's from its dtype) times this
+    # per-tensor scale is one to four weight std (0.02): each 16-value block's amax.
+    scale_2 = _random_source_values(np.random.default_rng(7), (64, 1), "f32", name=leaves["w_gate_up_scale_2"])
+    block = _random_source_values(np.random.default_rng(7), (64, 160), "f8e4m3", name="w_gate_up_scale")
+    amax = 6 * decode_f8(block, "f8e4m3") * scale_2
+    assert np.allclose([amax.min(), amax.max()], [0.02, 0.08])
+
+
+def test_static_fp8_activation_scale_keeps_a_unit_activation_in_e4m3_range():
+    """A static FP8 checkpoint stores ``activation_scale`` beside a linear, its calibrated ``amax / 448``. Drawn below
+    that, a unit-std activation divided by it passes 448, and torch's cast to e4m3 gives NaN."""
+    import numpy as np
+
+    from emmy.compiler.backend.cuda.compare import _random_source_values
+
+    scale = _random_source_values(np.random.default_rng(7), (1, 1), "f32", name="activation_scale")
+    x = np.random.default_rng(8).standard_normal((32, 16384))
+    assert float(np.abs(x / scale).max()) < 448
+
+
+def test_a_norms_weight_is_drawn_near_one():
+    """At the std of a projection's weights a norm shrinks its unit input to a few hundredths, so each branch of a decoder
+    layer adds about 1% to the residual and a wrong branch passes the layer's check."""
+    import numpy as np
+
+    from emmy.compiler.backend.cuda.compare import _random_source_values
+
+    for name in ("model.layers.0.input_layernorm.weight", "q_norm.weight", "norm1.weight", "linear_attn.norm.weight"):
+        weight = _random_source_values(np.random.default_rng(7), (4096,), "f32", name=name)
+        assert abs(float(weight.mean()) - 1) < 0.01 and 0.05 < float(weight.std()) < 0.2
+    for name in ("model.layers.0.mlp.up_proj.weight", "norm1.bias", "norm.linear.weight"):
+        assert float(np.abs(_random_source_values(np.random.default_rng(7), (4096,), "f32", name=name)).max()) < 0.2
+
+
+def test_integers_are_drawn_over_the_range_their_reader_gives_them():
+    """An expert's number picks its weights: drawn at unit std nearly every number is -1, 0 or 1, and a kernel that reads
+    the wrong expert's weights passes. A packed word is read by its bits: drawn as a weight is, every one is 0, and so is
+    every output. A row that is one of several terms of an index, and a count nobody indexes with, are left alone."""
+    from emmy.compiler.backend.cuda.compare import _integer_ranges
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.ir.loop import LoopOp
+    from emmy.compiler.ir.stmt import parse_body
+    from emmy.compiler.pipeline import Pipeline
+    from emmy.compiler.tensor import Tensor
+
+    body = """
+for a0 in 0..4:
+  row = load expert[a0]
+  part = load block[a0]
+  for a1 in 0..8:
+    w = load weights[(int)row < 0 ? (int)row + 512 : (int)row, a1]
+    b = load blocks[8 * part + a1]
+    u8 code = load packed[a0, a1 / 2]
+    i32 wide = code
+    let i32 shift = 4
+    high = wide >> shift
+    n = load count[a0]
+    f32 scale = high
+    f32 total = n
+    x = w * b
+    y = x * scale
+    v = y * total
+    out[a0, a1] = v
+"""
+    graph = Graph()
+    shapes = {"expert": ((4,), "i64"), "block": ((4,), "i64"), "weights": ((512, 8), "f32"), "blocks": ((128,), "f32")}
+    shapes |= {"packed": ((4, 4), "u8"), "count": ((4,), "i32")}
+    for name, (shape, dtype) in shapes.items():
+        graph.add_node(InputOp(), [], Tensor(name, shape, dtype), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(body)), list(shapes), Tensor("out", (4, 8), "f32"), node_id="out")
+    graph.inputs, graph.outputs = list(shapes), ["out"]
+    lifted = Pipeline.build(["tile/lift"]).run(graph)
+    ranges = _integer_ranges(lifted, lambda shape: tuple(dim.as_static() for dim in shape))
+    assert ranges == {"expert": (0, 511), "packed": (0, 255)}
+
+
+def test_scatter_row_inputs_are_drawn_distinct():
+    """A page table's update writes rows named by its inputs. Drawn at unit std the rows repeat, two writes of different
+    values land in one row in either order, and eager and Emmy disagree there."""
+    import numpy as np
+
+    from emmy.compiler.backend.cuda.compare import _distinct_rows, _scatter_index_inputs
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.ir.tensor.ir import ScatterOp
+    from emmy.compiler.tensor import Tensor
+
+    graph = Graph()
+    for name, shape in (("table", (33,)), ("slot", (65,)), ("value", (65,))):
+        graph.add_node(op=InputOp(), inputs=[], output=Tensor(name, shape, "i64"))
+    graph.add_node(op=ScatterOp(), inputs=["table", "slot", "value"], output=Tensor("out", (33,), "i64"))
+    assert _scatter_index_inputs([graph]) == {"slot": [33]}
+
+    rows = _distinct_rows(np.random.default_rng(7), 65, 33)
+    assert sorted(rows[:33]) == list(range(33))
+    assert (rows[33:] == 32).all()
+    assert len(set(_distinct_rows(np.random.default_rng(7), 8, 33))) == 8
+
+
+def test_a_kernels_scatter_rows_are_read_off_its_stores():
+    """A stored kernel benched with no Torch twin to run (a paging program's table update) holds no scatter node: its
+    rows are the inputs a store's index loads, and they are drawn distinct like a traced scatter's."""
+    from emmy.compiler.backend.cuda.compare import _scatter_index_inputs
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.ir.loop import LoopOp
+    from emmy.compiler.ir.stmt import parse_body
+    from emmy.compiler.pipeline import Pipeline
+    from emmy.compiler.tensor import Tensor
+
+    body = """
+for a0 in 0..65:
+  row = load slot[a0]
+  v = load value[a0]
+  if row < 33:
+    out[row] = v
+"""
+    graph = Graph()
+    for name, shape in (("table", (33,)), ("slot", (65,)), ("value", (65,))):
+        graph.add_node(InputOp(), [], Tensor(name, shape, "i64"), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(body)), ["table", "slot", "value"], Tensor("out", (33,), "i64", alias="table"), node_id="out")
+    graph.inputs, graph.outputs = ["table", "slot", "value"], ["out"]
+    assert _scatter_index_inputs([Pipeline.build(["tile/lift"]).run(graph)]) == {"slot": [33]}
 
 
 def test_run_no_code_errors(run_cli):
@@ -180,14 +422,14 @@ def test_pinned_knobs_restores_scoped_placement_keys(monkeypatch):
     from emmy.compiler.pipeline.knob import parse_knob_spec
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
-    monkeypatch.setenv("EMMY_KNOBS", "FAST_MATH=true,PLACE@inner.1/map=fuse")
-    monkeypatch.setenv("EMMY_PLACE@INNER.1/MAP", "fuse")
-    with pinned_knobs({"PLACE@inner.1/map": "cut", "TILE@dd": "f2x2"}):
-        assert os.environ["EMMY_PLACE@INNER.1/MAP"] == "cut"
-        assert os.environ["EMMY_KNOBS"] == "FAST_MATH=true,PLACE@inner.1/map=fuse,PLACE@inner.1/map=cut,TILE@dd=f2x2"
-        assert parse_knob_spec(os.environ["EMMY_KNOBS"])["PLACE@inner.1/map"] == "cut"
-    assert os.environ["EMMY_PLACE@INNER.1/MAP"] == "fuse"
-    assert os.environ["EMMY_KNOBS"] == "FAST_MATH=true,PLACE@inner.1/map=fuse"
+    monkeypatch.setenv("EMMY_KNOBS", "FAST_MATH=true,PLACE@s_0123456789ab=fuse")
+    monkeypatch.setenv("EMMY_PLACE@S_0123456789AB", "fuse")
+    with pinned_knobs({"PLACE@s_0123456789ab": "cut", "TILE@dd": "f2x2"}):
+        assert os.environ["EMMY_PLACE@S_0123456789AB"] == "cut"
+        assert os.environ["EMMY_KNOBS"] == "FAST_MATH=true,PLACE@s_0123456789ab=fuse,PLACE@s_0123456789ab=cut,TILE@dd=f2x2"
+        assert parse_knob_spec(os.environ["EMMY_KNOBS"])["PLACE@s_0123456789ab"] == "cut"
+    assert os.environ["EMMY_PLACE@S_0123456789AB"] == "fuse"
+    assert os.environ["EMMY_KNOBS"] == "FAST_MATH=true,PLACE@s_0123456789ab=fuse"
 
 
 def _symbolic_input_graph():
@@ -209,7 +451,7 @@ def test_hint_sized_inputs_tiles_symbolic_axes():
     """A symbolic input axis grows to its Dim hint (DEFAULT_SEQ_HINT) by tiling
     the trace-time values; static inputs pass through untouched (the full-model table
     must bench torch at the same hint shape emmy benches at)."""
-    from emmy.commands.run import _hint_sized_inputs
+    from emmy.compiler.backend.cuda.compare import _hint_sized_inputs
     from emmy.compiler.dim import DEFAULT_SEQ_HINT
 
     x = torch.randn(1, 32, 8)
@@ -226,7 +468,7 @@ def test_hint_sized_inputs_tiles_symbolic_axes():
 
 
 def test_hint_sized_inputs_static_graph_is_noop():
-    from emmy.commands.run import _hint_sized_inputs
+    from emmy.compiler.backend.cuda.compare import _hint_sized_inputs
     from tests.compiler.helpers import matmul_graph
 
     a, b = torch.randn(4, 8), torch.randn(8, 4)
@@ -237,8 +479,8 @@ def test_hint_sized_inputs_static_graph_is_noop():
 
 def test_hint_sized_inputs_resizes_kwargs_in_nested_structure():
     """Tensors inside kwargs containers (HF's ``position_embeddings`` tuple
-    style) are paired in ``_flatten_tensors`` order and rebuilt in place."""
-    from emmy.commands.run import _hint_sized_inputs
+    style) are paired in ``flatten_tensors`` order and rebuilt in place."""
+    from emmy.compiler.backend.cuda.compare import _hint_sized_inputs
     from emmy.compiler.dim import Dim
     from emmy.compiler.graph import Graph, Tensor
     from emmy.compiler.ir.base import InputOp
@@ -260,7 +502,7 @@ def test_hint_sized_inputs_resizes_kwargs_in_nested_structure():
 
 
 def test_tile_to_non_divisible_and_dtype():
-    from emmy.commands.run import _tile_to
+    from emmy.compiler.backend.cuda.compare import _tile_to
 
     t = torch.tensor([[1, 2]], dtype=torch.long)
     out = _tile_to(t, 1, 5)
@@ -284,7 +526,7 @@ def test_build_torch_fns_resets_dynamo_before_compile(monkeypatch):
     tcompile column. ``_build_torch_fns`` must reset dynamo before each compile."""
     import torch._dynamo
 
-    from emmy.commands.run import _build_torch_fns
+    from emmy.compiler.backend.cuda.compare import _build_torch_fns
 
     calls: list[bool] = []
     real_reset = torch._dynamo.reset
@@ -307,7 +549,8 @@ def test_build_torch_fns_reports_a_wrong_inductor_output_as_a_failed_backend(mon
     in the closure dict and stands in the table and the record where the latency would."""
     import torch._dynamo
 
-    from emmy.commands.run import BackendFailure, _build_torch_fns, _print_table
+    from emmy.commands.run import _print_table
+    from emmy.compiler.backend.cuda.compare import BackendFailure, _build_torch_fns
 
     monkeypatch.setattr(torch._dynamo, "reset", lambda: None)
 
@@ -331,7 +574,7 @@ def test_build_torch_fns_accepts_inductor_rounding_drift(monkeypatch):
     scaled check the Emmy output gets, not a flat 1e-3 that rejected it on three of six shapes."""
     import torch._dynamo
 
-    from emmy.commands.run import _build_torch_fns
+    from emmy.compiler.backend.cuda.compare import _build_torch_fns
 
     monkeypatch.setattr(torch._dynamo, "reset", lambda: None)
     reference = torch.full((8,), 60.0, dtype=torch.float16)
@@ -401,7 +644,7 @@ def test_ab_samples_parse_label_and_shape():
     """``_ab_samples`` parses each spec with the ``EMMY_KNOBS`` grammar, labels
     the row with the raw spec, and marks it shapeless (the ``_print_kernel_stats``
     cue to nest by kernel ``S_*`` signature instead of a golden matmul shape)."""
-    from emmy.commands.run import _ab_samples, _sample_replay_knobs
+    from emmy.commands.run import _ab_samples
 
     (s,) = _ab_samples(["tile=f2x4, STAGE=d2/smem-async"])
     assert s.knobs == {"TILE": "f2x4", "STAGE": "d2/smem-async"}  # names uppercased, whitespace tolerated
@@ -415,26 +658,25 @@ def test_ab_samples_parse_label_and_shape():
     assert d.dynamic == ("seq_len@x0:0",)
 
     # Registered Boolean values are input pins, not kernel-row knobs: replay must
-    # retain an explicit False instead of dropping it with pass-marker booleans.
-    (p,) = _ab_samples(["FAST_MATH=False,FAST_EXP=0,VECTORIZE_LOADS=False,TILE=f2x4"])
-    assert p.pins == {"FAST_MATH": "False", "FAST_EXP": "0", "VECTORIZE_LOADS": "False"}
+    # retain an explicit False.
+    (p,) = _ab_samples(["FAST_MATH=False,FAST_EXP=0,TILE=f2x4"])
+    assert p.pins == {"FAST_MATH": "False", "FAST_EXP": "0"}
     assert p.knobs == {"TILE": "f2x4"}
 
-    assert _sample_replay_knobs(p) == {
+    assert p.replay_knobs() == {
         "FAST_MATH": "False",
         "FAST_EXP": "0",
-        "VECTORIZE_LOADS": "False",
         "TILE": "f2x4",
     }
 
 
 def test_ab_replay_retains_scoped_off_exception_to_bare_pin():
     """A scoped OFF overrides a non-OFF bare pin at that exact site."""
-    from emmy.commands.run import _ab_samples, _sample_replay_knobs
+    from emmy.commands.run import _ab_samples
 
     (sample,) = _ab_samples(["REDUCE=coop,REDUCE@a.fold.a3=,REDUCE@a7="])
 
-    assert _sample_replay_knobs(sample) == {
+    assert sample.replay_knobs() == {
         "REDUCE": "coop",
         "REDUCE@a.fold.a3": "",
         "REDUCE@a7": "",
@@ -444,7 +686,6 @@ def test_ab_replay_retains_scoped_off_exception_to_bare_pin():
 def test_ir_ab_replay_retains_boolean_input_pins(tmp_path, monkeypatch):
     """The re-lowered IR path must use the same merged input-and-schedule pin map."""
     import contextlib
-    from types import SimpleNamespace
 
     from emmy.commands import run as run_mod
     from emmy.compiler.graph import Graph
@@ -460,10 +701,12 @@ def test_ir_ab_replay_retains_boolean_input_pins(tmp_path, monkeypatch):
             yield
 
     class Backend:
+        tune_db = None
+
         async def bench_pinned_async(self, _graph, *, run_inputs=None, run_inputs_key=None, warmup, num_iters):
             assert (warmup, num_iters) == (1, 2)
             assert precision_pin(FAST_MATH) is False
-            return SimpleNamespace(min_ms=0.1, time_ms=0.1), None
+            return BenchmarkResult(min_ms=0.1, time_ms=0.1), None
 
     source = tmp_path / "loop.json"
     source.write_text("{}")
@@ -473,10 +716,104 @@ def test_ir_ab_replay_retains_boolean_input_pins(tmp_path, monkeypatch):
     monkeypatch.setattr(run_mod, "_placement_knob_dicts", lambda _graph: [])
     monkeypatch.setattr(Graph, "from_dict", staticmethod(lambda _document: Graph()))
 
-    rows = asyncio.run(run_mod._bench_ab_variants_ir(Backend(), source, (), ["FAST_MATH=False,TILE=f2x4"], warmup=1, iters=2))
+    rows = run_mod._ab_samples(["FAST_MATH=False,TILE=f2x4"])
+    rows = asyncio.run(run_mod._bench_golden_variants(Backend(), Graph(), rows, passes=(), warmup=1, iters=2))
 
-    assert seen == [{"FAST_MATH": "False", "TILE": "f2x4"}] * 2
+    assert seen and all(knobs == {"FAST_MATH": "False", "TILE": "f2x4"} for knobs in seen)
     assert len(rows) == 1 and rows[0].status == "ok"
+
+
+def test_a_strict_code_bench_holds_its_ab_rows_to_eager(monkeypatch):
+    """``--code --ab --strict``: each pinned row is compared with eager directly, as the greedy row is, so the strict
+    verdict can pass. The traced path asked no strict check of its rows and then failed every one for lacking it."""
+    from emmy.commands import run as run_mod
+    from emmy.compiler.graph import Graph
+
+    seen = {}
+
+    class Backend:
+        bench_compile_timeout_s = bench_run_timeout_s = 1.0
+
+        async def benchmark_compare_async(self, _graph, **kwargs):
+            seen["compare"] = kwargs
+            bench = BenchmarkResult(time_ms=0.001, captured=True)
+            reference = ({"x": 1.0}, {"out": 2.0})
+            return {
+                "results": {"Emmy": 1.0},
+                "result": bench,
+                "captured": True,
+                "torch_available": True,
+                "accuracy_error": None,
+                "run_io": reference,
+            }
+
+        async def aclose_async_worker(self):
+            pass
+
+    async def pinned(_backend, _source, rows, **kwargs):
+        seen["rows"] = kwargs
+        return [run_mod._GoldenBench(row, None, None) for row in rows]
+
+    async def isolated(*_args, **_kwargs):
+        return run_mod._GoldenBench(PinnedRow(name="greedy (isolated)"), None, None)
+
+    monkeypatch.setattr(run_mod, "_bench_golden_variants", pinned)
+    monkeypatch.setattr(run_mod, "_bench_greedy_isolated", isolated)
+    args = SimpleNamespace(strict_correctness=True, tune=None, bench_backends="emmy", warmup=5, iters=20, seed=0)
+    session = asyncio.run(
+        run_mod._bench_session(
+            args,
+            Backend(),
+            Graph(),
+            torch_spec=("trace_args", {}),
+            base_s=1.0,
+            twin=None,
+            source="torch.relu(torch.randn(4))",
+            rows=run_mod._ab_samples(["TILE=f2x4"]),
+            accuracy=True,
+            accuracy_fatal=True,
+        )
+    )
+
+    assert seen["compare"]["strict_accuracy"] and seen["compare"]["want_ref"]
+    assert seen["rows"]["strict_correctness"] is True and seen["rows"]["strict_reference"] == "eager"
+    assert [row.sample.name for row in session.rows] == ["ab TILE=f2x4"]
+
+
+def test_a_tune_of_an_ir_file_is_refused(tmp_path, monkeypatch):
+    """``--tune`` enumerates the schedules of a program it lowers itself; an IR file holds none, so the run is refused
+    before anything compiles instead of benching the greedy pick and tuning nothing."""
+    import torch
+
+    from emmy.commands import run as run_mod
+
+    ir = tmp_path / "loop.json"
+    ir.write_text("{}")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    args = _run_parser().parse_args(["run", "--ir", str(ir), "--bench", "--tune", "8"])
+    with pytest.raises(CommandError, match="--tune requires --code, --realization or --kernel") as refused:
+        run_mod._handle_run_once(args)
+    assert refused.value.code == 2
+
+
+def test_the_ncu_child_compiles_the_program_the_parent_benched(monkeypatch):
+    """``--profile`` runs the same input again under ncu: a traced program of a golden stays that program (alone,
+    ``--golden PATH`` would walk every target of the file), and a quantized or paged compile stays one."""
+    from emmy.commands import ncu
+
+    commands = []
+    monkeypatch.setattr(ncu.config, "ncu_child", lambda: False)
+    monkeypatch.setattr("shutil.which", lambda _name: "/usr/bin/ncu")
+    monkeypatch.setattr(
+        subprocess, "run", lambda cmd, **_kwargs: commands.append(cmd) or SimpleNamespace(stdout="", stderr="", returncode=0)
+    )
+
+    ncu.run_ncu_profile(_run_parser().parse_args(["run", "--golden", "g.json", "--program", "3", "--pin-route", "--paged", "w", "--bench"]))
+    ncu.run_ncu_profile(_run_parser().parse_args(["run", "--code", "torch.relu(x)", "--quantize", "nvfp4", "--bench"]))
+
+    golden, code = (cmd[cmd.index("run") + 1 :] for cmd in commands)
+    assert golden[:4] == ["--golden", "g.json", "--program", "3"] and "--pin-route" in golden and golden[golden.index("--paged") + 1] == "w"
+    assert code[:4] == ["--code", "torch.relu(x)", "--quantize", "nvfp4"]
 
 
 def test_bench_golden_variants_retraces_with_dynamic_spec(monkeypatch):
@@ -499,11 +836,11 @@ def test_bench_golden_variants_retraces_with_dynamic_spec(monkeypatch):
     monkeypatch.setattr(tmod, "graph_from_code", fake_graph_from_code)
 
     async def fake_bench_pinned_async(g, *, run_inputs=None, run_inputs_key=None, warmup, num_iters):
-        return SimpleNamespace(min_ms=1.0, time_ms=1.0, per_launch=[]), None
+        return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), None
 
     backend = SimpleNamespace(compile=lambda g: g, bench_pinned_async=fake_bench_pinned_async)
-    dyn = SimpleNamespace(name="g.dynM", knobs={"TILE": "f2x2"}, shape=None, dynamic=("seq_len@x0:0",))
-    static = SimpleNamespace(name="g", knobs={"TILE": "f2x2"}, shape=None, dynamic=None)
+    dyn = PinnedRow(name="g.dynM", knobs={"TILE": "f2x2"}, dynamic=("seq_len@x0:0",))
+    static = PinnedRow(name="g", knobs={"TILE": "f2x2"})
     benches = asyncio.run(
         _bench_golden_variants(backend, "torch.matmul(torch.randn(8,8), torch.randn(8,8))", [dyn, static], warmup=1, iters=1)
     )
@@ -545,10 +882,10 @@ def test_bench_golden_variants_quantizes_each_retraced_ab(monkeypatch):
     )
 
     async def bench(_graph, *, run_inputs=None, run_inputs_key=None, warmup, num_iters):
-        return SimpleNamespace(min_ms=0.1, time_ms=0.1, per_launch=[]), None
+        return BenchmarkResult(min_ms=0.1, time_ms=0.1, per_launch=[]), None
 
     backend = SimpleNamespace(compile=lambda graph: compiled, bench_pinned_async=bench)
-    sample = SimpleNamespace(name="ab", knobs={"TILE": "nvfp4"}, pins={}, shape=None, dynamic=None, flops=None)
+    sample = PinnedRow(name="ab", knobs={"TILE": "nvfp4"}, pins={})
 
     rows = asyncio.run(_bench_golden_variants(backend, "torch linear", [sample], warmup=1, iters=2, quantize="nvfp4"))
 
@@ -558,65 +895,38 @@ def test_bench_golden_variants_quantizes_each_retraced_ab(monkeypatch):
     assert Path(calls[0][3]).name.startswith("emmy-ab-")
 
 
-def test_intensity_floor_flags_impossible_row(monkeypatch):
-    """The finding-4 gate: a benched row whose CONFIG-implied FLOP/s exceeds the device's
-    recorded peak is flagged (the sixth sweep's 8.2 µs "2 PFLOP/s" 2048³ golden row); a
-    plausible latency passes, and an unregistered device degrades to no gate. The gate reads
-    ``Sample.flops`` (an exact measured-work count, never a ``ShapeKey`` estimate) rather than
-    reconstructing from the ShapeKey: the join key excludes symbolic axes on the matmul side
-    but includes them on the reduce-tier side, so the old hint-multiplier reconstruction
-    flagged every reduce-tier ``.dynM`` replay 512× over (the golden-audit false positive)."""
-    from types import SimpleNamespace
-
-    from emmy import gpu
-    from emmy.commands.run import _intensity_floor_flag
-
-    monkeypatch.setattr(gpu, "live_name", lambda: "NVIDIA GeForce RTX 5090")
-    s = SimpleNamespace(flops=2.0 * 2048**3, dtype="fp32")
-    assert "impossible" in _intensity_floor_flag(s, 8.2)  # 2 PFLOP/s on a 104.8 TFLOP/s card
-    assert _intensity_floor_flag(s, 300.0) is None  # ~57 TFLOP/s — plausible
-    # A dynamic golden's flops() already sizes the symbolic axis at its benched hint.
-    d = SimpleNamespace(flops=2.0 * 512**3, dtype="fp32")
-    assert "impossible" in _intensity_floor_flag(d, 0.5)
-    assert _intensity_floor_flag(d, 9.0) is None
-    # Flopless (--ab) rows and unknown devices are ungateable.
-    assert _intensity_floor_flag(SimpleNamespace(flops=None, dtype="fp32"), 1.0) is None
-    monkeypatch.setattr(gpu, "live_name", lambda: "Some Unknown GPU")
-    assert _intensity_floor_flag(s, 8.2) is None
-
-
 def test_wrong_answer_flag_catches_bad_pinned_output():
     """The pinned-row output gate: identical outputs pass, reduction-reorder noise passes
     the loose 5% tolerance, a silently-wrong kernel (the g2a skipped-finalize class) flags,
     and a missing / mis-shaped output flags rather than crashing."""
     import numpy as np
 
-    from emmy.commands.run import _wrong_answer_flag
+    from emmy.compiler.backend.correctness import wrong_answer_flag
 
     ref = {"o": np.full((4, 4), 100.0)}
     none = frozenset()
-    assert _wrong_answer_flag({"o": ref["o"].copy()}, ref, none) is None
-    assert _wrong_answer_flag({"o": ref["o"] + 1.0}, ref, none) is None  # 1% off — reorder noise
-    assert "wrong-answer" in _wrong_answer_flag({"o": ref["o"] * 0.5}, ref, none)
-    assert "missing" in _wrong_answer_flag({}, ref, none)
-    assert "shape" in _wrong_answer_flag({"o": np.zeros((2, 2))}, ref, none)
+    assert wrong_answer_flag({"o": ref["o"].copy()}, ref, none) is None
+    assert wrong_answer_flag({"o": ref["o"] + 1.0}, ref, none) is None  # 1% off — reorder noise
+    assert "wrong-answer" in wrong_answer_flag({"o": ref["o"] * 0.5}, ref, none)
+    assert "missing" in wrong_answer_flag({}, ref, none)
+    assert "shape" in wrong_answer_flag({"o": np.zeros((2, 2))}, ref, none)
 
 
 def test_wrong_answer_flag_forgives_sparse_code_flips_only_in_quantized_outputs():
     """One bad row among 64 has a mean error under 0.5% of peak. It is a fault in an ordinary output, and the same
     sparse pattern is a rounding-boundary code flip in a quantized one; an output wrong everywhere fails either way."""
-    from emmy.commands.run import _wrong_answer_flag
+    from emmy.compiler.backend.correctness import wrong_answer_flag
 
     ref = {"o": np.full((64, 64), 6.0)}
     one_row = ref["o"].copy()
     one_row[17] *= 0.7  # 30% off on one row: mean error 0.47% of peak
-    assert "wrong-answer" in _wrong_answer_flag({"o": one_row}, ref, frozenset())
+    assert "wrong-answer" in wrong_answer_flag({"o": one_row}, ref, frozenset())
     flips = ref["o"].copy()
     flips.flat[::97] = 4.0  # sparse code flips, one quantization step each
-    assert _wrong_answer_flag({"o": flips}, ref, frozenset({"o"})) is None
-    assert "wrong-answer" in _wrong_answer_flag({"o": ref["o"] * 0.5}, ref, frozenset({"o"}))
+    assert wrong_answer_flag({"o": flips}, ref, frozenset({"o"})) is None
+    assert "wrong-answer" in wrong_answer_flag({"o": ref["o"] * 0.5}, ref, frozenset({"o"}))
     with pytest.raises(AssertionError, match="frozenset"):
-        _wrong_answer_flag({"o": flips}, ref, {"o"})
+        wrong_answer_flag({"o": flips}, ref, {"o"})
 
 
 @pytest.mark.parametrize(
@@ -631,20 +941,20 @@ def test_wrong_answer_flag_forgives_sparse_code_flips_only_in_quantized_outputs(
 )
 def test_wrong_answer_flag_compares_non_finite_values_by_position(got, ref, flagged):
     """A NaN must not pass because ``max`` ignores it; a matching mask is not a wrong answer."""
-    from emmy.commands.run import _wrong_answer_flag
+    from emmy.compiler.backend.correctness import wrong_answer_flag
 
     reference = np.full((2, 3), 100.0)
     reference[1, 2] = ref
     output = reference.copy()
     output[1, 2] = got
-    assert (_wrong_answer_flag({"o": output}, {"o": reference}, frozenset()) is not None) is flagged
+    assert (wrong_answer_flag({"o": output}, {"o": reference}, frozenset()) is not None) is flagged
 
 
 def test_random_packed_sources_spread_codes_and_scales_stay_positive():
     """A generated NVFP4 weight looks like a real one: its 4-bit codes spread over the format and its
     block scales decode positive and finite. Near-zero codes or negative scales bench a kernel on data no
     checkpoint holds."""
-    from emmy.commands.run import _random_source_values
+    from emmy.compiler.backend.cuda.compare import _random_source_values
     from emmy.compiler.dtype import decode_f8
 
     rng = np.random.default_rng(0)
@@ -663,7 +973,7 @@ def test_random_nvfp4_scales_match_the_synthesized_weights_and_activations():
     and its ``input_scale`` quantizes a synthesized activation with e4m3 block scales well under the e4m3 maximum of
     448. Scales out of proportion saturate every activation block scale and pin its codes at the e2m1 extremes, and
     the eager reference then differs from a float64 evaluation of the same graph by thousands."""
-    from emmy.commands.run import _random_input_values, _random_source_values
+    from emmy.compiler.backend.cuda.compare import _random_input_values, _random_source_values
     from emmy.compiler.dtype import decode_f4x2, decode_f8
 
     rng = np.random.default_rng(0)
@@ -684,7 +994,7 @@ def test_random_block_fp8_scales_match_the_synthesized_weights():
     """A synthesized block-FP8 linear (e4m3 codes, an f32 ``weight_scale_inv`` per block) dequantizes to weights of the
     0.02 standard deviation the unquantized sources have. Scales out of proportion make weights hundreds of times too
     large, and an FP16 trunk's projections then overflow and the eager reference holds NaN."""
-    from emmy.commands.run import _random_source_values
+    from emmy.compiler.backend.cuda.compare import _random_source_values
     from emmy.compiler.dtype import decode_f8
 
     rng = np.random.default_rng(0)
@@ -697,44 +1007,126 @@ def test_random_block_fp8_scales_match_the_synthesized_weights():
 
 
 @requires_cuda
+def test_a_capture_outlives_garbage_whose_finalizer_cuda_refuses_while_capturing():
+    """Inductor's autotune leaves the kernels it dropped dead in reference cycles, and a kernel's finalizer unloads
+    its CUDA module, a call CUDA refuses while a stream captures. A garbage collection that runs inside the capture
+    of any backend's closure then invalidates it, and the whole table falls back to uncaptured timing. The capture
+    collects what is dead before it begins."""
+    import gc
+
+    from emmy.compiler.backend.cuda.compare import _capture_torch_fn
+
+    class Dropped:
+        """Stands for a dropped kernel: dead in a cycle, with a finalizer a capturing stream refuses."""
+
+        def __init__(self):
+            self.cycle = self
+
+        def __del__(self):
+            torch.cuda.synchronize()
+
+    x, out = torch.ones(8, device="cuda"), torch.zeros(8, device="cuda")
+
+    def forward():
+        if torch.cuda.is_current_stream_capturing():
+            gc.collect()  # a forward that allocates enough starts a collection inside the capture
+        out.copy_(x * 2)
+
+    Dropped()
+    replay = _capture_torch_fn(forward)
+    out.zero_()
+    replay()
+    assert out.tolist() == [2.0] * 8
+
+
+@requires_cuda
 def test_bf16_bits_bind_by_reinterpretation_for_the_eager_reference():
     """A folded BF16 table evaluates to its bits on a ``uint16`` carrier; converting them would read each bit pattern
     as a number, and the eager reference would disagree with every NVFP4 kernel by orders of magnitude."""
-    from emmy.commands.run import _to_cuda_tensor
+    from emmy.compiler.backend.correctness import to_cuda_tensor
     from emmy.compiler.dtype import encode_bf16
 
     values = np.array([0.5, -6.0, 1.5], dtype=np.float32)
-    assert _to_cuda_tensor(encode_bf16(values), "bf16").float().cpu().numpy().tolist() == values.tolist()
+    assert to_cuda_tensor(encode_bf16(values), "bf16").float().cpu().numpy().tolist() == values.tolist()
 
 
 def test_strict_correctness_proof_uses_compiler_baseline_tolerance():
     import numpy as np
 
-    from emmy.commands.run import _strict_correctness_proof
+    from emmy.compiler.backend.correctness import strict_correctness_proof
 
     eager = {"o": np.array([1.0, 100.0], dtype=np.float32)}
-    passed = _strict_correctness_proof({"o": np.array([1.0015, 100.05], dtype=np.float32)}, eager)
+    passed = strict_correctness_proof({"o": np.array([1.0015, 100.05], dtype=np.float32)}, eager)
     assert passed["status"] == "pass"
     assert passed["reference"] == "eager"
-    assert passed["rtol"] == passed["atol"] == 1e-3
+    assert passed["rtol"] == 1e-3 and passed["atol"] == {"o": 1e-3}
     assert passed["max_abs_error"] > 0
     assert passed["mean_abs_error"] > 0
 
-    failed = _strict_correctness_proof({"o": np.array([1.01, 100.0], dtype=np.float32)}, eager)
+    failed = strict_correctness_proof({"o": np.array([1.01, 100.0], dtype=np.float32)}, eager)
     assert failed["status"] == "fail"
     assert "exceeds" in failed["error"]
 
-    greedy = _strict_correctness_proof(
+    greedy = strict_correctness_proof(
         {"o": np.array([1.0015, 100.05], dtype=np.float32)},
         eager,
         reference="same-input-greedy",
     )
     assert greedy["status"] == "pass"
     assert greedy["reference"] == "same-input-greedy"
-    assert greedy["rtol"] == greedy["atol"] == 1e-3
+    assert greedy["rtol"] == 1e-3 and greedy["atol"] == {"o": 1e-3}
     assert greedy["max_abs_error"] > 0
     assert greedy["mean_abs_error"] > 0
     assert greedy["max_rel_error"] > 0
+
+
+@pytest.mark.parametrize("size", [0.01, 50.0])
+def test_the_strict_limit_follows_the_size_of_a_small_output(size):
+    """An error of 5e-4 is a twentieth of an output of values around 0.01, and a fixed limit of 1e-3 passed it. The limit
+    shrinks with the output and never grows with it."""
+    from emmy.compiler.backend.correctness import strict_correctness_proof
+
+    exact = {"o": np.array([1.0, -1.0, 1.0, -1.0]) * size}
+    eager = {"o": exact["o"] + 1e-7}
+    off = np.array([5e-4, 0.0, 0.0, 0.0])
+    proof = strict_correctness_proof({"o": eager["o"] + off}, eager, exact_out=exact)
+    assert proof["atol"] == {"o": pytest.approx(1e-3 * min(size, 1.0))}
+    assert proof["status"] == ("fail" if size < 1 else "pass")
+    far = strict_correctness_proof({"o": eager["o"] + 120 * off}, eager, exact_out=exact)
+    assert far["status"] == "fail", "0.06 off 50 is over 0.051, and would be under a limit grown to 0.05"
+
+    # Eager is no nearer to the exact values, so the same distance from eager proves nothing wrong.
+    assert strict_correctness_proof(exact, {"o": exact["o"] + off}, exact_out=exact)["status"] == "pass"
+
+
+def test_an_output_inside_its_limit_is_not_weighed_against_the_exact_values():
+    """One output leaves its limit and is as near to the exact values as eager. Another stays inside its own, so that its
+    mean error is twice eager's fails nothing. Over the limit, a mean error a twentieth above eager's is no loss, which
+    is what one set of random inputs moves it by on a small output; a tenth is."""
+    from emmy.compiler.backend.correctness import strict_correctness_proof
+
+    exact = {"o": np.zeros(4), "p": np.arange(1.0, 5.0)}
+    eager = {"o": np.array([0.02, 0.02, 0.02, 0.03]), "p": exact["p"] + 1e-6}
+    near = {"o": -eager["o"], "p": exact["p"] + 2e-6}
+    assert strict_correctness_proof(near, eager, exact_out=exact)["status"] == "pass"
+    for grown, status in ((1.04, "pass"), (1.1, "fail")):
+        worse = np.array([-0.02, -0.02, -0.02, -0.03]) - np.array([(grown - 1) * 0.09, 0.0, 0.0, 0.0])
+        assert strict_correctness_proof({**near, "o": worse}, eager, exact_out=exact)["status"] == status
+
+
+def test_the_strict_limit_stays_where_nothing_weighs_a_failure():
+    """With no exact values a good kernel over a smaller limit has no second rule to pass by, so the limit is the fixed
+    one: where the caller has none, and where their evaluation turns out unavailable. An output of zeros leaves no room."""
+    from emmy.compiler.backend.correctness import strict_correctness_proof
+
+    small = {"o": np.array([0.01, -0.01])}
+    off = {"o": small["o"] + 5e-4}
+    for given in (None, lambda: None):
+        proof = strict_correctness_proof(off, small, exact_out=given)
+        assert proof["status"] == "pass" and proof["atol"] == {"o": 1e-3}
+        assert strict_correctness_proof({"o": small["o"] + 5e-3}, small, exact_out=given)["status"] == "fail"
+    zeros = {"o": np.zeros(4), "p": np.arange(4.0)}
+    assert strict_correctness_proof({**zeros, "o": np.full(4, 1e-6)}, zeros, exact_out=zeros)["status"] == "fail"
 
 
 def test_strict_correctness_proof_accepts_a_mask_that_matches_its_reference():
@@ -742,12 +1134,46 @@ def test_strict_correctness_proof_accepts_a_mask_that_matches_its_reference():
     fails where the two disagree."""
     import numpy as np
 
-    from emmy.commands.run import _strict_correctness_proof
+    from emmy.compiler.backend.correctness import strict_correctness_proof
 
     mask = {"o": np.array([0.0, -np.inf], dtype=np.float32)}
-    assert _strict_correctness_proof({"o": np.array([0.0005, -np.inf], dtype=np.float32)}, mask)["status"] == "pass"
+    assert strict_correctness_proof({"o": np.array([0.0005, -np.inf], dtype=np.float32)}, mask)["status"] == "pass"
     for wrong in ([0.0, np.inf], [-np.inf, 0.0], [0.0, np.nan]):
-        assert _strict_correctness_proof({"o": np.array(wrong, dtype=np.float32)}, mask)["status"] == "fail"
+        assert strict_correctness_proof({"o": np.array(wrong, dtype=np.float32)}, mask)["status"] == "fail"
+    # The verdict says which side holds them: a NaN the reference alone computes is the reference's fault to find.
+    theirs = strict_correctness_proof({"o": np.array([0.0, 1.0], dtype=np.float32)}, {"o": np.array([0.0, np.nan], dtype=np.float32)})
+    assert theirs["status"] == "fail" and "Emmy's 0, the eager one 1" in theirs["error"]
+
+
+def test_a_reference_that_holds_nan_proves_its_other_cells_alone():
+    """A root of a negative random input is NaN under every schedule. Both sides agree there and nothing was compared,
+    so the proof is partial and says how much it covers; an infinity is a value and counts as compared."""
+    import numpy as np
+
+    from emmy.compiler.backend.correctness import compared_in_part, strict_correctness_proof
+
+    some = {"o": np.array([1.0, np.nan, -np.inf, np.nan]), "p": np.arange(3.0)}
+    proof = strict_correctness_proof(some, some)
+    assert (proof["status"], proof["cells"]) == ("partial", {"o": (2, 4), "p": (3, 3)})
+    assert "'o' 2 of 4" in proof["error"] and "'p'" not in proof["error"]
+    none = {"o": np.full(4, np.nan)}
+    assert strict_correctness_proof(none, none)["cells"] == {"o": (0, 4)}
+    assert strict_correctness_proof({"o": np.array([2.0, np.nan, -np.inf, np.nan]), "p": np.arange(3.0)}, some)["status"] == "fail"
+    whole = {"o": np.array([1.0, -np.inf])}
+    assert strict_correctness_proof(whole, whole)["status"] == "pass" and compared_in_part(whole) is None
+
+
+def test_a_reference_of_one_value_proves_nothing():
+    """Packed 4-bit weights drawn as zero words made every output zero, and a kernel that writes zeros passed."""
+    import numpy as np
+
+    from emmy.compiler.backend.correctness import strict_correctness_proof
+
+    zeros = {"o": np.zeros((2, 3)), "p": np.arange(3.0)}
+    proof = strict_correctness_proof(zeros, zeros)
+    assert proof["status"] == "partial" and "one value in every cell: 'o' (0.0)" in proof["error"] and "'p'" not in proof["error"]
+    for one in ({"o": np.ones(1)}, {"o": np.zeros(8, dtype=np.int64)}):  # one cell; the slots a program fills with zeros
+        assert strict_correctness_proof(one, one)["status"] == "pass"
 
 
 def test_strict_correctness_proof_weighs_a_rounding_flip_against_fp64():
@@ -755,43 +1181,65 @@ def test_strict_correctness_proof_weighs_a_rounding_flip_against_fp64():
     it is no less accurate than that reference against the exact values; a real fault still fails."""
     import numpy as np
 
-    from emmy.commands.run import _strict_correctness_proof
+    from emmy.compiler.backend.correctness import strict_correctness_proof
 
     exact = {"o": np.array([0.0422, 1.0, 2.0, 3.0])}
     eager = {"o": np.array([0.0432, 1.0005, 2.0004, 3.0002])}
     flip = {"o": np.array([0.0412, 1.0, 2.0, 3.0])}
-    assert _strict_correctness_proof(flip, eager)["status"] == "fail"
-    proof = _strict_correctness_proof(flip, eager, exact_out=lambda: exact)
+    assert strict_correctness_proof(flip, eager)["status"] == "fail"
+    proof = strict_correctness_proof(flip, eager, exact_out=lambda: exact)
     assert proof["status"] == "pass"
     stats = proof["exact_comparison"]["per_output"]["o"]
     assert stats["candidate_max"] <= stats["reference_max"]
 
     wrong = {"o": np.array([0.0412, 1.0, 2.0, 3.01])}
-    assert _strict_correctness_proof(wrong, eager, exact_out=exact)["status"] == "fail"
+    assert strict_correctness_proof(wrong, eager, exact_out=exact)["status"] == "fail"
     biased = {"o": np.array([0.0412, 1.001, 2.001, 3.001])}
-    assert _strict_correctness_proof(biased, eager, exact_out=exact)["status"] == "fail"
+    assert strict_correctness_proof(biased, eager, exact_out=exact)["status"] == "fail"
+
+
+def test_a_failed_strict_proof_says_how_far_beyond_eagers_error_it_is():
+    """The distance is the worst failing output's mean and largest error over eager's. A proof that passes has none, nor
+    has one with no exact values, with an exact reference to divide by, or compared in part."""
+    from emmy.compiler.backend.correctness import BEYOND_STRICT, strict_correctness_proof, within_mark
+
+    exact = {"o": np.array([1.0, 2.0, 3.0, 4.0]), "p": np.array([1.0])}
+    eager = {"o": exact["o"] + 0.01, "p": np.array([1.001])}
+
+    def distance(error, **kwargs):
+        candidate = {"o": exact["o"] + error, "p": np.array([1.0])}
+        return strict_correctness_proof(candidate, eager, **{"exact_out": exact, **kwargs}).get("beyond_strict")
+
+    near = distance(np.array([0.012, 0.012, 0.012, 0.016]))
+    assert near == pytest.approx({"mean_error": 1.3, "max_error": 1.6}) and not within_mark(near)
+    assert within_mark(distance(-0.014)) and not within_mark(distance(-0.016)), BEYOND_STRICT
+    assert distance(-0.009) is None and distance(-0.014, exact_out=None) is None
+    assert strict_correctness_proof({"o": exact["o"] + 0.01}, {"o": exact["o"]}, exact_out={"o": exact["o"]}).get("beyond_strict") is None
+    nan = {**eager, "p": np.array([np.nan])}
+    partly = strict_correctness_proof({"o": exact["o"] - 0.014, "p": np.array([np.nan])}, nan, exact_out=exact)
+    assert partly["status"] == "fail" and "beyond_strict" not in partly
 
 
 def test_strict_proof_allows_one_rounding_step_above_the_references_largest_error():
     """A bf16 candidate whose worst element sits at a larger magnitude than the reference's may exceed the reference's
     largest error against FP64 by one bf16 ULP there, when its mean error is no worse. Several ULPs, a worse mean, or
     no known format still fail."""
-    from emmy.commands.run import _rounding_step, _strict_correctness_proof
+    from emmy.compiler.backend.correctness import _rounding_step, strict_correctness_proof
 
     exact = {"o": np.array([4.19, 2.62, 1.0, 1.0])}
     eager = {"o": exact["o"] + [0.02, 0.0222, 0.022, 0.022]}
     candidate = {"o": exact["o"] + [0.0247, 0.0, 0.0, 0.0]}
     bf16 = {"o": "bf16"}
-    proof = _strict_correctness_proof(candidate, eager, exact_out=exact, formats=bf16)
+    proof = strict_correctness_proof(candidate, eager, exact_out=exact, formats=bf16)
     assert proof["status"] == "pass", proof
     assert proof["exact_comparison"]["per_output"]["o"]["rounding_step"] == 2.0**-5
-    assert _strict_correctness_proof(candidate, eager, exact_out=exact)["status"] == "fail"
-    assert _strict_correctness_proof(candidate, eager, exact_out=exact, formats={"o": "f32"})["status"] == "fail"
+    assert strict_correctness_proof(candidate, eager, exact_out=exact)["status"] == "fail"
+    assert strict_correctness_proof(candidate, eager, exact_out=exact, formats={"o": "f32"})["status"] == "fail"
 
     several_ulps = {"o": exact["o"] + [0.0222 + 2 * 2.0**-5, 0.0, 0.0, 0.0]}
-    assert _strict_correctness_proof(several_ulps, eager, exact_out=exact, formats=bf16)["status"] == "fail"
+    assert strict_correctness_proof(several_ulps, eager, exact_out=exact, formats=bf16)["status"] == "fail"
     worse_mean = {"o": exact["o"] + [0.0247, 0.03, 0.03, 0.03]}
-    assert _strict_correctness_proof(worse_mean, eager, exact_out=exact, formats=bf16)["status"] == "fail"
+    assert strict_correctness_proof(worse_mean, eager, exact_out=exact, formats=bf16)["status"] == "fail"
 
     assert _rounding_step(2.62, "bf16") == 2.0**-6
     assert _rounding_step(-4.0, "f4e2m1x2") == 2.0
@@ -825,16 +1273,16 @@ def test_strict_proof_takes_a_float_outputs_step_in_the_format_it_is_computed_in
     """An f32 output cast from bf16 math may differ from FP64 by the reference's largest error plus one bf16 step, not
     one f32 step, when its mean error is no worse. Graph inputs, constants and quantized values in the chain do not
     set the format; an f32 output of f32 math keeps the f32 step. Several bf16 steps or a worse mean still fail."""
-    from emmy.commands.run import _computed_from_formats, _output_formats, _strict_correctness_proof
+    from emmy.compiler.backend.correctness import computed_from_formats, output_formats, strict_correctness_proof
 
     def formats(g):
-        return _output_formats({"o": None}, g, _computed_from_formats(g))
+        return output_formats({"o": None}, g, computed_from_formats(g))
 
     assert formats(_cast_chain_graph("bf16", "f32")) == {"o": "bf16"}
     assert formats(_cast_chain_graph("f32", "f32")) == {"o": "f32"}
     assert formats(_cast_chain_graph("f32", "bf16", "f32", "f8e4m3")) == {"o": "f8e4m3"}
     assert formats(_cast_chain_graph("f32", "f8e4m3", "f32")) == {"o": "f32"}
-    assert _output_formats({"o": None}, _cast_chain_graph("f32", "f32")) == {"o": "f32"}
+    assert output_formats({"o": None}, _cast_chain_graph("f32", "f32")) == {"o": "f32"}
 
     # The shape of gdn64's view_5 (an f32 copy of bf16 values): 0.00078 above eager's largest error, under one bf16
     # step at 0.2 (2**-10) and some 26,000 f32 steps; the mean is better.
@@ -842,15 +1290,15 @@ def test_strict_proof_takes_a_float_outputs_step_in_the_format_it_is_computed_in
     eager = {"o": exact["o"] + [0.0, 0.003724, 0.003, 0.003]}
     candidate = {"o": exact["o"] + [0.004501, 0.0, 0.0, 0.0]}
     bf16_math, f32_math = formats(_cast_chain_graph("bf16", "f32")), formats(_cast_chain_graph("f32", "f32"))
-    proof = _strict_correctness_proof(candidate, eager, exact_out=exact, formats=bf16_math)
+    proof = strict_correctness_proof(candidate, eager, exact_out=exact, formats=bf16_math)
     assert proof["status"] == "pass", proof
     assert proof["exact_comparison"]["per_output"]["o"]["rounding_step"] == 2.0**-10
-    assert _strict_correctness_proof(candidate, eager, exact_out=exact, formats=f32_math)["status"] == "fail"
+    assert strict_correctness_proof(candidate, eager, exact_out=exact, formats=f32_math)["status"] == "fail"
 
     several_steps = {"o": exact["o"] + [0.003724 + 3 * 2.0**-10, 0.0, 0.0, 0.0]}
-    assert _strict_correctness_proof(several_steps, eager, exact_out=exact, formats=bf16_math)["status"] == "fail"
+    assert strict_correctness_proof(several_steps, eager, exact_out=exact, formats=bf16_math)["status"] == "fail"
     worse_mean = {"o": exact["o"] + [0.004501, 0.003, 0.003, 0.003]}
-    assert _strict_correctness_proof(worse_mean, eager, exact_out=exact, formats=bf16_math)["status"] == "fail"
+    assert strict_correctness_proof(worse_mean, eager, exact_out=exact, formats=bf16_math)["status"] == "fail"
 
 
 @pytest.mark.parametrize(
@@ -864,11 +1312,11 @@ def test_strict_proof_takes_a_float_outputs_step_in_the_format_it_is_computed_in
 def test_strict_proof_takes_a_float_outputs_step_from_the_ops_that_round(code, fmt):
     """A bf16 input sliced and cast to f32 carries no bf16 rounding, so f32 math on it gets the f32 step. bf16 math
     before the cast, or a cast that narrows f32 to bf16, rounds into bf16 and sets the bf16 step."""
-    from emmy.commands.run import _computed_from_formats, _output_formats
     from emmy.commands.trace import graph_from_code
+    from emmy.compiler.backend.correctness import computed_from_formats, output_formats
 
     graph, *_ = graph_from_code(code)
-    formats = _output_formats(dict.fromkeys(graph.outputs), graph, _computed_from_formats(graph))
+    formats = output_formats(dict.fromkeys(graph.outputs), graph, computed_from_formats(graph))
     assert formats == dict.fromkeys(graph.outputs, fmt)
 
 
@@ -876,42 +1324,42 @@ def test_strict_proof_passes_a_quantized_output_one_code_from_the_reference():
     """A quantized output whose values are each the reference's code or one beside it passes when it misses the FP64
     code on no more elements than the reference and its mean error is no worse, even where its worst element sits two
     codes from FP64. Two codes from the reference, or a worse mean, still fail."""
-    from emmy.commands.run import _strict_correctness_proof
+    from emmy.compiler.backend.correctness import strict_correctness_proof
 
     fp8 = {"o": "f8e4m3"}
     exact = {"o": np.array([240.0, 256.0, 256.0, 256.0])}
     eager = {"o": np.array([256.0, 240.0, 240.0, 240.0])}
     candidate = {"o": np.array([288.0, 256.0, 256.0, 256.0])}
-    proof = _strict_correctness_proof(candidate, eager, exact_out=exact, formats=fp8)
+    proof = strict_correctness_proof(candidate, eager, exact_out=exact, formats=fp8)
     assert proof["status"] == "pass", proof
     stats = proof["exact_comparison"]["per_output"]["o"]
     assert (stats["candidate_misses"], stats["reference_misses"], stats["beyond_one_code"]) == (1, 4, 0)
     assert stats["candidate_max"] > stats["reference_max"] + stats["rounding_step"]
 
     two_codes = {"o": np.array([320.0, 256.0, 256.0, 256.0])}
-    assert _strict_correctness_proof(two_codes, eager, exact_out=exact, formats=fp8)["status"] == "fail"
+    assert strict_correctness_proof(two_codes, eager, exact_out=exact, formats=fp8)["status"] == "fail"
     worse_mean = {"o": np.array([288.0, 224.0, 256.0, 256.0])}
-    assert _strict_correctness_proof(worse_mean, eager, exact_out=exact, formats=fp8)["status"] == "fail"
+    assert strict_correctness_proof(worse_mean, eager, exact_out=exact, formats=fp8)["status"] == "fail"
 
 
 def test_same_input_proof_passes_a_quantized_output_one_code_from_the_reference():
     """Without an FP64 evaluation (a pinned row against the greedy program on the same inputs), a quantized output one
     code from the reference passes and reports its differing values. Two codes, an unknown format, or a float output
     off by the same amount still fail."""
-    from emmy.commands.run import _strict_correctness_proof
+    from emmy.compiler.backend.correctness import strict_correctness_proof
 
     greedy = {"scales": np.array([-11.0, 1.0, 2.0, 448.0]), "y": np.array([1.0, 2.0])}
     pinned = {"scales": np.array([-12.0, 1.0, 2.0, 416.0]), "y": np.array([1.0, 2.0])}
     formats = {"scales": "f8e4m3", "y": "bf16"}
-    proof = _strict_correctness_proof(pinned, greedy, reference="same-input-greedy", formats=formats)
+    proof = strict_correctness_proof(pinned, greedy, reference="same-input-greedy", formats=formats)
     assert proof["status"] == "pass", proof
     assert proof["one_code_outputs"] == {"scales": 2}
-    assert _strict_correctness_proof(pinned, greedy, reference="same-input-greedy")["status"] == "fail"
+    assert strict_correctness_proof(pinned, greedy, reference="same-input-greedy")["status"] == "fail"
 
     two_codes = {**pinned, "scales": np.array([-13.0, 1.0, 2.0, 448.0])}
-    assert _strict_correctness_proof(two_codes, greedy, reference="same-input-greedy", formats=formats)["status"] == "fail"
+    assert strict_correctness_proof(two_codes, greedy, reference="same-input-greedy", formats=formats)["status"] == "fail"
     float_off = {**pinned, "y": np.array([1.0, 2.0078125])}
-    assert _strict_correctness_proof(float_off, greedy, reference="same-input-greedy", formats=formats)["status"] == "fail"
+    assert strict_correctness_proof(float_off, greedy, reference="same-input-greedy", formats=formats)["status"] == "fail"
 
 
 def test_strict_proof_adopts_the_candidates_fp4_codes_at_an_activation_quantize(tmp_path):
@@ -921,13 +1369,13 @@ def test_strict_proof_adopts_the_candidates_fp4_codes_at_an_activation_quantize(
     node itself."""
     import torch
 
-    from emmy.commands.run import _graft_candidate, _quantize_nodes, _strict_eager_proof
     from emmy.compiler.backend import torch_ref
+    from emmy.compiler.backend.correctness import _graft_candidate, quantize_nodes, strict_eager_proof
     from emmy.compiler.loader.safetensors import load_constants_from_safetensors
     from tests.compiler.passes.test_nvfp4_w4a4 import _w4a4_linear
 
     g = _w4a4_linear(tmp_path, m=4, n=32, k=64)
-    quantized = _quantize_nodes(g, g)
+    quantized = quantize_nodes(g, g)
     assert sorted(g.nodes[name].output.dtype.name for name in quantized) == ["f4e2m1x2", "f8e4m3"]
     bits = next(name for name in quantized if g.nodes[name].output.dtype.name == "f4e2m1x2")
 
@@ -951,27 +1399,33 @@ def test_strict_proof_adopts_the_candidates_fp4_codes_at_an_activation_quantize(
     fed = {f"{name}_candidate": torch.from_numpy(v) for name, v in taps.items()}
     outputs = {"y": evaluate(_graft_candidate(g, quantized), {**inputs, **fed})[0].astype(np.float32)}
 
-    assert _strict_eager_proof(g, inputs, outputs, g, {})[0]["status"] == "fail"
-    proof = _strict_eager_proof(g, inputs, outputs, g, taps)[0]
+    assert strict_eager_proof(g, inputs, outputs, g, {})[0]["status"] == "fail"
+    proof = strict_eager_proof(g, inputs, outputs, g, taps)[0]
     assert proof["status"] == "pass", proof
     assert proof["quantize_nodes"][bits]["rounded_differently"] == 1
 
     wrong = {"y": outputs["y"].copy()}
     wrong["y"].flat[5] += 0.01 * float(np.abs(outputs["y"]).max())
-    assert _strict_eager_proof(g, inputs, wrong, g, taps)[0]["status"] == "fail"
+    proof = strict_eager_proof(g, inputs, wrong, g, taps)[0]
+    assert proof["status"] == "fail" and "codes" not in proof["beyond_strict"]
 
     far = {**taps, bits: taps[bits].copy()}
     far[bits].flat[0] = (int(taps[bits].flat[0]) & 0xF0) | (code + 2 if code & 7 < 6 else code - 2)
-    proof = _strict_eager_proof(g, inputs, outputs, g, far)[0]
+    proof = strict_eager_proof(g, inputs, outputs, g, far)[0]
     assert proof["status"] == "fail" and f"quantize node {bits!r}: 1/" in proof["error"], proof
     assert proof["quantize_nodes"][bits]["beyond_one_code"] == 1
+    assert "beyond_strict" not in proof, "a code and the output computed from another"
+    fed = {f"{name}_candidate": torch.from_numpy(v) for name, v in far.items()}
+    outputs = {"y": evaluate(_graft_candidate(g, quantized), {**inputs, **fed})[0].astype(np.float32)}
+    proof = strict_eager_proof(g, inputs, outputs, g, far)[0]
+    assert proof["status"] == "fail" and proof["beyond_strict"] == {"codes": 1 / proof["quantize_nodes"][bits]["values"]}
 
 
 def test_quantize_tap_codes_pass_within_one_code_and_fail_beyond():
     """The strict proof accepts a tap value that is the reference's code or one of the two beside it on the format's
     grid, and rejects one two codes away: in either direction, across zero, at the largest magnitude, for every
     quantized format."""
-    from emmy.commands.run import _adjacent_codes, _quantized_values
+    from emmy.compiler.backend.correctness import _adjacent_codes, _quantized_values
 
     def decode(codes, fmt):
         return _quantized_values(np.array(codes, dtype=np.uint8), fmt)
@@ -1046,15 +1500,26 @@ def test_unreproducible_pin_flag(monkeypatch):
     assert unreproducible_pin_flag({"TILE": "w2x1"}, [{}]) is None
     assert unreproducible_pin_flag({"TILE": "w2x1"}, [{}, {}]) is None
     # A pinned cut the resolution trace does not carry was not taken: the compile kept the fused kernel.
-    untaken = unreproducible_pin_flag({"PLACE@map.1/inner": "cut"}, [{"TILE": "f2"}], placement_knobs=[])
-    assert "PLACE@map.1/inner=cut realized (unset)" in untaken
-    assert unreproducible_pin_flag({"PLACE@map.1/inner": "cut"}, [{"TILE": "f2"}]) is None, "no trace, no gate"
+    untaken = unreproducible_pin_flag({"PLACE@s_0123456789ab": "cut"}, [{"TILE": "f2"}], placement_knobs=[])
+    assert "PLACE@s_0123456789ab=cut realized (unset)" in untaken
+    assert unreproducible_pin_flag({"PLACE@s_0123456789ab": "cut"}, [{"TILE": "f2"}]) is None, "no trace, no gate"
     # Global fuse prohibits cuts even when the kernel offers no placement choice. A scoped pin still names a site.
     assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"TILE": "f2"}], placement_knobs=[]) is None
-    assert unreproducible_pin_flag({"PLACE@map.1/inner": "fuse"}, [{"TILE": "f2"}], placement_knobs=[])
-    assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"TILE": "f2"}], placement_knobs=[{"PLACE@map.1/inner": "cut"}])
+    assert unreproducible_pin_flag({"PLACE@s_0123456789ab": "fuse"}, [{"TILE": "f2"}], placement_knobs=[])
+    assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"TILE": "f2"}], placement_knobs=[{"PLACE@s_0123456789ab": "cut"}])
+    # Beside a named cut it prohibits every other one, whichever way the cut is named.
+    for named in ("PLACE@s_0123456789ab", "PLACE@k_ba9876543210/s_0123456789ab"):
+        pins, taken = {"PLACE": "fuse", named: "cut"}, {"PLACE@s_0123456789ab": "cut"}
+        assert unreproducible_pin_flag(pins, [{}], placement_knobs=[taken], applied_place_pins={named: "cut"}) is None
+        other = unreproducible_pin_flag(
+            pins, [{}], placement_knobs=[taken, {"PLACE@s_ffffffffffff": "cut"}], applied_place_pins={named: "cut"}
+        )
+        assert other == "unreproducible pin: PLACE=fuse realized PLACE@s_ffffffffffff=cut"
     # A trace holding only another family's receipt (a layout decision) took no cut either.
     assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"TILE": "f2"}], placement_knobs=[{"LAYOUT@w": "source"}]) is None
+    # A bare folded layout reads alike: a kernel with no layout to choose reads every weight as it is.
+    assert unreproducible_pin_flag({"LAYOUT": "folded"}, [{"TILE": "f2"}], placement_knobs=[]) is None
+    assert unreproducible_pin_flag({"LAYOUT": "folded"}, [{"TILE": "f2"}], placement_knobs=[{"LAYOUT@w": "source"}])
 
 
 @pytest.mark.parametrize("ambient_tile", (None, "mma_m16n8k16_f16_f32/f2x4"))
@@ -1084,11 +1549,11 @@ def test_bench_golden_variants_unmatched_pin_fails_row_without_benching(monkeypa
 
     async def fake_bench_pinned_async(g, *, run_inputs=None, run_inputs_key=None, warmup, num_iters):
         benched.append(g)
-        return SimpleNamespace(min_ms=1.0, time_ms=1.0, per_launch=[]), None
+        return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), None
 
     backend = SimpleNamespace(compile=lambda g: next(compiled), bench_pinned_async=fake_bench_pinned_async)
-    dropped = SimpleNamespace(name="g.dropped", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}, shape=None, dynamic=None)
-    honored = SimpleNamespace(name="g.honored", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}, shape=None, dynamic=None)
+    dropped = PinnedRow(name="g.dropped", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"})
+    honored = PinnedRow(name="g.honored", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"})
     benches = asyncio.run(_bench_golden_variants(backend, "torch.matmul(a, b)", [dropped, honored], warmup=1, iters=1))
     assert len(benches) == 2
     assert benches[0].status == "pin_unmatched" and benches[0].bench is None
@@ -1119,24 +1584,24 @@ def test_bench_golden_variants_unmatched_place_pin_fails_row_without_benching(mo
     compiled = iter(
         [
             graph_with({"PLACE": "fuse"}),
-            graph_with({"PLACE@map.1/inner.2/map": "cut"}),
+            graph_with({"PLACE@s_0123456789ab": "cut"}),
         ]
     )
     benched: list = []
 
     async def fake_bench_pinned_async(graph, *, run_inputs=None, run_inputs_key=None, warmup, num_iters):
         benched.append(graph)
-        return SimpleNamespace(min_ms=1.0, time_ms=1.0, per_launch=[]), None
+        return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), None
 
     backend = SimpleNamespace(compile=lambda graph: next(compiled), bench_pinned_async=fake_bench_pinned_async)
-    pin = {"PLACE@map.1/inner.2/map": "cut"}
-    missed = SimpleNamespace(name="g.missed", knobs=pin, shape=None, dynamic=None)
-    realized = SimpleNamespace(name="g.realized", knobs=pin, shape=None, dynamic=None)
+    pin = {"PLACE@s_0123456789ab": "cut"}
+    missed = PinnedRow(name="g.missed", knobs=pin)
+    realized = PinnedRow(name="g.realized", knobs=pin)
 
     benches = asyncio.run(_bench_golden_variants(backend, "torch.exp(a)", [missed, realized], warmup=1, iters=1))
 
     assert benches[0].status == "pin_unmatched" and benches[0].bench is None
-    assert any("PLACE@map.1/inner.2/map=cut" in flag for flag in benches[0].flags)
+    assert any("PLACE@s_0123456789ab=cut" in flag for flag in benches[0].flags)
     assert benches[1].status == "ok" and benches[1].flags == []
     assert len(benched) == 1
 
@@ -1153,7 +1618,7 @@ def test_bench_golden_variants_gates_the_live_env_route_too(monkeypatch):
     from emmy.compiler.pipeline.search.pins import PLACEMENT_DECISIONS_HINT
 
     monkeypatch.setattr(tmod, "graph_from_code", lambda code, dynamic_shapes=None: (object(), "slug", (None, (), {})))
-    monkeypatch.setenv("EMMY_PLACE@MAP.1/INNER", "cut")
+    monkeypatch.setenv("EMMY_PLACE@S_0123456789AB", "cut")
 
     graph = Graph()
     graph.add_node(op=CudaOp(kernel_name="k", knobs={"WORK": "t128"}), inputs=[], output=Tensor("o", (4,)), node_id="n0")
@@ -1163,12 +1628,12 @@ def test_bench_golden_variants_gates_the_live_env_route_too(monkeypatch):
         raise AssertionError("a row whose env route did not realize must not be benched")
 
     backend = SimpleNamespace(compile=lambda g: graph, bench_pinned_async=fake_bench_pinned_async)
-    row = SimpleNamespace(name="g.row", knobs={"WORK": "t128"}, shape=None, dynamic=None)
+    row = PinnedRow(name="g.row", knobs={"WORK": "t128"})
 
     (bench,) = asyncio.run(_bench_golden_variants(backend, "torch.exp(a)", [row], warmup=1, iters=1))
 
     assert bench.status == "pin_unmatched" and bench.bench is None
-    assert any("PLACE@map.1/inner=cut" in flag for flag in bench.flags)
+    assert any("PLACE@s_0123456789ab=cut" in flag for flag in bench.flags)
 
 
 @pytest.mark.parametrize(
@@ -1206,12 +1671,12 @@ def test_bench_golden_variants_survives_row_bench_fail(monkeypatch, failure):
         exc = next(calls)
         if exc is not None:
             raise exc
-        return SimpleNamespace(min_ms=1.0, time_ms=1.0, per_launch=[]), None
+        return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), None
 
     backend = SimpleNamespace(compile=lambda g: next(compiled), bench_pinned_async=fake_bench_pinned_async)
     rows = [
-        SimpleNamespace(name="g.slow", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}, shape=None, dynamic=None),
-        SimpleNamespace(name="g.fine", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}, shape=None, dynamic=None),
+        PinnedRow(name="g.slow", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}),
+        PinnedRow(name="g.fine", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}),
     ]
     benches = asyncio.run(_bench_golden_variants(backend, "torch.matmul(a, b)", rows, warmup=1, iters=1))
     assert len(benches) == 2
@@ -1242,19 +1707,19 @@ def test_bench_golden_variants_wrong_answer_gate_uses_worker_outputs(monkeypatch
         return g
 
     compiled = iter([graph_with({"TILE": "mma_m16n8k16_f16_f32/f1x8"}), graph_with({"TILE": "mma_m16n8k16_f16_f32/f1x8"})])
-    ref_outputs = {"n0": np.full((4,), 100.0)}
+    ref_outputs = {"n0": np.array([100.0, 99.0, 98.0, 97.0])}
     row_outputs = iter([{"n0": ref_outputs["n0"].copy()}, {"n0": ref_outputs["n0"] * 0.5}])
     seen_inputs: list = []
 
     async def fake_bench_pinned_async(g, *, run_inputs=None, run_inputs_key=None, warmup, num_iters):
         seen_inputs.append(run_inputs)
         outs = next(row_outputs) if run_inputs is not None else None
-        return SimpleNamespace(min_ms=1.0, time_ms=1.0, per_launch=[]), outs
+        return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), outs
 
     backend = SimpleNamespace(compile=lambda g: next(compiled), bench_pinned_async=fake_bench_pinned_async)
     rows = [
-        SimpleNamespace(name="g.good", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}, shape=None, dynamic=None),
-        SimpleNamespace(name="g.bad", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}, shape=None, dynamic=None),
+        PinnedRow(name="g.good", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}),
+        PinnedRow(name="g.bad", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}),
     ]
     ref = ({"x": np.zeros((4,))}, ref_outputs)
     benches = asyncio.run(_bench_golden_variants(backend, "torch.matmul(a, b)", rows, warmup=1, iters=1, ref=ref))
@@ -1278,7 +1743,7 @@ def test_bench_greedy_isolated_ok_and_bench_fail():
 
     async def ok_bench(g, *, run_inputs=None, run_inputs_key=None, warmup, num_iters):
         benched.append(g)
-        return SimpleNamespace(min_ms=1.0, time_ms=1.0, per_launch=[]), None
+        return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), None
 
     gb = asyncio.run(_bench_greedy_isolated(SimpleNamespace(bench_pinned_async=ok_bench), compiled, warmup=1, iters=1))
     assert benched == [compiled]  # the deployed graph itself rode the worker job
@@ -1290,7 +1755,7 @@ def test_bench_greedy_isolated_ok_and_bench_fail():
 
     async def ref_bench(g, *, run_inputs=None, run_inputs_key=None, warmup, num_iters):
         timed_on.append((run_inputs, run_inputs_key))
-        return SimpleNamespace(min_ms=1.0, time_ms=1.0, per_launch=[]), None
+        return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), None
 
     inputs = {"x": [1.0]}
     asyncio.run(
@@ -1360,12 +1825,10 @@ def test_pinned_lane_uses_realized_boolean_policy(monkeypatch):
 )
 def test_failed_pinned_lane_uses_requested_precision_inputs(pins, lane):
     """A row without a compiled graph keeps the lane its Boolean pins requested."""
-    from types import SimpleNamespace
 
     from emmy.commands import run as run_mod
 
-    sample = SimpleNamespace(knobs={}, pins=pins)
-    row = run_mod._GoldenBench(sample, None, None, (), "bench_fail")
+    row = run_mod._GoldenBench(PinnedRow(name="row", pins=pins), None, None, (), "bench_fail")
 
     assert run_mod._pinned_lane(row) == lane
 
@@ -1394,20 +1857,11 @@ def test_ab_json_labels_each_row_with_its_lane(tmp_path, monkeypatch):
     monkeypatch.setattr(run_mod, "_launch_order_cuda_nodes", _nodes)
     monkeypatch.setattr(run_mod, "_placement_knob_dicts", lambda _graph: [])
 
-    fm = SimpleNamespace(
-        knobs={"TILE": "mma_m16n8k16_f16_f16/f2x2/k4"},
-        pins={"FAST_MATH": True},
-        latency_us=100.0,
-        name="mlp_gate_up",
-        shape=object(),
-    )
-    std = SimpleNamespace(
-        knobs={"TILE": "f2x8", "WORK": "t32x8"},
-        pins={"FAST_MATH": False},
-        latency_us=140.0,
-        name="mlp_gate_up",
-        shape=object(),
-    )
+    def recorded(us):
+        return SimpleNamespace(measurements=SimpleNamespace(emmy_us=us, reference_us=None))
+
+    fm = PinnedRow(name="mlp_gate_up", knobs={"TILE": "mma_m16n8k16_f16_f16/f2x2/k4"}, pins={"FAST_MATH": True}, record=recorded(100.0))
+    std = PinnedRow(name="mlp_gate_up", knobs={"TILE": "f2x8", "WORK": "t32x8"}, pins={"FAST_MATH": False}, record=recorded(140.0))
     golden_benches = [
         run_mod._GoldenBench(fm, fm_graph, None, (), "ok"),
         run_mod._GoldenBench(std, std_graph, None, (), "ok"),
@@ -1449,37 +1903,7 @@ def test_ab_evidence_captures_each_rows_precision_scope(tmp_path, monkeypatch):
     with pinned_knobs({"FAST_MATH": False}):
         run_mod._record_bench_evidence(SimpleNamespace(), benches, None)
     assert [ctx.precision_pins()["FAST_EXP"] for ctx in seen] == [False, True]
-    assert seen[0].compile_flags == seen[1].compile_flags
     assert seen[0].structural_key() != seen[1].structural_key()
-
-
-def test_a_tune_also_freezes_its_rows_beside_the_cards_file(tmp_path, monkeypatch):
-    """A tune's clean rows are written twice, into the tune DB and a scratch DB, and the scratch DB is frozen into the
-    freeze directory. Any other run, and a tune under ``EMMY_FREEZE_DIR`` set empty, writes the tune DB alone."""
-    from types import SimpleNamespace
-
-    from emmy.commands import compile as compile_mod
-    from emmy.commands import run as run_mod
-    from emmy.compiler.pipeline.search import bench_record
-    from emmy.compiler.pipeline.search.db import freeze
-
-    written, frozen = [], []
-    monkeypatch.setattr(run_mod, "_records_evidence", lambda _args: True)
-    monkeypatch.setattr(compile_mod, "resolve_tune_db", lambda: tmp_path / "bench.db")
-    monkeypatch.setattr(bench_record, "record_bench_perf", lambda path, _ctx, _graph, _bench: written.append(Path(path).name) or 1)
-    monkeypatch.setattr(freeze, "write_run_freeze", lambda db, out: frozen.append((Path(db).name, out)) or [out / "card.r.json"])
-    monkeypatch.setenv("EMMY_FREEZE_DIR", str(tmp_path / "freezes"))
-    benches = [run_mod._GoldenBench(sample, object(), object(), [], "ok") for sample in run_mod._ab_samples(["WORK=t32"])]
-
-    run_mod._record_bench_evidence(SimpleNamespace(tune=3), benches, None)
-    assert (written, frozen) == (["bench.db", "run.db"], [("run.db", tmp_path / "freezes")])
-    written.clear(), frozen.clear()
-    run_mod._record_bench_evidence(SimpleNamespace(tune=None), benches, None)
-    assert (written, frozen) == (["bench.db"], [])
-    written.clear()
-    monkeypatch.setenv("EMMY_FREEZE_DIR", "")
-    run_mod._record_bench_evidence(SimpleNamespace(tune=3), benches, None)
-    assert (written, frozen) == (["bench.db"], [])
 
 
 _NCU_CSV = """"ID","Kernel Name","Metric Name","Metric Unit","Metric Value"
@@ -1499,7 +1923,7 @@ def test_parse_ncu_csv_keeps_both_sides_and_aggregates():
     """The parser keeps the reference (cuBLAS / aten) rows beside the ``k_*`` rows
     (the comparison table needs both) and aggregates multi-launch rows: ``.sum`` /
     ``smsp__*`` counters add up, percentages average."""
-    from emmy.commands.run import _ncu_units, _parse_ncu_csv
+    from emmy.commands.ncu import _ncu_units, _parse_ncu_csv
 
     parsed = _parse_ncu_csv(_NCU_CSV)
     assert set(parsed) == {"k_matmul_abc123", "ampere_sgemm_128x64_nn"}
@@ -1513,7 +1937,7 @@ def test_parse_ncu_csv_keeps_both_sides_and_aggregates():
 def test_print_ncu_compare_renders_dep_then_ref(capsys):
     """The compare table puts emmy rows above the reference rows, carries the
     duration unit in the header, and dashes out metrics a side didn't report."""
-    from emmy.commands.run import _ncu_units, _parse_ncu_csv, _print_ncu_compare
+    from emmy.commands.ncu import _ncu_units, _parse_ncu_csv, _print_ncu_compare
 
     _print_ncu_compare(_parse_ncu_csv(_NCU_CSV), _ncu_units(_NCU_CSV))
     out = capsys.readouterr().out
@@ -1739,8 +2163,10 @@ def _dump_ir(project_root: Path, code: str, stage: str, out_dir: Path) -> Path:
         cwd=project_root,
     )
     assert rc.returncode == 0, rc.stderr
-    # Stage dumps are named ``NN_<stage>.json`` — pick the matching one.
-    candidates = sorted(out_dir.glob(f"*_{stage.replace('/', '_')}*.json"))
+    # Stage dumps are named ``NN_<pass>.json`` after the stage's last pass — pick the matching one. The PTX stage's
+    # last pass is ``lowering/cuda``.
+    dumped = {"ptx": "lowering/cuda"}.get(stage, stage)
+    candidates = sorted(out_dir.glob(f"*_{dumped.replace('/', '_')}*.json"))
     candidates = [p for p in candidates if not p.name.endswith(".rules.json") and not p.name.endswith(".kernels.json")]
     assert candidates, f"no dump matched stage={stage} in {out_dir}: {list(out_dir.iterdir())}"
     return candidates[-1]
@@ -1777,7 +2203,7 @@ def test_run_ir_tile_stage(run_cli, project_root, tmp_path):
     assert "Loaded tile IR" in log
     assert "lowering/kernel" in log
     # tile-stage already ran the tile passes, so none of them should be in the tail list.
-    assert "running tail passes: ['lowering/kernel'" in log
+    assert "running tail passes: ['lowering/materialize', 'lowering/kernel'" in log
 
 
 @requires_cuda
@@ -1792,13 +2218,13 @@ def test_run_ir_kernel_stage(run_cli, project_root, tmp_path):
 
 
 @requires_cuda
-def test_run_ir_cuda_stage_no_tail(run_cli, project_root, tmp_path):
-    """Already-lowered cuda IR has no remaining passes."""
-    ir_path = _dump_ir(project_root, "torch.nn.RMSNorm(64)(torch.randn(1,8,64))", "cuda", tmp_path)
+def test_run_ir_ptx_stage_no_tail(run_cli, project_root, tmp_path):
+    """Already-lowered PTX-stage IR has no remaining passes."""
+    ir_path = _dump_ir(project_root, "torch.nn.RMSNorm(64)(torch.randn(1,8,64))", "ptx", tmp_path)
     rc, stdout, stderr = run_cli("run", "-v", "--ir", str(ir_path))
     assert rc == 0, f"stderr: {stderr}"
     log = stdout + stderr
-    assert "Loaded cuda IR" in log
+    assert "Loaded ptx IR" in log
     assert "running tail passes: (none)" in log
 
 
@@ -1858,22 +2284,22 @@ def test_run_code_dynamic_seq_len(run_cli):
 
 
 # ---------------------------------------------------------------------------
-# _bind_inputs: integer-dtype preservation
+# bind_inputs: integer-dtype preservation
 # ---------------------------------------------------------------------------
 
 
 def test_bind_inputs_preserves_int_dtype():
-    """``_bind_inputs`` must cast each torch input to the numpy dtype
+    """``bind_inputs`` must cast each torch input to the numpy dtype
     that matches the graph's declared ``Tensor.dtype`` — not blanket-
     cast to float32 as it did before integer placeholders (``input_ids``,
     ``position_ids``) became part of whole-model traces. A float32 cast
     of int64 indices would silently corrupt the embedding-lookup path."""
     import numpy as np
 
-    from emmy.commands.run import _bind_inputs
     from emmy.compiler import dtype as dt
     from emmy.compiler.graph import Graph, Tensor
     from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.loader.binder import bind_inputs
 
     g = Graph()
     g.add_node(op=InputOp(), inputs=[], output=Tensor("input_ids", (1, 8), dt.I64), node_id="input_ids")
@@ -1892,7 +2318,7 @@ def test_bind_inputs_preserves_int_dtype():
     position_ids = torch.arange(8, dtype=torch.int32).unsqueeze(0)
     activations = torch.randn(1, 8, 16)
 
-    bound = _bind_inputs(g, _EmptyModule(), (input_ids, position_ids, activations), {})
+    bound = bind_inputs(g, _EmptyModule(), (input_ids, position_ids, activations), {})
 
     assert bound["input_ids"].dtype == np.int64
     assert bound["position_ids"].dtype == np.int32
@@ -1904,10 +2330,11 @@ def test_bind_inputs_preserves_int_dtype():
 def test_bind_inputs_preserves_bf16_bits_for_inputs_and_constants():
     import numpy as np
 
-    from emmy.commands.run import _bind_inputs, _comparison_outputs
     from emmy.compiler import dtype as dt
+    from emmy.compiler.backend.correctness import comparison_outputs
     from emmy.compiler.graph import Graph, Tensor
     from emmy.compiler.ir.base import ConstantOp, InputOp
+    from emmy.compiler.loader.binder import bind_inputs
 
     g = Graph()
     g.add_node(op=InputOp(), inputs=[], output=Tensor("x", (2,), dt.BF16), node_id="x")
@@ -1926,13 +2353,13 @@ def test_bind_inputs_preserves_bf16_bits_for_inputs_and_constants():
             self.weight = torch.nn.Parameter(torch.tensor([3.0, -4.0], dtype=torch.bfloat16))
 
     x = torch.tensor([1.0, -2.0], dtype=torch.bfloat16)
-    bound = _bind_inputs(g, _Module(), (x,), {})
+    bound = bind_inputs(g, _Module(), (x,), {})
 
     assert bound["x"].dtype == np.uint16
     assert bound["weight"].dtype == np.uint16
     np.testing.assert_array_equal(bound["x"], x.view(torch.uint16).numpy())
     np.testing.assert_array_equal(
-        _comparison_outputs({"x": bound["x"]}, g)["x"],
+        comparison_outputs({"x": bound["x"]}, g)["x"],
         np.array([1.0, -2.0], dtype=np.float32),
     )
 
@@ -1948,16 +2375,16 @@ def test_bind_inputs_preserves_bf16_bits_for_inputs_and_constants():
 def test_quantized_correctness_decodes_signed_zero_but_rejects_other_codes(fmt, codes, reference, changed):
     import numpy as np
 
-    from emmy.commands.run import (
-        _check_accuracy,
-        _comparison_outputs,
-        _eager_outputs_by_name,
-        _exact_outputs,
-        _quantized_outputs,
-        _strict_correctness_proof,
-        _wrong_answer_flag,
-    )
     from emmy.compiler import dtype as dt
+    from emmy.compiler.backend.correctness import (
+        _exact_outputs,
+        check_accuracy,
+        comparison_outputs,
+        eager_outputs_by_name,
+        quantized_outputs,
+        strict_correctness_proof,
+        wrong_answer_flag,
+    )
     from emmy.compiler.graph import Graph, Tensor
     from emmy.compiler.ir.base import InputOp
 
@@ -1965,29 +2392,29 @@ def test_quantized_correctness_decodes_signed_zero_but_rejects_other_codes(fmt, 
     graph.add_node(op=InputOp(), inputs=[], output=Tensor("packed", (1, 2), fmt), node_id="packed")
     graph.inputs = graph.outputs = ["packed"]
 
-    emmy = _comparison_outputs({"packed": np.array([codes], dtype=np.uint8)}, graph)
+    emmy = comparison_outputs({"packed": np.array([codes], dtype=np.uint8)}, graph)
     tensor = torch.tensor([reference], dtype=torch.uint8)
-    eager = _eager_outputs_by_name(emmy, tensor, graph)
+    eager = eager_outputs_by_name(emmy, tensor, graph)
     exact = _exact_outputs(graph, {"packed": tensor}, emmy)
     np.testing.assert_array_equal(exact["packed"], eager["packed"])
-    quantized = _quantized_outputs(emmy, graph)
+    quantized = quantized_outputs(emmy, graph)
     assert quantized == (frozenset({"packed"}) if fmt == "f4e2m1x2" else frozenset())
-    assert _wrong_answer_flag(emmy, eager, quantized) is None
-    assert _check_accuracy(emmy, eager) is None
-    assert _strict_correctness_proof(emmy, eager, exact_out=exact)["status"] == "pass"
+    assert wrong_answer_flag(emmy, eager, quantized) is None
+    assert check_accuracy(emmy, eager) is None
+    assert strict_correctness_proof(emmy, eager, exact_out=exact)["status"] == "pass"
     if fmt != "f4e2m1x2":
         torch_format = torch.float8_e4m3fn if fmt == "f8e4m3" else torch.float8_e5m2
-        native = _eager_outputs_by_name(emmy, tensor.view(torch_format), graph)
+        native = eager_outputs_by_name(emmy, tensor.view(torch_format), graph)
         np.testing.assert_array_equal(native["packed"], eager["packed"])
     for code in changed:
-        bad = _comparison_outputs({"packed": np.array([[codes[0], code]], dtype=np.uint8)}, graph)
-        assert _wrong_answer_flag(bad, eager, quantized) is not None
-        assert _strict_correctness_proof(bad, eager, exact_out=exact)["status"] == "fail"
+        bad = comparison_outputs({"packed": np.array([[codes[0], code]], dtype=np.uint8)}, graph)
+        assert wrong_answer_flag(bad, eager, quantized) is not None
+        assert strict_correctness_proof(bad, eager, exact_out=exact)["status"] == "fail"
 
     opaque = Graph()
     opaque.add_node(op=InputOp(), inputs=[], output=Tensor("packed", (1, 2), dt.U8), node_id="packed")
     opaque.inputs = opaque.outputs = ["packed"]
-    bits = _comparison_outputs({"packed": np.array([[0x88, 0x21]], dtype=np.uint8)}, opaque)
+    bits = comparison_outputs({"packed": np.array([[0x88, 0x21]], dtype=np.uint8)}, opaque)
     assert bits["packed"].dtype == np.uint8
     np.testing.assert_array_equal(bits["packed"], [[0x88, 0x21]])
 
@@ -1996,10 +2423,10 @@ def test_bind_inputs_arity_mismatch_raises():
     """Binding failures RAISE (with the real cause) instead of ``sys.exit`` — the function
     also runs inside the bench worker child, where an exit(1) reached the parent as an
     opaque ``SystemExit(1)`` with the cause stranded in the child's log stream."""
-    from emmy.commands.run import _bind_inputs
     from emmy.compiler import dtype as dt
     from emmy.compiler.graph import Graph, Tensor
     from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.loader.binder import bind_inputs
 
     g = Graph()
     g.add_node(op=InputOp(), inputs=[], output=Tensor("x", (4,), dt.F32), node_id="x")
@@ -2013,12 +2440,12 @@ def test_bind_inputs_arity_mismatch_raises():
             return iter(())
 
     with pytest.raises(RuntimeError, match="arity mismatch"):
-        _bind_inputs(g, _EmptyModule(), (), {})
+        bind_inputs(g, _EmptyModule(), (), {})
 
 
 def test_compare_wall_s_scales_with_kernel_count():
     """The comparison job's SIGKILL wall cap derives from the workload — a fixed cap
-    false-fails big-model runs whose child legitimately pays a first nvcc compile per
+    false-fails big-model runs whose child legitimately pays a first kernel build per
     kernel (bounded by the in-child compile budget) before ever benching."""
     from types import SimpleNamespace
 
@@ -2085,13 +2512,13 @@ def test_accuracy_check_fails_scrambled_output_passes_outliers():
     import numpy as np
     import torch
 
-    from emmy.commands.run import _check_accuracy
+    from emmy.compiler.backend.correctness import check_accuracy
 
     rng = np.random.default_rng(0)
     eager = torch.from_numpy((rng.standard_normal(1 << 16) * 20).astype(np.float32))
 
     def verdicts(arr):
-        return _check_accuracy({"o": arr}, eager) is not None
+        return check_accuracy({"o": arr}, eager) is not None
 
     base = eager.numpy()
     # Scrambled (permutation of the correct values): must FAIL.
@@ -2108,7 +2535,7 @@ def test_accuracy_check_rejects_missing_or_misordered_output_shape():
     import numpy as np
     import torch
 
-    from emmy.commands.run import _check_accuracy
+    from emmy.compiler.backend.correctness import check_accuracy
 
     outputs = {
         "small": np.zeros(4, dtype=np.float32),
@@ -2116,7 +2543,7 @@ def test_accuracy_check_rejects_missing_or_misordered_output_shape():
     }
     eager = (torch.zeros(8), torch.zeros(4))
 
-    error = _check_accuracy(outputs, eager)
+    error = check_accuracy(outputs, eager)
 
     assert error is not None
     assert "size 4 does not match eager 8" in error
@@ -2126,19 +2553,19 @@ def test_accuracy_check_pairs_named_outputs_independent_of_mapping_order():
     import numpy as np
     import torch
 
-    from emmy.commands.run import _check_accuracy, _strict_correctness_proof
+    from emmy.compiler.backend.correctness import check_accuracy, strict_correctness_proof
 
     outputs = {
-        "small": np.zeros(4, dtype=np.float32),
-        "large": np.ones(8, dtype=np.float32),
+        "small": np.arange(4, dtype=np.float32),
+        "large": np.arange(8, dtype=np.float32) + 1,
     }
     eager = {
-        "large": torch.ones(8),
-        "small": torch.zeros(4),
+        "large": torch.arange(8) + 1.0,
+        "small": torch.arange(4) * 1.0,
     }
 
-    assert _check_accuracy(outputs, eager) is None
-    assert _strict_correctness_proof(outputs, eager)["status"] == "pass"
+    assert check_accuracy(outputs, eager) is None
+    assert strict_correctness_proof(outputs, eager)["status"] == "pass"
 
 
 def test_accuracy_check_gaussian_fp16_budget_not_free():
@@ -2157,7 +2584,7 @@ def test_accuracy_check_gaussian_fp16_budget_not_free():
     import numpy as np
     import torch
 
-    from emmy.commands.run import _check_accuracy
+    from emmy.compiler.backend.correctness import check_accuracy
 
     rng = np.random.default_rng(3)
     n = 1 << 20
@@ -2166,7 +2593,7 @@ def test_accuracy_check_gaussian_fp16_budget_not_free():
     peak = float(np.abs(base).max())
 
     def fails(arr):
-        return _check_accuracy({"o": arr.astype(np.float16)}, eager) is not None
+        return check_accuracy({"o": arr.astype(np.float16)}, eager) is not None
 
     window = base.copy()
     window[10_000:13_000] += 1.1 * peak
@@ -2192,7 +2619,7 @@ def test_accuracy_check_heavy_tailed_fp16_outputs():
     import numpy as np
     import torch
 
-    from emmy.commands.run import _check_accuracy
+    from emmy.compiler.backend.correctness import check_accuracy
 
     rng = np.random.default_rng(7)
     n = 1 << 20
@@ -2204,7 +2631,7 @@ def test_accuracy_check_heavy_tailed_fp16_outputs():
     peak = float(np.abs(base).max())
 
     def fails(arr):
-        return _check_accuracy({"o": arr.astype(np.float16)}, eager) is not None
+        return check_accuracy({"o": arr.astype(np.float16)}, eager) is not None
 
     # The measured correct-run shape: ~1.5% relative noise on every cell plus a heavy
     # diff tail — a few cells drifting past peak (the flake draw). Must PASS.
@@ -2233,12 +2660,12 @@ def test_accuracy_check_holds_a_large_output_in_arrays_not_lists():
     import numpy as np
     import torch
 
-    from emmy.commands.run import _check_accuracy
+    from emmy.compiler.backend.correctness import check_accuracy
 
     cells = 1 << 21
     eager = torch.from_numpy(np.random.default_rng(0).standard_normal(cells).astype(np.float16))
     tracemalloc.start()
-    assert _check_accuracy({"o": eager.numpy().copy()}, eager) is None
+    assert check_accuracy({"o": eager.numpy().copy()}, eager) is None
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     # Measured: 4.3 f64 copies of the output in arrays, 13.3 in lists.
@@ -2265,9 +2692,7 @@ def test_write_ab_json_greedy_bench_fail_and_record_knobs(tmp_path):
     greedy_knobs = _classic_row(tile="mma_m16n8k16_f16_f32/f1x1", reduce="g2k")
     greedy_graph = graph_with(greedy_knobs)
     unmatched = _GoldenBench(
-        SimpleNamespace(
-            name="g.unmatched", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}, shape=None, dynamic=None, latency_us=None, ref_us=None
-        ),
+        PinnedRow(name="g.unmatched", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}),
         graph_with(_classic_row(tile="mma_m16n8k16_f16_f32/f2x4")),
         None,
         ["unreproducible pin: TILE=mma_m16n8k16_f16_f32/f1x8 realized mma_m16n8k16_f16_f32/f2x4 — row NOT benched"],
@@ -2321,7 +2746,7 @@ def test_the_bench_record_always_says_whether_the_emmy_row_was_checked(tmp_path)
     failed = record(both, checked=True, accuracy_error="CORRECTNESS FAIL: output o contains NaN")
     assert failed["status"] == "fail" and "NaN" in failed["error"]
 
-    proof = {"status": "pass", "reference": "eager", "rtol": 1e-3, "atol": 1e-3}
+    proof = {"status": "pass", "reference": "eager", "rtol": 1e-3, "atol": {"o": 1e-3}}
     assert record(both, checked=True, correctness=proof, accuracy_error=None) == proof, "a strict proof stands as written"
 
     assert record(both, checked=False) == {"status": "unchecked"}, "no eager reference is its own state, not a pass"
@@ -2334,12 +2759,37 @@ def test_the_bench_record_always_says_whether_the_emmy_row_was_checked(tmp_path)
     assert record(tc, "torch.compile", tc_checked=False) == {"status": "unchecked", "fullgraph": True}
 
 
+def test_a_strict_run_with_no_torch_twin_says_its_values_are_not_checked(tmp_path):
+    """The pick of a target PyTorch has no form of was held to its own output, which cannot fail, and the record said the
+    strict check passed. It says that nothing checked the values, and for a target the pick cuts how to compare two forms."""
+    import json
+    from types import SimpleNamespace
+
+    from emmy.commands.run import _unchecked, _write_ab_json
+    from emmy.compiler.graph import Graph, Tensor
+    from emmy.compiler.ir.cuda.ir import CudaOp
+
+    graph = Graph()
+    graph.add_node(op=CudaOp(kernel_name="k", knobs=_classic_row()), inputs=[], output=Tensor("o", (4,)), node_id="n0")
+    alone = _unchecked(graph)
+    assert alone == "no PyTorch reference: values not checked"
+
+    args = SimpleNamespace(json=str(tmp_path / "ab.json"), code=None, input=None, ir=None, golden=None, dynamic=None, warmup=1, iters=1)
+    _write_ab_json(args, {"Emmy": 10.0}, graph, None, [], correctness={"status": "unchecked", "reason": alone}, strict_errors=[])
+    written = json.loads((tmp_path / "ab.json").read_text())
+    assert written["strict"] == {"status": "unchecked", "errors": []}
+    assert written["backends"]["Emmy"]["correctness"] == {"status": "unchecked", "reason": alone}
+
+    graph.add_node(op=CudaOp(kernel_name="l", knobs=_classic_row()), inputs=["n0"], output=Tensor("p", (4,)), node_id="n1")
+    assert _unchecked(graph).startswith(alone) and '--ab "PLACE=fuse"' in _unchecked(graph)
+
+
 def test_build_torch_fns_times_an_unchecked_twin_without_holding_it_to_eager(monkeypatch):
     """On a quantized twin Inductor's reordering legitimately lands codes apart from eager, so the column is
     timed unchecked, as Emmy's row is, instead of lost to the verdict."""
     import torch._dynamo
 
-    from emmy.commands.run import BackendFailure, _build_torch_fns
+    from emmy.compiler.backend.cuda.compare import BackendFailure, _build_torch_fns
 
     monkeypatch.setattr(torch._dynamo, "reset", lambda: None)
     monkeypatch.setattr(torch, "compile", lambda _module, *, fullgraph, mode: lambda: torch.tensor([2.0]))
@@ -2354,21 +2804,21 @@ def test_build_torch_fns_times_an_unchecked_twin_without_holding_it_to_eager(mon
 def test_a_twin_is_quantized_when_it_rounds_a_value_not_when_it_reads_one():
     """A twin that quantizes an activation is held to no elementwise verdict; one that only reads quantized weights
     (a weight-only format) computes in floats and stays checked."""
-    from emmy.commands.run import _quantized_twin
+    from emmy.compiler.backend.correctness import quantized_twin
     from emmy.compiler.dtype import F8E4M3, F16
     from emmy.compiler.graph import Graph, Tensor
     from emmy.compiler.ir.base import InputOp
     from emmy.compiler.ir.tensor.ir import ElementwiseOp
 
-    assert _quantized_twin(None) is False
+    assert quantized_twin(None) is False
     reads = Graph()
     reads.add_node(InputOp(), [], Tensor("w_bits", (6, 8), F8E4M3), node_id="w_bits")
     reads.add_node(ElementwiseOp(op="from_f8e4m3"), ["w_bits"], Tensor("w", (6, 8), F16), node_id="w")
-    assert _quantized_twin(reads) is False
+    assert quantized_twin(reads) is False
     rounds = Graph()
     rounds.add_node(InputOp(), [], Tensor("x", (4, 8), F16), node_id="x")
     rounds.add_node(ElementwiseOp(op="to_f8e4m3"), ["x"], Tensor("x_bits", (4, 8), F8E4M3), node_id="x_bits")
-    assert _quantized_twin(rounds) is True
+    assert quantized_twin(rounds) is True
 
 
 def test_write_ab_json_records_a_forkless_kernel_row(tmp_path):
@@ -2390,7 +2840,7 @@ def test_write_ab_json_records_a_forkless_kernel_row(tmp_path):
     from emmy.compiler.pipeline.knob import schedule_row_key
 
     graph = Graph()
-    forkless = CudaOp(kernel_name="k", knobs={"WORK": "", "RASTER": "", "LOOPIFY": 0})
+    forkless = CudaOp(kernel_name="k", knobs={"WORK": "", "RASTER": "", "UNROLL": 0})
     graph.add_node(op=forkless, inputs=[], output=Tensor("o", (4,)), node_id="n0")
     args = SimpleNamespace(
         json=str(tmp_path / "ab.json"), code="torch.zeros(4)", input=None, ir=None, golden=None, dynamic=None, warmup=1, iters=1
@@ -2399,7 +2849,7 @@ def test_write_ab_json_records_a_forkless_kernel_row(tmp_path):
     _write_ab_json(args, {}, graph, None, [])
 
     rec = json.loads((tmp_path / "ab.json").read_text())
-    assert rec["greedy"]["kernels"][0]["record_knobs"] == {"WORK": "", "RASTER": "", "LOOPIFY": "0"}
+    assert rec["greedy"]["kernels"][0]["record_knobs"] == {"WORK": "", "RASTER": "", "UNROLL": "0"}
     assert schedule_row_key(rec["greedy"]["kernels"][0]["record_knobs"]) == (("WORK", ""), ("RASTER", ""))
 
 
@@ -2416,12 +2866,12 @@ def test_kernel_stats_reuse_runtime_loader(monkeypatch):
     seen = []
 
     def attributes(name, spec):
-        seen.append((name, spec.source, spec.arch_specific))
+        seen.append((name, spec.source))
         return {"num_regs": 128, "local_size_bytes": 0, "shared_size_bytes": 256}
 
     monkeypatch.setattr(program, "kernel_attributes", attributes)
     assert _collect_kernel_attrs(graph) == {"k": {"num_regs": 128, "local_size_bytes": 0, "shared_size_bytes": 256}}
-    assert seen == [("k", source, True)]
+    assert seen == [("k", source)]
 
 
 def test_print_kernel_stats_greedy_bench_fail_row(capsys):
@@ -2429,7 +2879,6 @@ def test_print_kernel_stats_greedy_bench_fail_row(capsys):
     with ``--`` timings, a ``bench_fail`` TOTAL, the failure reason as a ``!`` line, and the
     pinned rows still render — the exact view the golden workflow needs when the greedy pick
     hangs (previously the whole run aborted before any pinned row printed)."""
-    from types import SimpleNamespace
 
     from emmy.commands.run import _GoldenBench, _print_kernel_stats
     from emmy.compiler.graph import Graph, Tensor
@@ -2447,9 +2896,9 @@ def test_print_kernel_stats_greedy_bench_fail_row(capsys):
         output=Tensor("o", (4,)),
         node_id="n0",
     )
-    pinned_bench = SimpleNamespace(min_ms=0.5, time_ms=0.5, per_launch=[], e2e_min_ms=None)
+    pinned_bench = BenchmarkResult(min_ms=0.5, time_ms=0.5, per_launch=[], e2e_min_ms=None)
     ok_row = _GoldenBench(
-        SimpleNamespace(name="ab TILE=mma_m16n8k16_f16_f32/f2x4", knobs={"TILE": "mma_m16n8k16_f16_f32/f2x4"}, shape=None, dynamic=None),
+        PinnedRow(name="ab TILE=mma_m16n8k16_f16_f32/f2x4", knobs={"TILE": "mma_m16n8k16_f16_f32/f2x4"}),
         graph_with({"TILE": "mma_m16n8k16_f16_f32/f2x4"}),
         pinned_bench,
         [],
@@ -2476,7 +2925,7 @@ def test_print_kernel_stats_uses_execution_symbolic_environment(capsys):
         node_id="out",
     )
     graph.outputs = ["out"]
-    bench = SimpleNamespace(
+    bench = BenchmarkResult(
         min_ms=0.5,
         time_ms=0.5,
         per_launch=[SimpleNamespace(idx=0, samples=[0.5], time_ms=0.5)],
@@ -2504,9 +2953,9 @@ def _iso_bench_fixtures():
         output=Tensor("o", (4,)),
         node_id="n0",
     )
-    bench = SimpleNamespace(min_ms=0.5, time_ms=0.5, per_launch=[SimpleNamespace(idx=0, samples=[0.5], time_ms=0.5)], e2e_min_ms=None)
-    iso_bench = SimpleNamespace(min_ms=0.4, time_ms=0.4, per_launch=[SimpleNamespace(idx=0, samples=[0.4], time_ms=0.4)], e2e_min_ms=None)
-    iso_sample = SimpleNamespace(name="greedy (isolated)", knobs={}, shape=None, dynamic=None)
+    bench = BenchmarkResult(min_ms=0.5, time_ms=0.5, per_launch=[SimpleNamespace(idx=0, samples=[0.5], time_ms=0.5)], e2e_min_ms=None)
+    iso_bench = BenchmarkResult(min_ms=0.4, time_ms=0.4, per_launch=[SimpleNamespace(idx=0, samples=[0.4], time_ms=0.4)], e2e_min_ms=None)
+    iso_sample = PinnedRow(name="greedy (isolated)", knobs={})
     return greedy, bench, _GoldenBench(iso_sample, greedy, iso_bench, [])
 
 
@@ -2548,8 +2997,8 @@ def test_write_ab_json_greedy_isolated_block(tmp_path):
     rec = json.loads((tmp_path / "ab.json").read_text())
     assert rec["backends"]["Eager PyTorch"] == {
         "latency_us": 100.0,
-        "captured": False,
-        "timing_semantics": "uncaptured_forward",
+        "captured": True,
+        "timing_semantics": "captured_whole_forward",
         "speedup_vs_eager": 1.0,
     }
     assert rec["backends"]["torch.compile"]["speedup_vs_eager"] == 2.0
@@ -2568,7 +3017,7 @@ def test_write_ab_json_uses_whole_program_time_for_multi_launch_pinned_row(tmp_p
     from emmy.commands.run import _GoldenBench, _write_ab_json
 
     greedy, bench, _iso = _iso_bench_fixtures()
-    multi_bench = SimpleNamespace(
+    multi_bench = BenchmarkResult(
         min_ms=0.8,
         time_ms=0.9,
         per_launch=[
@@ -2579,7 +3028,7 @@ def test_write_ab_json_uses_whole_program_time_for_multi_launch_pinned_row(tmp_p
         captured=True,
         e2e_min_ms=0.6,
     )
-    sample = SimpleNamespace(name="ab TILE=f2x4", knobs={"TILE": "f2x4"}, shape=None, dynamic=None)
+    sample = PinnedRow(name="ab TILE=f2x4", knobs={"TILE": "f2x4"})
     row = _GoldenBench(sample, greedy, multi_bench, [])
     args = SimpleNamespace(
         json=str(tmp_path / "ab.json"),
@@ -2669,3 +3118,59 @@ def test_run_checks_a_bf16_output_by_its_values(run_cli, tmp_path, monkeypatch):
     monkeypatch.setenv("EMMY_TUNE_DB", str(tmp_path / "tune.db"))
     rc, _, stderr = run_cli("run", "--gpu-arch", "cpu", "--code", "x = torch.ones(8, 8, dtype=torch.bfloat16)\nx + x")
     assert rc == 0, stderr
+
+
+@pytest.mark.usefixtures("room_for_workers")
+def test_pinned_rows_compile_the_same_on_forked_workers(monkeypatch):
+    """The rows of a pinned bench are compiled side by side on forked workers (``EMMY_WORKERS``): each row builds the
+    kernel its own pins name, the same code as when one process compiles them one after another, and no pin is
+    left in the environment."""
+    from types import SimpleNamespace
+
+    from emmy.commands.run import _ab_samples, _compile_pinned_rows, _cuda_knob_dicts
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.context import Context
+    from emmy.compiler.ir.cuda.ir import CudaOp
+    from emmy.compiler.pipeline.search.autotune import schedule_space
+    from tests.compiler.passes.test_fp8_coop_run import _graph
+
+    ctx = Context.from_target((7, 0))
+    _, space = schedule_space(_graph(), ctx)
+    picked = space[:: max(1, len(space) // 4)][:4]
+    assert len({tuple(sorted(row.items())) for row in picked}) > 1
+    samples = _ab_samples([",".join(f"{k}={v}" for k, v in row.items()) for row in picked])
+    backend = SimpleNamespace(compile=lambda graph: CudaBackend().compile(graph, ctx=ctx))
+
+    def compiled(workers):
+        monkeypatch.setenv("EMMY_WORKERS", str(workers))
+        before = dict(os.environ)
+        graphs = _compile_pinned_rows(backend, _graph(), samples)
+        assert dict(os.environ) == before
+        return [
+            (_cuda_knob_dicts(graph), [node.op.kernel_source for node in graph.nodes.values() if isinstance(node.op, CudaOp)])
+            for graph in graphs
+        ]
+
+    serial, parallel = compiled(1), compiled(3)
+    assert parallel == serial
+    for row, (knobs, _) in zip(picked, parallel, strict=True):
+        assert any(all(str(kernel.get(k)) == str(v) for k, v in row.items()) for kernel in knobs)
+
+
+@pytest.mark.usefixtures("room_for_workers")
+def test_a_pinned_row_that_does_not_compile_keeps_its_place_on_forked_workers(monkeypatch):
+    """A row whose lowering raises on a worker comes back as the error's text, in its own position."""
+    from types import SimpleNamespace
+
+    from emmy.commands.run import _compile_pinned_rows
+    from emmy.compiler.graph import Graph
+
+    def compile(graph):
+        if os.environ.get("EMMY_TILE") == "bad":
+            raise ValueError("no such tile")
+        return os.environ["EMMY_TILE"], os.environ["EMMY_WORKERS"]
+
+    monkeypatch.setenv("EMMY_WORKERS", "2")
+    samples = [PinnedRow(name=tile, knobs={"TILE": tile}) for tile in ("f2", "bad", "f4")]
+    assert _compile_pinned_rows(SimpleNamespace(compile=compile), Graph(), samples) == [("f2", "1"), "no such tile", ("f4", "1")]
+    assert "EMMY_TILE" not in os.environ

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from frozendict import frozendict
@@ -19,15 +20,13 @@ class ContractionFacts:
 
     Every field is read off the Fold root alone: the effective ``k_axis`` (a derived singleton
     marker borrows its enclosing sweep's), the computed-A cone's ``seam``, the single nested
-    ``producer`` its A edge contracts, and the ``need`` site whose fragment this one consumes
-    (``need_step`` when that need is a sibling step rather than a nested producer).
+    ``producer`` its A edge contracts, and the ``need`` site whose fragment this one consumes.
     """
 
     k_axis: object
     seam: tuple | None = None
     producer: Fold | None = None
     need: NodeId | None = None
-    need_step: bool = False
 
 
 def contraction_facts(owner) -> frozendict[NodeId, ContractionFacts]:
@@ -55,13 +54,7 @@ def contraction_facts(owner) -> frozendict[NodeId, ContractionFacts]:
         # The nested contraction this one consumes — sought over the operand edges, which is where
         # a term's children are. A role was a position into that same tuple, so naming one bought
         # nothing the walk does not already have.
-        nested = tuple(
-            term
-            for edge in node.operands
-            if edge.as_slab() is None
-            for term in _terms(edge)
-            if term.tiles_whole() and k_axis.name in term.free_axes
-        )
+        nested = _nested((edge for edge in node.operands if edge.as_slab() is None), k_axis.name, {})
         producer = nested[0] if len(nested) == 1 else None
         facts[site] = ContractionFacts(
             k_axis=k_axis,
@@ -72,18 +65,17 @@ def contraction_facts(owner) -> frozendict[NodeId, ContractionFacts]:
     return frozendict(facts)
 
 
-def _terms(term: Fold):
-    """``term`` and every term under it, preorder — the operand tree, which is all a term has."""
-    yield term
-    for edge in term.operands:
-        yield from _terms(edge)
-
-
-def _operand_position(node: Fold, wanted) -> int:
-    for position, operand in enumerate(node.operands):
-        if operand is wanted:
-            return position
-    raise ValueError("contraction role is not one of the node's operand edges")
+def _nested(terms: Iterable[Fold], k_name: str, found: dict[int, tuple[Fold, ...]]) -> tuple[Fold, ...]:
+    """The terms among ``terms`` and under them that fold whole and read ``k_name``, in preorder, the first two: a caller
+    asks for the only one. A term counts at every place it stands and is read once (``found``): a value that goes into
+    many others stands at more places than can be walked."""
+    out: tuple[Fold, ...] = ()
+    for term in terms:
+        if id(term) not in found:
+            own = (term,) if term.tiles_whole() and k_name in term.free_axes else ()
+            found[id(term)] = (*own, *_nested(term.operands, k_name, found))[:2]
+        out = (*out, *found[id(term)])[:2]
+    return out
 
 
 __all__ = [
@@ -126,7 +118,7 @@ def cone_seam(cone, k_name: str, axes: tuple = ()) -> tuple[tuple, tuple, tuple[
     scanning stmts: the cone is a zero-axis term over ``<the per-cell normalize>`` with ``<the row-invariant
     prologue>, <any per-cell producer>…))``, and the prologue node IS the per-row statistic (its
     own zero-axis ``Fold`` over the stat ``Fold``) plus any row-invariant cone prefix, placed there
-    when the cone was built (:func:`make_cone` splits at the K seam once, structurally).
+    when the cone was built, split at the K seam once.
 
     The split is the K SEAM, on the edges as on the stmts: an edge that never indexes the
     contraction axis ``k_name`` is row-invariant and belongs to the prologue; a k-VARYING producer
@@ -181,9 +173,9 @@ def cone_seam(cone, k_name: str, axes: tuple = ()) -> tuple[tuple, tuple, tuple[
         + list(cone.step())
     ).coalesce()
     chunk_results = {nm for edge, c in zip(cone.operands, chunked, strict=True) if c for nm in edge.exposes}
-    cell_reads = Body(cell).ssa_uses - Body(cell).definitions.keys()
+    cell_reads = Body(cell).ssa_uses - Body(cell).defined
     chunk_stats = tuple(sorted(chunk_results & cell_reads))
     chunk = (chunk_pro, chunk_stats, block) if chunk_stats else ()
     pro_results = {nm for edge, varies in zip(cone.operands, varying, strict=True) if not varies for nm in edge.exposes}
-    stats = tuple(sorted(pro_results & (cell_reads | (Body(chunk_pro).ssa_uses - Body(chunk_pro).definitions.keys()))))
+    stats = tuple(sorted(pro_results & (cell_reads | (Body(chunk_pro).ssa_uses - Body(chunk_pro).defined))))
     return (pro, cell, stats, chunk) if stats else ((), cell, (), chunk)

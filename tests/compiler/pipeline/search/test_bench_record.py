@@ -23,11 +23,11 @@ def test_a_kernel_row_is_keyed_by_the_identity_its_wire_computes() -> None:
     graph, _taken = corpus.lowered(case, case.context())
     [cuda] = [node.op for node in graph.nodes.values() if isinstance(node.op, CudaOp)]
     tile = kernel_tile(cuda)
-    row = kernel_row(tile, cuda.kernel_name)
+    row = kernel_row(tile)
 
     assert tile.schedule is None, "the kernel is the tile its schedule fork was offered"
-    stored = KernelDef(loop_ir=row.loop_ir, name=row.name, formed=row.formed)  # as a file holds it: nothing known
-    assert row.formed and stored.exact_identity == row.exact_identity == tile.identity_key(structural=False, with_io=True)
+    stored = KernelDef(loop_ir=row.loop_ir, formed=row.formed)  # as a file holds it: nothing known
+    assert row.formed and stored.exact_identity == row.exact_identity == tile.identity_key(with_io=True)
     assert stamps(stored.op()) == stamps(tile) == stamps(cuda), "one kernel, one S_* row, wherever it is read"
     assert stamps(tile)["S_n_load"] > 0 and not any(key.endswith("_?") for key in stamps(tile)), "the dtypes are the kernel's io"
     assert not any(str(key).startswith(("S_", "I_", "H_")) for key in cuda.knobs), "an op's knobs hold decisions only"
@@ -49,3 +49,23 @@ def test_a_hang_blames_the_kernel_the_runtime_names(monkeypatch) -> None:
         blamed.clear()
         bench_record.persist_bench_failure(None, None, nodes, exc, 1.0)
         assert blamed == ["k_b__place_0765e8"], str(exc)
+
+
+def test_a_bench_ended_while_it_waited_for_the_gpu_lock_records_nothing(monkeypatch, tmp_path) -> None:
+    """A program of one kernel blames that kernel for a job its parent ended, but one that waited for the GPU lock
+    never ran: a failure stored for it would take a good schedule out of the search."""
+    from emmy.commands.run import _failed_bench_status
+    from emmy.compiler.backend.gpu_lock import GpuLockTimeout
+    from emmy.compiler.graph import Graph, Tensor
+    from emmy.compiler.pipeline.search import bench_record
+
+    monkeypatch.setattr(bench_record, "persist_kernel_perf", lambda *_args, **_kwargs: 1)
+    graph = Graph()
+    graph.add_node(op=CudaOp(kernel_name="k"), inputs=[], output=Tensor("o", (4,)), node_id="n0")
+
+    def blamed(exc) -> list[str]:
+        return bench_record.record_bench_failure(tmp_path / "tune.db", None, graph, exc, 1.0)
+
+    ended, waited = RuntimeError("bench worker exceeded 100.0s wall budget"), GpuLockTimeout("waited 3600s for the GPU lock")
+    assert (blamed(ended), _failed_bench_status(ended)) == (["k"], "bench_fail")
+    assert (blamed(waited), _failed_bench_status(waited)) == ([], "lock_timeout")

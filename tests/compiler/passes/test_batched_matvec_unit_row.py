@@ -9,13 +9,17 @@ from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.cuda import CudaOp
+from emmy.compiler.ir.kernel.ir import MmaSyncPtx
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
-from emmy.compiler.pipeline import CUDA_PASSES, LOWERING_PASSES, Pipeline
+from emmy.compiler.pipeline import LOWERING_PASSES, Pipeline
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import requires_cuda, requires_sm
+from tests.compiler.helpers import compile_with_kernels, requires_cuda, requires_sm, statements
 from tests.compiler.terms import contraction, projection, slab
+
+#: The card the structural tests compile for; a test that runs its kernel compiles for the card it runs on.
+_CARD = Context.from_target((12, 0))
 
 
 def _graph(dtype: str) -> Graph:
@@ -35,14 +39,22 @@ def _graph(dtype: str) -> Graph:
     graph = Graph()
     graph.add_node(InputOp(), [], Tensor("a", (2, 4, 64), dtype), node_id="a")
     graph.add_node(InputOp(), [], Tensor("w", (2, 4, 64, 32), dtype), node_id="w")
-    graph.add_node(LoopOp(body=body, name="k_batched_matvec"), ["a", "w"], Tensor("out", (2, 4, 32), "f32"), node_id="out")
+    graph.add_node(LoopOp(body=body), ["a", "w"], Tensor("out", (2, 4, 32), "f32"), node_id="out")
     graph.inputs, graph.outputs = ["a", "w"], ["out"]
     return graph
 
 
-def _compiled(dtype: str, reduce: str = ""):
+def _products(kernels) -> set[tuple]:
+    """The tensor-core products of ``kernels``: each one's shape, operand type and accumulator type."""
+    return {(tuple(mma.shape), mma.ab_dtype, mma.c_dtype) for mma in statements(kernels, MmaSyncPtx)}
+
+
+def _compiled(dtype: str, reduce: str = "", *, kernels: bool = False, ctx: Context = _CARD):
+    """The batched matvec compiled under its tensor-core pins, for ``ctx``'s card; with ``kernels``, beside its Kernel
+    IR."""
     with pinned_knobs({"PLACE": "fuse", "WORK": "w1x1", "TILE": f"mma_m16n8k16_{dtype}_f32/f1x1", "REDUCE": reduce, "STAGE": ""}):
-        return Pipeline.build(CUDA_PASSES).run(_graph(dtype), ctx=Context.from_target((12, 0)))
+        compiled = compile_with_kernels(_graph(dtype), ctx=ctx)
+    return compiled if kernels else compiled[0]
 
 
 def _rank_one_graph(dtype: str, k_size: int = 64, n_size: int = 32, *, reshape_output: bool = False) -> Graph:
@@ -63,7 +75,7 @@ def _rank_one_graph(dtype: str, k_size: int = 64, n_size: int = 32, *, reshape_o
     graph.add_node(InputOp(), [], Tensor("a", (k_size,), dtype), node_id="a")
     graph.add_node(InputOp(), [], Tensor("w", (k_size, n_size), dtype), node_id="w")
     graph.add_node(
-        LoopOp(body=body, name="k_rank_one_projection"),
+        LoopOp(body=body),
         ["a", "w"],
         Tensor("out", output_shape, "f32"),
         node_id="out",
@@ -72,16 +84,20 @@ def _rank_one_graph(dtype: str, k_size: int = 64, n_size: int = 32, *, reshape_o
     return graph
 
 
-def _rank_one_compiled(dtype: str, k_size: int = 64, n_size: int = 32, *, reshape_output: bool = False):
+def _rank_one_compiled(
+    dtype: str, k_size: int = 64, n_size: int = 32, *, reshape_output: bool = False, kernels: bool = False, ctx: Context = _CARD
+):
+    """The rank-one projection compiled under its tensor-core pins, for ``ctx``'s card; with ``kernels``, beside its
+    Kernel IR."""
+    graph = _rank_one_graph(dtype, k_size, n_size, reshape_output=reshape_output)
     with pinned_knobs({"PLACE": "fuse", "WORK": "w1x1", "TILE": f"mma_m16n8k16_{dtype}_f32/f1x1", "REDUCE": "", "STAGE": ""}):
-        return Pipeline.build(CUDA_PASSES).run(
-            _rank_one_graph(dtype, k_size, n_size, reshape_output=reshape_output), ctx=Context.from_target((12, 0))
-        )
+        compiled = compile_with_kernels(graph, ctx=ctx)
+    return compiled if kernels else compiled[0]
 
 
 def _computed_grouped_graph(mirrored: bool) -> Graph:
-    vector = projection((slab("av", "a", "b", "k"),), parse_body("f16 ac = relu(av)"), ("ac",))
-    matrix = projection((slab("wv", "w", "b", "g", "n", "k"),), parse_body("f16 wc = relu(wv)"), ("wc",))
+    vector = projection((slab("av", "a", "b", "k"),), parse_body("f16 ac = maximum(av, 0.0)"), ("ac",))
+    matrix = projection((slab("wv", "w", "b", "g", "n", "k"),), parse_body("f16 wc = maximum(wv, 0.0)"), ("wc",))
     root = contraction("k", matrix if mirrored else vector, (vector if mirrored else matrix, "sum"))
     inputs = {"a": Tensor("a", (2, 32), "f16"), "w": Tensor("w", (2, 3, 128, 32), "f16")}
     output = Tensor("out", (2, 3, 128), "f32")
@@ -111,7 +127,7 @@ def test_computed_grouped_matvec_tiles_either_operand_orientation(mirrored, tile
     assert isinstance(tile, TileOp)
     view = tile.op.as_contraction()
     assert (view.left_axes, view.right_axes) == (({"g", "n"}, set()) if mirrored else (set(), {"g", "n"}))
-    assert tuple(axis.name for axis in tile.grid_sched._mn_for(tile.op)) == (("n", "_um") if mirrored else ("_um", "n"))
+    assert tuple(axis.name for axis in tile.grid_sched.mn_of(tile.op)) == (("n", "_um") if mirrored else ("_um", "n"))
     # Geometry must not reorder computed operands or their dependency-carrying bodies.
     assert tile.op.operands[0].exposes == (("wc",) if mirrored else ("ac",))
     rebuilt = TileOp(op=tile.op, place=tile.place, axes=tile.axes, output_specs=tile.output_specs)
@@ -127,18 +143,16 @@ def test_computed_grouped_matvec_tiles_either_operand_orientation(mirrored, tile
 @pytest.mark.parametrize("dtype", ["f16", "bf16"])
 @pytest.mark.parametrize(("k_size", "n_size"), [(64, 32), (5120, 2048), (5120, 6144), (5120, 10240)])
 def test_rank_one_projection_emits_mma(dtype: str, k_size: int, n_size: int) -> None:
-    compiled = _rank_one_compiled(dtype, k_size, n_size)
-    sources = [node.op.kernel_source for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
-    assert len(sources) == 1
-    assert f"emmy_mma_m16n8k16_{dtype}_f32(" in sources[0]
+    _, kernels = _rank_one_compiled(dtype, k_size, n_size, kernels=True)
+    assert len(kernels) == 1
+    assert _products(kernels) == {((16, 8, 16), dtype, "f32")}
 
 
 @pytest.mark.parametrize("n_size", [256, 2048, 6144])
 def test_rank_one_reshaped_projection_emits_mma(n_size: int) -> None:
-    compiled = _rank_one_compiled("bf16", 5120, n_size, reshape_output=True)
-    sources = [node.op.kernel_source for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
-    assert len(sources) == 1
-    assert "emmy_mma_m16n8k16_bf16_f32(" in sources[0]
+    _, kernels = _rank_one_compiled("bf16", 5120, n_size, reshape_output=True, kernels=True)
+    assert len(kernels) == 1
+    assert _products(kernels) == {((16, 8, 16), "bf16", "f32")}
 
 
 @requires_cuda
@@ -158,17 +172,18 @@ def test_rank_one_projection_matches_independent_reference(dtype: str, n_size: i
     else:
         a, w = a.astype(np.float16), w.astype(np.float16)
         a_ref, w_ref = a.astype(np.float32), w.astype(np.float32)
-    result, _ = CudaBackend().run(_rank_one_compiled(dtype, n_size=n_size, reshape_output=reshape_output), input_data={"a": a, "w": w})
+    result, _ = CudaBackend().run(
+        _rank_one_compiled(dtype, n_size=n_size, reshape_output=reshape_output, ctx=Context.probe()), input_data={"a": a, "w": w}
+    )
     expected = (a_ref @ w_ref).reshape((n_size // 128, 128) if reshape_output else (n_size,))
     np.testing.assert_allclose(result.outputs["out"], expected, rtol=1e-3, atol=1e-3)
 
 
 @pytest.mark.parametrize("dtype", ["f16", "bf16"])
 def test_batched_matvec_emits_mma(dtype: str) -> None:
-    compiled = _compiled(dtype)
-    sources = [node.op.kernel_source for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
-    assert len(sources) == 1
-    assert f"emmy_mma_m16n8k16_{dtype}_f32(" in sources[0]
+    _, kernels = _compiled(dtype, kernels=True)
+    assert len(kernels) == 1
+    assert _products(kernels) == {((16, 8, 16), dtype, "f32")}
 
 
 @requires_cuda
@@ -188,7 +203,7 @@ def test_batched_matvec_matches_independent_reference(dtype: str, reduce: str) -
     else:
         a, w = a.astype(np.float16), w.astype(np.float16)
         a_ref, w_ref = a.astype(np.float32), w.astype(np.float32)
-    result, _ = CudaBackend().run(_compiled(dtype, reduce), input_data={"a": a, "w": w})
+    result, _ = CudaBackend().run(_compiled(dtype, reduce, ctx=Context.probe()), input_data={"a": a, "w": w})
     expected = np.einsum("bmk,bmkn->bmn", a_ref, w_ref)
     np.testing.assert_allclose(result.outputs["out"].reshape(expected.shape), expected, rtol=1e-3, atol=1e-3)
 
@@ -229,9 +244,8 @@ def test_row_scaled_fp8_b_matches_independent_reference() -> None:
     bits = rng.integers(0, 256, (32, 16), dtype=np.uint8)
     bits[(bits == 0x7F) | (bits == 0xFF)] = 0
     with pinned_knobs({"PLACE": "fuse", "WORK": "w1x1", "TILE": "mma_m16n8k16_f16_f32/f1x1", "REDUCE": "", "STAGE": ""}):
-        compiled = Pipeline.build(CUDA_PASSES).run(_row_scaled_fp8_graph(), ctx=Context.from_target((12, 0)))
-    sources = [node.op.kernel_source for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
-    assert len(sources) == 1
+        compiled, kernels = compile_with_kernels(_row_scaled_fp8_graph(), ctx=Context.probe())
+    assert len(kernels) == 1
     result, _ = CudaBackend().run(compiled, input_data={"a": a, "scale": scale, "bits": bits})
     expected = np.einsum("mk,mk,kn->mn", a.astype(np.float32), scale.astype(np.float32), decode_f8(bits, "f8e4m3"))
     np.testing.assert_allclose(result.outputs["out"].reshape(expected.shape), expected, rtol=2e-3, atol=2e-3)
@@ -267,9 +281,8 @@ def test_grouped_weight_row_batch_matches_independent_reference() -> None:
     a = rng.standard_normal((6, 2, 32)).astype(np.float16)
     w = rng.standard_normal((32, 2 * 6 * 16)).astype(np.float16)
     with pinned_knobs({"PLACE": "fuse", "WORK": "w1x1", "TILE": "mma_m16n8k16_f16_f32/f1x1", "REDUCE": "", "STAGE": ""}):
-        compiled = Pipeline.build(CUDA_PASSES).run(_grouped_weight_graph(), ctx=Context.from_target((12, 0)))
-    sources = [node.op.kernel_source for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
-    assert len(sources) == 1 and "mma.sync" in sources[0]
+        compiled, kernels = compile_with_kernels(_grouped_weight_graph(), ctx=Context.probe())
+    assert len(kernels) == 1 and statements(kernels, MmaSyncPtx)
     result, _ = CudaBackend().run(compiled, input_data={"a": a, "w": w})
     expected = np.empty((6, 2, 16), dtype=np.float32)
     for head in range(6):

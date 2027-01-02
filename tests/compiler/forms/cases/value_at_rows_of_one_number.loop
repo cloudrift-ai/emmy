@@ -1,0 +1,31 @@
+# The product of any row of `X` with any row of `Y`, beside the product of the rows of one number: the second is a
+# call of the first at places that move together, both rows the column. This case holds the decision that
+# a value at one place is a call of the value at any place.
+# body
+for i in 0..8:
+  for j in 0..8:
+    for k in 0..16:
+      a = load X[i, k]
+      b = load Y[j, k]
+      p = a * b
+      s <- add(s, p) over k
+      c = load X[j, k]
+      d = load Y[j, k]
+      q = c * d
+      t <- add(t, q) over k
+    v = s - t
+    out[i, j] = v
+# form
+sub s_99adc0a9d3e4(p0 in 0..8, p1 in 0..8) -> acc0:
+  for a0 in 0..16:
+    in0 = load X[p0, a0]
+    in1 = load Y[p1, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+sub s_2707659c7f6e(p0 in 0..8, p1 in 0..8) -> v2:
+  v0 = call s_99adc0a9d3e4[X, Y](p0, p0)
+  v1 = call s_99adc0a9d3e4[X, Y](p1, p0)
+  v2 = v1 - v0
+for a0 in 0..64:
+  v0 = call s_2707659c7f6e[X, Y](a0 % 8, a0 / 8)
+  out[a0 / 8, a0 % 8] = v0

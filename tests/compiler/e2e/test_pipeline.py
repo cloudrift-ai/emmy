@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from emmy.compiler.backend.cuda.backend import CudaBackend
@@ -11,7 +13,8 @@ from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.loop import Accum, LoopOp
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
-from tests.compiler.helpers import matmul_graph, requires_cuda
+from emmy.compiler.pipeline.search.pins import pinned_knobs
+from tests.compiler.helpers import F32_PRODUCTS, matmul_graph, requires_cuda
 
 
 def _compile(graph: Graph) -> Graph:
@@ -29,7 +32,8 @@ def _pointwise_chain_graph() -> Graph:
 
 
 def _loop_nodes(graph: Graph) -> list:
-    return [n for n in graph.nodes.values() if isinstance(n.op, LoopOp)]
+    """The Loop kernels of ``graph``, each with its subroutines written out: the statements these tests read."""
+    return [replace(n, op=n.op.written_out()) for n in graph.nodes.values() if isinstance(n.op, LoopOp)]
 
 
 def test_compile_fuses_matmul():
@@ -78,7 +82,8 @@ def test_matmul_gpu():
     import random
 
     random.seed(0)
-    compiled = CudaBackend().compile(matmul_graph(3, 4, 5))
+    with pinned_knobs(F32_PRODUCTS):
+        compiled = CudaBackend().compile(matmul_graph(3, 4, 5))
     a_data = [random.random() for _ in range(12)]
     b_data = [random.random() for _ in range(20)]
     expected = []

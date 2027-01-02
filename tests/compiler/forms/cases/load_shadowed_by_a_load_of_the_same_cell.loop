@@ -1,0 +1,13 @@
+# A load inside a loop shadows a name bound outside by a load of the same cell. Each store reads the value of its own
+# binding, and the two are one load.
+# body
+value = load x[0]
+for i in 0..4:
+  value = load x[0]
+  inner[i] = value
+outer[0] = value
+# form
+in0 = load x[0]
+for a0 in 0..4:
+  inner[a0] = in0
+outer[0] = in0

@@ -463,6 +463,7 @@ def _build_fork_attention(vllm_config, runner, n_layers, prefix):
                 )
             )
         _fork_fp16_projections(layers)
+        _fork_one_pass_norms(layers)
         return layers
 
     from vllm.models.deepseek_v4.nvidia.model import DeepseekV4Attention
@@ -482,6 +483,54 @@ def _build_fork_attention(vllm_config, runner, n_layers, prefix):
         )
         for i in range(n_layers)
     ]
+
+
+def _emmy_query_key(layers, rows, dtype, positions):
+    """Give each hosted sparse-attention layer Emmy's program for its query and key norms and rope
+    (:func:`~emmy.serving.gen_runner.query_key_graph`) on a step of up to ``rows`` tokens, in place of the fork's eager
+    modules, about twenty small kernels per layer on a decode step; a wider step keeps the fork's. One instance per
+    layer, lent the layer's two norm weights and the rotary cache, over one arena: the layers run one after another,
+    and each consumes the outputs before the next runs. The program reads one row of positions, the text positions
+    every rotary axis carries (``get_mrope_input_positions``), and the first ``positions`` rows of the rotary cache, the
+    model's positions: M-RoPE caches four times as many for video, which a text position never reaches."""
+    import torch
+    from vllm.models.qwen4_exp.nvidia.qsa import Qwen4ExpQSAAttention
+
+    from emmy.compiler.backend.cuda.program import BufferArena
+    from emmy.compiler.backend.plan_cache import PlanTemplateCache
+    from emmy.compiler.dtype import get
+    from emmy.serving.gen_runner import _compile_split, query_key_graph
+
+    arena, plans = BufferArena(), PlanTemplateCache()
+    for layer in layers:
+        if not isinstance(layer, Qwen4ExpQSAAttention):
+            continue
+        # The cache the fork's rope reads for a query of the model dtype.
+        rope = layer.rotary_emb
+        cos_sin = rope._match_cos_sin_cache_dtype(layer.q_norm.weight.new_empty(0, dtype=dtype))[:positions]
+        dims = (layer.num_heads, layer.num_kv_heads, layer.head_dim, rope.rotary_dim, cos_sin.shape[0])
+        graph, example = query_key_graph(*dims, layer.q_norm.variance_epsilon, dtype)
+        lent = [layer.q_norm.weight.to(dtype), layer.k_norm.weight.to(dtype), cos_sin]
+        program, _ = _compile_split(
+            torch.nn.Module(),
+            example,
+            ["qkv", "positions"],
+            get(str(dtype).removeprefix("torch.")),
+            arena=arena,
+            capacity=rows,
+            aux_examples=dict(zip(("q_weight", "k_weight", "cos_sin"), lent, strict=True)),
+            plan_cache=plans,
+            twin="qk-norm-rope-sym",
+            traced=graph,
+        )
+
+        def project(qkv, positions, program=program, lent=lent, fork=layer._project_qkv_gate, layer=layer):
+            if qkv.shape[0] > rows:
+                return fork(qkv, positions)
+            query, key, gate = program.run_device_sym([qkv, positions[0] if positions.ndim == 2 else positions, *lent])
+            return query, key, qkv[:, 2 * layer.q_size + layer.kv_size :], gate
+
+        layer._project_qkv_gate = project
 
 
 def _fork_fp16_projections(layers):
@@ -512,6 +561,24 @@ def _fork_fp16_projections(layers):
             and not getattr(layer, "disable_tp_for_ba_proj", True)
         ):
             layer.sm70_qwen38_fp16_fused_input = True
+
+
+def _fork_one_pass_norms(layers):
+    """Run each hosted Gated DeltaNet layer's gated output norm as one kernel at every width. The fork's exact fusion
+    (``VLLM_SM70_RMSNORM_GATED_EXACT``) takes a decode step's rows; the fork compiles the wider steps, which run eager
+    here, about eight kernels, so they take the norm's own one-pass kernel, float32 inside as the eager form is."""
+    from vllm.model_executor.layers.layernorm import RMSNormGated, _sm70_gated_norm_shape_supported
+
+    for layer in layers:
+        norm = getattr(layer, "norm", None)
+        if not isinstance(norm, RMSNormGated):
+            continue
+
+        def forward(x, z=None, norm=norm, narrow=norm._forward_method):
+            supported = _sm70_gated_norm_shape_supported(x, z, norm.weight)
+            return (narrow if supported else norm.forward_cuda)(x, z)
+
+        norm._forward_method = forward
 
 
 def _build_fork_ple(vllm_config, runner, n_layers, prefix):
@@ -1073,8 +1140,8 @@ class EmmyGenModel(nn.Module, SupportsPP, SupportsMRoPE):
             mixer = self.fork_attn[layer]
             if isinstance(mixer, MambaBase):
                 # A Gated DeltaNet layer writes its output into the buffer it is handed, as the fork's layer calls it:
-                # on a decode step, the post twin's own input.
-                attn_out = self.runner.decode_input("post", layer, x)
+                # the post program's own input.
+                attn_out = self.runner.seam_input("post", layer, x)
                 attn_out = torch.empty_like(x) if attn_out is None else attn_out
                 mixer(hidden_states=x, output=attn_out)
             else:
@@ -1382,6 +1449,8 @@ class EmmyGenModel(nn.Module, SupportsPP, SupportsMRoPE):
             unloaded = {f"fork_ple.{name}" for name, _ in fork_ple.named_parameters()} - loaded
             if unloaded:
                 raise ValueError(f"EmmyGenModel: the checkpoint did not load the n-gram PLE parameters {sorted(unloaded)}")
+            if self.runner.decode_bucket > 0:
+                _emmy_query_key(fork_attn, self.runner.decode_bucket, self.dtype, self.config.max_position_embeddings)
         if not is_last_rank:
             self.reclaim_device_memory()
             return loaded

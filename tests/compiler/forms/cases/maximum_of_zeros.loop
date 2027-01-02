@@ -1,0 +1,17 @@
+# A maximum of zeros starts from its own seed, not from zero: the reduction stays.
+# body
+for k in 0..8:
+  s <- maximum(s, 0.0) over k
+for i in 0..4:
+  x = load a[i]
+  y = x + s
+  out[i] = y
+# form
+sub s_0f31790c1473(p0 in 0..4) -> v0:
+  for a0 in 0..8:
+    acc0 <- maximum(acc0, 0.0) over a0
+  in0 = load a[p0]
+  v0 = acc0 + in0
+for a0 in 0..4:
+  v0 = call s_0f31790c1473[a](a0)
+  out[a0] = v0

@@ -44,10 +44,19 @@ not. `trace_module_functional` traces one for a caller that writes the results b
 graph output after the module's own, and the second return value maps those outputs to their inputs. A write to a
 parameter or buffer is refused there too, as the caller cannot reach it.
 
-Static integer `arange` lowers to the zero-input tensor `RangeOp`, so constant-source replay evaluates one sequence
-instead of applying NumPy `arange` elementwise to a broadcast stop. `arange(n)` over a symbolic length is a `RangeOp`
-with that length, which no fold evaluates: it lowers to a loop storing each element's index (`loop/lowering`). Other
-dynamic ranges and non-integer ranges fail closed.
+Static integer `arange` lowers to the zero-input tensor `RangeOp`: its start, stop and step are read off the call,
+none traced as a scalar constant, and constant-source replay evaluates one sequence. `arange(n)` over a symbolic
+length is a `RangeOp` with that length, which no fold evaluates: it lowers to a loop storing each element's index
+(`loop/lowering`). Other dynamic ranges and non-integer ranges fail closed.
+
+A Python scalar operand is a `ConstantOp` of its consumer's dtype, or of the tensor operand's for a comparison: an
+integer scalar against an integer tensor is an integer of the tensor's dtype (a truth tensor's is i64), as torch
+promotes them, and any other a float. An integer element stays a whole number, wrapped to its dtype as torch wraps it
+(`u == 300` of a byte compares with 44). An integer that is an argument of the operation, not an element of the data
+(an axis, a bound, a size, a pad width: what torch's schema types `int`), has no tensor dtype to wrap to: it is an i64
+of the value written, so `cat(..., dim=-1)` of a bf16 or byte tensor reads axis -1. `torch.div` traces to the quotient
+its rounding mode names: none is the true quotient, `"floor"` the floor division, `"trunc"` the quotient rounded
+toward zero.
 
 Static rank-two `eye` lowers to a two-source `IndexMapOp`: output coordinates select a typed scalar one on the
 diagonal and a typed scalar zero everywhere else. Square and rectangular dimensions must be static integers and match
@@ -72,7 +81,9 @@ chunk counts, nonconstant dimensions, a dynamic chunked extent, and invalid tupl
 present) as a 4th `SdpaOp` input — HF passes its precomputed `(1, 1, S, S)`
 causal mask this way (an additive `0` / `-inf` bias) rather than via the
 `is_causal` flag. The decomposition (`frontend/decomposition/010_sdpa.py`)
-broadcasts that mask to the scores shape and adds it before the softmax.
+broadcasts that mask to the scores shape and adds it before the softmax. `is_causal` and a stamped sliding window
+are no mask at all: the softmax's two reductions and the product with V walk a range of the key axis, the keys at or
+before the query's row and, under a window, the last `W` of them (`ReduceOp.range`).
 Dropping it silently turns masked attention into full bidirectional
 attention — invisible to uniform input but wrong on any varying sequence.
 The `scale=` kwarg is captured onto `SdpaOp.scale` (`None` = torch's `1/sqrt(head_dim)` default) and honored
@@ -100,8 +111,8 @@ ops. One helper cleans this up:
 
 - `build_full_model_wrapper(model, seq_len, dtype) → nn.Module` wraps
   the HF model in a module exposing `forward(input_ids) → logits`.
-  Precomputes a `(1, 1, seq_len, seq_len)` causal mask and
-  `position_ids` as buffers and monkey-patches HF's internal mask
+  Precomputes a `(1, 1, seq_len, seq_len)` causal mask as a buffer,
+  passes `position_ids` as a range, and monkey-patches HF's internal mask
   builders (`_update_causal_mask` / `_prepare_4d_causal_attention_mask`)
   to return the precomputed mask verbatim.
 
@@ -122,8 +133,8 @@ an `AutoModel` trunk yields hidden states instead of logits (the serving plugin'
   concrete `(cos, sin)` kwargs — those specialise rotary to the trace seq_len, which is exactly what dynamic mode must
   avoid. Forward arg is named `x`, so the CLI spec is `--dynamic seq_len@x:1`
   (`tests/compiler/ir/test_dynamic_shapes.py::test_qwen_layer_dynamic_compiles_and_matches_eager`).
-  An attention whose `forward` takes `position_ids` (Ministral 3 scales its queries by position) gets them the same
-  way: a position buffer sliced by `x.shape[1]`, as the static trace passes them as a concrete kwarg.
+  An attention whose `forward` takes `position_ids` (Ministral 3 scales its queries by position) gets a range over
+  `x.shape[1]`, which the kernel states as its coordinate; the static trace passes them as a concrete kwarg.
   Gemma-nano PLE blocks (those exposing `hidden_size_per_layer_input`) additionally get a seeded synthetic
   `per_layer_input` (`build_synthetic_ple`) — the dynamic wrapper registers it as a buffer sliced in-graph like
   cos/sin, and the static single-layer trace (`commands/compile.py`) passes the same buffer as a concrete kwarg
@@ -352,8 +363,9 @@ an `AutoModel` trunk yields hidden states instead of logits (the serving plugin'
   `SdpaOp.sliding_window` (+ `is_causal`) from `config.sliding_window` × `layer_types` — single-layer via the
   `layer_type` kwarg, whole-model by walking the graph's SDPA nodes in execution order (a count mismatch stamps
   nothing). Semantics: the stamped SDPA's mask keeps AT MOST the causal band `kv ∈ [m − W + 1, m]` (an explicit mask
-  operand may keep less, e.g. padding — it stays applied), which is what lets the lowering skip key blocks wholly
-  outside the band and both reference backends (`SdpaOp.forward`, `backend/torch_ref.py`) compute the band.
+  operand may keep less, e.g. padding — it stays applied). The decomposition states the band as the range of the key
+  axis, which is what lets the lowering skip key blocks wholly outside it, and both reference backends
+  (`SdpaOp.forward`, `backend/torch_ref.py`) compute the band.
   `commands/compile.py` calls it after every model/layer `trace_module`.
 
 `torch.py` converts only FX nodes observable through the exported value output, by reverse reachability; once every

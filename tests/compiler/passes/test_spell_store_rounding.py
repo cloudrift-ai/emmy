@@ -22,6 +22,7 @@ from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.search.pins import pinned_knobs
+from tests.compiler.helpers import rootmost_cuts
 
 _RULE = "090_spell_store_rounding"
 
@@ -139,12 +140,13 @@ def _run(kernel: LoopOp, out: Tensor, *, input_shape: tuple = (4, 16), consumed:
 
 
 def _conversions(op: LoopOp) -> list[DataType]:
-    return [s.dtype for s in op.body.iter() if _is_copy(s) and s.dtype is not None]
+    """The roundings ``op`` spells, read off the kernel written out: the kernel itself holds them in a subroutine."""
+    return [s.dtype for s in op.written_out().body.iter() if _is_copy(s) and s.dtype is not None]
 
 
 def test_narrowing_store_to_a_real_buffer_spells_its_rounding() -> None:
     """f32 accumulator, f16 destination: the store rounds, so the rounding becomes a stmt."""
-    op = _run(_reduce_kernel(), Tensor("out", (4,), F16))
+    op = _run(_reduce_kernel(), Tensor("out", (4,), F16)).written_out()
     assert _conversions(op) == [F16]
     write = next(s for s in op.body.iter() if isinstance(s, Write))
     converted = next(s for s in op.body.iter() if _is_copy(s))
@@ -198,13 +200,15 @@ def test_public_copy_of_private_reduction_keeps_its_rounding_through_placement()
     kernel = next(node.op for node in fused.nodes.values() if isinstance(node.op, LoopOp))
     assert _conversions(kernel) == [F16]
 
-    with pinned_knobs({"PLACE": "cut"}):
+    with pinned_knobs(rootmost_cuts(graph, Context.from_target((7, 0)))):
         placed = Pipeline.build(TILE_PASSES).run(graph, ctx=Context.from_target((7, 0)))
     tiles = [node.op for node in placed.nodes.values() if isinstance(node.op, TileOp)]
     consumer = next(tile for tile in tiles if "out" in tile.outputs)
+    [producer] = [tile for tile in tiles if tile is not consumer]
     copies = [stmt.dtype for stmt in Body(consumer.op.lower()).iter() if _is_copy(stmt)]
-    assert len(tiles) == 2
-    assert copies == [F16]
+    # The rounding is part of the reduction's value: the piece stores it rounded, and its reader converts nothing.
+    assert [tensor.dtype for tensor in producer.outputs.values()] == [F16]
+    assert copies == []
 
 
 def test_public_computation_from_private_reduction_stays_full_width() -> None:
@@ -227,4 +231,4 @@ def test_a_reshaped_matmul_result_keeps_its_rounding_into_the_next_matmul() -> N
     )
     lowered = Pipeline.build(LOOP_PASSES).run(graph_from_code(code)[0], ctx=Context.from_target((12, 0)))
     (kernel,) = [node.op for node in lowered.nodes.values() if isinstance(node.op, LoopOp)]
-    assert F16 in _conversions(kernel)
+    assert F16 in _conversions(kernel.written_out())

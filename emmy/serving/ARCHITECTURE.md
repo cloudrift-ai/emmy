@@ -149,8 +149,10 @@ contract lives in [native/ARCHITECTURE.md](native/ARCHITECTURE.md); vLLM remains
   boot's `EMMY_GEN_EXPERTS_GPU` and `EMMY_GEN_EMBED_GPU`, which decide whether those programs
   read paged inputs), one per kind, width and shape: `router1-native`, `rope64-native` and the like. Under
   `--speculative-config` they include the verify step's, at its rows, with the checkpoint's multi-token-prediction
-  head drafting (`accept3-native`, `pick3-native`, `attend3-native`). Native's trunk is the plugin's twins at those
-  widths, and so is the drafter's prologue and layer, so they are not among them. Each is reached at its own width in
+  head drafting (`accept3-native`, `pick3-native`, `attend3-native`, `unfold3-native`). Native's trunk is the plugin's
+  twins at those widths, and so is the drafter's prologue and layer, so they are not among them. A config that names
+  a wider chunk for native alone (`SERVE_NATIVE_PREFILL`, native's `--prefill-size`) adds native's programs at it and
+  the trunk's static twins at it, as rows of the server's lane; the plugin's chunk stays a width of both. Each is reached at its own width in
   the one lane the server runs (`SERVE_ENV`'s `EMMY_FAST_MATH`, standard by default), since native preparation
   compiles in one regime, and each has a layout scope of its own, since native preparation compiles every one of its
   own programs alone. Unlike the other twins they read the checkpoint, as native preparation traces the loaded model.
@@ -333,8 +335,11 @@ contract lives in [native/ARCHITECTURE.md](native/ARCHITECTURE.md); vLLM remains
   pre twin's input buffer, which the post does not write, so the residual needs no protective copy; its gate input
   is its pre twin's gate output. The two buffers belong to these programs only: a mixed step's GDN calls must not
   write into the arena backing the other tiers' pre twins share. A hyper-connection MoE layer's output is computed in
-  torch (`place_routed_streams`), which writes it into the next layer's decode input, and a hosted Gated DeltaNet
-  layer writes into its post twin's attention input (`decode_input`), so neither upload copies.
+  torch (`place_routed_streams`), which writes it into the next layer's input, and a hosted Gated DeltaNet
+  layer writes into its post program's attention input (`seam_input`), so neither upload copies. Such a model's
+  symbolic and chunk posts read their residual from their pre program's input, and its pre and post hand back views
+  on every tier: the hosted sublayer, the routed experts and the placement read them before a program that writes
+  them runs. An expert program that copies its rows through the same arena keeps the copies.
   **Post→pre chaining covers the other program families** (M=1, symbolic, prefill-chunk — the vLLM
   integration plan's Milestone A2): each family's post OUTPUT array is rewired at build onto its pre twins'
   shared hidden-INPUT backing, so the between-layer upload self-copy-skips on pointer equality. The skip pays
@@ -367,7 +372,7 @@ contract lives in [native/ARCHITECTURE.md](native/ARCHITECTURE.md); vLLM remains
   the tracer cannot map) runs on `xn`, each HIT expert launches ONE shared expert program (`moe.expert.sym`:
   `expert(x, w_gate_up, w_down[, b_gate_up, b_down])` with the weights — and gpt-oss's per-expert biases — as
   forward args → graph INPUTS, fed per-expert dim-0 slices of the E-stacked tensors, which live on device beside
-  the routers via `_ensure_device` under the per-layer `inputs` map), and the partials weighted-`index_add_` into
+  the routers via `_ensure_device` under the per-layer `inputs` map), and the partials' weighted sum is added to
   `h`. **Under tensor parallelism every rank holds a slice of EVERY expert** (`slice_routed_experts`, the slicing vLLM's
   fused MoE does without expert parallelism): gate and up keep the same 1/world of the intermediate rows, down the
   matching columns, so a rank's expert output is a partial sum the caller's all-reduce completes. The router is
@@ -412,7 +417,7 @@ contract lives in [native/ARCHITECTURE.md](native/ARCHITECTURE.md); vLLM remains
   base residual, fp16 normalized activation, and fp32 shared result separately; the runner adds base + shared + routed
   without a narrowing cast. gpt-oss MXFP4 uses the narrower form of the same residual contract: embedding and the
   inter-layer residual stay fp32, pre/post norms cast their projection and router activations back to fp16, expert
-  partials and their weighted combine stay fp16, and the routed result is added to the fp32 base before the final norm
+  partials and the routed result stay fp16, and the routed result is added to the fp32 base before the final norm
   returns fp16 for the output head. This prevents late-layer residual adds from overflowing on fp16-only GPUs without
   widening attention or expert kernels. Other checkpoints retain their existing hot paths.
   **Expert tiers (decode + prefill perf lanes):** the expert program comes in four tiers mirroring the main ladder —
@@ -431,7 +436,10 @@ contract lives in [native/ARCHITECTURE.md](native/ARCHITECTURE.md); vLLM remains
   width, so a tier without descriptors is lent its block of the gathered rows and of the output and runs in place;
   descriptor-bearing tiers copy the block in and out. The symbolic program's buffers span the whole step, and a launch
   that clears its output clears all of it, so its blocks come last, in the order they run, with that span spare
-  after them. The combine reads each pick's output through the row map the launcher returns.
+  after them. The combine reads each pick's output through the row map the launcher returns and weighs and sums every
+  row's picks in one pass (`embedding_bag`), in ascending expert order, in float32, rounding once to the activation
+  dtype: on Qwen3.8-Flash-Next's V100 slices a 3,920-token step's combine takes about 0.9 ms per layer against 1.9 ms
+  for a gather, a weighting and k adds in fp16.
   **Fixed-slot decode tier (T=1, capture-legal):** ONE batched program per shape group over the E-stacked expert
   tensors (`moe.expert.slots`): `x[1, H]` and the row's `k` picks `sel[k]` in, `partials[k, H]` out. The module is
   the expert twin's `slots` form (`ExpertFFN.slots`, trace ARCHITECTURE): each weight is gathered along its expert
@@ -448,10 +456,32 @@ contract lives in [native/ARCHITECTURE.md](native/ARCHITECTURE.md); vLLM remains
   selector (one fixed-shape device write — no `unique()`/`.tolist()`/host sync, no per-step weight staging), runs
   the layer's program and combines the partials with one score matmul, so vLLM's whole-step decode graph records it
   (under the outer capture the program issues its raw launch sequence, mirroring `run_device`). On a sliced-expert
-  rank a decode batch up to the bucket width rides the slots too, row by row through the one selector and partials
-  pair: its picks reach nearly as many distinct experts as there are picks, so the routed dispatch would launch
-  about as often and add the per-layer host read. Wider steps, prefill and whole-expert ranks ride the routed
-  dispatch; `combine_routed_experts` stays the parity oracle (`test_gen_runner_gpu` fixed-slot-vs-routed, the
+  rank a decode batch up to the bucket width rides the slots too: its picks reach nearly as many distinct experts as
+  there are picks, so the routed dispatch would launch about as often and add the per-layer host read. There each
+  group's program is also built at every slot width (`slot_widths`: the bucket and its halvings down to two rows;
+  `slot_rows`: `x[B, H]` and every row's picks `sel[B, k]` in, `partials[B, k, H]` out, the twins `expert-slots2`,
+  `-slots4`, `-slots8`), and a step of several rows runs the narrowest that holds it once, through a second shared
+  selector and partials pair, and combines every row with one batched score product. A Qwen4Exp program of one or
+  two rows (`SUMMED_SLOT_ROWS`) takes the router's scores and the shared expert's output too (`ExpertFFN.slots_sum`:
+  `scores[B, k]` and `shared[B, H]` in, the layer's routed sum `[B, H]` out): it weights, sums and adds in the
+  program, reads the routed rows and the shared output where the layer's post twin wrote them, and leaves the runner
+  the selector's write and the scores' (one shared buffer each, as the partials are). The wider programs keep the
+  partials: cut from the sum, the down product writes its picks fastest, and a block of four or eight rows' picks
+  reads the rows of thirty-two experts. A program reads every slot's
+  expert whatever the step's rows, so the narrower programs are what makes a step's expert work follow its rows. The
+  rows past the step keep an earlier step's picks and inputs, whose partials no row reads. A step of one row keeps
+  the one-row program, and a step no built width holds goes through it one row at a time. Wider steps, prefill and whole-expert
+  ranks ride the routed dispatch. **Grouped prefill tier:** on the same resident sliced experts each group also builds
+  `ExpertFFN.blocks` over the stacked tensors (`x[G, R, H]` and one expert per block `sel[G]` in, `[G, R, H]` out,
+  G = `EXPERT_GROUP`) at two block widths: R = the decode bucket for the experts a step routes that many rows or
+  fewer, R = `EXPERT_PREFILL_M` for the wider ones (the twins `expert-group32x8` and `expert-group32x256`), one
+  instance of each per layer, all sharing one arena. `_launch_experts` lays each program's blocks first in the gathered
+  rows, an expert's rows filling one or more blocks, each program's padded to whole launches of G, and one `run_each`
+  per program lends each launch its blocks of the rows and of the output and its experts' entries of a selector. One
+  launch set over 32 experts in place of a launch set per expert keeps the card's waves full: on Qwen3.8-Flash-Next's
+  V100 slices, 32 experts of 256 rows take about 0.65 ms cold against about 2.7 ms one expert at a time, and 32 of up
+  to 8 rows about 0.19 ms against about 1.1 ms. A width that does not build leaves its experts to the per-expert
+  tiers. `combine_routed_experts` stays the parity oracle (`test_gen_runner_gpu` fixed-slot-vs-routed, grouped-vs-per-expert, the
   slot-program-vs-direct bit-exactness pin and the paged-vs-resident pin, `test_gen_capture_gpu` captured-step
   live-replay).
   **Per-input feed dtypes:** `_compile_split` binds every plan input at its own traced dtype rather than one blanket
@@ -494,7 +524,8 @@ contract lives in [native/ARCHITECTURE.md](native/ARCHITECTURE.md); vLLM remains
   table-resolved inputs and no decoded dense expert weight exists.
   Single-token sparse decode uses the generic fixed-slot tier: the selected experts' E-leading coded tensors are
   gathered by the selector, their factorized contraction runs batched over the picks, and the routed outputs combine
-  in fp32. EXL3 has no format-specific operation, native helper, or CUDA source below the birth-time spelling boundary.
+  in fp32. EXL3 has no format-specific operation, native helper, or hand-written kernel below the birth-time spelling
+  boundary.
   Prefill and unsupported fixed-slot shapes use the same generic symbolic programs rather than a separate kernel path.
 
   A **hyper-connection** architecture (DeepSeek V4, Qwen3.8-Flash-Next) changes what the seam carries, and the runner
@@ -528,14 +559,19 @@ contract lives in [native/ARCHITECTURE.md](native/ARCHITECTURE.md); vLLM remains
   gate only weights the selection), and the runner refuses to route such a layer without them.
   Qwen3.8-Flash-Next's sparse-attention layers get the fork's `Qwen4ExpQSAAttention` the same way: one top-k buffer
   for every layer, and a prefix that keeps the checkpoint's `self_attn` spelling, which its quantization config
-  excludes. Its `q_proj` (query and output gate), `k_proj` and `v_proj` load as the three shards of `qkv_proj`. Its
+  excludes. Its `q_proj` (query and output gate), `k_proj` and `v_proj` load as the three shards of `qkv_proj`. On a
+  step of up to the decode bucket's tokens, each such layer takes its query and key norms and rope from one Emmy
+  program (`qk-norm-rope-sym`, `query_key_graph`) in place of the fork's eager modules, about twenty small kernels
+  per layer: one instance per layer, lent the layer's norm weights and the rotary cache to the model's positions, which
+  the twin traces at a rank's heads (`_emmy_query_key`). A wider step keeps the fork's modules. Its
   Gated DeltaNet layers get vLLM's `QwenGatedDeltaNetAttention`, as the fork's own model builds them: `in_proj_qkv`
   and `in_proj_z` load as the shards of `in_proj_qkvz`, `in_proj_b` and `in_proj_a` as those of `in_proj_ba`. Before
   the checkpoint loads, both kinds of sublayer move their unquantized projections onto the fork's single-token fp16
   GEMV, and a Gated DeltaNet layer onto its fused input (`_fork_fp16_projections`), as the fork's own model does; the
   fork admits that switch by its own architecture name, which serving replaces with Emmy's class. The V100 serving
   config turns on the fork's fused gated norm itself (`VLLM_SM70_RMSNORM_GATED_EXACT`), which the fork also sets by
-  its architecture name only. The
+  its architecture name only; that fusion takes a decode step's rows, and a wider step takes the norm's own one-pass
+  kernel (`_fork_one_pass_norms`), where the fork compiles it. The
   module keeps each request's state in vLLM's KV-cache blocks, sliced across tensor-parallel ranks, and
   `EmmyGenHybridModel` declares the layout the fork's model class declares. The n-gram PLE of layer 2 (one-indexed)
   is the fork's `Qwen4ExpPLELayer`: its output is added to the streams ahead of that layer's `pre`, as the fork's layer
@@ -550,7 +586,11 @@ contract lives in [native/ARCHITECTURE.md](native/ARCHITECTURE.md); vLLM remains
   `recipes/Qwen3.8-Flash-Next-NVFP4/serving-v100.env` pins the V100 serving shape with these settings. Of the GDN
   refusals below, a hosted layer takes only the fork's own: `mamba_cache_mode` "all". Captured decode steps and prefix
   caching need nothing more: the fork's modules keep their state in vLLM's blocks, which vLLM copies at a cached
-  block's end (`mamba_cache_mode` "align") and a captured step reads at the addresses it recorded. A captured
+  block's end (`mamba_cache_mode` "align") and a captured step reads at the addresses it recorded. Prefix caching
+  ends a prompt on a step of its last token, which Model Runner V2 would run eager because it holds a prompt token;
+  with no speculative decoding a step whose every row is one token replays the decode graph instead
+  (`vllm_patches.one_token_prompt_rows_replay_decode_graphs`), since the hosted Gated DeltaNet already runs such a row
+  as a decode row and the sparse attention has no prefill path of its own. A captured
   single-token step can run the symbolic programs. The static decode tier needs a recorded golden: picked cold, its
   16-token `post` is one fused kernel that recomputes every normalization in its loops, and the boot audit stops it.
 
@@ -925,13 +965,13 @@ Recorded follow-ups, in impact order:
   **generative** path no longer needs it: `run_device` is capture-aware and `serve --runner generate` defaults to
   whole-step decode graphs (see `gen_runner.py` above). A checkpoint with GDN layers is the exception: it serves
   eager (see `vllm_model_gen.py` above).
-- Startup compiles the whole model (~1–2 min for 0.6B warm-cubin-cache; first boot pays nvcc). `EMMY_CUBIN_CACHE`
+- Startup compiles the whole model (~1–2 min for 0.6B warm-cubin-cache; first boot pays ptxas). `EMMY_CUBIN_CACHE`
   persistence across container restarts is what keeps reboots fast. **`EMMY_PACK_DIR`** cuts the rest of the warm
   boot: `EmmyForwardRunner.create` keys an execution-plan pack (`compiler/backend/pack.py`) on model id + config
   hash + serving shape — a hit loads binary-keyed plans (`CompiledProgram.build_from_plan`) and skips trace, pass
   pipeline, fork resolution, and codegen entirely (weights still bind from the checkpoint via the plan's
   `source_path` refs); a miss compiles in full and writes the pack for the next boot. Any mismatch — retune under
-  a different config, nvcc/toolkit change, evicted cubin — silently falls back to the full compile; a changed golden
+  a different config, ptxas change, evicted cubin — silently falls back to the full compile; a changed golden
   recompiles only the programs whose rows it changed (next bullet).
   The generative arm's key drops the model id (a baked image resolves the model to a snapshot *path* offline while
   the warm boot uses the hub id) and excludes only `eos_token_id` from the config digest: EOS is generation policy
@@ -954,18 +994,19 @@ Recorded follow-ups, in impact order:
   of the greedy pick records the exact identity it asks for (`policy.greedy.evidence_reads`): the fork's kernel, the
   pieces a priced cut or split leaves, the readers a layout arm settles, the kernels a failure check names. The
   plan template cache keeps those identities with each template and records them again on a hit. The entry keeps
-  them, beside a digest of the golden evidence they reach (`golden.rows_digests`): the live regime's measured rows
-  of those kernels (sizes, schedule row, median), the routing rows stored on them, the same for every piece those
-  routing rows reach, and whether the scope holds any measured row of the live regime at all (a compile with none
-  prices no arm from its pieces, so it looks no piece up). Each file's rows are filed under the identity its stored
-  Loop IR lifts to, as the compile's import files them. So a program's row set is known before it compiles again:
-  its previous compile named it, and the load re-reads those kernels' rows from the files now in scope. A program
+  them, beside a digest of the evidence they reach in the tune DB (`SearchDB.evidence_digest`), where the golden
+  rows in scope are imported beside the rows this machine measured: the live regime's rows of those kernels (sizes,
+  schedule row, status, median), the routing rows stored on them, the same for every piece those routing rows
+  reach, and whether the regime holds any clean row at all (a compile with none prices no arm from its pieces, so
+  it looks no piece up). So a program's row set is known before it compiles again: its previous compile named it,
+  and the load imports the scope now in force and reads those kernels' rows from the DB. A program
   the pack does not hold compiles, as before. The manifest also keeps the card's scope digest (file bytes, no lift):
-  while it holds, the load compares nothing. When it moved, the load lifts every file in scope once — the lift the
-  first compile's import needs anyway — and recomputes each entry's digest. An entry whose digest moved compiles
-  again, and so does every other twin of its wrapper (the programs binding the same checkpoint tensors), because the
+  while it holds, the load compares nothing. When it moved, the load imports the scope into the tune DB — the import
+  the first compile needs anyway, which lifts every file in scope once — and recomputes each entry's digest. An entry
+  whose digest moved compiles again, and so does every other twin of its wrapper (the programs binding the same checkpoint tensors), because the
   first twin built settles each weight's layout for the rest. Every other entry loads; when none moved, the manifest
-  takes the new scope digest. Rows in the box's tune DB stay out of the key, as before. The first boot after this
+  takes the new scope digest. The rows the box itself measured are evidence those compiles read, so they are part of
+  each digest; a change to them alone, with the scope unmoved, is not looked for. The first boot after this
   rule landed misses every existing pack once: the golden digest left the directory name and the card joined it, so
   the boot compiles in full and writes the pack under its new name (delete the old directories). From then on a
   golden edit no longer moves the directory, so copying a pack under a new key and rewriting its digest is never

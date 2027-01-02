@@ -162,6 +162,12 @@ impl Device {
         ))
     }
 
+    /// The device memory free now and in all, in bytes.
+    pub fn memory(&self) -> Result<(usize, usize)> {
+        self.context.bind_to_thread()?;
+        Ok(result::mem_get_info()?)
+    }
+
     /// The per-device limits an occupancy estimate and the hardware feature probe read.
     pub fn properties(&self) -> Result<BTreeMap<&'static str, f64>> {
         use sys::CUdevice_attribute as A;
@@ -245,6 +251,60 @@ impl Function {
             }
         }
         Ok(loaded)
+    }
+
+    /// Submit with parameter storage that remains stable until the driver call returns.
+    ///
+    /// # Safety
+    /// The stream and device pointers must be valid for this kernel's ABI and accesses.
+    /// Their owners must retain them through execution, including every captured graph replay.
+    unsafe fn launch(
+        &self,
+        grid: (u32, u32, u32),
+        block: (u32, u32, u32),
+        smem: u32,
+        stream: sys::CUstream,
+        params: &mut [Param],
+        dependent: bool,
+    ) -> Result<()> {
+        let mut raw: Vec<*mut c_void> = params
+            .iter_mut()
+            .map(|p| match p {
+                Param::Ptr(v) => v as *mut u64 as *mut c_void,
+                Param::Int(v) => v as *mut i32 as *mut c_void,
+            })
+            .collect();
+        let smem = smem.saturating_sub(self.static_smem);
+        unsafe {
+            if dependent {
+                let mut attribute: sys::CUlaunchAttribute = std::mem::zeroed();
+                attribute.id =
+                    sys::CUlaunchAttributeID::CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION;
+                attribute.value.programmaticStreamSerializationAllowed = 1;
+                let config = sys::CUlaunchConfig {
+                    gridDimX: grid.0,
+                    gridDimY: grid.1,
+                    gridDimZ: grid.2,
+                    blockDimX: block.0,
+                    blockDimY: block.1,
+                    blockDimZ: block.2,
+                    sharedMemBytes: smem,
+                    hStream: stream,
+                    attrs: &mut attribute,
+                    numAttrs: 1,
+                };
+                sys::cuLaunchKernelEx(
+                    &config,
+                    self.function,
+                    raw.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                )
+                .result()?;
+            } else {
+                result::launch_kernel(self.function, grid, block, smem, stream, &mut raw)?;
+            }
+        }
+        Ok(())
     }
 
     fn attribute(&self, attribute: sys::CUfunction_attribute) -> Result<i32> {
@@ -380,6 +440,25 @@ impl DeviceMemory {
         self.region.ptr
     }
 
+    /// Zero `len` bytes from `offset` on, on the device's stream behind every launch queued there.
+    pub fn zero(&self, offset: usize, len: usize) -> Result<()> {
+        self.context.bind_to_thread()?;
+        ensure!(
+            offset + len <= self.region.len,
+            "{len} bytes at {offset} exceed the allocation ({} bytes)",
+            self.region.len
+        );
+        unsafe {
+            result::memset_d8_async(
+                self.region.ptr + offset as u64,
+                0,
+                len,
+                self.stream.cu_stream(),
+            )?;
+        }
+        Ok(())
+    }
+
     /// Overwrite the allocation from `offset` on with host bytes. The copy goes on the device's
     /// stream, behind every launch queued there, and completes before returning; a graph that
     /// baked the address reads the new contents on its next replay.
@@ -422,11 +501,18 @@ enum Param {
     Int(i32),
 }
 
-/// Wait for an event with a deadline instead of blocking on the driver.
-fn wait_for_event(event: &CudaEvent, deadline_ms: f64, kernel: &str) -> Result<()> {
+/// Wait for a timed window's stop event with a deadline instead of blocking on the driver. The deadline starts with the
+/// window: a caller times another library's work on the same stream between two windows, and what is queued ahead
+/// of the start event is not the kernel's time.
+fn wait_for_window(
+    (start, stop): &(CudaEvent, CudaEvent),
+    deadline_ms: f64,
+    kernel: &str,
+) -> Result<()> {
+    start.synchronize()?;
     let started = Instant::now();
     loop {
-        match unsafe { result::event::query(event.cu_event()) } {
+        match unsafe { result::event::query(stop.cu_event()) } {
             Ok(()) => return Ok(()),
             Err(error) if error.0 == sys::cudaError_enum::CUDA_ERROR_NOT_READY => {}
             Err(error) => return Err(error.into()),
@@ -617,6 +703,85 @@ pub struct Run {
     pub outputs: Vec<Operand>,
 }
 
+/// One copy of host pages into staging memory: (device address, host address, bytes).
+pub type PageCopy = (u64, u64, usize);
+
+/// Pages a program reads from staging memory its launches share: copied there by `copies` before
+/// launch `first` reads them, and free for the stage after next once launch `last` has run.
+pub struct Stage {
+    pub first: usize,
+    pub last: usize,
+    pub copies: Vec<PageCopy>,
+}
+
+/// A program's stages in launch order, copied on a stream of their own while its launches run. The
+/// staging memory has two halves, which the stages take in turns.
+struct Staging {
+    stream: Arc<CudaStream>,
+    stages: Vec<Stage>,
+    /// Recorded where the program starts; the first two stages' copies wait for it.
+    started: CudaEvent,
+    /// Each stage's copies done, and its last launch done.
+    copied: Vec<CudaEvent>,
+    released: Vec<CudaEvent>,
+}
+
+impl Staging {
+    /// Copy `stage`'s pages once the launches behind `after` no longer read what they overwrite.
+    fn copy(&self, stage: usize, after: &CudaEvent) -> Result<()> {
+        let stream = self.stream.cu_stream();
+        unsafe {
+            result::stream::wait_event(
+                stream,
+                after.cu_event(),
+                sys::CUevent_wait_flags::CU_EVENT_WAIT_DEFAULT,
+            )?;
+            for &(device, host, bytes) in &self.stages[stage].copies {
+                sys::cuMemcpyAsync(device, host, bytes, stream).result()?;
+            }
+            result::event::record(self.copied[stage].cu_event(), stream)?;
+        }
+        Ok(())
+    }
+
+    /// Start the first two stages' copies, behind everything queued on the launches' `stream`.
+    fn start(&self, stream: sys::CUstream) -> Result<()> {
+        unsafe { result::event::record(self.started.cu_event(), stream) }?;
+        for stage in 0..self.stages.len().min(2) {
+            self.copy(stage, &self.started)?;
+        }
+        Ok(())
+    }
+
+    /// Hold the launches on `stream` ahead of launch `index` until the pages it is first to read are
+    /// there.
+    fn before(&self, index: usize, stream: sys::CUstream) -> Result<()> {
+        for (stage, copied) in self.stages.iter().zip(&self.copied) {
+            if stage.first == index {
+                unsafe {
+                    result::stream::wait_event(
+                        stream,
+                        copied.cu_event(),
+                        sys::CUevent_wait_flags::CU_EVENT_WAIT_DEFAULT,
+                    )
+                }?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy the stage that takes the memory launch `index` on `stream` is last to read.
+    fn after(&self, index: usize, stream: sys::CUstream) -> Result<()> {
+        for (at, stage) in self.stages.iter().enumerate() {
+            if stage.last == index && at + 2 < self.stages.len() {
+                unsafe { result::event::record(self.released[at].cu_event(), stream) }?;
+                self.copy(at + 2, &self.released[at])?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct Executor {
     pub load_times_ms: BTreeMap<&'static str, f64>,
     context: Arc<CudaContext>,
@@ -634,6 +799,7 @@ pub struct Executor {
     /// The pages the runtime allocated for a paged buffer, kept alive for its table.
     pages: BTreeMap<String, Vec<Region>>,
     bound: BTreeSet<String>,
+    staging: Option<Arc<Staging>>,
     descriptors: BTreeMap<EnvKey, BTreeMap<(usize, String), Descriptor>>,
     /// Whole-program graphs by symbol environment and batch, most recently used last.
     graphs: Vec<((EnvKey, u32), CudaGraph)>,
@@ -716,6 +882,7 @@ impl Executor {
             externals: BTreeMap::new(),
             pages: BTreeMap::new(),
             bound: BTreeSet::new(),
+            staging: None,
             descriptors: BTreeMap::new(),
             graphs: Vec::new(),
             launch_graphs: None,
@@ -936,7 +1103,8 @@ impl Executor {
         Ok(BufferView {
             ptr: self.address(name)?,
             bytes: placement.bytes,
-            shape: self.program.buffer(name)?.resolve_shape(&self.env)?,
+            shape: (self.program.buffer(name)?)
+                .resolve_shape(&self.program.sizing_env(name, &self.env))?,
         })
     }
 
@@ -1108,7 +1276,7 @@ impl Executor {
                 continue;
             }
             let placement = self.placement(&buffer.name)?;
-            let need = buffer.byte_len(&merged)?;
+            let need = buffer.byte_len(&self.program.sizing_env(&buffer.name, &merged))?;
             ensure!(
                 need <= placement.bytes,
                 "buffer {} resolves to {need} bytes past its capacity of {}",
@@ -1239,14 +1407,16 @@ impl Executor {
         for name in &launch.zero_outputs {
             // memset, not a fill kernel: it records as a cheap node under graph capture, and
             // all-zero bytes are 0.0 in every buffer dtype.
-            let placement = self.placement(name)?;
-            unsafe {
-                result::memset_d8_async(self.address(name)?, 0, placement.bytes.max(1), stream)?;
+            let bytes = self.placement(name)?.bytes;
+            if bytes > 0 {
+                unsafe {
+                    result::memset_d8_async(self.address(name)?, 0, bytes, stream)?;
+                }
             }
         }
         let descriptors = &self.descriptors[key];
         let mut params: Vec<Param> =
-            Vec::with_capacity(launch.args.len() + launch.runtime_args.len() + 2);
+            Vec::with_capacity(launch.args.len() + launch.runtime_args.len());
         for name in &launch.args {
             if let Some(descriptor) = descriptors.get(&(index, name.clone())) {
                 params.push(Param::Ptr(descriptor.ptr));
@@ -1260,13 +1430,6 @@ impl Executor {
                 .with_context(|| format!("unbound runtime argument {name}"))?;
             params.push(Param::Int(i32::try_from(value)?));
         }
-        let mut raw: Vec<*mut c_void> = params
-            .iter_mut()
-            .map(|p| match p {
-                Param::Ptr(v) => v as *mut u64 as *mut c_void,
-                Param::Int(v) => v as *mut i32 as *mut c_void,
-            })
-            .collect();
         let grid = dimensions(&launch.grid, env)?;
         let block = dimensions(&launch.block, env)?;
         ensure!(
@@ -1284,8 +1447,6 @@ impl Executor {
             "invalid CUDA grid for {}",
             launch.kernel
         );
-        let function = &self.functions[&launch.kernel];
-        let smem = launch.smem.saturating_sub(function.static_smem);
         // A memset ahead of the kernel is not a grid it can wait on, so that launch stays serialized.
         let dependent = dependent
             && self.dependent_launch
@@ -1294,38 +1455,18 @@ impl Executor {
                 .kernels
                 .get(&launch.kernel)
                 .is_some_and(|k| k.dependent_launch);
-        // The compiler defines the ABI and access bounds. Every pointer resolved above stays
-        // alive and exclusively owned through completion.
+        // The compiler defines the ABI and access bounds. Every resolved device pointer stays
+        // alive and valid through completion, including when submission is captured in a graph.
         unsafe {
-            if dependent {
-                let mut attribute: sys::CUlaunchAttribute = std::mem::zeroed();
-                attribute.id =
-                    sys::CUlaunchAttributeID::CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION;
-                attribute.value.programmaticStreamSerializationAllowed = 1;
-                let config = sys::CUlaunchConfig {
-                    gridDimX: grid.0,
-                    gridDimY: grid.1,
-                    gridDimZ: grid.2,
-                    blockDimX: block.0,
-                    blockDimY: block.1,
-                    blockDimZ: block.2,
-                    sharedMemBytes: smem,
-                    hStream: stream,
-                    attrs: &mut attribute,
-                    numAttrs: 1,
-                };
-                sys::cuLaunchKernelEx(
-                    &config,
-                    function.function,
-                    raw.as_mut_ptr(),
-                    std::ptr::null_mut(),
-                )
-                .result()?;
-            } else {
-                result::launch_kernel(function.function, grid, block, smem, stream, &mut raw)?;
-            }
+            self.functions[&launch.kernel].launch(
+                grid,
+                block,
+                launch.smem,
+                stream,
+                &mut params,
+                dependent,
+            )
         }
-        Ok(())
     }
 
     fn submit(&mut self) -> Result<()> {
@@ -1335,9 +1476,38 @@ impl Executor {
         );
         let key = self.ensure_descriptors()?;
         let env = self.env.clone();
-        for index in 0..self.program.launches.len() {
-            self.launch(index, &env, &key, 0, true)?;
+        let Some(staging) = self.staging.clone() else {
+            return (0..self.program.launches.len())
+                .try_for_each(|index| self.launch(index, &env, &key, 0, true));
+        };
+        let stream = self.stream();
+        let submitted = staging.start(stream).and_then(|()| {
+            (0..self.program.launches.len()).try_for_each(|index| {
+                staging.before(index, stream)?;
+                self.launch(index, &env, &key, 0, true)?;
+                staging.after(index, stream)
+            })
+        });
+        if submitted.is_err() {
+            // The launches that would wait for the copies already queued never run, so nothing else
+            // drains them before their memory is freed or copied into again.
+            let _ = staging.stream.synchronize();
         }
+        submitted
+    }
+
+    /// Copy `stages`, in launch order, whenever the program runs; the host binds the page tables
+    /// that point at what they copy.
+    pub fn set_stages(&mut self, stages: Vec<Stage>) -> Result<()> {
+        let events = |count: usize| (0..count).map(|_| self.event()).collect::<Result<Vec<_>>>();
+        let staging = Staging {
+            stream: self.context.new_stream()?,
+            started: self.event()?,
+            copied: events(stages.len())?,
+            released: events(stages.len())?,
+            stages,
+        };
+        self.staging = Some(Arc::new(staging));
         Ok(())
     }
 
@@ -1439,7 +1609,7 @@ impl Executor {
             result::event::record(self.events[index].1.cu_event(), stream)?;
         }
         let kernel = self.program.launches[index].kernel.clone();
-        wait_for_event(&self.events[index].1, deadline_ms, &kernel)?;
+        wait_for_window(&self.events[index], deadline_ms, &kernel)?;
         let elapsed_ms = self.events[index].0.elapsed_ms(&self.events[index].1)?;
         // Event timing has sub-microsecond resolution and a real launch consumes at least one
         // device cycle, so a zero reading is a no-op launch that must never win a benchmark.
@@ -1569,11 +1739,12 @@ impl Executor {
             result::event::record(start.cu_event(), stream)?;
         }
         self.replay_program_batch(replays)?;
-        let (start, stop) = self.window.as_ref().unwrap();
+        let window = self.window.as_ref().unwrap();
+        let (start, stop) = window;
         unsafe {
             result::event::record(stop.cu_event(), stream)?;
         }
-        wait_for_event(stop, deadline_ms, "program graph")?;
+        wait_for_window(window, deadline_ms, "program graph")?;
         Ok(start.elapsed_ms(stop)? / replays as f32)
     }
 

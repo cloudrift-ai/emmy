@@ -22,7 +22,6 @@ from emmy.compiler.pipeline.search.golden.evidence import evidence_db
 from emmy.compiler.pipeline.search.pins import (
     PLACEMENT_APPLIED_PINS_HINT,
     PLACEMENT_DECISIONS_HINT,
-    composed_routes,
     place_keys_tracked,
     tracking_place_keys,
     unmatched_place_pins,
@@ -41,25 +40,23 @@ _MAX_GREEDY_RETRIES = 8
 
 
 def piece_seams(graph: Graph, key: str) -> str:
-    """For an unmatched pin addressed to a cut piece (``PLACE@place_<token>/…``), the seams that piece offers in
-    ``graph`` — the spellings a pin on it can name, bare when it has one — so a guessed site path says what would
-    have resolved; ``""`` for any other key."""
-    from emmy.compiler.pipeline.passes.tile._cut import cuttable_seams, place_token  # noqa: PLC0415
+    """For an unmatched pin addressed to one kernel (``PLACE@<name>/…``), the seams that kernel offers in ``graph`` —
+    the keys a pin on it can name — so a pin that names none of them says what would have resolved; ``""`` for any
+    other key."""
+    from emmy.compiler.pipeline.knob import pinned_kernel  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams  # noqa: PLC0415
     from emmy.compiler.wire import kernel_tile  # noqa: PLC0415
 
-    scope = axis_of(key) or ""
-    if not scope.startswith("place_"):
+    name = pinned_kernel(key)
+    if name is None:
         return ""
-    token = scope.split("/", 1)[0].removeprefix("place_")
     kernels = [
-        node.op
-        for node in graph.nodes.values()
-        if place_token(getattr(node.op, "kernel_name", None) or getattr(node.op, "name", "") or "") == token
+        node.op for node in graph.nodes.values() if (getattr(node.op, "kernel_name", None) or getattr(node.op, "name", None)) == name
     ]
-    offered = sorted({seam.spelling for op in kernels if (tile := kernel_tile(op)) is not None for seam in cuttable_seams(tile)})
+    offered = sorted({seam.spelling for op in kernels if (tile := kernel_tile(op)) is not None for seam in kernel_seams(tile)})
     if not kernels:
-        return f"; no kernel of the compile is the piece place_{token}"
-    return f"; that piece offers {', '.join(offered)}" if offered else "; that piece offers no seam"
+        return f"; no kernel of the compile is {name}"
+    return f"; that kernel offers {', '.join(offered)}" if offered else "; that kernel offers no seam"
 
 
 class GreedyStrategy(SearchStrategy):
@@ -109,24 +106,23 @@ class GreedyStrategy(SearchStrategy):
         # truncated build terminates in an earlier dialect, where a surviving tile is the answer.
         complete = pipeline.lowers_to_cuda
         blocked: dict[str, set[frozenset]] = {}
+        # One decision memo for every attempt: a retry decides again only where its blocklist changed.
+        decisions: dict = {}
         # The evidence is the DB: the tune DB's rows, and the golden rows in scope imported among them
         # (``evidence.evidence_db``). Only a pipeline that reaches the cut pass consults it: the
         # loop-level lowerings a golden record's derivations run (hundreds per file) never do, and
-        # must not pay the import. A stored decision that marks several seams of one kernel is the
-        # composed decision a pinned compile consumed them as; the cut pass offers that arm beside
-        # its single seams so a row can spell it (``spelled_arm``), the way the compile that
-        # measured it did.
+        # must not pay the import.
         names = {pass_.name for pass_ in pipeline.passes}
         reaches_placement = "tile/cut" in names
         db = evidence_db(self.db, ctx) if reaches_placement else (self.db if self.db is not None else SearchDB())
         # A caller already collecting resolved keys (the golden route check) reports them itself.
         report_pins = reaches_placement and not place_keys_tracked()
-        with composed_routes(_measured_composed_routes(db) if reaches_placement else []), tracking_place_keys() as resolved:
+        with tracking_place_keys() as resolved:
             for _attempt in range(_MAX_GREEDY_RETRIES):
                 resolved.clear()
                 rejections: list[tuple[str, str, str]] = []
                 run = Run(pipeline=pipeline, ctx=ctx, db=db, backend=backend, dump=dump, rejections=rejections)
-                terminal, trace = run.resolve(graph.copy(), greedy_decide(blocked=blocked, db=db))
+                terminal, trace = run.resolve(graph.copy(), greedy_decide(blocked=blocked, db=db, memo=decisions))
                 stuck = _stuck(terminal, rejections, lowers_to_cuda=complete)
                 if not stuck or not _retire(blocked, trace, stuck):
                     break
@@ -141,7 +137,8 @@ class GreedyStrategy(SearchStrategy):
                 resolved.clear()
                 rejections = []
                 run = Run(pipeline=pipeline, ctx=ctx, db=db, backend=backend, dump=dump, rejections=rejections)
-                terminal, trace = run.resolve(graph.copy(), greedy_decide(blocked=blocked, db=db, unranked=frozenset(stuck)))
+                decide = greedy_decide(blocked=blocked, db=db, unranked=frozenset(stuck), memo=decisions)
+                terminal, trace = run.resolve(graph.copy(), decide)
         _raise_on_unlowered(terminal, rejections, lowers_to_cuda=complete)
         if report_pins:
             for key in unmatched_place_pins(resolved):
@@ -162,20 +159,6 @@ class GreedyStrategy(SearchStrategy):
         )
         logger.info("compile: total %.2fs (deterministic resolve)", time.monotonic() - t_start)
         return terminal
-
-
-def _measured_composed_routes(db) -> list[tuple[str, tuple[str, ...]]]:
-    """Measured placement cuts by exact parent identity.
-
-    Multi-seam routes add a composed arm; any route can keep its fresh child open
-    when that child has a later measured cut.
-    """
-    out: list[tuple[str, tuple[str, ...]]] = []
-    for parent, arm in db.decisions():
-        keys = tuple(sorted(key for key, value in arm.items() if family_of(key) == "PLACE" and value == "cut"))
-        if keys and (entry := (parent, keys)) not in out:
-            out.append(entry)
-    return out
 
 
 def _stuck(graph: Graph, rejections: list[tuple[str, str, str]], *, lowers_to_cuda: bool) -> dict[str, tuple[str, str]]:

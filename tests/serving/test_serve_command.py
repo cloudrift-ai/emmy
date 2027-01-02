@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -516,6 +517,16 @@ def test_serve_generate_bench_targets_completions(capsys):
     assert "--random-output-len" in out[1]  # generative bench needs a generation length
 
 
+def test_bench_mixes_lengths_and_samples(capsys):
+    """``--random-range-ratio`` and ``--temperature`` are the bench client's, as vLLM's bench spells them: mixed prompt
+    and output lengths, and a sampling temperature in place of greedy."""
+    args = _parse(["serve", MODEL, "--runner", "generate", "--bench", "--dry-run", "--random-range-ratio", "0.5", "--temperature", "1"])
+    handle_serve(args)
+    serve_line, bench_line = capsys.readouterr().out.strip().splitlines()
+    assert "--random-range-ratio 0.5" in bench_line and "--temperature 1.0" in bench_line
+    assert "--random-range-ratio" not in serve_line and "--temperature" not in serve_line
+
+
 def test_health_timeout_default():
     args = _parse(["serve", MODEL, "--runner", "pooling", "--bench"])
     assert args.health_timeout == 1800
@@ -573,6 +584,23 @@ def test_moe_probe_recognizes_the_deepseek_published_spelling(tmp_path):
         )
     )
     assert _is_moe_model(str(tmp_path), []) is True
+
+
+def test_an_unreadable_config_is_named_once_and_an_uncached_model_stays_quiet(tmp_path, caplog):
+    """The config probe decides the boot class, the capture ladder and the unquantized override, so a config that is there
+    but cannot be read says so, once for all the probes of a launch. A model not downloaded yet has no config to read."""
+    with caplog.at_level(logging.WARNING, logger="emmy.commands.serve"):
+        build_serve_cmd("some-org/not-downloaded", stock=False, vllm_args=[], generate=True)
+        assert not caplog.records
+
+        for name, text in {"unknown": '{"model_type": "no_such_family"}', "broken": "{"}.items():
+            caplog.clear()
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "config.json").write_text(text)
+            cmd = build_serve_cmd(str(tmp_path / name), stock=False, vllm_args=[], generate=True)
+            assert json.loads(cmd[cmd.index("--hf-overrides") + 1]) == {"architectures": ["EmmyGenModel"]}
+            (record,) = caplog.records
+            assert record.levelname == "WARNING" and str(tmp_path / name) in record.getMessage()
 
 
 _REGIME_GOLDEN = (

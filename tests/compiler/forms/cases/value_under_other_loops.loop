@@ -1,0 +1,51 @@
+# One value, the sum of two loads and a reduction, at two places. At the first its reduction shares a loop with one
+# that moves with the columns, so it stands under the column loop while the sum of the loads stands outside it; at the
+# second the three stand in one scope. A sum is one region wherever its terms stand, so the two are one subroutine.
+# The reduction that moves with the columns, which the rows repeat, is the other.
+# body
+for i in 0..4:
+  a = load A[i]
+  b = load B[i]
+  t = a + b
+  for j in 0..8:
+    for k in 0..16:
+      x = load X[i, k]
+      s <- add(s, x) over k
+      y = load Y[j, k]
+      r <- add(r, y) over k
+    v = t + s
+    w = exp(v)
+    u = w * r
+    out[i, j] = u
+for m in 0..3:
+  d = load A[m]
+  e = load B[m]
+  for n in 0..16:
+    z = load X[m, n]
+    q <- add(q, z) over n
+  f = d + e + q
+  g = exp(f)
+  low[m] = g
+# form
+sub s_30b7a4758c5f(p0 in 0..4) -> v1:
+  for a0 in 0..16:
+    in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+  in1 = load A[p0]
+  in2 = load B[p0]
+  v0 = acc0 + in1 + in2
+  v1 = exp(v0)
+sub s_0e894f8353fa(p0 in 0..8) -> acc0:
+  for a0 in 0..16:
+    in0 = load Y[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+sub s_fd73258b4677(p0 in 0..4, p1 in 0..8) -> v2:
+  v0 = call s_30b7a4758c5f[X, A, B](p0)
+  v1 = call s_0e894f8353fa[Y](p1)
+  v2 = v0 * v1
+for a0 in 0..3:
+  v0 = call s_30b7a4758c5f[X, A, B](a0)
+  low[a0] = v0
+for a1 in 0..32:
+  v1 = call s_fd73258b4677[X, A, B, Y](a1 / 8, a1 % 8)
+  out[a1 / 8, a1 % 8] = v1

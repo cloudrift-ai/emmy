@@ -31,8 +31,25 @@ _POST_DECOMPOSITION_ROOTS = (
 )
 
 
-# The normalization entry point and the steps a pass may run on its own.
-_STEPS = ("normalize_body", "one_operation_per_definition", "canonical_values", "simplify_body", "prepare_body")
+# The entry points (the normal form, its optimizing half, the expansion of calls, the reading of a stored value as a
+# subroutine over its cells, the kernel the cut reads, with the values of its steps written out and its reductions
+# subroutines, and the kernel's loops in their digits, which the Tile lift reads, or each shared by all that may share
+# it), the order of a kernel's stores and the steps a pass may run on its own.
+_STEPS = (
+    "normalize_body",
+    "expand_calls",
+    "reductions_outlined",
+    "stored_subroutine",
+    "written_out",
+    "steps_written_out",
+    "loops_in_their_digits",
+    "loops_shared",
+    "in_store_order",
+    "optimize_body",
+    "normalize_lambda_body",
+    "simplify_body",
+    "canonical_subroutine",
+)
 
 
 def test_checkpoint_format_names_stop_at_frontend_decomposition() -> None:
@@ -89,7 +106,7 @@ def test_lowering_tile_does_not_import_kernel_passes() -> None:
     kernel pass layer; a tile pass importing ``lowering.kernel`` is a back-edge in
     the pass DAG — a tile pass depending on a downstream kernel pass's internals.
     What the two layers genuinely share lives in the ``lowering/`` root modules —
-    ``_addr`` (addressing algebra: ``gmem_axis_step`` / ``gmem_row_stride``, ``BYTE_SLAB_PAD``) —
+    ``_addr`` (addressing algebra: ``gmem_axis_step``, ``BYTE_SLAB_PAD``) —
     layout facts imported by both layers.
 
     If this fires: move the shared helper into a ``lowering/`` root module and import
@@ -128,7 +145,9 @@ def test_ir_does_not_import_pipeline() -> None:
 def test_normalization_has_one_entry_point() -> None:
     """Body normalization is the canonical form every Loop IR body and every identity digest takes; it answers to no
     knob, pin or evidence. It lives in the ``emmy-ir`` crate behind one entry point, ``normalize_body``; the package
-    exports beside it only the four steps a pass may run on its own, and holds no transform of its own."""
+    exports beside it the one way a call is expanded (``expand_calls``, which nothing under ``emmy/`` writes again:
+    a reader that needs a kernel's every operation takes it through that step) and the steps a pass may run on its
+    own, and holds no transform of its own."""
     import emmy.compiler.ir.stmt as stmt
 
     steps = {name for name in stmt.__all__ if name in _STEPS}
@@ -136,8 +155,26 @@ def test_normalization_has_one_entry_point() -> None:
     package = _REPO_ROOT / "emmy" / "compiler" / "ir" / "stmt"
     modules = sorted(path.name for path in package.glob("*.py"))
     assert modules == ["__init__.py", "glue.py"], "the statement package is its exports and the glue"
-    crate = (_REPO_ROOT / "crates" / "emmy-ir" / "src" / "normalize" / "mod.rs").read_text()
-    assert "pub fn normalize_body(" in crate
+    crate = _REPO_ROOT / "crates" / "emmy-ir" / "src" / "normalize"
+    assert "pub fn normalize_body(" in (crate / "mod.rs").read_text()
+    assert "pub fn expand_calls(" in (crate / "mod.rs").read_text()
+    written = [str(path.relative_to(_REPO_ROOT)) for path in (_REPO_ROOT / "emmy").rglob("*.py") if "def expand_calls" in path.read_text()]
+    assert not written, f"a call is expanded by the crate's step alone, not by {written}"
+
+
+def test_a_kernel_body_takes_the_optimizing_half_of_the_normal_form() -> None:
+    """A ``KernelOp`` body takes the optimizing steps of the normal form at construction, in the base it shares with
+    ``LoopOp``, and keeps the names and the order its builder wrote: no identity reads a kernel body, so nothing
+    needs them canonical. A ``LoopOp`` takes the whole normal form."""
+    from emmy.compiler.ir.kernel import KernelOp
+    from emmy.compiler.ir.loop import LoopOp
+    from emmy.compiler.ir.stmt import normalize_body, optimize_body, parse_body
+
+    body = parse_body("late = load X[1]\nearly = load X[0]\nb = add(early, late)\nunused = multiply(early, 3)\nY[0] = b")
+    kernel = KernelOp(body=body).body
+    assert kernel == optimize_body(body)
+    assert [str(stmt).split(" = ")[0] for stmt in kernel] == ["late", "early", "b", "Y[0]"]
+    assert LoopOp(body=body).body == normalize_body(body) != kernel
 
 
 _STMT_PACKAGE = "emmy.compiler.ir.stmt"
@@ -177,18 +214,23 @@ def test_the_statement_module_exports_a_pinned_list() -> None:
     """The statement module's interface is this list. A name added here is a decision, not a convenience."""
     import emmy.compiler.ir.stmt as stmt
 
-    statement_types = ["Statement", "Load", "Assign", "Accum", "Carry", "Pre", "Init", "Let", "Write", "Select", "SelectBranch"]
-    statement_types += ["ZeroPrologue", "Loop", "StridedLoop", "Cond"]
+    statement_types = ["Statement", "Load", "Assign", "Accum", "Recur", "Init", "Let", "Write", "Select", "SelectBranch"]
+    statement_types += ["ZeroPrologue", "Loop", "Cond"]
     containers = ["Body", "Identity", "OutputSpec"]
-    functions = ["canonicalize_identity", "free_names", "exposed_defines", "rename_free"]
-    functions += ["clear_memos"]
-    functions += ["mask_select_predicate", "pretty_body", "parse_body", "ordering_constraints", "dtype_promote"]
+    functions = ["canonicalize_identity", "free_names", "exposed_defines"]
+    functions += ["pretty_body", "parse_body", "ordering_constraints", "dtype_promote"]
+    # The input check of a code generator: the body says every type and every conversion, and asks for nothing.
+    functions += ["check_types", "check_input"]
     # Normalization steps a pass calls on its own, and the two statement types fusion assembles a region with.
     steps = list(_STEPS)
     assembly = ["Call", "Subroutine"]
     # The names of a statement type's fields, for the one pass that generalizes whole statements.
     declaring = ["fields_of"]
-    assert sorted(stmt.__all__) == sorted(statement_types + containers + functions + steps + assembly + declaring)
+    # What a step does with the state it carries, where a masked value is read, and which values are some of the cells of
+    # others, which a pass asks for instead of matching the statements, and the refusal of a question a kernel does not
+    # answer.
+    asked = ["state_step", "read_where_used", "parts_of", "NotTold"]
+    assert sorted(stmt.__all__) == sorted(statement_types + containers + functions + steps + assembly + declaring + asked)
 
 
 def test_the_statement_module_depends_on_expressions_and_values_only() -> None:
@@ -277,8 +319,10 @@ _ALLOWED_CALL_NAMES = frozenset({"classify_fragment_epilogue"})
 
 
 def _kernel_pass_files() -> list[pathlib.Path]:
-    assert _KERNEL_DIR.is_dir(), f"lowering/kernel/ not found at {_KERNEL_DIR}"
-    return sorted(_KERNEL_DIR.glob("*.py"))
+    """The kernel lowering's modules: ``lowering/materialize/`` and ``lowering/kernel/``."""
+    dirs = (_KERNEL_DIR.parent / "materialize", _KERNEL_DIR)
+    assert all(d.is_dir() for d in dirs), f"kernel lowering not found at {dirs}"
+    return sorted(py for d in dirs for py in d.glob("*.py"))
 
 
 def test_lowering_kernel_does_not_import_enumeration() -> None:
@@ -364,14 +408,15 @@ _IDENTITY_HOME = "emmy/compiler/ir/base.py"
 #: The identity interface methods and the modules allowed to define/override each. ``Op`` (the
 #: home) declares ONE public function — ``identity_key`` (``CudaOp`` overrides it whole with its
 #: rendered-source digest); ``_body_identity`` is the ONE extension point (``BodyOp`` answers
-#: with its stored body, ``TileOp`` with its derived ``loop_body``), and ``hint_extent`` is the
+#: with its stored body, ``LoopOp`` with its body written out, ``TileOp`` with its derived ``loop_body``), and
+#: ``hint_extent`` is the
 #: ``Axis`` property the scheduler sizes against. ``deploy_identity`` / ``cache_key`` /
 #: ``pool_key`` are retired lattice points, spelled at call sites via ``identity_key`` flags (or
 #: minted at the scheduler's one site) — a method of any of those names reappearing anywhere is a
 #: second spelling.
 _IDENTITY_DEFINERS = {
     "identity_key": {_IDENTITY_HOME, "emmy/compiler/ir/cuda/ir.py"},
-    "body_identity": {_IDENTITY_HOME, "emmy/compiler/ir/body_op.py", "emmy/compiler/ir/tile/ir.py"},
+    "body_identity": {_IDENTITY_HOME, "emmy/compiler/ir/body_op.py", "emmy/compiler/ir/loop/ir.py", "emmy/compiler/ir/tile/ir.py"},
     "io_fingerprint": {_IDENTITY_HOME},
     "deploy_identity": set(),
     "cache_key": set(),
@@ -415,7 +460,7 @@ def test_kernel_identity_is_not_redefined_outside_its_home() -> None:
 
 def test_a_golden_file_stores_inputs_only() -> None:
     """A golden file and a corpus case hold inputs — the Loop IR, the decisions, the measurements — and nothing
-    computed from them: no kernel identity, no ``S_*`` stamp. A stored copy of a computed value has to be kept in
+    computed from them: no kernel identity, no kernel name, no ``S_*`` stamp. A stored copy of a computed value has to be kept in
     agreement with the computation, and every time the two drifted a row stopped pricing its own fork with nothing
     reporting it. So the field lists are pinned here: a new field is an input, or it does not go in the file.
 
@@ -426,11 +471,11 @@ def test_a_golden_file_stores_inputs_only() -> None:
     from emmy.compiler.pipeline.search.db import RoutingRow
     from emmy.compiler.pipeline.search.golden import GoldenFile, Kernel, Latency, Measurements, Row
 
-    assert [f.name for f in fields(Kernel)] == ["loop_ir", "name", "formed", "key", "traced", "origins", "bindings"]
+    assert [f.name for f in fields(Kernel) if f.name not in Kernel.wire_skip] == ["loop_ir", "formed", "traced", "origins", "bindings"]
     assert [f.name for f in fields(Row)] == ["name", "kernel", "bindings", "pins", "knobs", "measurements", "latency", "note"]
     assert [f.name for f in fields(RoutingRow)] == ["parent", "arm", "children"]
     assert [f.name for f in fields(Measurements)] == ["emmy_us", "reference_us", "reference_backend", "tried"]
-    assert [f.name for f in fields(Latency)] == ["emmy_us", "tcompile_us", "eager_us", "kernels"]
+    assert [f.name for f in fields(Latency)] == ["emmy_us", "tcompile_us", "eager_us", "kernels", "beyond_strict"]
     assert [f.name for f in fields(GoldenFile)] == [
         "gpu_name",
         "compute_cap",
@@ -491,7 +536,7 @@ def test_a_kernel_ir_kind_is_declared_not_programmed() -> None:
         for name, member in vars(cls).items()
         if isinstance(member, (types.FunctionType, property, functools.cached_property, staticmethod, classmethod))
     ]
-    assert len(statement_types) == 30 and all(
+    assert len(statement_types) == 33 and all(
         cls.__module__ == "emmy.compiler.ir.kernel.ir" and "_fields" in vars(cls) for cls in statement_types
     )
     assert not offenders, "state these as field roles, or move them to functions over the statement:\n" + "\n".join(sorted(offenders))
@@ -569,3 +614,34 @@ def test_search_dataset_does_not_import_search_db() -> None:
     assert not offenders, "search/dataset/*.py must not import search.db — the export reads the DB, the dataset never does:\n" + "\n".join(
         offenders
     )
+
+
+#: The modules that read a measurement off a golden-shaped file's row: the format and the one importer, a file's own
+#: upkeep (the restamp, the candidate build's own and its golden's rows), and the commands that list rows or replay
+#: them by name.
+_GOLDEN_MEASUREMENT_READERS = {
+    "emmy/commands/golden.py",
+    "emmy/commands/run.py",
+    "emmy/compiler/pipeline/search/candidates/__init__.py",
+    "emmy/compiler/pipeline/search/golden/evidence.py",
+    "emmy/compiler/pipeline/search/golden/format.py",
+    "emmy/compiler/pipeline/search/golden/restamp.py",
+}
+#: The compile path: the pick, its retry orchestration and the serving pack's key.
+_COMPILE_PATH = (
+    "emmy/compiler/pipeline/search/policy/greedy.py",
+    "emmy/compiler/pipeline/search/strategy/greedy.py",
+    "emmy/compiler/backend/pack.py",
+)
+
+
+def test_measured_evidence_is_read_from_a_db_instance() -> None:
+    """``SearchDB`` is the one representation of what was measured, and a golden-shaped file's rows become evidence
+    through the one importer (``golden.evidence``). A module that reads a row's measurement off a file joins rows on
+    identity, sizes and regime a second time, so the modules that do are pinned: a new one is a reader going around
+    the DB. The compile path reads no golden document and takes no scan of every row: it asks the instance per
+    kernel, so nothing holds the rows in a second index beside the tables."""
+    sources = {path.relative_to(_REPO_ROOT).as_posix(): path.read_text() for path in (_REPO_ROOT / "emmy").rglob("*.py")}
+    assert {path for path, source in sources.items() if re.search(r"\.measurements\b", source)} == _GOLDEN_MEASUREMENT_READERS
+    scans = re.compile(r"\b(?:GoldenFile|documents_for_card|iter_perf_rows|iter_routing|iter_kernels)\b")
+    assert not {path: found for path in _COMPILE_PATH if (found := sorted(set(scans.findall(sources[path]))))}

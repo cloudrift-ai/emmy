@@ -1,0 +1,31 @@
+# The product of any row of `X` with a row of `Y`, and of the row after the last with it: the second is a call of the
+# first, and the box spans what its calls read, so the row after the last widens it. This case holds the decision that
+# a value at one place is a call of the value at any place.
+# body
+for i in 0..8:
+  for j in 0..8:
+    for k in 0..16:
+      a = load X[i, k]
+      b = load Y[j, k]
+      p = a * b
+      s <- add(s, p) over k
+      c = load X[8, k]
+      d = load Y[j, k]
+      q = c * d
+      t <- add(t, q) over k
+    v = s - t
+    out[i, j] = v
+# form
+sub s_3f97bfb40d1b(p0 in 0..8, p1 in 0..9) -> acc0:
+  for a0 in 0..16:
+    in0 = load Y[p0, a0]
+    in1 = load X[p1, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+sub s_38b47401ef46(p0 in 0..8, p1 in 0..8) -> v2:
+  v0 = call s_3f97bfb40d1b[Y, X](p0, 8)
+  v1 = call s_3f97bfb40d1b[Y, X](p0, p1)
+  v2 = v1 - v0
+for a0 in 0..64:
+  v0 = call s_38b47401ef46[Y, X](a0 % 8, a0 / 8)
+  out[a0 / 8, a0 % 8] = v0

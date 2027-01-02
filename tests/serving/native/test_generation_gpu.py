@@ -31,7 +31,19 @@ def _python_reference(root):
         for name, path in manifest["bindings"]["decode"].items()
     }
     data.update({name: np.zeros(buffers[name].resolve_shape({}), dtype=buffers[name].dtype.np) for name in plan.inputs})
-    return CompiledProgram.build_from_plan(plan, data, cubin_dir=root / "cubin")
+    program = CompiledProgram.build_from_plan(plan, data, cubin_dir=root / "cubin")
+    # The cache lives in the request memory, which the runtime's generator owns: here one zeroed allocation per buffer,
+    # its pages in order behind its table.
+    program.request_memory = []
+    for name in manifest["key"]["generation"]["cache"]:
+        axis, page = plan.paged[name][:2]
+        shape = buffers[name].resolve_shape({})
+        memory = torch.zeros(int(np.prod(shape)) * np.dtype(buffers[name].dtype.np).itemsize, dtype=torch.uint8, device="cuda")
+        pages = shape[axis] // page
+        table = torch.tensor([memory.data_ptr() + i * memory.numel() // pages for i in range(pages)], dtype=torch.int64, device="cuda")
+        program.executor.set_external(f"{name}__pages", table.data_ptr(), table.numel() * 8)
+        program.request_memory += [memory, table]
+    return program
 
 
 def _python_step(program, position, token):
@@ -58,7 +70,7 @@ def test_cached_qwen3_logits_and_generation(tmp_path, monkeypatch):
         monkeypatch.setenv("PATH", "/nonexistent")
         model.cuda()
         # Strict reference products use FP32 accumulation, including on Torch versions with split-K defaults.
-        from emmy.compiler.backend.cuda._bench_worker import _reference_precision
+        from emmy.compiler.backend.correctness import reference_precision
 
         async def check():
             worker = NativeWorker(executable=executable)
@@ -89,7 +101,7 @@ def test_cached_qwen3_logits_and_generation(tmp_path, monkeypatch):
                             },
                             wall_timeout_s=30,
                         )
-                        with torch.no_grad(), _reference_precision(True):
+                        with torch.no_grad(), reference_precision():
                             expected = model(torch.tensor([prefix], device="cuda")).logits[0, -1].float().cpu().numpy()
                         actual = np.fromfile(logits_path, np.float32)
                         np.testing.assert_array_equal(actual, _python_step(reference_program, position, prefix[-1]).astype(np.float32))
@@ -117,7 +129,7 @@ def test_cached_qwen3_logits_and_generation(tmp_path, monkeypatch):
                         position = expected_position
                         if result["tokens"]:
                             prefix = prompt + chunked
-                            with torch.no_grad(), _reference_precision(True):
+                            with torch.no_grad(), reference_precision():
                                 expected = model(torch.tensor([prefix], device="cuda")).logits[0, -1].float().cpu().numpy()
                             actual = np.fromfile(logits_path, np.float32)
                             np.testing.assert_allclose(actual, expected, rtol=1e-3, atol=1e-3)
@@ -165,7 +177,7 @@ def test_cached_qwen3_logits_and_generation(tmp_path, monkeypatch):
                         wall_timeout_s=30,
                     )
                     assert np.fromfile(output, np.int64).tolist() == ([selected[0]] if budget else [])
-                with pytest.raises(RuntimeError, match="stopped|context"):
+                with pytest.raises(RuntimeError, match="stopped|context|no started generation"):
                     await worker.run_job({"op": "generation_step", "capture": True}, wall_timeout_s=30)
             finally:
                 await worker.aclose()
@@ -193,7 +205,9 @@ def test_cached_qwen3_5_carries_state_across_steps_and_resets(tmp_path, monkeypa
         with evidence_scope(strict=False):
             root = export_model(model, tmp_path / "pack", context_length=context, prefill_size=1)
         manifest = json.loads((root / "manifest.json").read_text())
-        assert manifest["key"]["generation"]["state"] == ["layer0.state", "layer0.history"]
+        generation = manifest["key"]["generation"]
+        assert generation["state"] == {"layer0.state": "layer0.state_next", "layer0.history": "layer0.history_next"}
+        assert generation["cache"] == ["layer1.keys", "layer1.values"]
         monkeypatch.setenv("PATH", "/nonexistent")
 
         def reference(prefix):
@@ -244,25 +258,29 @@ def test_cached_qwen3_5_carries_state_across_steps_and_resets(tmp_path, monkeypa
         asyncio.run(check())
 
 
-@pytest.mark.parametrize("experts_gpu", [None, 4, 1])
-def test_cached_qwen3_5_moe_routes_like_transformers(tmp_path, monkeypatch, experts_gpu):
+@pytest.mark.parametrize(("experts_gpu", "prefill_size"), [(None, 2), (4, 2), (1, 2), (None, 8), (4, 8), (1, 8), (7, 8)])
+def test_cached_qwen3_5_moe_routes_like_transformers(tmp_path, monkeypatch, experts_gpu, prefill_size):
     """Native MoE's gate on a tiny Qwen3.5-MoE whose two full-attention layers each carry eight
     routed experts (two per token) and the gated shared expert: every logit matches transformers'
     and every greedy token is its own, through sequential and chunked prefill, with capture on and
-    off; a request after a reset repeats the first. A chunk runs the fixed-slot program once over
+    off; a request after a reset repeats the first. A two-row chunk runs the fixed-slot program once over
     all its rows, and the four-token prompt's second chunk ends at its last token and generates the
-    first. The device holds every expert, or four or one of them per layer: then the pager
+    first; an eight-row chunk's picks outnumber the blocks they fill, so it runs its experts in blocks of one
+    expert. The device holds every expert, or four or one of them per layer: then the pager
     moves the experts the router picks into the slots, and with one slot the other picks are read
-    in place from host memory. The experts are wide, so they dominate the worker's memory, and the
-    host holds them once: the heap keeps no copy, and the load's peak never passes through one.
+    in place from host memory. With seven the eight-row chunk stages its experts: two are resident, two
+    slots serve decode and the six off the device are copied ahead of each expert launch. The experts
+    are wide, so they dominate the worker's memory, and the host holds them once: the heap keeps no
+    copy, and the load's peak never passes through one.
 
     The layers are attention only: without evidence a Gated DeltaNet layer's kernels take minutes
     to compile (the dense Qwen3.5 gate above), and a MoE layer's routed half is the same programs
-    after either mixer."""
+    after either mixer. Fast math is off: the logits are held to transformers' at 1e-3."""
     executable = shutil.which("emmy-runtime-worker")
     if not executable:
         pytest.skip("build native worker and add it to PATH")
     monkeypatch.setenv("EMMY_REDUCE", "")
+    monkeypatch.setenv("EMMY_FAST_MATH", "0")
     if experts_gpu is not None:
         monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", str(experts_gpu))
     context = 10
@@ -270,7 +288,7 @@ def test_cached_qwen3_5_moe_routes_like_transformers(tmp_path, monkeypatch, expe
     model.config._attn_implementation = "eager"
     experts = sum(t.nbytes for layer in model.model.layers for t in (layer.mlp.experts.gate_up_proj, layer.mlp.experts.down_proj))
     with gpu_lock():
-        root = export_model(model, tmp_path / "pack", context_length=context, prefill_size=2)
+        root = export_model(model, tmp_path / "pack", context_length=context, prefill_size=prefill_size)
         monkeypatch.setenv("PATH", "/nonexistent")
 
         def reference(prefix):
@@ -313,11 +331,15 @@ def test_cached_qwen3_5_moe_routes_like_transformers(tmp_path, monkeypatch, expe
 
 
 @pytest.mark.parametrize(
-    ("layer_types", "dtype", "prefill_size"),
-    [(["full_attention"] * 2, torch.bfloat16, 3), (["linear_attention", "full_attention"], torch.float16, 4)],
-    ids=["attention", "gdn"],
+    ("layer_types", "dtype", "prefill_size", "experts_gpu"),
+    [
+        (["full_attention"] * 2, torch.bfloat16, 3, None),
+        (["linear_attention", "full_attention"], torch.float16, 4, None),
+        (["full_attention"] * 2, torch.bfloat16, 3, 7),
+    ],
+    ids=["attention", "gdn", "paged-experts"],
 )
-def test_drafted_generation_keeps_greedy_tokens(tmp_path, monkeypatch, layer_types, dtype, prefill_size):
+def test_drafted_generation_keeps_greedy_tokens(tmp_path, monkeypatch, layer_types, dtype, prefill_size, experts_gpu):
     """Speculative decoding's gate on a tiny Qwen3.5 and a one-layer multi-token-prediction head drafting two tokens:
     at temperature zero the verify steps generate transformers' greedy tokens, the same pack's with the drafter left
     unloaded, captured or not, through chunked prefill, which writes the drafter's cache too. The eight-token prompt and
@@ -330,7 +352,8 @@ def test_drafted_generation_keeps_greedy_tokens(tmp_path, monkeypatch, layer_typ
     tokens' rows. At positive temperature every step decodes one token. With a Gated DeltaNet layer, a verify step
     keeps the state after each of its rows and the next step continues from the one after its last accepted row; its
     programs (one row, the 4-row chunk, the 3-row verify) are twins of the lane's hybrid, so they compile from the lane
-    golden's cuts."""
+    golden's cuts. With MoE layers paged at seven of eight experts, the slots hold a verify step's six picks; that
+    model never repeats a token, so no draft stands, and every step is still a verify step over three rows."""
     executable = shutil.which("emmy-runtime-worker")
     if not executable:
         pytest.skip("build native worker and add it to PATH")
@@ -341,7 +364,11 @@ def test_drafted_generation_keeps_greedy_tokens(tmp_path, monkeypatch, layer_typ
     monkeypatch.setenv("EMMY_GEN_M1_TIER", "0")
     monkeypatch.setenv("EMMY_GEN_DECODE_BUCKET", "4")
     context, new = 48, 24
-    model = qwen3_5_model(max_position_embeddings=context, layer_types=layer_types).to(dtype)
+    if experts_gpu is None:
+        model = qwen3_5_model(max_position_embeddings=context, layer_types=layer_types).to(dtype)
+    else:
+        monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", str(experts_gpu))
+        model = qwen3_5_moe_model(max_position_embeddings=context, layer_types=layer_types).to(dtype)
     model.config._attn_implementation = "eager"
     model.save_pretrained(tmp_path / "checkpoint")
     add_mtp_head(tmp_path / "checkpoint", repeats=True)
@@ -384,7 +411,7 @@ def test_drafted_generation_keeps_greedy_tokens(tmp_path, monkeypatch, layer_typ
             assert plain == greedy and set(steps) == {1}
             for capture in (True, False):
                 drafted, steps = asyncio.run(run(prompt, True, capture))
-                assert drafted == greedy and steps[-1] == 3 and len(steps) < new
+                assert drafted == greedy and (experts_gpu is not None or (steps[-1] == 3 and len(steps) < new))
             sampled = [asyncio.run(run(prompt, draft, True, temperature=0.8)) for draft in (False, True)]
             assert sampled[0] == sampled[1] and set(sampled[1][1]) == {1}
 
@@ -399,7 +426,7 @@ def test_nvfp4_head_checkpoint_exports_its_w4a4_head(tmp_path, monkeypatch):
     executable = shutil.which("emmy-runtime-worker")
     if not executable:
         pytest.skip("build native worker and add it to PATH")
-    from emmy.compiler.backend.cuda._bench_worker import _reference_precision
+    from emmy.compiler.backend.correctness import reference_precision
     from emmy.compiler.backend.plan import plan_from_dict
     from emmy.serving.native.prepare import load_drafter, load_model
     from tests.serving.helpers import add_mtp_head, nvfp4_head_checkpoint, static_fp4
@@ -436,7 +463,7 @@ def test_nvfp4_head_checkpoint_exports_its_w4a4_head(tmp_path, monkeypatch):
     weight = model.lm_head.weight.detach().float().cpu().numpy()
 
     def reference(prefix):
-        with torch.no_grad(), _reference_precision(True):
+        with torch.no_grad(), reference_precision():
             row = model.model(torch.tensor([prefix], device="cuda")).last_hidden_state[0, -1]
         return static_fp4(row.float().cpu().numpy(), input_scale) @ weight.T
 
@@ -565,7 +592,7 @@ def test_fp8_moe_checkpoint_exports_its_coded_experts(tmp_path, monkeypatch, exp
 def _computes_the_dequantized_model(model, root, executable, tmp_path, tolerance=1e-3):
     """Every logit and greedy token of the pack at ``root`` is the eager model's, within ``tolerance``,
     through the one-token program and through prefill chunks."""
-    from emmy.compiler.backend.cuda._bench_worker import _reference_precision
+    from emmy.compiler.backend.correctness import reference_precision
 
     model.cuda()
 
@@ -584,7 +611,7 @@ def _computes_the_dequantized_model(model, root, executable, tmp_path, tolerance
                     )
                     if not result["tokens"]:
                         continue
-                    with torch.no_grad(), _reference_precision(True):
+                    with torch.no_grad(), reference_precision():
                         expected = model(torch.tensor([prompt + generated], device="cuda")).logits[0, -1].float().cpu().numpy()
                     np.testing.assert_allclose(np.fromfile(logits_path, np.float32), expected, rtol=tolerance, atol=tolerance)
                     assert result["tokens"] == [int(expected.argmax())]
@@ -622,7 +649,7 @@ def test_checkpoint_logits_and_completions(request, tmp_path, monkeypatch, name,
         pytest.fail("checkpoint qualification requires the native worker")
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    from emmy.compiler.backend.cuda._bench_worker import _reference_precision
+    from emmy.compiler.backend.correctness import reference_precision
 
     tokenizer = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True)
     model = AutoModelForCausalLM.from_pretrained(checkpoint, dtype=torch.float16, attn_implementation="eager", local_files_only=True).eval()
@@ -659,7 +686,7 @@ def test_checkpoint_logits_and_completions(request, tmp_path, monkeypatch, name,
                             wall_timeout_s=30,
                         )
                         native_position = result["position"]
-                    with torch.no_grad(), _reference_precision(True):
+                    with torch.no_grad(), reference_precision():
                         ids = torch.tensor([[prefix[-1]]], device="cuda")
                         reference = model(ids, past_key_values=past, use_cache=True)
                         past = reference.past_key_values
@@ -738,7 +765,7 @@ def test_checkpoint_logits_and_completions(request, tmp_path, monkeypatch, name,
                     await worker.run_job({"op": "start_generation", "prompt": str(path)}, wall_timeout_s=30)
                     for _ in range(3):
                         reset = await worker.run_job({"op": "generation_step", "capture": True}, wall_timeout_s=30)
-                    with torch.no_grad(), _reference_precision(True):
+                    with torch.no_grad(), reference_precision():
                         expected = model(torch.tensor([prompt[:3]], device="cuda")).logits[0, -1]
                     assert reset["tokens"] == [int(expected.argmax())]
             finally:
@@ -751,7 +778,7 @@ def test_a_step_attends_through_its_window_ranges_program(tmp_path, monkeypatch)
     """Each range of windows attends through its own program, priced at its window: the step holds every layer's
     attention once per range, each launch running only in its range, and a step gives the model's logits at a window
     of either range. The boundary sits at the second window here, so a short context reaches both."""
-    from emmy.compiler.backend.cuda._bench_worker import _reference_precision
+    from emmy.compiler.backend.correctness import reference_precision
     from emmy.serving.native.prepare import WINDOW
 
     monkeypatch.setattr("emmy.serving.native.prepare.WINDOW_RANGES", (("", 1, 4096), ("-long", 8192, 131072)))
@@ -771,7 +798,7 @@ def test_a_step_attends_through_its_window_ranges_program(tmp_path, monkeypatch)
         program.set_sym_values({WINDOW: 8192})
         long = _python_step(program, len(prompt) - 1, prompt[-1])
         model.cuda()
-        with torch.no_grad(), _reference_precision(True):
+        with torch.no_grad(), reference_precision():
             expected = model(torch.tensor([prompt], device="cuda")).logits[0, -1].float().cpu().numpy()
     np.testing.assert_allclose(short, expected, rtol=1e-3, atol=1e-3)
     np.testing.assert_allclose(long, expected, rtol=1e-3, atol=1e-3)
@@ -838,3 +865,101 @@ def test_attention_reads_only_the_written_cache_prefix(cache):
                 program.run_once()
                 actual = program.outputs()[compiled.outputs[0]].reshape(heads, d)
                 np.testing.assert_allclose(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize(
+    ("layer_types", "experts_gpu"),
+    [(["linear_attention", "full_attention"], None), (["full_attention"] * 2, 7)],
+    ids=["gdn", "paged-experts"],
+)
+def test_requests_take_zeroed_regions_and_give_them_back(tmp_path, monkeypatch, layer_types, experts_gpu):
+    """Requests on one pack with a drafter, each in a region of one request memory: a request admitted into the
+    region another request held generates its tokens alone, since admission zeroes the region (a Gated DeltaNet layer
+    would otherwise start from the other request's state); requests admitted side by side and stepped in turn, a
+    retired one's region taken by the next, generate their tokens alone, captured or not; and once every request is
+    retired the request memory is one free run again and the device holds what it held after the load."""
+    executable = shutil.which("emmy-runtime-worker")
+    if not executable:
+        pytest.skip("build native worker and add it to PATH")
+    from emmy.serving.native.prepare import load_drafter
+    from tests.serving.helpers import add_mtp_head
+
+    monkeypatch.setenv("EMMY_REDUCE", "")
+    monkeypatch.setenv("EMMY_GEN_M1_TIER", "0")
+    monkeypatch.setenv("EMMY_GEN_DECODE_BUCKET", "4")
+    context, new = 48, 12
+    if experts_gpu is None:
+        model = qwen3_5_model(max_position_embeddings=context, layer_types=layer_types).half()
+    else:
+        monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", str(experts_gpu))
+        model = qwen3_5_moe_model(max_position_embeddings=context, layer_types=layer_types).to(torch.bfloat16)
+    model.config._attn_implementation = "eager"
+    model.save_pretrained(tmp_path / "checkpoint")
+    add_mtp_head(tmp_path / "checkpoint", repeats=True)
+    drafter, _ = load_drafter(str(tmp_path / "checkpoint"), None, model, 2)
+    # The lane golden's evidence is the RTX 5090's; elsewhere the tiny Gated DeltaNet verify step runs past the worker's
+    # deadline, so that pack loads with its drafter off: the drafter still writes its cache, and nothing drafts.
+    draft = experts_gpu is not None
+    eight = [5, 6, 7, 5, 6, 7, 5, 6]
+    prompts = [eight, [(7 * i + 3) % 64 for i in range(21)], [*eight, 9], [11, 3]]
+    with gpu_lock():
+        with evidence_scope(strict=False):
+            root = export_model(model, tmp_path / "pack", context_length=context, prefill_size=1, drafter=drafter)
+        monkeypatch.setenv("PATH", "/nonexistent")
+
+        async def check():
+            worker = NativeWorker(executable=executable)
+            job = worker.run_job
+
+            async def admit(index, keep=False, temperature=0.0):
+                path = tmp_path / f"prompt{index}.bin"
+                np.asarray(prompts[index], np.int64).tofile(path)
+                sampling = {"temperature": temperature, "top_p": 1.0, "seed": 3}
+                started = await job({"op": "start_generation", "prompt": str(path), "sampling": sampling, "keep": keep}, wall_timeout_s=60)
+                return started["request"]
+
+            async def step(request, capture):
+                result = await job({"op": "generation_step", "prefill": True, "capture": capture, "request": request}, wall_timeout_s=60)
+                return result["tokens"]
+
+            async def solo(index, capture=False, temperature=0.0):
+                request, tokens = await admit(index, temperature=temperature), []
+                while len(tokens) < new:
+                    tokens += await step(request, capture)
+                return tokens[:new]
+
+            try:
+                # One request's region at the whole context: each request takes the region the one before held.
+                await job({"op": "load_generation", "root": str(root), "draft": draft}, wall_timeout_s=60)
+                region = (await job({"op": "generation_memory"}, wall_timeout_s=60))["free"]
+                alone = [await solo(index) for index in range(len(prompts))]
+                for index in (1, 0, 3):
+                    assert await solo(index, capture=True) == alone[index]
+                assert await solo(2, temperature=0.8) == await solo(2, temperature=0.8)
+                # Room for three regions: three requests side by side, and a fourth once one is retired.
+                await job({"op": "load_generation", "root": str(root), "draft": draft, "memory": 3 * region}, wall_timeout_s=60)
+                rest = await job({"op": "generation_memory"}, wall_timeout_s=60)
+                assert (rest["free"], rest["runs"]) == (3 * region, 1)
+                running = {await admit(index, keep=True): index for index in range(3)}
+                assert (await job({"op": "generation_memory"}, wall_timeout_s=60))["free"] == 0
+                tokens, turn = {request: [] for request in running}, 0
+                while any(len(tokens[request]) < new for request in running):
+                    for request in running:
+                        if len(tokens[request]) < new:
+                            tokens[request] += await step(request, capture=turn % 2 == 0)
+                    turn += 1
+                    if turn == 3:
+                        first = next(iter(running))
+                        await job({"op": "retire_generation", "request": first}, wall_timeout_s=60)
+                        running.pop(first)
+                        admitted = await admit(3, keep=True)
+                        running[admitted], tokens[admitted] = 3, []
+                for request, index in running.items():
+                    assert tokens[request][:new] == alone[index], index
+                    await job({"op": "retire_generation", "request": request}, wall_timeout_s=60)
+                after = await job({"op": "generation_memory"}, wall_timeout_s=60)
+                assert (after["free"], after["runs"], after["device_free"]) == (3 * region, 1, rest["device_free"])
+            finally:
+                await worker.aclose()
+
+        asyncio.run(check())

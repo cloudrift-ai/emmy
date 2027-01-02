@@ -1,14 +1,14 @@
-//! One operation per definition: the granularity every definition of the normal form has.
+//! One operation per definition: the granularity every definition of a pure fragment has, a sum one region of terms.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::fold::read_counts;
-use super::{assign, with_bodies};
+use super::with_bodies;
 use crate::Name;
-use crate::body::Body;
+use crate::body::{Body, exposed_defines};
 use crate::expr::{Expr, ExprClass, Expression};
-use crate::normalize::canonical::affine_node;
+use crate::normalize::canonical::{affine_node, affine_sum, affine_terms, unranked};
+use crate::order::ordering_constraints;
 use crate::statement::*;
 
 /// Every definition one operation over names and literals: a nested operation node of an `Assign`'s value is a
@@ -19,16 +19,84 @@ use crate::statement::*;
 /// temps and one tree are one body up to the single-reader guard — a value two statements read stays a definition,
 /// whatever its readers are.
 pub fn one_operation_per_definition(body: &Body, exposed: &HashSet<Name>) -> Body {
-    let mut taken: HashSet<Name> = body.ssa_uses().clone();
-    body.walk(&mut |here| taken.extend(here.stmt().defines()));
+    let mut taken = names(body);
     let split = scope(body, &mut taken);
     let counts = read_counts(&split, exposed);
     merge_affine(&split, &counts)
 }
 
-/// Every affine definition read exactly once, by an expression of a later `Assign` of the same scope at a place every
-/// node above which is affine, joined into that reader's region; nothing between the two may redefine a name the
-/// definition reads (a read of an accumulator between two updates observes the first).
+/// Every name `body` holds: the ones it defines, binds and reads, at any depth.
+fn names(body: &Body) -> HashSet<Name> {
+    let mut out: HashSet<Name> = body.axis_names().clone();
+    body.walk(&mut |here| {
+        let stmt = here.stmt();
+        out.extend(stmt.defines());
+        out.extend(stmt.deps());
+        for expression in stmt.expressions() {
+            out.extend(expression.free_vars());
+        }
+    });
+    out
+}
+
+/// Every name read anywhere in `body`, counted: SSA reads and expression variables, less a statement's own definitions.
+fn read_counts(body: &Body, exposed: &HashSet<Name>) -> HashMap<Name, usize> {
+    let mut counts: HashMap<Name, usize> = exposed.iter().map(|name| (*name, 1)).collect();
+    body.walk(&mut |here| {
+        let stmt = here.stmt();
+        // Every occurrence counts: a value an expression reads twice is read twice. A name a statement reads through
+        // no expression (a store's value, a reduction's own state) counts once.
+        let own: HashSet<Name> = stmt.defines().into_iter().collect();
+        let mut here: HashMap<Name, usize> = HashMap::new();
+        fn occurrences(e: &Expression, out: &mut HashMap<Name, usize>) {
+            match &**e {
+                Expr::Var(name) => *out.entry(*name).or_default() += 1,
+                _ => (**e).each_child(&mut |child| occurrences(child, out)),
+            }
+        }
+        for expression in stmt.expressions() {
+            occurrences(&expression, &mut here);
+        }
+        for name in stmt.deps() {
+            here.entry(name).or_insert(1);
+        }
+        for (name, count) in here {
+            if !own.contains(&name) {
+                *counts.entry(name).or_default() += count;
+            }
+        }
+        // A statement that stays whatever reads it and updates a name in place (a cross-thread combine merging its
+        // states) reads that name's value; the definition filter above would drop the value it merges.
+        if !is_droppable_pure(stmt) {
+            for name in stmt.updates() {
+                *counts.entry(name).or_default() += 1;
+            }
+        }
+    });
+    counts
+}
+
+/// Whether `stmt` does nothing but define what it defines, so it goes where nothing reads it.
+fn is_droppable_pure(stmt: &Statement) -> bool {
+    match stmt {
+        Statement::Load(_) => stmt.is_pure(),
+        // A call reads its subroutine's value and a `Recur` the recurrence's: neither does anything else.
+        Statement::Accum(_)
+        | Statement::Assign(_)
+        | Statement::Call(_)
+        | Statement::Init(_)
+        | Statement::Let(_)
+        | Statement::Recur(_)
+        | Statement::Select(_) => true,
+        _ => false,
+    }
+}
+
+/// Every affine definition a statement reads once written through into that statement, a later `Assign` that reads it
+/// at a place every node above which is affine. The definition stays where it says a type. Where a name the definition
+/// reads is redefined ahead of the reader, the reader moves up to the definition with every statement between that it
+/// depends on, and none of those may redefine it (a read of an accumulator between two updates observes the first):
+/// what the reader reads says which value it sees, not where the text wrote it.
 fn merge_affine(body: &Body, counts: &HashMap<Name, usize>) -> Body {
     let mut stmts: Vec<Arc<Statement>> = body
         .stmts()
@@ -50,43 +118,84 @@ fn merge_affine(body: &Body, counts: &HashMap<Name, usize>) -> Body {
         .collect();
     let mut index = 0;
     while index < stmts.len() {
-        let Statement::Assign(definition) = &*stmts[index] else {
-            index += 1;
+        index += 1;
+        let Statement::Assign(definition) = &*stmts[index - 1].clone() else {
             continue;
         };
-        let joins = definition.dtype.is_none()
-            && counts.get(&definition.name).copied() == Some(1)
-            && affine_node_of(&definition.value);
-        let reader = stmts
-            .iter()
-            .enumerate()
-            .skip(index + 1)
-            .find(|(_, stmt)| stmt.expressions().iter().any(|e| e.reads(definition.name)));
-        let Some((at, reader)) = reader.filter(|_| joins) else {
-            index += 1;
-            continue;
-        };
-        let Statement::Assign(target) = &**reader else {
-            index += 1;
-            continue;
-        };
-        let redefined = stmts[index + 1..at].iter().any(|stmt| {
-            stmt.defines()
-                .iter()
-                .any(|name| definition.value.reads(*name))
-        });
-        if redefined || !affine_path(&target.value, definition.name) {
-            index += 1;
+        let name = definition.name;
+        let once = counts.get(&name).copied() == Some(1);
+        if !affine_node_of(&definition.value) || !once {
             continue;
         }
-        let joined = Statement::substitute(
-            reader,
-            &HashMap::from([(definition.name, definition.value.clone())]),
-        );
-        stmts[at] = joined;
-        stmts.remove(index);
+        let read = |stmts: &[Arc<Statement>]| {
+            let reads = |stmt: &Arc<Statement>| crate::body::free_names(stmt).contains(&name);
+            stmts.iter().any(reads)
+        };
+        let redefines = |stmt: &Arc<Statement>| {
+            let defines = exposed_defines(stmt);
+            defines.iter().any(|name| definition.value.reads(*name))
+        };
+        let was_read = read(&stmts[index..]);
+        let mut behind = false;
+        for at in index..stmts.len() {
+            let through = written_through(&stmts[at], definition);
+            behind |= redefines(&stmts[at]);
+            if through == stmts[at] {
+                continue;
+            }
+            let mut moved = vec![at];
+            if behind {
+                let incoming = ordering_constraints(&body.rebuilt(stmts.clone()), true);
+                for j in (index..at).rev() {
+                    if moved.iter().any(|m| incoming[*m].contains(&j)) {
+                        moved.push(j);
+                    }
+                }
+            }
+            if moved.iter().any(|j| redefines(&stmts[*j])) {
+                continue;
+            }
+            stmts[at] = through;
+            if behind {
+                let (up, down): (Vec<usize>, Vec<usize>) =
+                    (index..=at).partition(|j| moved.contains(j));
+                let span: Vec<_> = up.iter().chain(&down).map(|j| stmts[*j].clone()).collect();
+                stmts.splice(index..=at, span);
+            }
+        }
+        // A definition no statement read is not this step's to drop.
+        if was_read && !read(&stmts[index..]) {
+            index -= 1;
+            stmts.remove(index);
+        }
     }
     body.rebuilt(stmts)
+}
+
+/// `stmt` with `definition` written into the sum it is where that reads it.
+fn written_through(stmt: &Arc<Statement>, definition: &Assign) -> Arc<Statement> {
+    let Statement::Assign(target) = &**stmt else {
+        return stmt.clone();
+    };
+    let joined = Some(target)
+        .filter(|target| affine_path(&target.value, definition.name))
+        .and_then(|target| joined(definition, target));
+    joined.map_or(stmt.clone(), |joined| Arc::new(Statement::Assign(joined)))
+}
+
+/// `target`, a sum that reads `definition` at a place every node above which is affine, with the definition written
+/// through: `None` where the definition says a type.
+fn joined(definition: &Assign, target: &Assign) -> Option<Assign> {
+    let held = HashMap::from([(definition.name, definition.value.clone())]);
+    let joined = target.value.substitute(&held);
+    definition.dtype.is_none().then(|| {
+        // Like terms are one term here, so a chain of sums each read twice does not double at a link.
+        let form = affine_terms(&joined, ExprClass::Value);
+        Assign {
+            value: affine_sum(form, &|_| unranked()),
+            ..target.clone()
+        }
+    })
 }
 
 /// Whether every node of `value` above an occurrence of `name` is an affine node, the root included: the occurrence
@@ -106,6 +215,7 @@ fn affine_path(value: &Expression, name: Name) -> bool {
             .all(|child| affine_path(child, name))
 }
 
+/// `body` with every node below the root of a value defined ahead of it, but those of the root's affine region.
 fn scope(body: &Body, taken: &mut HashSet<Name>) -> Body {
     let mut out: Vec<Arc<Statement>> = Vec::new();
     for stmt in body.stmts() {
@@ -120,11 +230,12 @@ fn scope(body: &Body, taken: &mut HashSet<Name>) -> Body {
         };
         match &*stmt {
             Statement::Assign(a) => {
-                let value = split(&a.value, &a.name, affine_node_of(&a.value), &mut out, taken);
+                let region = affine_node_of(&a.value);
+                let value = split(&a.value, &a.name, region, &mut out, taken);
                 out.push(if value == a.value {
                     stmt.clone()
                 } else {
-                    assign(&a.name, value, a.dtype)
+                    Arc::new(Statement::Assign(Assign { value, ..a.clone() }))
                 });
             }
             Statement::Accum(acc) => {
@@ -146,15 +257,15 @@ fn scope(body: &Body, taken: &mut HashSet<Name>) -> Body {
 }
 
 /// `value` with every node below its root defined ahead of it, except the nodes of the root's own affine region when
-/// the root is one (`in_affine`).
+/// the root opens one (`region`).
 fn split(
     value: &Expression,
     base: &Name,
-    in_affine: bool,
+    region: bool,
     out: &mut Vec<Arc<Statement>>,
     taken: &mut HashSet<Name>,
 ) -> Expression {
-    value.map_children(&mut |child| part(child, base, in_affine, out, taken))
+    value.map_children(&mut |child| part(child, base, region, out, taken))
 }
 
 /// `node` with the nodes below it defined, itself defined too unless it is a name, a literal or a node of the
@@ -162,17 +273,21 @@ fn split(
 fn part(
     node: &Expression,
     base: &Name,
-    in_affine: bool,
+    region: bool,
     out: &mut Vec<Arc<Statement>>,
     taken: &mut HashSet<Name>,
 ) -> Expression {
     let affine = affine_node_of(node);
     let rebuilt = split(node, base, affine, out, taken);
-    if matches!(&*rebuilt, Expr::Var(_) | Expr::Literal(_)) || (in_affine && affine) {
+    if matches!(&*rebuilt, Expr::Var(_) | Expr::Literal(_)) || (region && affine) {
         return rebuilt;
     }
     let name = fresh(base, taken);
-    out.push(assign(&name, rebuilt, None));
+    out.push(Arc::new(Statement::Assign(Assign {
+        name,
+        value: rebuilt,
+        dtype: None,
+    })));
     Expression::var(&name)
 }
 
@@ -182,6 +297,7 @@ fn affine_node_of(value: &Expression) -> bool {
         .is_some_and(|(op, args)| affine_node(op, args, ExprClass::Value))
 }
 
+/// A name no statement holds yet, spelled after `base`: it joins `taken`.
 fn fresh(base: &Name, taken: &mut HashSet<Name>) -> Name {
     let mut index = 0;
     loop {
@@ -190,229 +306,5 @@ fn fresh(base: &Name, taken: &mut HashSet<Name>) -> Name {
             return name;
         }
         index += 1;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::normalize::normalize_body;
-    use crate::normalize::testing::*;
-
-    /// A chain of named temps and one tree are one normal form: every operation a definition, an affine region one.
-    #[test]
-    fn a_tree_and_its_chain_spelling_are_one_body() {
-        let chain = body(
-            "for i in 0..8:
-    x = load X[i]
-    s = load S[i]
-    e = exp(x)
-    t = add(e, s)
-    u = multiply(t, 2.0)
-    v = subtract(u, x)
-    w = rsqrt(v)
-    O[i] = w",
-        );
-        let tree = body(
-            "for i in 0..8:
-    x = load X[i]
-    s = load S[i]
-    w = rsqrt(2.0 * (exp(x) + s) - x)
-    O[i] = w",
-        );
-        let normal = text(&normalize_body(&tree).unwrap());
-        assert_eq!(normal, text(&normalize_body(&chain).unwrap()));
-        assert_eq!(
-            normal,
-            "for a0 in 0..8:
-    in0 = load S[a0]
-    in1 = load X[a0]
-    v0 = exp(in1)
-    v1 = 2.0 * in0 - in1 + 2.0 * v0
-    v2 = rsqrt(v1)
-    O[a0] = v2"
-        );
-    }
-
-    /// An accumulation sums a name; what it sums is defined ahead of it, one operation at a time.
-    #[test]
-    fn an_accumulation_sums_one_operation() {
-        let normal = text(
-            &normalize_body(&body(
-                "for i in 0..8:
-    for k in 0..4:
-        x = load X[i, k]
-        s = load S[k]
-        acc <- add(acc, exp(x) * s) over k
-    O[i] = acc",
-            ))
-            .unwrap(),
-        );
-        assert!(
-            normal.contains("v0 = exp(in0)\n") && normal.contains("acc0 <- add(acc0, v1) over a1"),
-            "{normal}"
-        );
-        assert!(
-            normal.contains("v1 = in1 * v0\n") || normal.contains("v1 = v0 * in1\n"),
-            "{normal}"
-        );
-    }
-
-    /// A nested select or cast is a definition of its own, like any node that is no name, literal or affine node;
-    /// so is the comparison a select reads.
-    #[test]
-    fn a_nested_select_or_cast_is_a_definition_of_its_own() {
-        let loads = "for i in 0..8:\n    x = load X[i]\n    s = load S[i]\n";
-        let selected = text(
-            &normalize_body(&body(&format!(
-                "{loads}    y = exp(x < s ? x * s : s)\n    O[i] = y"
-            )))
-            .unwrap(),
-        );
-        let chain = text(
-            &normalize_body(&body(&format!(
-                "{loads}    p = x * s\n    t = x < s ? p : s\n    y = exp(t)\n    O[i] = y"
-            )))
-            .unwrap(),
-        );
-        assert_eq!(selected, chain);
-        assert!(
-            selected.contains("v0 = in0 * in1\n")
-                && selected.contains("v1 = in1 < in0\n")
-                && selected.contains("v2 = v1 ? v0 : in0\n")
-                && selected.contains("v3 = exp(v2)\n"),
-            "{selected}"
-        );
-        let cast = text(
-            &normalize_body(&body(&format!(
-                "{loads}    y = exp((f16)(x * s))\n    O[i] = y"
-            )))
-            .unwrap(),
-        );
-        assert_eq!(
-            cast,
-            text(
-                &normalize_body(&body(&format!(
-                    "{loads}    p = x * s\n    c = (f16)(p)\n    y = exp(c)\n    O[i] = y"
-                )))
-                .unwrap()
-            )
-        );
-        assert!(
-            cast.contains("v1 = (f16)v0\n") && cast.contains("v2 = exp(v1)\n"),
-            "{cast}"
-        );
-    }
-
-    /// An accumulation sums a name: a select it summed is a definition ahead of it.
-    #[test]
-    fn an_accumulation_sums_a_select_by_name() {
-        let loads = "for i in 0..8:\n    for k in 0..4:\n        x = load X[i, k]\n";
-        let selected = text(
-            &normalize_body(&body(&format!(
-                "{loads}        acc <- add(acc, k < i ? x : 0.0) over k\n    O[i] = acc"
-            )))
-            .unwrap(),
-        );
-        let chain = text(
-            &normalize_body(&body(&format!(
-                "{loads}        m = k < i ? x : 0.0\n        acc <- add(acc, m) over k\n    O[i] = acc"
-            )))
-            .unwrap(),
-        );
-        assert_eq!(selected, chain);
-        assert!(
-            selected.contains("v1 = v0 ? in0 : 0.0\n")
-                && selected.contains("acc0 <- add(acc0, v1) over a1"),
-            "{selected}"
-        );
-    }
-
-    /// The single-reader guard: an affine value two statements read stays a definition, and so does one a
-    /// non-affine node reads, however its reader spells the same sum again.
-    #[test]
-    fn a_shared_affine_value_stays_a_definition() {
-        let loads = "for i in 0..8:\n    x = load X[i]\n    s = load S[i]\n    y = load Y[i]\n    z = load Z[i]\n";
-        let shared = text(
-            &normalize_body(&body(&format!(
-                "{loads}    t = add(x, s)\n    u = add(t, y)\n    v = subtract(t, z)\n    O[i] = u\n    P[i] = v"
-            )))
-            .unwrap(),
-        );
-        assert!(
-            shared.contains("v0 = in0 + in1\n")
-                && shared.contains("v1 = in2 + v0\n")
-                && shared.contains("v2 = -in3 + v0\n"),
-            "{shared}"
-        );
-        let twice = text(
-            &normalize_body(&body(
-                "for i in 0..8:
-    x = load X[i]
-    s = load S[i]
-    w = (x + s) + exp(x + s)
-    O[i] = w",
-            ))
-            .unwrap(),
-        );
-        assert_eq!(
-            twice,
-            "for a0 in 0..8:
-    in0 = load S[a0]
-    in1 = load X[a0]
-    v0 = in0 + in1
-    v1 = exp(v0)
-    v2 = in0 + in1 + v1
-    O[a0] = v2"
-        );
-    }
-
-    /// An alias names nothing of its own and a literal is a literal: placement and the literal inlining read both
-    /// through, so the split meets neither.
-    #[test]
-    fn an_alias_or_a_literal_definition_is_read_through() {
-        let normal = text(
-            &normalize_body(&body(
-                "for i in 0..8:
-    x = load X[i]
-    y = copy(x)
-    c = 2.0
-    z = multiply(y, c)
-    O[i] = z
-    P[i] = c",
-            ))
-            .unwrap(),
-        );
-        assert_eq!(
-            normal,
-            "let f32 v0 = 2.0\nfor a0 in 0..8:\n    in0 = load X[a0]\n    v1 = 2.0 * in0\n    O[a0] = v1\n    P[a0] = v0"
-        );
-    }
-
-    /// Like terms sum and cancel inside one affine region, whichever statements spelled them.
-    #[test]
-    fn like_terms_sum_and_cancel() {
-        let affine = |lines: &[&str]| {
-            let mut given = String::from("for i in 0..8:\n    x = load X[i]\n");
-            for line in lines {
-                given.push_str(&format!("    {line}\n"));
-            }
-            given.push_str("    O[i] = o");
-            text(&normalize_body(&body(&given)).unwrap())
-        };
-        assert_eq!(
-            affine(&[
-                "let f32 c = 3.0",
-                "t = multiply(x, c)",
-                "s = add(t, x)",
-                "o = subtract(s, x)"
-            ]),
-            "for a0 in 0..8:\n    in0 = load X[a0]\n    v0 = 3.0 * in0\n    O[a0] = v0"
-        );
-        // Every term cancels: the value is the integer zero (no literal fed it, and `x` is untyped), which the store
-        // reads, and nothing loads `X`.
-        assert_eq!(
-            affine(&["o = subtract(x, x)"]),
-            "let v0 = 0\nfor a0 in 0..8:\n    O[a0] = v0"
-        );
     }
 }

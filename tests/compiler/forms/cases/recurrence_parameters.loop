@@ -1,0 +1,36 @@
+# A recurrence walked with one parameter of 16, and with two of 4 read only together, each summed over all of its
+# cells: one subroutine, with one parameter. A parameter is a coordinate, cut where a read of its body needs it and one
+# parameter otherwise.
+# body
+sub walk(t in 0..4, c in 0..16) -> v seed 0.0:
+  old = recur(t - 1, c)
+  f32 x = load X[t, c]
+  v = old + x
+for t in 0..4:
+  for c in 0..16:
+    v = call walk[X](t, c)
+    acc <- add(acc, v) over c
+  O[t] = acc
+# body
+sub walk(t in 0..4, a in 0..4, b in 0..4) -> v seed 0.0:
+  old = recur(t - 1, a, b)
+  f32 x = load X[t, 4 * a + b]
+  v = old + x
+for t in 0..4:
+  for a in 0..4:
+    for b in 0..4 seed=false:
+      v = call walk[X](t, a, b)
+      acc <- add(acc, v) over a, b
+  O[t] = acc
+# form
+sub s_58e6589a9084(p0 in 0..4, p1 in 0..16) -> v1 seed 0.0:
+  f32 in0 = load X[p0, p1]
+  v0 = recur(p0 - 1, p1)
+  v1 = in0 + v0
+sub s_9175a8b65c73(p0 in 0..4) -> acc0:
+  for a0 in 0..16:
+    v0 = call s_58e6589a9084[X](p0, a0)
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..4:
+  v0 = call s_9175a8b65c73[X](a0)
+  O[a0] = v0

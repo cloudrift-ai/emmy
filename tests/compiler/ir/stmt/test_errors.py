@@ -6,7 +6,7 @@ import pytest
 
 from emmy.compiler.ir.expression import Expression, Var
 from emmy.compiler.ir.kernel import ir as kernel_ir
-from emmy.compiler.ir.stmt import Body, normalize_body, parse_body
+from emmy.compiler.ir.stmt import Body, parse_body
 
 _CALLS = """
 sub f(r in 0..4) -> s:
@@ -25,11 +25,10 @@ def _two_subroutines_of_one_name() -> str:
     ("raise_it", "message"),
     [
         (lambda: parse_body("x = load"), "line 1: "),
-        (lambda: parse_body("sub f(r in 0..4) -> s:\n    s = exp(r)\nx = call f[a](1, 2)\nO[] = x"), "line 3: subroutine arguments"),
+        (lambda: parse_body("sub f(r in 0..4) -> s:\n    s = exp(r)\nx = call f[](1, 2)\nO[] = x"), "line 3: subroutine arguments"),
         (_two_subroutines_of_one_name, "subroutine"),
         (lambda: Expression.from_wire("a +"), "position 3"),
         (lambda: str(Var("a`b")), "no spelling"),
-        (lambda: normalize_body(parse_body(_CALLS)), "no normal form"),
         (lambda: kernel_ir.WgmmaMma(c_frags=("c0",), b_desc="bD", shape=(16, 8, 16), a_desc="aD"), "m64n"),
         (
             lambda: kernel_ir.WgmmaMma(c_frags=tuple(f"c{i}" for i in range(8)), b_desc="bD", shape=(64, 64, 16), a_desc="aD", a_frag="a"),
@@ -42,7 +41,6 @@ def _two_subroutines_of_one_name() -> str:
         "two-subroutines",
         "expression-wire",
         "backtick-name",
-        "call-normal-form",
         "wgmma-shape",
         "wgmma-operands",
     ],

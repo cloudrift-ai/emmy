@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import Expression
-from emmy.compiler.ir.stmt import Accum, Body, Carry, Cond, Loop, Statement, Write
+from emmy.compiler.ir.stmt import Accum, Body, Cond, Loop, Statement, Write
 
 
 @dataclass(frozen=True)
@@ -41,12 +40,6 @@ class BodyAnalysis:
       for ``Accum`` defs.
     - ``writes``: every ``Write`` stmt paired with the ``Scope`` it sits
       in — one entry per output, in body order.
-    - ``guards``: the predicate of the bare ``Cond`` a ``Write`` sits in, by the write's identity: a
-      store that runs only where its guard holds (a scatter pointed past the end stores nothing).
-    - ``live_axes``: SSA name → axis names transitively reachable through
-      Expression subtrees (``Load.index``, ``SelectBranch.select``) while resolving
-      the stmt's dep chain. For an ``Accum``, the reduce axis is excluded
-      since it gets freshened at emission time.
     """
 
     body: Body
@@ -54,8 +47,6 @@ class BodyAnalysis:
     scopes: dict[str, Scope]
     reduce_axes: dict[str, Axis]
     writes: tuple[tuple[Write, Scope], ...]
-    live_axes: dict[str, frozenset[str]]
-    guards: dict[int, Expression] = field(default_factory=dict)
 
     @classmethod
     def from_body(cls, body: Body, enclosing: tuple[Axis, ...] = ()) -> BodyAnalysis:
@@ -65,15 +56,12 @@ class BodyAnalysis:
         scopes: dict[str, Scope] = {}
         reduce_axes: dict[str, Axis] = {}
         writes: list[tuple[Write, Scope]] = []
-        guards: dict[int, Expression] = {}
 
         def walk(stmts: Body, scope: Scope) -> None:
             for s in stmts:
                 if isinstance(s, Loop):
                     walk(s.body, scope.nest(s.axis))
                 elif isinstance(s, Cond):
-                    if not s.else_body:
-                        guards.update((id(w), s.cond) for w in s.body if isinstance(w, Write))
                     walk(s.body, scope)
                     walk(s.else_body, scope)
                 elif isinstance(s, Accum):
@@ -87,7 +75,7 @@ class BodyAnalysis:
                         scopes[s.name] = scope
                 elif isinstance(s, Write):
                     writes.append((s, scope))
-                elif not isinstance(s, Carry):
+                else:
                     # Every other defining leaf — a load, an assignment, a selection, a call, a ``Let`` binding a
                     # literal or an index — binds its names at this scope; one it does not define reads as external.
                     for name in s.defines():
@@ -95,17 +83,12 @@ class BodyAnalysis:
                         scopes[name] = scope
 
         walk(body, Scope(enclosing))
-        bound = body
-        for axis in reversed(enclosing):
-            bound = Body((Loop(axis, bound),))
         return BodyAnalysis(
             body=body,
             defs=defs,
             scopes=scopes,
             reduce_axes=reduce_axes,
             writes=tuple(writes),
-            live_axes=bound.axis_dependencies,
-            guards=guards,
         )
 
     def observes_running_accumulator(self, write: Write, scope: Scope) -> bool:

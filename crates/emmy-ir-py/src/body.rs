@@ -1,10 +1,12 @@
 //! `Body`, `Subroutine` and `Cone` as Python classes, and the module's functions over bodies and statements.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use emmy_ir::Name;
-use emmy_ir::body::{Body, StmtRef, Subroutine, exposed_defines, free_names};
+use emmy_ir::body::{Body, Seed, StmtRef, Subroutine, exposed_defines, free_names};
+use emmy_ir::expr::Expression;
+use emmy_ir::normalize::{canonical_contents, with_content, with_contents};
 use emmy_ir::statement::Statement;
 use emmy_ir::text::{body_lines, body_text, parse_body as parse_body_text};
 use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
@@ -12,8 +14,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PySlice, PyString, PyTuple, PyType};
 
 use crate::convert::{
-    IntoPyErr, PyField, Slots, cached, located, name_from_py, slots, statement_from_py, str_tuple,
-    translate,
+    IntoPyErr, PyField, Slots, cached, dtype_to_py, located, name_from_py, slots,
+    statement_from_py, str_tuple, translate,
 };
 use crate::expression::{PyExpression, renames_from_py};
 use crate::statement::{PyStatement, statement_type_of, statements_from_py, wrap_statement};
@@ -23,25 +25,34 @@ use crate::statement::{PyStatement, statement_type_of, statements_from_py, wrap_
 /// Python object. An entry outlives its body only until the next purge.
 type Wrappers = Arc<[OnceLock<Py<PyAny>>]>;
 
-/// How many entries a table grows by between two purges of its dead ones.
+/// The fewest inserts between two purges of a table's dead entries.
 const PURGE_EVERY: usize = 1024;
 
 /// A table of per-object state on this side of the boundary, keyed by the shared object's address while it lives:
 /// a body's statement wrappers, a subroutine's one Python object. An entry outlives its object only until the next
-/// purge, every `PURGE_EVERY` inserts or from Python's `clear_memos`; the table is not bounded (a live object keeps
-/// its one wrapper).
-struct Tables<T, V> {
+/// purge; the table is not bounded (a live object keeps its one wrapper). A purge walks every entry, so the next one
+/// waits for as many inserts as the purge left entries alive, never fewer than `PURGE_EVERY`: an insert costs a
+/// constant share of the walks whatever the table holds. (A purge due at every length that was a multiple of
+/// `PURGE_EVERY` walked the whole table on every insert that took a dead object's address, which a body made and
+/// dropped in a loop does every time.)
+pub(crate) struct Tables<T, V> {
     entries: HashMap<usize, (std::sync::Weak<T>, V)>,
+    /// Inserts since the last purge.
+    inserts: usize,
+    /// Inserts the next purge waits for.
+    budget: usize,
 }
 
 impl<T, V> Tables<T, V> {
     fn new() -> Tables<T, V> {
         Tables {
             entries: HashMap::new(),
+            inserts: 0,
+            budget: PURGE_EVERY,
         }
     }
 
-    fn get<R>(&mut self, object: &Arc<T>, read: impl FnOnce(&V) -> R) -> Option<R> {
+    pub(crate) fn get<R>(&mut self, object: &Arc<T>, read: impl FnOnce(&V) -> R) -> Option<R> {
         self.entries
             .get(&(Arc::as_ptr(object) as usize))
             .and_then(|(alive, value)| {
@@ -54,7 +65,7 @@ impl<T, V> Tables<T, V> {
 
     /// Remember `value` for `object`: the value a dead object at the same address left, for the caller to drop
     /// outside the lock, and whether the table is due for a purge.
-    fn insert(&mut self, object: &Arc<T>, value: V) -> (Option<V>, bool) {
+    pub(crate) fn insert(&mut self, object: &Arc<T>, value: V) -> (Option<V>, bool) {
         let old = self
             .entries
             .insert(
@@ -62,21 +73,29 @@ impl<T, V> Tables<T, V> {
                 (Arc::downgrade(object), value),
             )
             .map(|(_, old)| old);
-        (old, self.entries.len().is_multiple_of(PURGE_EVERY))
+        self.inserts += 1;
+        let due = self.inserts >= self.budget;
+        if due {
+            self.inserts = 0;
+        }
+        (old, due)
     }
 
     /// The values of every entry whose object is gone, removed from the table.
     fn dead(&mut self) -> Vec<V> {
-        self.entries
+        let dead = self
+            .entries
             .extract_if(|_, (alive, _)| alive.strong_count() == 0)
             .map(|(_, (_, value))| value)
-            .collect()
+            .collect();
+        self.budget = self.entries.len().max(PURGE_EVERY);
+        dead
     }
 }
 
 /// Drop the dead entries of `tables`, outside its lock: a value may hold Python objects whose finalizers come back
 /// here, and the objects it held may have kept other entries alive, so the purge runs again while it frees any.
-fn purge<T, V>(table: &Table<T, V>) {
+pub(crate) fn purge<T, V>(table: &Table<T, V>) {
     loop {
         let dead = table.lock().dead();
         if dead.is_empty() {
@@ -87,16 +106,16 @@ fn purge<T, V>(table: &Table<T, V>) {
 }
 
 /// A table behind its lock: what the statics hold.
-struct Table<T, V>(Mutex<Tables<T, V>>);
+pub(crate) struct Table<T, V>(Mutex<Tables<T, V>>);
 
 impl<T, V> Table<T, V> {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Tables<T, V>> {
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, Tables<T, V>> {
         emmy_ir::locked(&self.0)
     }
 }
 
 /// The one table under `cell`, built on first use.
-fn tables<T: Send + Sync + 'static, V: Send + 'static>(
+pub(crate) fn tables<T: Send + Sync + 'static, V: Send + 'static>(
     cell: &'static OnceLock<Table<T, V>>,
 ) -> &'static Table<T, V> {
     cell.get_or_init(|| Table(Mutex::new(Tables::new())))
@@ -127,6 +146,21 @@ fn wrappers(body: &Body) -> Wrappers {
 #[pyclass(frozen, module = "emmy.compiler.ir.stmt", name = "Body")]
 pub struct PyBody {
     pub body: Body,
+}
+
+/// What a walk that calls into Python stops at: what the call raised, or the crate's own error.
+struct Raised(PyErr);
+
+impl From<PyErr> for Raised {
+    fn from(raised: PyErr) -> Raised {
+        Raised(raised)
+    }
+}
+
+impl From<emmy_ir::Error> for Raised {
+    fn from(error: emmy_ir::Error) -> Raised {
+        Raised(translate(error))
+    }
 }
 
 impl PyBody {
@@ -277,6 +311,13 @@ impl PyBody {
         self.body.content_hash()
     }
 
+    /// The hash of the body's exact form, size hints and windows included: what a memo keys on beside the body,
+    /// since equality leaves both out.
+    #[getter]
+    fn exact_hash(&self) -> u64 {
+        self.body.exact_hash()
+    }
+
     /// The body's text, which `parse_body` reads back to an equal body.
     fn __str__(&self) -> PyResult<String> {
         body_text(&self.body).py()
@@ -301,11 +342,14 @@ impl PyBody {
         PyBody::wrap(py, &Body::new(stmts))
     }
 
-    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<(Bound<'py, PyAny>, (String,))> {
+    fn __reduce__<'py>(
+        slf: &Bound<'py, Self>,
+    ) -> PyResult<(Bound<'py, PyAny>, (String, Contents))> {
         let module = slf.py().import("emmy.emmy_ir")?;
+        let body = &slf.get().body;
         Ok((
-            module.getattr("parse_body")?,
-            (body_text(&slf.get().body).py()?,),
+            module.getattr("_body_from_text")?,
+            (body_text(body).py()?, contents_of(body)?),
         ))
     }
 
@@ -402,6 +446,59 @@ impl PyBody {
         frozenset(py, self.body.ssa_uses().iter().cloned())
     }
 
+    /// Every name a statement of this body defines, at any depth.
+    #[getter]
+    fn defined<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyFrozenSet>> {
+        frozenset(py, self.body.defined().iter().copied())
+    }
+
+    /// Every name this body reads from the scope around it, less what it defines or binds.
+    #[getter]
+    fn free<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyFrozenSet>> {
+        frozenset(py, self.body.free().iter().copied())
+    }
+
+    /// Each read of a name with no definition ahead of it in the scopes around the read, as ``(statement, name)``.
+    fn unbound_reads<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let out = PyList::empty(py);
+        for (stmt, name) in self.body.unbound_reads() {
+            out.append((wrap_statement(py, &stmt)?, name.as_ref()))?;
+        }
+        Ok(out)
+    }
+
+    /// ``(reads, writes)``: the external buffers this body reads and writes, first use order, less its kernel-local
+    /// declarations.
+    #[getter]
+    fn buffers<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        let (reads, writes) = self.body.buffers();
+        PyTuple::new(py, [str_tuple(py, reads)?, str_tuple(py, writes)?])
+    }
+
+    /// The element type the loads of each buffer say, in this body and in every subroutine it reaches: ``None``
+    /// for a buffer a load of which says none.
+    #[getter]
+    fn load_types<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let said = PyDict::new(py);
+        for (name, dtype) in self.body.load_types().py()? {
+            let dtype = dtype.map(|dtype| dtype_to_py(py, &dtype)).transpose()?;
+            said.set_item(name.as_ref(), dtype)?;
+        }
+        Ok(said)
+    }
+
+    /// This body cut to what ``roots`` need, nested bodies cut too; a statement that writes a buffer stays.
+    fn pruned<'py>(
+        &self,
+        py: Python<'py>,
+        roots: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyBody>> {
+        let roots: PyResult<Vec<Name>> =
+            roots.try_iter()?.map(|item| name_from_py(&item?)).collect();
+        let result = self.body.pruned(&roots?).py()?;
+        PyBody::wrap(py, &result)
+    }
+
     /// Each SSA definition to the axes its value depends on.
     #[getter]
     fn axis_dependencies<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
@@ -476,6 +573,47 @@ impl PyBody {
         PyBody::wrap(py, &mapped)
     }
 
+    /// This body with every subroutine it reaches, through calls and seeds, what `function` makes of it: called once
+    /// for each, after the ones it reads (`Body::map_reached`).
+    fn map_reached<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+        function: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyBody>> {
+        let body = &slf.get().body;
+        let mapped = body
+            .map_reached(&mut |target| -> Result<_, Raised> {
+                let made = function.call1((PySubroutine::wrap(py, &target)?,))?;
+                Ok(made
+                    .cast::<PySubroutine>()
+                    .map_err(PyErr::from)?
+                    .get()
+                    .sub
+                    .clone())
+            })
+            .map_err(|raised| raised.0)?;
+        match mapped.ptr_eq(body) {
+            true => Ok(slf.clone()),
+            false => PyBody::wrap(py, &mapped),
+        }
+    }
+
+    /// Every subroutine the body reaches, through calls and seeds, each once and after the ones it reads.
+    fn reached<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        let mut found = Vec::new();
+        self.body
+            .map_reached(&mut |target| {
+                found.push(target.clone());
+                Ok::<_, emmy_ir::Error>(target)
+            })
+            .py()?;
+        let wrapped: PyResult<Vec<_>> = found
+            .iter()
+            .map(|sub| PySubroutine::wrap(py, sub))
+            .collect();
+        PyTuple::new(py, wrapped?)
+    }
+
     /// Matching statements in pre-order.
     #[pyo3(signature = (*types))]
     fn iter_of_type<'py>(
@@ -533,17 +671,6 @@ impl PyBody {
     }
 
     #[getter]
-    fn carries<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        let items: PyResult<Vec<Bound<'py, PyAny>>> = self
-            .body
-            .carries()
-            .iter()
-            .map(|here| wrap_ref(py, here))
-            .collect();
-        PyTuple::new(py, items?)
-    }
-
-    #[getter]
     fn accums<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         let items: PyResult<Vec<Bound<'py, PyAny>>> = self
             .body
@@ -565,12 +692,11 @@ impl PyBody {
         PyTuple::new(py, items?)
     }
 
-    /// The identity key and the buffers in role order, under the clustered or exact reading and the given colors.
-    #[pyo3(signature = (cluster, colors = None))]
+    /// The identity key and the buffers in role order, under the given colors.
+    #[pyo3(signature = (colors = None))]
     fn _identity<'py>(
         &self,
         py: Python<'py>,
-        cluster: bool,
         colors: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<(String, Bound<'py, PyTuple>)> {
         let colors: Option<HashMap<Name, String>> = colors
@@ -581,8 +707,8 @@ impl PyBody {
             })
             .transpose()?;
         let identity =
-            emmy_ir::identity::canonicalize_identity(&self.body, cluster, colors.as_ref()).py()?;
-        Ok((identity.key, str_tuple(py, &identity.arguments)?))
+            emmy_ir::identity::canonicalize_identity(&self.body, colors.as_ref()).py()?;
+        Ok((identity.key.hex(), str_tuple(py, &identity.arguments)?))
     }
 }
 
@@ -659,19 +785,37 @@ impl PySubroutine {
 #[pymethods]
 impl PySubroutine {
     #[new]
+    #[pyo3(signature = (name, axes, body, result, seed=None))]
     fn new(
         name: &str,
         axes: &Bound<'_, PyAny>,
         body: &Bound<'_, PyAny>,
         result: &str,
+        seed: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<PySubroutine> {
         let (axes, _) = <emmy_ir::field::Axes as PyField>::from_py(axes)?;
         let body = PyBody::from_iterable(body)?;
-        let sub = Subroutine::new(name.into(), axes, body, result.into()).py()?;
+        let seed = seed.map(seed_from_py).transpose()?;
+        let sub = Subroutine::new(name.into(), axes, body, result.into(), seed).py()?;
         Ok(PySubroutine {
             sub,
             slots: slots(4),
         })
+    }
+
+    /// The value before the first step, where this is a recurrence: a subroutine over the cell, or a `Literal`.
+    #[getter]
+    fn seed<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        self.sub
+            .seed
+            .as_ref()
+            .map(|seed| match seed {
+                Seed::Value(seed) => Ok(PySubroutine::wrap(py, seed)?.into_any()),
+                Seed::Number(number) => Ok(Expression::literal(number.value, number.dtype)
+                    .to_py(py)?
+                    .into_bound(py)),
+            })
+            .transpose()
     }
 
     #[getter]
@@ -700,15 +844,62 @@ impl PySubroutine {
         })
     }
 
+    /// The dtype of what it returns (`emmy_ir::types::returned_type`), by name; `None` where its body does not say it.
+    #[getter]
+    fn dtype(&self) -> Option<&'static str> {
+        emmy_ir::types::returned_type(&self.sub).map(|dtype| dtype.text())
+    }
+
     /// The buffers the body reads, each once.
     #[getter]
     fn buffers<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         str_tuple(py, &self.sub.buffers)
     }
 
+    /// Whether this is a value of a step: it has no seed and reads a recurrence a step back, the one its call
+    /// names or whose step holds its call.
+    #[getter]
+    fn open(&self) -> bool {
+        self.sub.is_open()
+    }
+
     #[getter]
     fn params<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         str_tuple(py, &self.sub.params())
+    }
+
+    /// One subroutine is one key, whichever Python object holds it: the one a constructor returned or the one a
+    /// call hands out.
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+        other
+            .cast::<PySubroutine>()
+            .is_ok_and(|other| Arc::ptr_eq(&other.get().sub, &self.sub))
+    }
+
+    fn __hash__(&self) -> usize {
+        Arc::as_ptr(&self.sub) as usize
+    }
+
+    /// This subroutine with `body` for its own, over `axes` where they are given: itself where nothing changed.
+    #[pyo3(signature = (body, axes=None))]
+    fn with_body<'py>(
+        &self,
+        py: Python<'py>,
+        body: &Bound<'py, PyAny>,
+        axes: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PySubroutine>> {
+        let axes = match axes {
+            Some(axes) if !axes.is(&self.axes(py)?) => {
+                <emmy_ir::field::Axes as PyField>::from_py(axes)?.0
+            }
+            _ => self.sub.axes.clone(),
+        };
+        let body = PyBody::from_iterable(body)?;
+        let made = self
+            .sub
+            .with_parts(axes, body, self.sub.seed.clone())
+            .py()?;
+        PySubroutine::wrap(py, &made)
     }
 
     /// Rebind the captured buffers once for all calls sharing this definition.
@@ -730,19 +921,37 @@ impl PySubroutine {
 
     fn __reduce__<'py>(
         slf: &Bound<'py, Self>,
-    ) -> PyResult<(Bound<'py, PyType>, Bound<'py, PyTuple>)> {
+    ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
         let this = slf.get();
+        let py = slf.py();
         let parts = [
-            this.name(slf.py())?,
-            this.axes(slf.py())?,
-            this.body(slf.py())?,
-            this.result(slf.py())?,
+            this.name(py)?,
+            this.axes(py)?,
+            this.body(py)?,
+            this.result(py)?,
+            this.seed(py)?.unwrap_or_else(|| py.None().into_bound(py)),
+            this.sub.canonical.as_deref().into_pyobject(py)?,
         ];
-        Ok((slf.get_type(), PyTuple::new(slf.py(), parts)?))
+        let module = py.import("emmy.emmy_ir")?;
+        Ok((
+            module.getattr("_subroutine_from_parts")?,
+            PyTuple::new(py, parts)?,
+        ))
     }
 
     fn __repr__(&self) -> String {
         format!("Subroutine({:?})", &*self.sub.name)
+    }
+}
+
+/// A recurrence's seed from Python: a `Subroutine`, or a number.
+fn seed_from_py(seed: &Bound<'_, PyAny>) -> PyResult<Seed> {
+    if let Ok(value) = seed.cast::<PySubroutine>() {
+        return Ok(Seed::Value(value.get().sub.clone()));
+    }
+    match <Expression as PyField>::from_py(seed)?.0.as_literal() {
+        Some(number) => Ok(Seed::Number(number.clone())),
+        None => Err(PyTypeError::new_err("a seed is a Subroutine or a Literal")),
     }
 }
 
@@ -752,6 +961,59 @@ impl PySubroutine {
 #[pyfunction]
 pub fn parse_body<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyBody>> {
     PyBody::wrap(py, &parse_body_text(text).py()?)
+}
+
+/// The canonical subroutines a body calls, by name with the content of each: what a pickle carries beside the
+/// body's text, which holds their statements and not that they are canonical.
+pub type Contents = Vec<(String, String)>;
+
+pub fn contents_of(body: &Body) -> PyResult<Contents> {
+    Ok(canonical_contents(body)
+        .py()?
+        .into_iter()
+        .map(|(name, content)| (name.to_string(), content.to_string()))
+        .collect())
+}
+
+/// `body`, read back from the text of a body whose canonical subroutines were `contents`, as that body.
+pub fn read_back(body: &Body, contents: Contents) -> PyResult<Body> {
+    let contents: Vec<(Name, Arc<str>)> = contents
+        .iter()
+        .map(|(name, content)| (Name::from(name.as_str()), Arc::from(content.as_str())))
+        .collect();
+    with_contents(body, &contents).py()
+}
+
+/// A pickled body: its text, and its canonical subroutines (`Contents`).
+#[pyfunction]
+pub fn _body_from_text<'py>(
+    py: Python<'py>,
+    text: &str,
+    contents: Contents,
+) -> PyResult<Bound<'py, PyBody>> {
+    PyBody::wrap(py, &read_back(&parse_body_text(text).py()?, contents)?)
+}
+
+/// A pickled subroutine: its parts, each read back already, and its content where it was canonical.
+#[pyfunction]
+#[pyo3(signature = (name, axes, body, result, seed, content))]
+pub fn _subroutine_from_parts<'py>(
+    py: Python<'py>,
+    name: &str,
+    axes: &Bound<'py, PyAny>,
+    body: &Bound<'py, PyAny>,
+    result: &str,
+    seed: Option<&Bound<'py, PyAny>>,
+    content: Option<&str>,
+) -> PyResult<Bound<'py, PySubroutine>> {
+    let sub = PySubroutine::new(name, axes, body, result, seed)?.sub;
+    PySubroutine::wrap(
+        py,
+        &match content {
+            Some(content) => with_content(&sub, Arc::from(content)),
+            None => sub,
+        },
+    )
 }
 
 /// The lines of a body's text, each starting with `indent`.
@@ -774,12 +1036,298 @@ pub fn normalize_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBo
     }
 }
 
+/// The canonical form of a subroutine: named by its content, its body in normal form.
 #[pyfunction]
-pub fn prepare_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
-    PyBody::wrap(
-        body.py(),
-        &emmy_ir::normalize::prepare_body(&PyBody::from_iterable(body)?).py()?,
-    )
+pub fn canonical_subroutine<'py>(
+    sub: &Bound<'py, PySubroutine>,
+) -> PyResult<Bound<'py, PySubroutine>> {
+    let canonical = emmy_ir::normalize::canonical_subroutine(&sub.get().sub).py()?;
+    PySubroutine::wrap(sub.py(), &canonical)
+}
+
+/// The optimizing half of the normal form, with the order and the names as they stand.
+#[pyfunction]
+pub fn optimize_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
+    let optimized = emmy_ir::normalize::optimize_body(&PyBody::from_iterable(body)?).py()?;
+    match body.cast::<PyBody>() {
+        Ok(given) if given.get().body.ptr_eq(&optimized) => Ok(given.clone()),
+        _ => PyBody::wrap(body.py(), &optimized),
+    }
+}
+
+/// Check that a body is typed in full (`emmy_ir::types`): `buffers` maps each buffer the body reads or writes by
+/// name to its element dtype. Raises `TypeError` naming the first statement that leaves a type or a conversion out.
+#[pyfunction]
+pub fn check_types(body: &Bound<'_, PyAny>, buffers: HashMap<String, String>) -> PyResult<()> {
+    let buffers: emmy_ir::Result<HashMap<Name, emmy_ir::dtype::DType>> = buffers
+        .iter()
+        .map(|(name, dtype)| Ok((Name::new(name), dtype.parse()?)))
+        .collect();
+    emmy_ir::types::check_types(&PyBody::from_iterable(body)?, &buffers.py()?).py()
+}
+
+/// Check that a body is a code generator's input (`emmy_ir::input`): typed in full as `check_types` holds it, every
+/// access of a buffer outside `paged` one flat index, and no loop left asking for unrolling. Raises naming the first
+/// statement that fails.
+#[pyfunction]
+#[pyo3(signature = (body, buffers, paged=Vec::new()))]
+pub fn check_input(
+    body: &Bound<'_, PyAny>,
+    buffers: HashMap<String, String>,
+    paged: Vec<String>,
+) -> PyResult<()> {
+    let buffers: emmy_ir::Result<HashMap<Name, emmy_ir::dtype::DType>> = buffers
+        .iter()
+        .map(|(name, dtype)| Ok((Name::new(name), dtype.parse()?)))
+        .collect();
+    let paged = paged.iter().map(|name| Name::new(name)).collect();
+    emmy_ir::input::check_input(&PyBody::from_iterable(body)?, &buffers.py()?, &paged).py()
+}
+
+/// A body with every subroutine computed where it is read: each call expanded and the normal form of the operations
+/// taken, with no subroutine made (`emmy_ir::normalize::written_out`). The body itself when that is what it is.
+#[pyfunction]
+pub fn written_out<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
+    let written = emmy_ir::normalize::written_out(&PyBody::from_iterable(body)?).py()?;
+    match body.cast::<PyBody>() {
+        Ok(given) if given.get().body.ptr_eq(&written) => Ok(given.clone()),
+        _ => PyBody::wrap(body.py(), &written),
+    }
+}
+
+/// The statements and loops of each scope in the order of the kernel's `stores`, a store of a buffer ahead of what
+/// loads it (`emmy_ir::body::in_store_order`). `outside` maps each value the body reads that it does not compute to the
+/// buffers that value loads.
+#[pyfunction]
+#[pyo3(signature = (body, stores, outside = None))]
+pub fn in_store_order<'py>(
+    body: &Bound<'py, PyAny>,
+    stores: Vec<Bound<'py, PyAny>>,
+    outside: Option<HashMap<String, Vec<String>>>,
+) -> PyResult<Bound<'py, PyBody>> {
+    let stores: Vec<_> = stores
+        .iter()
+        .map(statement_from_py)
+        .collect::<PyResult<_>>()?;
+    let stores: Vec<&Statement> = stores.iter().map(|store| &**store).collect();
+    let outside = outside
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, buffers)| {
+            (
+                Name::from(name.as_str()),
+                buffers
+                    .iter()
+                    .map(|buffer| Name::from(buffer.as_str()))
+                    .collect(),
+            )
+        })
+        .collect();
+    let ordered = emmy_ir::body::in_store_order(&PyBody::from_iterable(body)?, &stores, &outside);
+    PyBody::wrap(body.py(), &ordered)
+}
+
+/// A kernel with every free loop over the digits its reads say, as a reader that reasons in loops takes it
+/// (`emmy_ir::normalize::loops_in_their_digits`). The body itself when that is what it is.
+#[pyfunction]
+pub fn loops_in_their_digits<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
+    let read = emmy_ir::normalize::loops_in_their_digits(&PyBody::from_iterable(body)?).py()?;
+    match body.cast::<PyBody>() {
+        Ok(given) if given.get().body.ptr_eq(&read) => Ok(given.clone()),
+        _ => PyBody::wrap(body.py(), &read),
+    }
+}
+
+/// What a step does with the state it carries (`emmy_ir::normalize::state_step`): the cells it changes, each as the test
+/// that holds there, the tests that fail there and the name of the value stored, and the names of the loads of the state
+/// that find its seed. Raises `NotTold` where the kernel does not say.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn state_step<'py>(
+    body: &Bound<'py, PyAny>,
+    state: &str,
+) -> PyResult<(
+    Vec<(Bound<'py, PyAny>, Vec<Bound<'py, PyAny>>, String)>,
+    Vec<String>,
+)> {
+    let py = body.py();
+    let found = emmy_ir::normalize::state_step(&PyBody::from_iterable(body)?, state.into()).py()?;
+    let changed = (found.changed.iter())
+        .map(|each| {
+            let failed = each.failed.iter().map(|test| PyExpression::wrap(py, test));
+            Ok((
+                PyExpression::wrap(py, &each.test)?,
+                failed.collect::<PyResult<_>>()?,
+                each.value.to_string(),
+            ))
+        })
+        .collect::<PyResult<_>>()?;
+    Ok((changed, found.seeded.iter().map(Name::to_string).collect()))
+}
+
+/// The type each buffer is declared at, read off its name.
+fn declared(buffers: &HashMap<String, String>) -> PyResult<emmy_ir::fingerprint::Buffers> {
+    let declared: emmy_ir::Result<_> = (buffers.iter())
+        .map(|(name, dtype)| Ok((Name::new(name), dtype.parse()?)))
+        .collect();
+    declared.py()
+}
+
+/// The fingerprint of a kernel (`emmy_ir::fingerprint`) as 32 hex digits, the hash of what it stores: with `named`, its buffers told by their
+/// names, else its key, which follows no name. With no `cells` it is taken as a key is, with every trip free;
+/// `"every"` asks for the run over every cell. `buffers` maps a buffer to the dtype it is declared at: a cell is loaded at that type and a store rounds to it. A kernel the run does not
+/// cover raises `NotTold`, which names what it met.
+#[pyfunction]
+#[pyo3(signature = (body, limit, named, cells=None, buffers=HashMap::new()))]
+pub fn fingerprint(
+    body: &Bound<'_, PyAny>,
+    limit: u64,
+    named: bool,
+    cells: Option<&str>,
+    buffers: HashMap<String, String>,
+) -> PyResult<String> {
+    use emmy_ir::fingerprint::{Cells, Kernel, by_name, fingerprint_of, key_of};
+    let body = PyBody::from_iterable(body)?;
+    let buffers = declared(&buffers)?;
+    let told = |kernel: Kernel| match named {
+        true => fingerprint_of(kernel, &by_name),
+        false => key_of(kernel),
+    };
+    let cells = match cells {
+        None => Cells::Free,
+        Some("every") => Cells::Every,
+        Some(other) => {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "cells is \"every\" or None, not {other:?}"
+            )));
+        }
+    };
+    let found = told(Kernel::of(&body, &buffers, limit, cells));
+    Ok(found.py()?.text())
+}
+
+/// A key as Python has it: its hash, its text, the label of each buffer, and the sizes.
+type LabelledKey = (String, String, HashMap<String, Option<u64>>, Vec<String>);
+
+/// A kernel's key (`emmy_ir::fingerprint::labelled`): its hash as `fingerprint` gives it, the text that decides where two
+/// hashes are one, and what matches the kernel to another of that text: the label of each buffer by its name, `None` for one that no stored cell depends
+/// on, and the named sizes in the order the key placed them. A kernel with no key raises `NotTold`.
+#[pyfunction]
+#[pyo3(signature = (body, limit, buffers=HashMap::new()))]
+pub fn labelled_key(
+    body: &Bound<'_, PyAny>,
+    limit: u64,
+    buffers: HashMap<String, String>,
+) -> PyResult<LabelledKey> {
+    use emmy_ir::fingerprint::{Cells, Kernel, labelled};
+    let body = PyBody::from_iterable(body)?;
+    let buffers = declared(&buffers)?;
+    let found = labelled(Kernel::of(&body, &buffers, limit, Cells::Free)).py()?;
+    let labels = found.buffers.iter();
+    Ok((
+        found.found.text(),
+        found.text,
+        labels
+            .map(|(name, label)| (name.to_string(), *label))
+            .collect(),
+        found.sizes.iter().map(Name::to_string).collect(),
+    ))
+}
+
+/// The fingerprints of several kernels, as a key is taken (`emmy_ir::fingerprint::alike`): what a comparison of two
+/// kernels reads. With `named`, the buffers are told
+/// by their names, else each kernel by its key.
+#[pyfunction]
+pub fn fingerprints_alike(
+    bodies: Vec<Bound<'_, PyAny>>,
+    limit: u64,
+    named: bool,
+) -> PyResult<Vec<String>> {
+    use emmy_ir::fingerprint::{Kernel, alike, by_name, fingerprint_of, key_of};
+    let bodies: Vec<_> = (bodies.iter())
+        .map(PyBody::from_iterable)
+        .collect::<PyResult<_>>()?;
+    let held: Vec<&emmy_ir::body::Body> = bodies.iter().collect();
+    let told = |kernel: Kernel| match named {
+        true => fingerprint_of(kernel, &by_name),
+        false => key_of(kernel),
+    };
+    let found = alike(&held, &HashMap::new(), limit, &told);
+    found
+        .into_iter()
+        .map(|found| Ok(found.py()?.text()))
+        .collect()
+}
+
+/// A kernel in normal form with the values of its steps computed where they are read, its other subroutines kept
+/// (`emmy_ir::normalize::steps_written_out`). The body itself when that is what it is.
+#[pyfunction]
+pub fn steps_written_out<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
+    let written = emmy_ir::normalize::steps_written_out(&PyBody::from_iterable(body)?).py()?;
+    match body.cast::<PyBody>() {
+        Ok(given) if given.get().body.ptr_eq(&written) => Ok(given.clone()),
+        _ => PyBody::wrap(body.py(), &written),
+    }
+}
+
+/// A kernel with every reduction a call of a subroutine, as its reader takes it
+/// (`emmy_ir::normalize::reductions_outlined`): what a cut reads.
+#[pyfunction]
+pub fn reductions_outlined<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
+    let outlined = emmy_ir::normalize::reductions_outlined(&PyBody::from_iterable(body)?).py()?;
+    PyBody::wrap(body.py(), &outlined)
+}
+
+/// Each value `body` reaches that is some of the cells of one of `stored`, with that one and the cell of it each cell of
+/// the value is, over the value's own parameters (`emmy_ir::normalize::parts_of`).
+#[pyfunction]
+pub fn parts_of<'py>(
+    body: &Bound<'py, PyAny>,
+    stored: Vec<PyRef<'py, PySubroutine>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let py = body.py();
+    let wholes: Vec<_> = stored.iter().map(|sub| sub.sub.clone()).collect();
+    let out = PyDict::new(py);
+    for (part, whole, cell) in
+        emmy_ir::normalize::parts_of(&PyBody::from_iterable(body)?, &wholes).py()?
+    {
+        let of = (
+            PySubroutine::wrap(py, &wholes[whole])?,
+            emmy_ir::field::Exprs::from(cell).to_py(py)?,
+        );
+        out.set_item(PySubroutine::wrap(py, &part)?, of)?;
+    }
+    Ok(out)
+}
+
+/// The value a body stores to `output` as a subroutine over the cells it is stored at, and those cells
+/// (`emmy_ir::normalize::stored_subroutine`): what fusion joins a loop of a region as. `None` where the value is no
+/// subroutine.
+#[pyfunction]
+pub fn stored_subroutine<'py>(
+    body: &Bound<'py, PyAny>,
+    output: &str,
+) -> PyResult<Option<(Bound<'py, PySubroutine>, Py<PyAny>)>> {
+    let made =
+        emmy_ir::normalize::stored_subroutine(&PyBody::from_iterable(body)?, Name::new(output))
+            .py()?;
+    made.map(|(target, at)| {
+        Ok((
+            PySubroutine::wrap(body.py(), &target)?,
+            at.to_py(body.py())?,
+        ))
+    })
+    .transpose()
+}
+
+/// Every call of a subroutine expanded, a recurrence's left a call.
+#[pyfunction]
+pub fn expand_calls<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
+    let expanded = emmy_ir::normalize::expand_calls(&PyBody::from_iterable(body)?).py()?;
+    match body.cast::<PyBody>() {
+        Ok(given) if given.get().body.ptr_eq(&expanded) => Ok(given.clone()),
+        _ => PyBody::wrap(body.py(), &expanded),
+    }
 }
 
 #[pyfunction]
@@ -790,34 +1338,30 @@ pub fn simplify_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBod
     )
 }
 
-/// Every definition one operation over names and literals, nested nodes defined ahead of their reader and an affine
-/// region one node; `exposed` names keep their statements.
+/// Lambda normalization: a pure body's statements in the canonical order with its names as they stand (a read of a
+/// `params` name ahead of its first binding reading the parameter; an error when the statements wait on each other),
+/// then every value expression in its canonical spelling under those names.
 #[pyfunction]
-#[pyo3(signature = (body, exposed = None))]
-pub fn one_operation_per_definition<'py>(
+#[pyo3(signature = (body, params=None))]
+pub fn normalize_lambda_body<'py>(
     body: &Bound<'py, PyAny>,
-    exposed: Option<&Bound<'py, PyAny>>,
+    params: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyBody>> {
-    let exposed: HashSet<Name> = match exposed {
+    let params: Vec<Name> = match params {
         Some(names) => names
             .try_iter()?
             .map(|item| name_from_py(&item?))
             .collect::<PyResult<_>>()?,
-        None => HashSet::new(),
+        None => Vec::new(),
     };
-    PyBody::wrap(
-        body.py(),
-        &emmy_ir::normalize::one_operation_per_definition(&PyBody::from_iterable(body)?, &exposed),
-    )
-}
-
-/// Every value expression in its canonical spelling under the names as they stand.
-#[pyfunction]
-pub fn canonical_values<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
-    PyBody::wrap(
-        body.py(),
-        &emmy_ir::normalize::canonical_values(&PyBody::from_iterable(body)?),
-    )
+    let py = body.py();
+    let body = PyBody::from_iterable(body)?;
+    let ordered = if body.len() > 1 {
+        emmy_ir::normalize::fragment_order(&body, &params).py()?
+    } else {
+        body
+    };
+    PyBody::wrap(py, &emmy_ir::normalize::canonical_values(&ordered, &params))
 }
 
 /// Every name the whole subtree of `stmt` reads from its enclosing scope.
@@ -839,37 +1383,6 @@ pub fn exposed_defines_py<'py>(
 ) -> PyResult<Bound<'py, PySet>> {
     let names = exposed_defines(&*statement_from_py(stmt)?);
     PySet::new(py, names.iter().map(|name| PyString::new(py, name)))
-}
-
-/// A rename under an alias map, made hygienic.
-#[pyfunction]
-pub fn rename_free<'py>(
-    py: Python<'py>,
-    stmt: &Bound<'py, PyAny>,
-    alias: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let alias = renames_from_py(alias)?;
-    let original = statement_from_py(stmt)?;
-    let renamed = emmy_ir::normalize::rename_free(&original, &alias);
-    if Arc::ptr_eq(&renamed, &original) {
-        return Ok(stmt.clone());
-    }
-    Ok(wrap_statement(py, &renamed)?.into_bound(py))
-}
-
-/// The mask branch of an ordered two-way comparison, or `None`.
-#[pyfunction]
-pub fn mask_select_predicate<'py>(
-    py: Python<'py>,
-    select: &Bound<'py, PyAny>,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let stmt = statement_from_py(select)?;
-    let Statement::Select(select) = &*stmt else {
-        return Err(PyTypeError::new_err("expected a Select"));
-    };
-    emmy_ir::protocol::mask_select_predicate(select)
-        .map(|e| PyExpression::wrap(py, &e))
-        .transpose()
 }
 
 /// Dependency and, when requested, effect predecessors for one lexical scope.
@@ -903,32 +1416,46 @@ pub fn dtype_promote(op_name: &str, arg_dtypes: Vec<String>) -> PyResult<String>
     Ok(promoted.text().to_string())
 }
 
-pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<PyBody>()?;
-    m.add_class::<PyCone>()?;
-    m.add_class::<PySubroutine>()?;
-    m.add_function(wrap_pyfunction!(parse_body, m)?)?;
-    m.add_function(wrap_pyfunction!(pretty_body, m)?)?;
-    m.add_function(wrap_pyfunction!(normalize_body, m)?)?;
-    m.add_function(wrap_pyfunction!(prepare_body, m)?)?;
-    m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
-    m.add_function(wrap_pyfunction!(one_operation_per_definition, m)?)?;
-    m.add_function(wrap_pyfunction!(canonical_values, m)?)?;
-    m.add_function(wrap_pyfunction!(free_names_py, m)?)?;
-    m.add_function(wrap_pyfunction!(exposed_defines_py, m)?)?;
-    m.add_function(wrap_pyfunction!(rename_free, m)?)?;
-    m.add_function(wrap_pyfunction!(mask_select_predicate, m)?)?;
-    m.add_function(wrap_pyfunction!(ordering_constraints, m)?)?;
-    m.add_function(wrap_pyfunction!(dtype_promote, m)?)?;
-    m.add_function(wrap_pyfunction!(clear_memos, m)?)?;
-    Ok(())
-}
-
-/// Forget every memoized normal form and identity and purge the wrapper tables: what a test worker or a process
-/// pool does to start clean.
+/// Empty the body memos (`memo::clear_all`), and drop now, not at the tables' next purge, the wrappers of the
+/// bodies and subroutines only the memos kept alive.
 #[pyfunction]
 fn clear_memos() {
     emmy_ir::memo::clear_all();
     purge(wrapper_tables());
     purge(subroutines());
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(clear_memos, m)?)?;
+    m.add_class::<PyBody>()?;
+    m.add_class::<PyCone>()?;
+    m.add_class::<PySubroutine>()?;
+    m.add_function(wrap_pyfunction!(parse_body, m)?)?;
+    m.add_function(wrap_pyfunction!(_body_from_text, m)?)?;
+    m.add_function(wrap_pyfunction!(_subroutine_from_parts, m)?)?;
+    m.add_function(wrap_pyfunction!(pretty_body, m)?)?;
+    m.add_function(wrap_pyfunction!(normalize_body, m)?)?;
+    m.add_function(wrap_pyfunction!(canonical_subroutine, m)?)?;
+    m.add_function(wrap_pyfunction!(optimize_body, m)?)?;
+    m.add_function(wrap_pyfunction!(check_types, m)?)?;
+    m.add_function(wrap_pyfunction!(check_input, m)?)?;
+    m.add_function(wrap_pyfunction!(expand_calls, m)?)?;
+    m.add_function(wrap_pyfunction!(reductions_outlined, m)?)?;
+    m.add_function(wrap_pyfunction!(parts_of, m)?)?;
+    m.add_function(wrap_pyfunction!(stored_subroutine, m)?)?;
+    m.add_function(wrap_pyfunction!(written_out, m)?)?;
+    m.add_function(wrap_pyfunction!(steps_written_out, m)?)?;
+    m.add_function(wrap_pyfunction!(loops_in_their_digits, m)?)?;
+    m.add_function(wrap_pyfunction!(state_step, m)?)?;
+    m.add_function(wrap_pyfunction!(fingerprint, m)?)?;
+    m.add_function(wrap_pyfunction!(fingerprints_alike, m)?)?;
+    m.add_function(wrap_pyfunction!(labelled_key, m)?)?;
+    m.add_function(wrap_pyfunction!(in_store_order, m)?)?;
+    m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
+    m.add_function(wrap_pyfunction!(normalize_lambda_body, m)?)?;
+    m.add_function(wrap_pyfunction!(free_names_py, m)?)?;
+    m.add_function(wrap_pyfunction!(exposed_defines_py, m)?)?;
+    m.add_function(wrap_pyfunction!(ordering_constraints, m)?)?;
+    m.add_function(wrap_pyfunction!(dtype_promote, m)?)?;
+    Ok(())
 }

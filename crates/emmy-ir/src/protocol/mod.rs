@@ -2,8 +2,7 @@
 //! (`deps`, `defines`, the buffers, the expressions, the axes, the child bodies) and their rebuilding halves
 //! (`with_bodies`, `map_expressions`, `rename_buffers`, and `rewrite` behind `rename` and `substitute`). The few
 //! members no role gives are stated here by statement type: an `Accum`'s reduced axes follow a substitution that
-//! splits an axis, a `Let` and a `Call` read buffers their fields do not name, a `StridedLoop` with an `end` binds one
-//! more name than its axis.
+//! splits an axis, a `Let` and a `Call` read buffers their fields do not name.
 
 pub mod checks;
 pub mod shared;
@@ -15,10 +14,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::axis::Axis;
 use crate::body::{Body, Subroutine, exposed_defines, free_names, loop_parts, unique};
-use crate::expr::{Expr, Expression};
-use crate::field::{AxisRef, Rewriter, SubroutineRef, Visitor};
+use crate::expr::{Builtin, Expr, ExprClass, Expression, Interval};
+use crate::field::{AxisRef, Rewriter, Visitor};
 use crate::statement::*;
 use crate::{Error, Name, Result};
 
@@ -56,12 +54,6 @@ fn keep(_roles: Roles, _name: Name) -> Option<Name> {
     None
 }
 
-fn sorted_free_vars(expression: &Expression) -> Vec<Name> {
-    let mut vars = expression.free_vars();
-    vars.sort();
-    vars
-}
-
 struct Deps {
     reads: Vec<Name>,
     locals: Vec<Name>,
@@ -80,7 +72,7 @@ impl Visitor for Deps {
     fn expression(&mut self, roles: Roles, expression: &Expression) {
         if roles.contains_any(READING) {
             // A field read through: the names its expressions mention, each listed once.
-            for name in sorted_free_vars(expression) {
+            for name in expression.free_vars() {
                 if !self.reads.contains(&name) {
                     self.reads.push(name);
                 }
@@ -200,21 +192,78 @@ impl Rewriter for WithBodies {
     }
 }
 
-struct MapExpressions<'a>(&'a mut dyn FnMut(&Expression) -> Expression);
+/// `f` on every expression a statement holds, a term's and a carried statement's included.
+struct MapExpressions<'a> {
+    f: &'a mut dyn FnMut(&Expression) -> Expression,
+}
+
+impl MapExpressions<'_> {
+    fn statement(&mut self, stmt: &Arc<Statement>) -> Arc<Statement> {
+        let new = stmt.rewrite_fields(self);
+        if new.same(stmt) {
+            stmt.clone()
+        } else {
+            Arc::new(new)
+        }
+    }
+}
 
 impl Rewriter for MapExpressions<'_> {
     fn expression(&mut self, _roles: Roles, expression: &Expression) -> Expression {
-        (self.0)(expression)
+        (self.f)(expression)
     }
     fn body(&mut self, roles: Roles, body: &Body) -> Body {
         if roles.contains_any(TERM) {
-            body.map_each(&mut |stmt| Statement::map_expressions(stmt, self.0))
+            body.map_each(&mut |stmt| self.statement(stmt))
         } else {
             body.clone()
         }
     }
     fn carried(&mut self, _roles: Roles, stmt: &Arc<Statement>) -> Arc<Statement> {
-        Statement::map_expressions(stmt, self.0)
+        self.statement(stmt)
+    }
+}
+
+/// `f` on every expression a statement holds, a term's and a carried statement's included, with the class its field
+/// declares (`Value` where it declares none, as the canonical form reads it); the first error ends the walk.
+struct MapClassed<'a, E> {
+    f: &'a mut dyn FnMut(ExprClass, &Expression) -> std::result::Result<Expression, E>,
+    error: Option<E>,
+}
+
+impl<E> MapClassed<'_, E> {
+    fn statement(&mut self, stmt: &Arc<Statement>) -> Arc<Statement> {
+        let new = stmt.rewrite_fields(self);
+        if new.same(stmt) {
+            stmt.clone()
+        } else {
+            Arc::new(new)
+        }
+    }
+}
+
+impl<E> Rewriter for MapClassed<'_, E> {
+    fn expression(&mut self, roles: Roles, expression: &Expression) -> Expression {
+        if self.error.is_some() || !roles.contains_any(EXPRESSION) {
+            return expression.clone();
+        }
+        match (self.f)(class_of(roles).unwrap_or(ExprClass::Value), expression) {
+            Ok(mapped) => mapped,
+            Err(error) => {
+                self.error = Some(error);
+                expression.clone()
+            }
+        }
+    }
+    fn body(&mut self, roles: Roles, body: &Body) -> Body {
+        if roles.contains_any(TERM) {
+            body.map_each(&mut |stmt| self.statement(stmt))
+        } else {
+            body.clone()
+        }
+    }
+    fn carried(&mut self, _roles: Roles, stmt: &Arc<Statement>) -> Arc<Statement> {
+        self.statement(stmt)
     }
 }
 
@@ -352,22 +401,27 @@ impl Rewriter for RewriteFields<'_, '_> {
 fn rewrite_axis_name(name: &Name, sigma: &HashMap<Name, Expression>) -> Vec<Name> {
     match sigma.get(name) {
         None => vec![*name],
-        Some(replacement) => sorted_free_vars(replacement),
+        Some(replacement) => replacement.free_vars(),
     }
 }
 
 impl Statement {
+    /// A load of a staged copy (`carried`) re-assigns registers declared ahead of its loop: an update, not a value.
     pub fn is_pure(&self) -> bool {
         self.flags().contains(PURE)
+            && !matches!(self, Statement::Load(load) if !load.carried.is_empty())
     }
 
     pub fn deps_deep(&self) -> bool {
         self.flags().contains(DEPS_DEEP)
     }
 
-    /// True iff executing this statement writes a buffer, directly or inside a child body.
+    /// True iff executing this statement writes a buffer, directly or inside a child body: a field of its type writes
+    /// one (a store, an async copy or TMA load into shared memory, a fragment's store), or a statement it holds does.
     pub fn has_side_effects(&self) -> bool {
-        self.flags().contains(SIDE_EFFECTS)
+        self.fields()
+            .iter()
+            .any(|field| field.roles.contains_any(BUFFER_WRITE))
             || self.nested().iter().any(|body| body.has_side_effects())
     }
 
@@ -410,11 +464,35 @@ impl Statement {
         visitor.out
     }
 
+    /// The names this statement updates in place: storage it both reads and defines (a register fragment a load
+    /// fills, a state a cross-thread combine merges into).
+    pub fn updates(&self) -> Vec<Name> {
+        let mut visitor = NamesByRole {
+            roles: UPDATES,
+            out: Vec::new(),
+        };
+        self.visit(&mut visitor);
+        // A pointwise rewrite of a fragment in place names the fragment it rewrites as its output, and a load of a
+        // staged copy the registers it re-assigns.
+        match self {
+            Statement::FragmentApply(apply) if apply.in_place => visitor.out.push(apply.out),
+            Statement::Load(load) if !load.carried.is_empty() => {
+                visitor.out.extend(load.names.iter().copied())
+            }
+            _ => {}
+        }
+        visitor.out
+    }
+
     /// The external buffers this statement reads, each once.
     pub fn external_reads(&self) -> Vec<Name> {
         match self {
             Statement::Let(let_) => let_.value.flat_buffers(),
-            Statement::Call(call) => call.target.buffers.to_vec(),
+            Statement::Call(call) => unique(
+                call.subroutines()
+                    .flat_map(|sub| sub.buffers.iter().copied())
+                    .collect::<Vec<Name>>(),
+            ),
             _ => {
                 let mut visitor = Carried {
                     roles: BUFFER_READ,
@@ -469,15 +547,31 @@ impl Statement {
         visitor.0
     }
 
+    /// The ranges this statement states for the built-ins, in its own expressions and in its child bodies: a `Grid`
+    /// launches `ceil(cells / block_threads)` CTAs of `block_threads + aux_threads` threads. A symbolic cell count
+    /// leaves the CTA index what the hardware allows.
+    pub fn launch_ranges(&self) -> Vec<(Builtin, Interval)> {
+        let Statement::Grid(grid) = self else {
+            return Vec::new();
+        };
+        let threads = i128::from(grid.block_threads);
+        let mut ranges = vec![(
+            Builtin::ThreadIdxX,
+            Interval::new(0, threads + i128::from(grid.aux_threads) - 1),
+        )];
+        let cells = grid.axes.iter().try_fold(1i128, |cells, axis| {
+            Some(cells * i128::from(axis.extent.as_static()?))
+        });
+        if let Some(cells) = cells {
+            let ctas = ((cells + threads - 1) / threads).max(1);
+            ranges.push((Builtin::BlockIdxX, Interval::new(0, ctas - 1)));
+        }
+        ranges
+    }
+
     /// The names this statement brings into scope for its child bodies.
     pub fn binds_axes(&self) -> Vec<Name> {
-        let mut names: Vec<Name> = self.bound_axes().iter().map(|axis| axis.name).collect();
-        if let Statement::StridedLoop(loop_) = self
-            && loop_.end.is_some()
-        {
-            names.push(format!("{}_end", loop_.axis.name).into());
-        }
-        names
+        self.bound_axes().iter().map(|axis| axis.name).collect()
     }
 
     /// The child bodies, in field order.
@@ -530,12 +624,7 @@ impl Statement {
         this: &Arc<Statement>,
         f: &mut dyn FnMut(&Expression) -> Expression,
     ) -> Arc<Statement> {
-        let new = this.rewrite_fields(&mut MapExpressions(f));
-        if new.same(this) {
-            this.clone()
-        } else {
-            Arc::new(new)
-        }
+        MapExpressions { f }.statement(this)
     }
 
     /// This statement with its expressions replaced positionally, as `expressions` lists them; itself when none
@@ -554,6 +643,20 @@ impl Statement {
         let mapped: std::result::Result<Vec<Expression>, E> =
             this.expressions().iter().map(&mut *f).collect();
         Ok(Statement::with_expressions(this, mapped?))
+    }
+
+    /// This statement with `f` on each of its expressions, given the class each one's field declares; itself when
+    /// none changes. An error ends the walk.
+    pub fn try_map_classed_expressions<E>(
+        this: &Arc<Statement>,
+        f: &mut dyn FnMut(ExprClass, &Expression) -> std::result::Result<Expression, E>,
+    ) -> std::result::Result<Arc<Statement>, E> {
+        let mut walk = MapClassed { f, error: None };
+        let new = walk.statement(this);
+        match walk.error {
+            Some(error) => Err(error),
+            None => Ok(new),
+        }
     }
 
     /// This statement with every buffer renamed through `mapping`; itself when none changes.
@@ -587,14 +690,7 @@ impl Statement {
                 }
             }
             Statement::Call(call) => {
-                let target = renaming.subroutine(&call.target.0);
-                if Arc::ptr_eq(&target, &call.target.0) {
-                    return this.clone();
-                }
-                Arc::new(Statement::Call(Call {
-                    target: SubroutineRef(target),
-                    ..call.clone()
-                }))
+                call.map_subroutines(this, &mut |sub| renaming.subroutine(sub))
             }
             _ => {
                 let new = this.rewrite_fields(&mut RenameBuffers(renaming));
@@ -737,11 +833,6 @@ impl Statement {
                 for source in axis.sources() {
                     self.0.push(source.name);
                 }
-                if let Some(window) = &axis.window {
-                    for e in [&window.base, &window.bound].into_iter().flatten() {
-                        e.collect_free_vars(&mut self.0);
-                    }
-                }
             }
             fn body(&mut self, _roles: Roles, body: &Body) {
                 for stmt in body.stmts() {
@@ -758,35 +849,11 @@ impl Statement {
     }
 }
 
-pub fn axis_named(axis: &Axis) -> &Name {
-    &axis.name
-}
-
 impl Body {
     /// This body with every external buffer renamed through `mapping`.
     pub fn rename_buffers(&self, mapping: &HashMap<Name, Name>) -> Body {
         let renaming = Renaming::new(mapping);
-        let result =
-            self.map_stmts(&mut |stmt| Some(Statement::rename_buffers_with(stmt, &renaming)));
-        if result.ptr_eq(self) {
-            return self.clone();
-        }
-        // An injective spelling-only rename keeps the normal form a body is its own.
-        if self.is_normal() {
-            let resources: Vec<Name> = unique(
-                self.iter_stmts()
-                    .iter()
-                    .flat_map(|s| s.external_reads().into_iter().chain(s.external_writes())),
-            );
-            let renamed: HashSet<Name> = resources
-                .iter()
-                .map(|name| mapping.get(name).cloned().unwrap_or(*name))
-                .collect();
-            if renamed.len() == resources.len() {
-                result.mark_normal();
-            }
-        }
-        result
+        self.map_stmts(&mut |stmt| Some(Statement::rename_buffers_with(stmt, &renaming)))
     }
 
     /// Shared SSA definitions assembled once and adjacent independent reduction loops merged.
@@ -841,13 +908,14 @@ impl Body {
 
 #[cfg(test)]
 mod tests {
+    use crate::axis::Axis;
     use std::collections::{HashMap, HashSet};
     use std::sync::Arc;
 
     use super::*;
+    use crate::axis::Dim;
     use crate::expr::parse::parse;
-    use crate::field::{Exprs, FieldType, Names, NumOr};
-    use crate::identity::canonicalize_identity;
+    use crate::field::{Exprs, FieldType, Names};
     use crate::normalize::testing::{body, stmt_text, strs, text};
     use crate::text::parse_statement;
 
@@ -856,20 +924,19 @@ mod tests {
         "f32 x = load a[i]",
         "y = exp(x)",
         "s <- add(s, x)",
-        "c[i] <- x seed 0",
-        "p = pre c[i]",
         "init f32 s = 0",
         "let n = i + 1",
         "out[i] = x",
-        "m = select:\n    x when i < 2\n    y when 1",
+        "m = select:\n  x when i < 2\n  y when 1",
         "zero out words=16",
-        "for k in 0..8:\n    x = load a[k]\n    s <- add(s, x)",
-        "for k in 0..8 step 2 until n:\n    x = load a[k]",
-        "if i < 2:\n    out[] = x\nelse:\n    out[] = y",
-        "sub row_sum(row in 0..4) -> s:\n    for k in 0..8:\n        x = load a[row, k]\n        s <- add(s, x)\nr = call row_sum[a](i)",
+        "for k in 0..n of 8 step 2:\n  x = load a[k]\n  s <- add(s, x)",
+        "if i < 2:\n  out[] = x\nelse:\n  out[] = y",
+        "sub row_sum(row in 0..4) -> s:\n  for k in 0..8:\n    x = load a[row, k]\n    s <- add(s, x)\nr = call row_sum[a](i)",
+        "x = recur(t - 1, i + 1)",
         "Smem(name=s, extents=(16, 16))",
         "Sync",
-        "Tile(axes=(m in 0..4, n in 0..8), raster_axes=(m, n), raster_group=2):\n    x = load a[m, n]",
+        "Tile(axes=(m in 0..4, n in 0..8), raster_axes=(m, n), raster_group=2):\n  x = load a[m, n]",
+        "Grid(axes=(a in 0..3, b in 0..64), decode=(block_idx.x / 2, thread_idx.x), block_threads=64, aux_threads=32):\n  if block_idx.x * 64 + thread_idx.x < 192:\n    y[a, b] = a",
         "CpAsyncCopy(smem=s, smem_index=(i, j), src=a, src_index=(i, j), lane_index=(i, j), valid=i < 2)",
         "CpAsyncCommit",
         "CpAsyncWait(group=1)",
@@ -880,23 +947,25 @@ mod tests {
         "MbarrierArrive(mbar=mb, slot=p)",
         "SetMaxNReg(count=64, direction=dec)",
         "MbarrierWait(mbar=mb, phase=ph, slot=p)",
-        "TreeHalve(bufs=(b), state=(acc), state_b=(acc__o), length=8, tid_var=t):\n    combine_states:\n        t = acc * acc__o\n        acc = add(acc, t)",
-        "WarpShuffle(state=(acc), state_b=(acc__o), length=8):\n    combine_states:\n        t = acc * acc__o\n        acc = add(acc, t)",
+        "TreeHalve(bufs=(b), state=(acc), state_b=(acc__o), length=8, tid_var=t):\n  combine_states:\n    t = acc * acc__o\n    acc = add(acc, t)",
+        "WarpShuffle(state=(acc), state_b=(acc__o), length=8):\n  combine_states:\n    t = acc * acc__o\n    acc = add(acc, t)",
         "WarpBroadcast(state=(acc), length=8)",
         "FragmentApply(out=o, op=where, args=(FragmentArg(kind=coord, expressions=(__fcol > __frow)), FragmentArg(kind=uniform, names=(u)), FragmentArg(kind=row, names=(r0, r1)), FragmentArg(kind=frag, names=(f)), FragmentArg(kind=gmem, expressions=(i, j), buffer=mask)), row_base=q, col_base=kv)",
         "FragmentRowReduce(top=t0, bot=b0, frags=(f0, f1), op=maximum)",
-        "RegFragment(name=f, role=c, shape=(16, 8, 16), dtype=f32)",
-        "BlockScaleLoad(frag=sf, src_buffer=s, src_index=(i, j), role=a)",
-        "LdmatrixLoad(frag=f, src_buffer=s, src_index=(i, j), role=b, gmem_guard=(i, j), k_zero=(i, j), pair_frag=g, scale_buffer=sc, scale_index=(i, j))",
+        "RegFragment(name=f, role=c, dtype=f32)",
+        "BlockScaleLoad(frag=sf, src_buffer=s, src_index=(i, j), role=a, ldm=16)",
+        "LdmatrixLoad(frag=f, src_buffer=s, src_index=(i, j), role=b, ldm=64, swizzle=B128, b_trans=true, pair_frag=g)",
+        "FragmentLoad(frag=f, src_buffer=s, src_index=(i, j), role=b, fragment_layout=m8n8k4, staged=true, slab_layout=V70B, pair_frag=g, fragment_index=2, scale_buffer=sc, scale_index=(i, j), scale_ldm=4)",
         "MmaSyncPtx(c_frag=c, a_frag=a, b_frag=b, shape=(16, 8, 16), sfa_frag=sa, sfb_frag=sb)",
         "FragmentPromote(dst=c, src=h)",
         "FragmentRepack(frag=a, srcs=(c0, c1))",
         "WgmmaDescriptor(name=bD, smem=s, smem_index=i, swizzle=B128, lbo_bytes=16, sbo_bytes=1024)",
         "WgmmaMma(c_frags=(c0, c1, c2, c3, c4, c5, c6, c7), b_desc=bD, shape=(64, 64, 16), a_desc=aD)",
         "WgmmaFence",
+        "ProxyFence",
         "WgmmaCommit",
         "WgmmaWait",
-        "RegStore(dst_buffer=out, dst_index=(i, j), frag=c, shape=(16, 8, 16), epilogue_params=(acc), epilogue_result=y, extra_frags=(c2), m_guard=(i, j), n_guard=(i, j)):\n    epilogue:\n        r = load res[i, j]\n        y = add(acc, r)\n    run:\n        RegStore(dst_buffer=out, dst_index=(i, j), frag=d, shape=(16, 8, 16))",
+        "RegStore(dst_buffer=out, dst_index=(i, j), frag=c, shape=(16, 8, 16), epilogue_params=(acc), epilogue_result=y, extra_frags=(c2), m_guard=(i, j), n_guard=(i, j)):\n  epilogue:\n    r = load res[i, j]\n    y = add(acc, r)\n  run:\n    RegStore(dst_buffer=out, dst_index=(i, j), frag=d, shape=(16, 8, 16))",
     ];
 
     /// A wgmma cell over eight C fragments, its A operand a shared-memory descriptor.
@@ -989,6 +1058,50 @@ mod tests {
         parse(text).unwrap()
     }
 
+    /// A statement has an effect where it writes a buffer, and a loop or a branch has the effects of what it holds:
+    /// a store, the zeroing of a buffer, an async copy and a TMA load into shared memory, a fragment's store, and the
+    /// examples that hold a store. An update of a register fragment in place (a fragment load, an MMA) writes no
+    /// buffer, and neither does an ordered protocol (a barrier, the wait of an async copy, an mbarrier step), which
+    /// placement pins on its own.
+    #[test]
+    fn a_statement_has_an_effect_where_it_writes_a_buffer() {
+        let writers = [
+            StatementType::Write,
+            StatementType::ZeroPrologue,
+            StatementType::Cond,
+            StatementType::Grid,
+            StatementType::CpAsyncCopy,
+            StatementType::TmaLoad,
+            StatementType::RegStore,
+        ];
+        for (example, stmt) in EXAMPLES.iter().zip(examples()) {
+            let writes = writers.contains(&stmt.ty());
+            let held: String = example.lines().map(|line| format!("\n  {line}")).collect();
+            for (place, text) in [
+                ("bare", example.to_string()),
+                ("in a loop", format!("for c in 0..2:{held}")),
+                ("under a test", format!("if c < 1:{held}")),
+            ] {
+                assert_eq!(
+                    statement(&text).has_side_effects(),
+                    writes,
+                    "{place}: {example}"
+                );
+            }
+        }
+        for protocol in [
+            "Sync",
+            "CpAsyncWait(group=1)",
+            "CpAsyncCommit",
+            "MbarrierWait(mbar=mb, phase=ph, slot=p)",
+        ] {
+            assert!(
+                crate::order::is_protocol(&statement(protocol)),
+                "{protocol}"
+            );
+        }
+    }
+
     #[test]
     fn a_statement_type_holds_its_elementwise_operation_as_op() {
         // The clustered identity reads a statement's operation by the name `op`, in every layer.
@@ -1013,31 +1126,12 @@ mod tests {
     }
 
     #[test]
-    fn a_number_in_a_role_field_is_plain_data() {
-        // A literal seed is no buffer.
-        let carry = statement("state[i] <- value seed 0.5");
-        assert!(carry.external_reads().is_empty());
-        let renamed = Statement::rename_buffers(&carry, &mapping(&[("state", "other")]));
-        assert!(Arc::ptr_eq(&renamed, &carry));
-        let Statement::Carry(fields) = &*carry else {
-            panic!("not a carry");
-        };
-        let seeded = Statement::Carry(Carry {
-            seed: NumOr::Value("init".into()),
-            ..fields.clone()
-        });
-        assert_eq!(strs(&seeded.external_reads()), ["init"]);
-    }
-
-    #[test]
     fn a_field_read_through_lists_each_name_once() {
         // The names an index or a predicate mentions are reads, listed in field order beside the names a field holds.
         let write = statement("out[i, i + gather] = value");
         assert_eq!(strs(&write.deps()), ["i", "gather", "value"]);
-        let select = statement("picked = select:\n    x when i < 2\n    y when i >= 2");
+        let select = statement("picked = select:\n  x when i < 2\n  y when i >= 2");
         assert_eq!(strs(&select.deps()), ["x", "i", "y"]);
-        let carry = statement("state[i] <- value seed 0");
-        assert_eq!(strs(&carry.deps()), ["value"]);
     }
 
     #[test]
@@ -1112,10 +1206,10 @@ mod tests {
     #[test]
     fn a_carried_program_hides_its_own_names() {
         // A combine a statement carries reads the state and its shuffled copy and binds temporaries; the statement
-        // reads the state alone.
+        // reads the state alone, and updates it in place.
         let halve = example(StatementType::TreeHalve);
         assert_eq!(strs(&halve.deps()), ["acc"]);
-        assert!(halve.defines().is_empty());
+        assert_eq!(strs(&halve.defines()), ["acc"]);
         let Statement::TreeHalve(moved) = &*suffixed(&halve, "_") else {
             panic!("not a tree halve");
         };
@@ -1158,7 +1252,7 @@ mod tests {
     #[test]
     fn a_bound_axis_name_follows_its_axis() {
         let tile = statement(
-            "Tile(axes=(m in 0..4, n in 0..8), raster_axes=(m, n), raster_group=2, spread=true):\n    x = load a[m, n]",
+            "Tile(axes=(m in 0..4, n in 0..8), raster_axes=(m, n), raster_group=2):\n  x = load a[m, n]",
         );
         let renamed = Statement::rename(&tile, &mapping(&[("m", "m2"), ("x", "x2")]));
         let Statement::Tile(fields) = &*renamed else {
@@ -1171,7 +1265,6 @@ mod tests {
             Some((Name::from("m2"), Name::from("n")))
         );
         assert_eq!(fields.body, body("x2 = load a[m2, n]"));
-        assert!(fields.spread);
         let bound: HashSet<Name> = renamed.binds_axes().into_iter().collect();
         assert_eq!(bound, HashSet::from([Name::from("m2"), Name::from("n")]));
     }
@@ -1201,9 +1294,7 @@ mod tests {
     fn holds(ty: &FieldType, want: &dyn Fn(&FieldType) -> bool) -> bool {
         want(ty)
             || match ty {
-                FieldType::Opt(inner) | FieldType::Seq(inner) | FieldType::NumOr(inner) => {
-                    holds(inner, want)
-                }
+                FieldType::Opt(inner) | FieldType::Seq(inner) => holds(inner, want),
                 FieldType::Tuple(items) => items.iter().any(|item| holds(item, want)),
                 _ => false,
             }
@@ -1284,7 +1375,7 @@ mod tests {
     /// An accumulator buffer zeroed ahead of a reduction over `x`, the sum stored to `out`.
     fn zeroed_sum(x: &str, out: &str, zero: &str) -> Body {
         body(&format!(
-            "zero {zero} words=16\nfor k in 0..8:\n    v = load {x}[k]\n    w = relu(v)\n    acc <- add(acc, w) over k\n{out}[] = acc"
+            "zero {zero} words=16\nfor k in 0..8:\n  v = load {x}[k]\n  w = relu(v)\n  acc <- add(acc, w) over k\n{out}[] = acc"
         ))
     }
 
@@ -1302,17 +1393,6 @@ mod tests {
     fn a_rename_is_the_identity_off_the_mapping() {
         let sum = zeroed_sum("x", "o", "acc_buf");
         assert_eq!(sum.rename_buffers(&mapping(&[("unrelated", "name")])), sum);
-    }
-
-    #[test]
-    fn the_identity_covers_buffer_fields_other_than_load_and_write() {
-        // A body that differs only in the buffer its zero prologue clears keys as the other one does.
-        let key = |zero: &str| {
-            canonicalize_identity(&zeroed_sum("x", "o", zero), true, None)
-                .unwrap()
-                .key
-        };
-        assert_eq!(key("acc_buf"), key("differently_named"));
     }
 
     #[test]
@@ -1408,7 +1488,7 @@ mod tests {
     fn a_rewrite_keeps_the_segment_layout() {
         // The transposed combine halves segment by segment; losing `inner` in a rewrite folds across outputs.
         let halve = statement(
-            "TreeHalve(bufs=(b), state=(acc0), state_b=(acc0__o), length=4, tid_var=k_co, inner=(n_ln, 32)):\n    combine_states:\n        acc0 = add(acc0, acc0__o)",
+            "TreeHalve(bufs=(b), state=(acc0), state_b=(acc0__o), length=4, tid_var=k_co, inner=(n_ln, 32)):\n  combine_states:\n    acc0 = add(acc0, acc0__o)",
         );
         let names = names_by(&halve, str::to_string);
         let same_axis = |axis: &AxisRef| axis.clone();
@@ -1421,7 +1501,38 @@ mod tests {
             let Statement::TreeHalve(moved) = &*moved else {
                 panic!("not a tree halve");
             };
-            assert_eq!(moved.inner, Some((Name::from("n_ln"), 32)));
+            assert_eq!(moved.inner.as_ref().map(|(_, scale)| *scale), Some(32));
         }
+    }
+
+    #[test]
+    fn a_rewrite_that_only_sets_an_axis_hint_changes_the_loop() {
+        // A hint is no part of an axis's equality. A rewrite that kept every statement equal to its old self as it
+        // was left a stored kernel's loops at the size it was stored with, whatever size its program was rehinted to.
+        let nest = statement(
+            "for a0 in 0..2:\n  for a1 in 0..n:\n    v = load x[a0, a1]\n    y[a0, a1] = v",
+        );
+        let hinted = |axis: &AxisRef| match axis.extent.is_static() {
+            true => axis.clone(),
+            false => Axis::new(
+                &axis.name,
+                Dim::new(axis.extent.expression.clone(), Some(131072)),
+                axis.window.clone(),
+            ),
+        };
+        let rewrite = Rewrite {
+            rename: &|_, _| None,
+            sigma: &HashMap::new(),
+            axis_fn: Some(&hinted),
+        };
+        let moved = Statement::rewrite(&nest, &rewrite);
+        let hints: Vec<i64> = moved
+            .bound_axes()
+            .iter()
+            .chain(moved.nested()[0].stmts()[0].bound_axes().iter())
+            .map(|axis| axis.extent.as_static().or(axis.extent.hint).unwrap())
+            .collect();
+        assert_eq!(hints, [2, 131072]);
+        assert!(*moved == *nest);
     }
 }

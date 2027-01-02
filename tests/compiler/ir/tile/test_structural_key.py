@@ -61,9 +61,8 @@ def _tile(term: Fold, *, k: int = K, **fields) -> TileOp:
 
 
 def _key(term: Fold, *, k: int = K, **flags) -> str:
-    """The EXACT kernel's key: ``structural=True`` is the schedule-equivalent reading, which collapses
-    what only changes latency (an extent among them)."""
-    return _tile(term, k=k).identity_key(structural=False, **flags)
+    """The exact kernel's key."""
+    return _tile(term, k=k).identity_key(**flags)
 
 
 # ---- α-invariance ------------------------------------------------------------------------------ #
@@ -126,20 +125,20 @@ def test_the_lowered_program_is_memoized_on_the_kernel() -> None:
 
 def test_tileop_content_identity_is_the_term_alone() -> None:
     term = _contraction()
-    a = _tile(term, k=256, name="k_a")
-    b = _tile(term, k=256, name="k_b", knobs={"TILE": "f4"})
-    assert a.identity_key(structural=False) == b.identity_key(structural=False)
+    a = _tile(term, k=256)
+    b = _tile(term, k=256, knobs={"TILE": "f4"})
+    assert a.identity_key() == b.identity_key()
     assert TileOp().identity_key() is None  # placeholder
     assert not hasattr(term, "structural_key"), "a term carries no key of its own — the kernel keys on its lowered body"
 
 
 def test_deploy_identity_folds_the_knobs_back_in() -> None:
     term = _contraction()
-    plain, knobbed = _tile(term, k=256, name="k"), _tile(term, k=256, name="k", knobs={"TILE": "f4"})
+    plain, knobbed = _tile(term, k=256), _tile(term, k=256, knobs={"TILE": "f4"})
     assert plain.identity_key(with_io=True, with_knobs=True) is not None
     assert plain.identity_key(with_io=True, with_knobs=True) != knobbed.identity_key(
         with_io=True, with_knobs=True
     )  # fork variants must not collide
-    assert plain.identity_key(with_io=True, with_knobs=True) == _tile(_contraction(names="r"), k=256, name="renamed").identity_key(
+    assert plain.identity_key(with_io=True, with_knobs=True) == _tile(_contraction(names="r"), k=256).identity_key(
         with_io=True, with_knobs=True
     )  # α-equal terms share

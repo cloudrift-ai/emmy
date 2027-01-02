@@ -34,6 +34,26 @@ def test_lambda_post_init_canonicalizes_body_order() -> None:
     assert first == second
 
 
+def test_lambda_body_order_does_not_follow_the_written_order_where_values_tie() -> None:
+    """Two products of one shape tie on the old token order, which kept them as written; the crate's order ranks them
+    by what they compute, so the two spellings are one lambda up to renaming."""
+    loads = "a = load x[k]\nb = load w[k]\nc = load y[k]"
+    ab, bc = "ab = multiply(a, b)", "bc = multiply(b, c)"
+    first = Lambda.closing(("k",), parse_body("\n".join((loads, ab, bc))), ("ab", "bc"))
+    second = Lambda.closing(("k",), parse_body("\n".join((loads, bc, ab))), ("ab", "bc"))
+    assert first.body == second.body
+
+
+def test_lambda_body_reads_a_param_it_rebinds_ahead_of_the_rebinding() -> None:
+    lam = Lambda(params=("m", "d"), body=parse_body("e = subtract(d, m)\nm = add(m, e)"), results=("m",))
+    assert [stmt.name for stmt in lam.body] == ["e", "m"]
+
+
+def test_lambda_refuses_a_body_whose_statements_wait_on_each_other() -> None:
+    with pytest.raises(ValueError, match="wait on each other"):
+        Lambda(params=("x",), body=parse_body("a = add(b, x)\nb = add(a, x)"), results=("b",))
+
+
 def test_lambda_orders_the_definition_read_by_a_predicate_first() -> None:
     predicate = """
         predicate = select:
@@ -169,6 +189,22 @@ def test_rename_maps_params_body_and_results_in_lockstep() -> None:
     assert [(stmt.name, str(stmt.value)) for stmt in renamed.body] == [("acc__t", "maximum(acc, acc__o)"), ("acc", "acc__t")]
     assert fn.rename(lambda name: name) == fn
     assert fn.alpha_eq(renamed)
+
+
+def test_rename_that_merges_names_forms_the_lambda_it_spells() -> None:
+    """A rename that keeps every name apart skips the formation checks; one that merges two names is built like any
+    lambda, and both agree with building the renamed parts by hand."""
+    fn = Lambda.closing(("x", "y"), parse_body("t = add(x, y)\nu = multiply(t, x)"), ("u",))
+    for names in ({"x": "a", "t": "b"}, {"t": "x"}, lambda name: f"{name}_1"):
+        renamed = fn.rename(names)
+        spell = names.get if isinstance(names, dict) else None
+        rn = (lambda n, spell=spell: spell(n, n)) if spell else names
+        expected = Lambda(
+            params=tuple(rn(p) for p in fn.params),
+            body=parse_body("\n".join(str(stmt.rename({n: rn(n) for n in stmt._names()})) for stmt in fn.body)),
+            results=tuple(rn(r) for r in fn.results),
+        )
+        assert renamed == expected
 
 
 def test_alpha_equality_under_bound_renaming() -> None:

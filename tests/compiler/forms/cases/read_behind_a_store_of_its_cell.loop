@@ -1,0 +1,12 @@
+# A read of a cell behind a store of it reads what the store put there. A read ahead of the store is no part of the
+# case: a kernel that loads a cell ahead of its store is refused by name, whether or not anything reads the load.
+# body
+replacement = load R[0]
+B[0] = replacement
+new = load B[0]
+O[0] = new
+# form
+in0 = load R[0]
+B[0] = in0
+in1 = load B[0]
+O[0] = in1

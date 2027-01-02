@@ -15,21 +15,26 @@ sequence; ``ForkPoint`` wraps them for an offer.
 
 from __future__ import annotations
 
+import os
 import random
+import re
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
+from functools import partial
 from multiprocessing import current_process, get_context
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from emmy.compiler.graph import Graph
     from emmy.compiler.ir.base import Op
 
+from emmy import config
 from emmy.compiler.ir.schedule import Schedule, ScheduleContext, ScheduleRefused, schedule
-from emmy.compiler.pipeline.knob import evidence_row_vouches, values_equal
+from emmy.compiler.pipeline.knob import SCHEDULE_FAMILIES, carries, evidence_row_vouches, family_of, is_off_value, values_equal
 
 
 class Fork(ABC):
@@ -99,15 +104,16 @@ class DeferredFork(Fork):
     materialize: Callable[[], Op | Graph]
     knobs: dict = field(default_factory=dict)
     structural: bool = False
-    #: Other spellings of a key of ``knobs``, each mapped to the key it names — the occurrences of
-    #: one clustered value, whose cut is one decision under any of them.
-    aliases: dict = field(default_factory=dict)
     #: What ``Match.output`` becomes when this arm is spliced: each buffer of the kernel the arm's
     #: fragment replaces, mapped to the fragment output that takes it over. Set where the arm is
     #: enumerated and applied by the engine, so an arm built on a forked worker — whose builder's
     #: match the parent never sees — reconnects the kernel's buffers like one built in process.
     #: ``None`` for an op rebind, and for a builder that sets the match's output itself.
     output: dict[str, str] | None = None
+    #: The kernels a cut leaves, as the shapes of buffers each writes and of those it reads that the cut adds: a pick
+    #: reads them to know, ahead of the build, that no measured kernel can price the cut (``db.can_price``). ``None`` for
+    #: an arm whose kernels are not known so.
+    leaves_kernels: Callable[[], tuple] | None = None
     is_leaf = True
 
     def expand(self) -> list[Op | Graph | Fork]:
@@ -209,7 +215,17 @@ class _ScheduleFork(Fork):
         site's node and edge values when that site advances, and an unclaimed inventory stays
         ``None`` rather than spelling ``Work()``. An OFF merely INHERITED through ``branch_knobs``
         is a pin, not a decision, and still admits, as does a bare family key — a bare pin permits
-        OFF."""
+        OFF.
+
+        A row that names a schedule at a site no leaf of the tree spells (``carries``, over the codec's keys and the
+        branch's) is admitted by none: no leaf realizes it (``evidence_row_vouches``), and leaving it to the leaves
+        would walk the whole narrowed pool to learn that."""
+        if self.tree.exact_keys is not None:
+            spelled = self.tree.exact_keys | self.knobs.keys()
+            for name, value in row.items():
+                family = family_of(name)
+                if family in SCHEDULE_FAMILIES and not carries(spelled, name) and not is_off_value(family, value):
+                    return False
         for name, value in self.knobs.items():
             family = name.split("@", 1)[0]
             if name in row:
@@ -291,14 +307,9 @@ def descent_sample(options: Sequence[Op | Graph | Fork], *, draw: int, seed: obj
 #: The seeded pieces a parallel draw is cut into — fixed, so the rows do not depend on the worker count.
 _DRAW_CHUNKS = 64
 
-#: The tree a forked draw worker reads: set by the parent before the fork, so the lazy tree is inherited, never
-#: pickled.
-_DRAWING: tuple | None = None
 
-
-def _draw_chunk(job: tuple[str, int]) -> list[dict]:
-    seed, draw = job
-    options, skip = _DRAWING
+def _draw_chunk(tree: tuple, job: tuple[str, int]) -> list[dict]:
+    (options, skip), (seed, draw) = tree, job
     return [leaf_knobs(leaf) for leaf in descent_sample(options, draw=draw, seed=seed, skip=skip)]
 
 
@@ -309,46 +320,92 @@ def parallel_descent_rows(
     its index and drawn on up to ``workers`` forked processes. The rows are a pure function of the tree, ``draw``
     and ``seed``, whatever ``workers`` is; ``1`` draws every piece in this process. A worker returns rows, not
     leaves: the lazy tree cannot cross a process boundary, so the caller builds only the leaf it picks."""
-    global _DRAWING
     jobs = [(f"{seed}/{i}", draw // _DRAW_CHUNKS + (i < draw % _DRAW_CHUNKS)) for i in range(_DRAW_CHUNKS)]
-    jobs = [job for job in jobs if job[1]]
-    _DRAWING = (options, skip)
-    try:
-        chunks = _forked(_draw_chunk, jobs, workers)
-    finally:
-        _DRAWING = None
+    chunks = forked(_draw_chunk, [job for job in jobs if job[1]], workers, shared=(options, skip))
     return [row for chunk in chunks for row in chunk]
 
 
-def _forked(fn: Callable, jobs: Sequence, workers: int) -> list:
-    """``fn`` over ``jobs``, on up to ``workers`` forked processes that inherit this process's memory — the fork
-    is the point: the children read what the parent set up and send back only results. One worker runs them here,
-    and so does a daemonic process, which may not start children (a vLLM worker compiling a kernel with no
-    evidence draws its cold pool in place)."""
-    if workers <= 1 or len(jobs) < 2 or current_process().daemon:
-        return [fn(job) for job in jobs]
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", message=".*fork.*", category=DeprecationWarning)
-        with ProcessPoolExecutor(min(workers, len(jobs)), mp_context=get_context("fork")) as pool:
-            return list(pool.map(fn, jobs))
+#: The ``shared`` value of the :func:`forked` call whose pool is running: set before the fork, so the children inherit
+#: it, never pickled.
+_SHARED: object = None
 
 
-#: The arms a forked expansion worker builds: set by the parent before the fork, so each arm's builder is
-#: inherited, never pickled.
-_EXPANDING: Sequence[DeferredFork] | None = None
+def _apply(fn: Callable, job: object) -> object:
+    return fn(_SHARED, job)
+
+
+def forked(fn: Callable, jobs: Sequence, workers: int, *, shared: object = None) -> list:
+    """``fn(shared, job)`` for each of ``jobs``, on up to ``workers`` forked processes that inherit this process's
+    memory — the fork is the point: the children read ``shared`` (a lazy tree, the kernels of a file) as the parent
+    holds it, never pickled, and send back only results. A child runs on one worker
+    (``config.set_workers``), so a compile it runs draws in-process. One worker runs the jobs here, and so does a
+    daemonic process, which may not start children (a vLLM worker compiling a kernel with no evidence draws its
+    cold pool in place). The workers are also capped by memory (:func:`_copies_that_fit`)."""
+    global _SHARED  # noqa: PLW0603 — the fork seam, set and restored here
+    workers = min(workers, len(jobs), _copies_that_fit())
+    if workers <= 1 or current_process().daemon:
+        return [fn(shared, job) for job in jobs]
+    previous, _SHARED = _SHARED, shared
+    try:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*fork.*", category=DeprecationWarning)
+            context = get_context("fork")
+            with ProcessPoolExecutor(workers, mp_context=context, initializer=config.set_workers, initargs=(1,)) as pool:
+                return list(pool.map(partial(_apply, fn), jobs))
+    finally:
+        _SHARED = previous
+
+
+def _copies_that_fit() -> int:
+    """How many forked copies of this process the available memory holds: the machine's, or what the memory limit
+    of the control group the process runs in leaves, whichever is less (:func:`_room_in_cgroup`). A child shares the
+    parent's pages until it writes one, and over a long job Python's reference counts write most of them, so each
+    child is counted at the parent's private resident memory (file-backed pages, the shared libraries, stay
+    shared)."""
+    try:
+        meminfo = Path("/proc/meminfo").read_text()
+        available = int(re.search(r"^MemAvailable:\s+(\d+) kB", meminfo, re.MULTILINE)[1]) * 1024
+        _, resident, shared, *_ = (int(pages) * os.sysconf("SC_PAGE_SIZE") for pages in Path("/proc/self/statm").read_text().split())
+    except (OSError, TypeError, ValueError):  # no /proc: not Linux
+        return os.cpu_count() or 1
+    room = _room_in_cgroup()
+    return max(1, (available if room is None else min(available, room)) // max(resident - shared, 1))
+
+
+def _room_in_cgroup(root: Path = Path("/sys/fs/cgroup"), membership: Path = Path("/proc/self/cgroup")) -> int | None:
+    """What the memory limits of this process's control group and of each group above it leave, the least of them
+    (cgroup v2's ``memory.max`` less ``memory.current``); ``None`` where no group sets one. A job under a limit (a
+    CI runner's service, a systemd scope) sees the whole machine's memory in ``/proc/meminfo``."""
+    try:
+        group = next(line[3:] for line in membership.read_text().splitlines() if line.startswith("0::"))
+    except (OSError, StopIteration):
+        return None
+    room = None
+    for path in (root / group.lstrip("/"), *(root / group.lstrip("/")).parents):
+        try:
+            limit = (path / "memory.max").read_text().strip()
+            if limit != "max":
+                left = int(limit) - int((path / "memory.current").read_text())
+                room = left if room is None else min(room, left)
+        except (OSError, ValueError):
+            pass
+        if path == root:
+            break
+    return room
 
 
 #: The facts of a kernel an arm leaves that the pick reads of every arm — its derived body, its exact identity and
 #: its ``S_*`` stamps — named by the ``__dict__`` entries that memoize them on the kernel. ``TileOp.__getstate__``
 #: pickles stored fields only, so a worker sends them back beside the arm and the parent puts them where the
 #: kernel's own computation would.
-_PIECE_FACTS = ("loop_body", "_typed_identity_exact", "_stamps")
+_PIECE_FACTS = ("loop_body", "_typed_identity", "_stamps")
 
 
-def _piece_facts(built: object) -> dict[str, dict]:
+def _piece_facts(built: object, identities: bool) -> dict[str, dict]:
     """The :data:`_PIECE_FACTS` of every kernel the built arm leaves, computed where the arm is built: a kernel-set
-    pick over a hundred arms featurizes each arm's pieces and, with a measurement in scope, prices and checks
-    them by exact identity, and each of those lowers the piece again when it runs on the one parent process."""
+    pick over a hundred arms featurizes each arm's pieces and, with a measurement in scope (``identities``), prices
+    and checks them by exact identity, and each of those lowers the piece again when it runs on the one parent
+    process. With none in scope only the arm the pick takes is ever asked its identities, so none is computed here."""
     from emmy.compiler.graph import Graph  # noqa: PLC0415
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
     from emmy.compiler.pipeline.search.features import stamps  # noqa: PLC0415
@@ -364,34 +421,55 @@ def _piece_facts(built: object) -> dict[str, dict]:
             # refresh returns it unchanged.
             node.op = node.op.with_io(built, node)
             stamps(node.op)
-            kernel_identity(node.op)
+            if identities:
+                kernel_identity(node.op)
             facts[node_id] = {name: node.op.__dict__[name] for name in _PIECE_FACTS if name in node.op.__dict__}
     return facts
 
 
-def _expand_arm(index: int) -> tuple[Op | Graph | Fork, dict[str, dict]]:
-    built = _EXPANDING[index].expand()[0]
-    return built, _piece_facts(built)
+class ArmLeftOut(UserWarning):
+    """An offered arm could not be built and is no candidate. That is a fault of the compiler, so the suite turns this
+    warning into an error (``pyproject.toml``); a user's compile goes on with the other arms."""
 
 
-def parallel_expand(arms: Sequence[DeferredFork], *, workers: int = 1) -> None:
-    """Build every unbuilt arm of ``arms`` — a kernel-set fork's cuts, each a splice of the parent kernel — on
-    up to ``workers`` forked processes, so a pick that ranks them all pays one arm's wall time per worker rather
-    than their sum. A worker returns what the arm's own expansion builds, with the facts of the kernels it leaves
-    (:func:`_piece_facts`), and the parent memoizes both exactly where :meth:`DeferredFork.expand` and the kernels'
-    own computations would, so every later reader finds them. Nothing else crosses back: what the arm's splice
-    needs besides the fragment rides the arm (:attr:`DeferredFork.output`)."""
-    global _EXPANDING
-    pending = [index for index, arm in enumerate(arms) if "_built" not in arm.__dict__]
-    _EXPANDING = arms
+def left_out(kernel: str, knobs: Mapping, refused: Exception | str) -> None:
+    """Warn that the arm ``knobs`` of the kernel named ``kernel`` cannot be built, for the reason ``refused``."""
+    taken = " ".join(f"{key}={value}" for key, value in knobs.items() if value != "fuse")
+    warnings.warn(ArmLeftOut(f"{kernel}: {taken} is left out, its kernels cannot be built: {refused}"), stacklevel=2)
+
+
+def _expand_arm(shared: tuple[Sequence[DeferredFork], bool], index: int) -> tuple[Op | Graph | Fork | None, dict[str, dict] | str]:
+    from emmy.compiler.ir.loop.assembly import NotSupported  # noqa: PLC0415
+
+    arms, identities = shared
     try:
-        built = _forked(_expand_arm, pending, workers)
-    finally:
-        _EXPANDING = None
+        built = arms[index].expand()[0]
+        return built, _piece_facts(built, identities)
+    except (NotSupported, ValueError) as refused:
+        return None, str(refused)
+
+
+def parallel_expand(arms: Sequence[DeferredFork], *, workers: int = 1, identities: bool = True, kernel: str = "") -> list[DeferredFork]:
+    """Build every unbuilt arm of ``arms`` — a kernel-set fork's cuts, each a splice of the parent ``kernel`` — and
+    return those that can be built: one the compiler refuses is left out with a warning (:class:`ArmLeftOut`), once. An
+    arm a pin took is the only one of its fork and is not ranked, so its refusal stops the compile where it is applied.
+    They are built on up to ``workers`` forked processes, so a pick that ranks them all pays one arm's wall time per worker
+    rather than their sum. A worker returns what the arm's own expansion builds, with the facts of the kernels it leaves
+    (:func:`_piece_facts`; their exact identities only where the caller reads every arm's, ``identities``), and the
+    parent memoizes both exactly where :meth:`DeferredFork.expand` and the kernels' own computations would, so every
+    later reader finds them. Nothing else crosses back: what the arm's splice needs besides the fragment rides the
+    arm (:attr:`DeferredFork.output`)."""
+    pending = [index for index, arm in enumerate(arms) if not arm.__dict__.keys() & {"_built", "_left_out"}]
+    built = forked(_expand_arm, pending, workers, shared=(arms, identities))
     for index, (value, facts) in zip(pending, built, strict=True):
+        if value is None:
+            object.__setattr__(arms[index], "_left_out", True)
+            left_out(kernel, arms[index].knobs, facts)
+            continue
         object.__setattr__(arms[index], "_built", value)
         for node_id, known in facts.items():
             value.nodes[node_id].op.__dict__.update(known)
+    return [arm for arm in arms if "_built" in arm.__dict__]
 
 
 def iter_leaves(options: Iterable[Op | Graph | Fork]) -> Iterator[Op | Graph | Fork]:
@@ -407,6 +485,27 @@ def iter_leaves(options: Iterable[Op | Graph | Fork]) -> Iterator[Op | Graph | F
             stack.append(iter(option.expand()))
         else:
             yield option
+
+
+#: The pieces a parallel walk is cut into before it forks: enough that uneven subtrees still fill every worker.
+_WALK_PIECES = 256
+
+
+def _walk_piece(trees: Sequence[Op | Graph | Fork], piece: range) -> list[dict]:
+    return [leaf_knobs(leaf) for leaf in iter_leaves(trees[piece.start : piece.stop])]
+
+
+def parallel_leaf_rows(options: Iterable[Op | Graph | Fork], *, workers: int = 1) -> list[dict]:
+    """The knob rows of every leaf, in :func:`iter_leaves` order, walked on up to ``workers`` forked processes. The
+    tree is expanded level by level here, each fork replaced in place by its children so the order holds, until
+    it is at least :data:`_WALK_PIECES` subtrees wide; they are cut into that many runs, each walked whole by one
+    worker. A worker returns rows, not leaves, as a draw does (:func:`parallel_descent_rows`)."""
+    trees = list(options)
+    while len(trees) < _WALK_PIECES and any(isinstance(o, Fork) and not o.is_leaf for o in trees):
+        trees = [child for o in trees for child in (o.expand() if isinstance(o, Fork) and not o.is_leaf else [o])]
+    run = -(-len(trees) // _WALK_PIECES) or 1
+    chunks = forked(_walk_piece, [range(i, min(i + run, len(trees))) for i in range(0, len(trees), run)], workers, shared=trees)
+    return [row for chunk in chunks for row in chunk]
 
 
 def leaf_for(options: Sequence[Op | Graph | Fork], row: Mapping, *, skip: Callable[[dict], bool] | None = None):

@@ -1,0 +1,17 @@
+# A value nothing reads leaves, and its operands with it where only it read them: the whole chain goes.
+# body
+for i in 0..8:
+  y = load Y[i]
+  a = exp(y)
+  b = exp(a)
+  c = exp(b)
+  x = load X[i]
+  O[i] = x
+# body
+for i in 0..8:
+  x = load X[i]
+  O[i] = x
+# form
+for a0 in 0..8:
+  in0 = load X[a0]
+  O[a0] = in0

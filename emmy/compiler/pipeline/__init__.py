@@ -36,12 +36,14 @@ from emmy.compiler.pipeline.search import Candidate
 # Canonical pass lists, indexed by the --ir stage they produce. Backends
 # and tests should reference these rather than re-listing pass names.
 TENSOR_PASSES = ["frontend/decomposition", "frontend/optimization"]
-LOOP_PASSES = [*TENSOR_PASSES, "loop/lowering", "loop/fusion", "loop/stamp"]
+LOOP_PASSES = [*TENSOR_PASSES, "loop/lowering", "loop/fusion"]
 # The tile passes: Loop IR to an unmapped tile, the kernel-set cuts to their fixpoint, then a schedule per
 # kernel. A pipeline that ends after ``tile/cut`` shows the cuts a kernel offers without scheduling any piece.
 TILE_LOWERING = ["tile/lift", "tile/cut", "tile/schedule"]
 TILE_PASSES = [*LOOP_PASSES, *TILE_LOWERING]
-KERNEL_PASSES = [*TILE_PASSES, "lowering/kernel"]
+# Materialization and the rules that can splice run before the kernel rewrites, so those run in a pass no rule splices
+# in: each visits a kernel once, in order.
+KERNEL_PASSES = [*TILE_PASSES, "lowering/materialize", "lowering/kernel"]
 CUDA_PASSES = [*KERNEL_PASSES, FINAL_LOWERING_PASS]
 # The lowering passes alone (``tile → kernel → cuda``): what a kernel body enters, never the Loop passes.
 LOWERING_PASSES = CUDA_PASSES[len(LOOP_PASSES) :]

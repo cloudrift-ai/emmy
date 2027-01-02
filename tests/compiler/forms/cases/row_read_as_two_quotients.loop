@@ -1,0 +1,30 @@
+# A product reads its row as `m / 4` in one operand and as `m / 8` in the other. The row is read in its digits: the
+# quotient by eight is the block, and the quotient by four is twice the block and the half of it. Ten rows are no whole
+# blocks, so the cell past the last half reads the last one, 2. The ten rows repeat the value, and the sum of it, at
+# those digits.
+# body
+for m in 0..10:
+  for j in 0..3:
+    for k in 0..7:
+      x = load X[m / 4, k]
+      y = load Y[m / 8, k]
+      p = x * y
+      w = load W[k, j]
+      q = p * w
+      acc <- add(acc, q) over k
+    out[m, j] = acc
+# form
+sub s_6e1bed626914(p0 in 0..2, p1 in 0..7, p2 in 0..2) -> v0:
+  in0 = load X[minimum(2, 2 * p0 + p2), p1]
+  in1 = load Y[p0, p1]
+  v0 = in0 * in1
+sub s_178ac943b97f(p0 in 0..3, p1 in 0..2, p2 in 0..2) -> acc0:
+  for a0 in 0..7:
+    v0 = call s_6e1bed626914[X, Y](p2, a0, p1)
+    in0 = load W[a0, p0]
+    v1 = in0 * v0
+    acc0 <- add(acc0, v1) over a0
+for a0 in 0..10:
+  for a1 in 0..3:
+    v0 = call s_178ac943b97f[X, Y, W](a1, a0 / 4 % 2, a0 / 8)
+    out[a0, a1] = v0

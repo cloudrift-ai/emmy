@@ -13,27 +13,26 @@ import emmy.compiler.ir.stmt as stmt_pkg
 from emmy.compiler.dtype import F32
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
-from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, Var, apply
+from emmy.compiler.ir.expression import BinaryExpression, Builtin, Expression, Literal, Var, apply
 from emmy.compiler.ir.kernel import ir as kernel_ir
 from emmy.compiler.ir.stmt import (
     Accum,
     Assign,
     Body,
     Call,
-    Carry,
     Cond,
     Init,
     Let,
     Load,
     Loop,
-    Pre,
+    Recur,
     Select,
     SelectBranch,
     Statement,
-    StridedLoop,
     Subroutine,
     Write,
     ZeroPrologue,
+    canonical_subroutine,
     fields_of,
     normalize_body,
     parse_body,
@@ -64,23 +63,22 @@ _EXAMPLES = [
     Assign("y", apply("exp", "x")),
     Assign("z", apply("add", apply("multiply", 2.0, "x"), apply("negative", "y"), 0.5)),
     Accum("s", "x", "add"),
-    Carry("c", "x", (Var("i"),), seed=0.0),
-    Pre("p", "c", (Var("i"),)),
     Init("s", 0.0, dtype=F32),
     Let("n", BinaryExpression("+", Var("i"), Literal(1, "int"))),
     Write("out", (Var("i"),), ("x",)),
     Select("m", (SelectBranch("x", _BELOW), SelectBranch("y", Literal(1, "int")))),
     ZeroPrologue(dst="out", words=16),
     Loop(_K, (Load(("x",), "a", (Var("k"),)), Accum("s", "x", "add"))),
-    StridedLoop(_K, Literal(0, "int"), Literal(2, "int"), (Load(("x",), "a", (Var("k"),)),), end=Var("n")),
+    Loop.strided(_K, Literal(0, "int"), Literal(2, "int"), (Load(("x",), "a", (Var("k"),)),), end=Var("n")),
     Cond(_BELOW, (Write("out", (), ("x",)),), (Write("out", (), ("y",)),)),
     Call(
         "r",
         Subroutine("row_sum", (Axis("row", 4),), (Loop(_K, (Load(("x",), "a", (Var("row"), Var("k"))), Accum("s", "x", "add"))),), "s"),
         (Var("i"),),
     ),
+    Recur("x", (Var("t") - Literal(1, "int"), Var("i"))),
 ]
-# A call's definition is compared by object, and fusion expands the call before a body is stored or sent anywhere.
+# A call's definition is compared by object: a stored body names the canonical one, which its normal form makes.
 _STORED = [example for example in _EXAMPLES if not isinstance(example, Call)]
 
 
@@ -95,6 +93,12 @@ _KERNEL_EXAMPLES = [
     kernel_ir.Sync(),
     kernel_ir.Tile(
         axes=(Axis("m", 4), Axis("n", 8)), body=(Load(("x",), "a", (Var("m"), Var("n"))),), raster_axes=("m", "n"), raster_group=2
+    ),
+    kernel_ir.Grid(
+        axes=(Axis("m", 4), Axis("n", 8)),
+        decode=(BinaryExpression("//", Builtin("block_idx.x"), Literal(2, "int")), Builtin("thread_idx.x")),
+        body=(Load(("x",), "a", (Var("m"), Var("n"))),),
+        block_threads=8,
     ),
     kernel_ir.CpAsyncCopy(smem="s", smem_index=_INDEX, src="a", src_index=_INDEX, lane_index=_INDEX, valid=_BELOW),
     kernel_ir.CpAsyncCommit(),
@@ -111,18 +115,21 @@ _KERNEL_EXAMPLES = [
     kernel_ir.WarpBroadcast(state=("acc",), length=8),
     kernel_ir.FragmentApply(out="o", op=ElementwiseImpl("where"), args=_OPERANDS, row_base=Var("q"), col_base=Var("kv")),
     kernel_ir.FragmentRowReduce(top="t0", bot="b0", frags=("f0", "f1"), op=ElementwiseImpl("maximum")),
-    kernel_ir.RegFragment(name="f", role="c", shape=(16, 8, 16), dtype=F32),
-    kernel_ir.BlockScaleLoad(frag="sf", src_buffer="s", src_index=_INDEX, role="a"),
-    kernel_ir.LdmatrixLoad(
+    kernel_ir.RegFragment(name="f", role="c", dtype=F32),
+    kernel_ir.BlockScaleLoad(frag="sf", src_buffer="s", src_index=_INDEX, role="a", ldm=16),
+    kernel_ir.LdmatrixLoad(frag="f", src_buffer="s", src_index=_INDEX, role="b", ldm=64, swizzle="B128", b_trans=True, pair_frag="g"),
+    kernel_ir.FragmentLoad(
         frag="f",
         src_buffer="s",
         src_index=_INDEX,
         role="b",
-        gmem_guard=_INDEX,
-        k_zero=_INDEX,
+        fragment_layout="m8n8k4",
+        staged=True,
+        slab_layout="V70B",
         pair_frag="g",
         scale_buffer="sc",
         scale_index=_INDEX,
+        scale_ldm=4,
     ),
     kernel_ir.MmaSyncPtx(c_frag="c", a_frag="a", b_frag="b", shape=(16, 8, 16), sfa_frag="sa", sfb_frag="sb"),
     kernel_ir.FragmentPromote(dst="c", src="h"),
@@ -130,6 +137,7 @@ _KERNEL_EXAMPLES = [
     kernel_ir.WgmmaDescriptor(name="bD", smem="s", smem_index=Var("i"), swizzle="B128", lbo_bytes=16, sbo_bytes=1024),
     kernel_ir.WgmmaMma(c_frags=tuple(f"c{i}" for i in range(8)), b_desc="bD", shape=(64, 64, 16), a_desc="aD"),
     kernel_ir.WgmmaFence(),
+    kernel_ir.ProxyFence(),
     kernel_ir.WgmmaCommit(),
     kernel_ir.WgmmaWait(),
     kernel_ir.RegStore(
@@ -179,13 +187,11 @@ def test_a_statement_type_holds_its_elementwise_operation_as_op() -> None:
 
 
 def test_a_number_in_a_role_field_is_plain_data() -> None:
-    """A bare number given for an expression is an integer literal when it is one; a literal seed is no buffer."""
-    loop = StridedLoop(_K, Var("t"), 4, (Load(("x",), "a", (Var("k"),)),))
+    """A bare number given for an expression is an integer literal when it is one."""
+    loop = Loop.strided(_K, Var("t"), 4, (Load(("x",), "a", (Var("k"),)),))
     assert loop.step == Literal(4, "int") and str(loop).splitlines()[0] == "for k in t..8 step 4:"
-    assert loop.expressions() == (Var("t"), Literal(4, "int")) and loop.rewrite(lambda name: f"{name}_").step == Literal(4, "int")
-    carry = Carry("state", "value", (Var("i"),), 0.5)
-    assert carry.external_reads() == () and carry.rename_buffers({"state": "other"}) is carry
-    assert carry.replace(seed="init").external_reads() == ("init",)
+    assert loop.expressions() == (Var("t"), Literal(8, "int"), Literal(4, "int"))
+    assert loop.rewrite(lambda name: f"{name}_").step == Literal(4, "int")
 
 
 @pytest.mark.parametrize("stmt", _ALL_EXAMPLES, ids=lambda stmt: type(stmt).__name__)
@@ -259,6 +265,37 @@ def test_a_statement_survives_the_wire_form_and_pickling(stmt) -> None:
     body = Body((stmt,))
     assert Body.from_wire(body.to_wire()) == body
     assert pickle.loads(pickle.dumps(body)) == body
+
+
+def test_a_pickled_body_calls_the_canonical_subroutines_it_called() -> None:
+    """A body's text holds its subroutines' statements and not that they are canonical, so its pickle carries that
+    beside the text. A kernel a worker process hands back then calls the objects a kernel formed here calls: two
+    calls of one subroutine agree by object, which is how a cut tells that two stores share a value. A recurrence is the
+    subroutine a body keeps."""
+    body = normalize_body(
+        parse_body(
+            """
+            sub zero(row in 0..3) -> s:
+              let f32 s = 0.0
+            sub walk(t in 0..16, row in 0..3) -> next seed zero[]:
+              back = recur(t - 1, row)
+              x = load x[row, t]
+              next = back * x + x
+            for r in 0..3:
+              v = call walk[x](15, r)
+              out[r] = v
+            """
+        )
+    )
+    (call,) = body.iter_of_type(Call)
+    assert canonical_subroutine(call.target) is call.target
+    (read,) = pickle.loads(pickle.dumps(body)).iter_of_type(Call)
+    assert read.target is call.target
+    assert pickle.loads(pickle.dumps(call)).target is call.target
+    assert pickle.loads(pickle.dumps(call.target)) is call.target
+    # A subroutine that is no canonical form reads back as no canonical form.
+    (loose,) = parse_body(str(body)).iter_of_type(Call)
+    assert canonical_subroutine(pickle.loads(pickle.dumps(loose)).target) is call.target and loose.target is not call.target
 
 
 def test_a_body_is_an_immutable_sequence_of_its_statements() -> None:

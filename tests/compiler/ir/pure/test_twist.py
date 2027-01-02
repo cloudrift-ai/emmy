@@ -72,6 +72,17 @@ def test_the_injections_are_the_lift_seen_through_psi(recipe: Recipe) -> None:
             np.testing.assert_allclose(injected, (through[1 + index],), rtol=1e-9, atol=1e-9)
 
 
+@pytest.mark.parametrize("recipe", RECIPES, ids=[recipe.name for recipe in RECIPES])
+def test_the_seed_is_an_identity_against_itself(recipe: Recipe) -> None:
+    """Cooperating threads past a short extent hold the seed, and the combine merges them with each other before any
+    of them meets a partial that folded an element: seed ⊕ seed is the seed, with no ``0/0`` (Welford's two empty
+    counts) and no ``∞ − ∞``."""
+    for arity in _carriers(recipe):
+        seeds = (ElementwiseImpl(recipe.base[0]).identity, *(channel.init for channel in recipe.channels[: arity - 1]))
+        program = recipe.program(tuple(f"s{i}" for i in range(arity)))
+        np.testing.assert_array_equal(_eval(program, (*seeds, *seeds)), seeds)
+
+
 def test_an_expectation_channel_joins_the_same_advance() -> None:
     """Online softmax and flash attention are ONE recipe: the three-state program is the two-state
     one plus a channel rescaled by the same two factors — no second advance, no second ``exp``."""

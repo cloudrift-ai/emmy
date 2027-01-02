@@ -149,13 +149,14 @@ def test_an_ops_knobs_hold_decisions_only() -> None:
 
 
 def test_a_kernels_stamps_are_computed_from_its_own_body() -> None:
-    """A loop kernel's ``S_*`` row is the features of its body, with its dtypes read off its own io — computed
-    where it is read, the same on every read."""
+    """A loop kernel's ``S_*`` row is the features of its body with its subroutines written out, with its dtypes read
+    off its own io — computed where it is read, the same on every read."""
     out, _ = _resolve(LOOP_PASSES, _matmul())
     loops = [node.op.with_io(out, node) for node in out.nodes.values() if isinstance(node.op, LoopOp)]
     assert loops
     for op in loops:
-        assert stamps(op) == structure_features(op.body, {**op.outputs, **op.inputs}) and stamps(op)["S_dtype_f16"] == 2.0
+        written = op.written_out().body
+        assert stamps(op) == structure_features(written, {**op.outputs, **op.inputs}) and stamps(op)["S_dtype_f16"] == 2.0
         assert kernel_tile(op) is None and kernel_identity(op) is None, "a kernel is named by its tile, and none stands behind it yet"
 
 
@@ -174,7 +175,7 @@ def test_the_kernel_is_the_tile_its_schedule_fork_was_offered() -> None:
     scheduled = next(op for op in cuda.source_chain() if isinstance(op, TileOp))
     assert tile.schedule is None and scheduled.schedule is not None and kernel_tile(scheduled) is tile
     loop = formed_from(tile)
-    assert kernel_identity(cuda) == tile.identity_key(structural=False, with_io=True) != loop.identity_key(structural=False, with_io=True)
+    assert kernel_identity(cuda) == tile.identity_key(with_io=True) != loop.identity_key(with_io=True)
     assert stamps(cuda) == stamps(scheduled) == stamps(tile) == structure_features(tile.loop_body, {**tile.outputs, **tile.inputs})
     assert stamps(tile) != structure_features(loop.body, {**tile.outputs, **tile.inputs}), "the twist derives another reduction"
 

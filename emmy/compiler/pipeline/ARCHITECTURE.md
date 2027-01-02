@@ -24,7 +24,7 @@ After that the Parts are largely independent:
 | 3 | The prior and **the deploy evidence hierarchy** | you need to know why a compile picked what it picked |
 | 4 | The driver: the greedy compile through `Run.resolve` | you are tracing control flow through a compile |
 | 5 | Recording evidence: how a measurement reaches the tune DB | you want a bench to decide the next compile |
-| 6 | Persistence: the two identities, the tables, the freeze | you are adding a cache, a table, or a column |
+| 6 | Persistence: the two identities, the tables, the admission rule | you are adding a cache, a table, or a column |
 | 7 | Golden configs and the A/B integrity gates | you are recording or replaying goldens |
 | 8 | Evaluating the prior and the goldens (`emmy eval`) | the prior is picking badly and you want to know where |
 | 9 | Tile lowering, at the pipeline level | you want the pipeline-side view of `tile/` |
@@ -62,7 +62,7 @@ spot from knowledge recorded earlier, in a fixed order — measured first:
 
 That order has a name — the **deploy evidence hierarchy**. The list above is only a summary. **Part 3's "The deploy
 evidence hierarchy" is the authoritative statement** of the exact order, of what the evidence index holds, and of the
-rule that measured evidence applies only to a compile at deployable `-O3` flags.
+rule that measured evidence applies only to a compile in the regime it was measured in.
 
 Kernel-set forks — a cut, a split, a weight layout: the ones that change a kernel's identity or the kernel set —
 follow the same rule, and are decided before any schedule. A cut or split decision the tune DB stores on the kernel (a
@@ -80,8 +80,8 @@ lifetimes, and telling them apart is the single most useful thing to learn early
 | Store | Where it lives | Written by | Consulted by |
 |-------|----------------|------------|--------------|
 | **Golden files** | model goldens under `recipes/<model>/golden/`; hardware goldens under `search/golden/records/` — the tune DB's tables for one card, beside the traced programs (Part 7) | `run --bench --record-greedy` / `--record` into a working golden, reviewed and promoted (Part 7) | greedy compile — measured rows in the one evidence index (the per-card files, or `--golden PATH`); `run --golden PATH --bench` measures them; `emmy db import` loads them into the dataset DB, whose export (`emmy db export`) is the dataset `emmy fit` and `emmy eval prior` read |
-| **`perf` table** | the tune DB (`~/.cache/emmy/autotune.db`), beside the `kernel` and `routing` rows its rows are of | `run --bench` — every clean pinned row (golden / `--ab` / `--tune`) and the greedy re-bench, per kernel (`search/bench_record.py`, Part 5); the golden import — the golden rows in scope, once per golden digest | greedy compile (measured evidence); the per-variant replay cache |
-| **Dataset DB** | the file `emmy db … --db PATH` names (`_data/dataset.db` in the examples, under the ignored `_data/`; never the tune DB) — the same tables in a file of their own | `emmy db import`, from the freeze directories, golden files and tune DB files named on its command line (the hardware goldens `search/golden/records/*.json` for the offline prior; nothing by default) — each file's tables, its rows filed under the identity computed from each stored kernel, and the constant inputs its programs bind on each target | `emmy db export` and nothing else — **never** a deploy |
+| **`perf` table** | the tune DB (`~/.cache/emmy/autotune.db`), beside the `kernel` and `routing` rows its rows are of | `run --bench` — every clean pinned row (golden / `--ab` / `--tune`) and the greedy re-bench, per kernel (`search/bench_record.py`, Part 5); the golden import — the golden rows in scope, once per golden digest | greedy compile (measured evidence) |
+| **Dataset DB** | the file `emmy db … --db PATH` names (`_data/dataset.db` in the examples, under the ignored `_data/`; never the tune DB) — the same tables in a file of their own | `emmy db import`, from the golden files and tune DB files named on its command line (the hardware goldens `search/golden/records/*.json` for the offline prior; nothing by default) — each golden's tables, its rows filed under the identity computed from each stored kernel, and the constant inputs its programs bind on each target; the rows a tune DB measured itself, under the keys it holds them by | `emmy db export` and nothing else — **never** a deploy |
 | **Dataset** | the directory `emmy db export` is given (`_data/dataset` in the examples) — a `manifest.json` beside one matrix file per pool (`search/dataset/document.py`) | `emmy db export`: every golden pool enumerated from its kernel's definition and featurized, every measured pool, the provenance | `emmy eval prior` (both kinds of pool) and `emmy fit` — **never** a deploy |
 
 Of the four, only the goldens travel with a clone: they are the only *measured* data a fresh machine has. The tune
@@ -95,7 +95,7 @@ run --bench pinned/golden/--ab rows ──▶ perf table   (autotune.db) ─┐
 golden import (once per digest) ─────▶ perf table   (autotune.db) ─┴──▶ greedy compile: ONE measured-evidence index
                                                                          (perf + golden rows on µs) — schedule AND
                                                                          kernel-set forks
-emmy db import ◀─ freezes, goldens, tune DBs ─▶ dataset DB (_data/dataset.db) ─▶ emmy db export ─▶ dataset (_data/dataset)
+emmy db import ◀─ goldens, tune DBs ─▶ dataset DB (_data/dataset.db) ─▶ emmy db export ─▶ dataset (_data/dataset)
 dataset (manifest.json + one matrix per pool) ─┬▶ emmy eval prior (never a deploy)
   one per space: _data/schedule, _data/placement └▶ emmy fit ─▶ weights/schedule.json, weights/placement.json (repo)
 recorded from those rows ────────────▶ recipe-local / hardware golden file ──▶ greedy compile (golden rows: the
@@ -103,8 +103,8 @@ recorded from those rows ────────────▶ recipe-local / 
                                        weights/schedule.json, placement.json ▶ greedy compile, the priors
 ```
 
-Benchmarks use deployable compiler flags. Their context also distinguishes precision and hot/cold cache regimes:
-a compile reads only matching evidence, and freeze/export preserve the regime. Cold timing fetches weights from
+Benchmarks measure the code a deploy runs. Their context distinguishes precision and hot/cold cache regimes:
+a compile reads only matching evidence, and the export preserves the regime. Cold timing fetches weights from
 memory before each kernel; it does not predict the partial cache reuse of a complete serving request. The regime a
 compile runs in is declared, never inferred from the rows: a serving config declares its server's cache regime
 (`EMMY_COLD_CACHE` in `SERVE_ENV`), which puts a `COLD_CACHE` pin on every lane's rows, and the server compiles under
@@ -119,7 +119,7 @@ rule matches a `LoopOp` and returns several tile options.
 2. `greedy_decide` first tries to descend directly to a measured complete row. Without direct evidence,
    it ranks the complete offered rows — streamed off the lazy walk in bounded chunks, so memory stays O(chunk)
    however large the pool; no kernel is built until the choice is made (Part 4).
-3. Each compared row contains the compile context's `H_*` features (which GPU, which nvcc flags), the kernel's `S_*`
+3. Each compared row contains the compile context's `H_*` features (which GPU, which regime), the kernel's `S_*`
    features (a summary of its body and loop extents, computed from the kernel), and complete knob values (Part 6).
 4. **The evidence index.** The fastest measured row of the same kernel — the same exact identity — at the sizes the
    compile binds its symbolic dims to, that agrees with an offered leaf: a tune DB `perf` row under this compile's own
@@ -155,9 +155,9 @@ Everything in this table recurs on nearly every page below. The rest of the docu
 | **fork** | A rule returning multiple alternatives; the engine turns each option into a child candidate. |
 | **knob** | A named tuning dimension (e.g. `TILE`, `STAGE`). Every fork option is identified by the knob values it fixes. |
 | **to pin a knob** | To force a knob's value by hand instead of letting the compiler choose — from the environment (`EMMY_STAGE=d2/smem-async`), or by reproducing a golden entry's recorded values. A *pinned row* is a benchmark of such a forced configuration. |
-| **to stamp a value** | To write a value onto an op as metadata, where later passes can read it: its kernel name, the knob values a fork decided. Nothing computed from the op is stamped onto it: a kernel's `S_*` *stamps* — its shape/body features — keep the name but are computed from the kernel where they are read (`features.stamps`). |
+| **to stamp a value** | To write a value onto an op as metadata, where later passes can read it: the knob values a fork decided. Nothing computed from the op is stamped onto it: a kernel's name is computed from its exact identity (`wire.kernel_name`), and its `S_*` *stamps* — its shape/body features — keep the word but are computed from the kernel where they are read (`features.stamps`). |
 | **to realize** | A recorded configuration *realizes* at a fork when the options the compiler actually offers there include one that matches it. A recording that realizes nowhere cannot be deployed, no matter how good its recorded µs. |
-| **regime** | The compiler flags, precision pins and hot/cold cache mode a measurement was taken under. Benchmarks use deployable `-O3`; a compile reads evidence from its matching regime. |
+| **regime** | The precision pins and hot/cold cache mode a measurement was taken under; a compile reads evidence from its matching regime. |
 | **prior** | The ranking model — the **offline prior**, fit ahead of time by `emmy fit` and shipped with the repo. It answers only where nothing measured decides. |
 | **terminal** | A fully-lowered candidate (every fork on its path resolved) that can be benchmarked. |
 | **golden file** | A card's measurements in the tune DB's shape — kernels, kernel-set decisions, measured rows — beside the traced programs they came from. It stores inputs only; a compile imports its rows under the identity it computes from each stored kernel. |
@@ -171,18 +171,18 @@ Everything in this table recurs on nearly every page below. The rest of the docu
 | `fork.py` | The `Fork` interface, `DeferredFork` (a leaf whose rewrite is built on expansion) and the lazy schedule tree (`_ScheduleTree` / `_ScheduleFork`) that `schedule.py` builds; `iter_leaves` / `leaf_for`, the walks `ForkPoint` wraps. |
 | `schedule.py` | The generic adapter from a semantic `ScheduleContext` and codec to lazy schedule Forks, including pool sampling. |
 | `knob.py` | The `Knob` descriptor system and the `EMMY_<KNOB>` env namespace (borrowing `config.knob_var` / `config.knob_raw`; `tuning_knob_items` is the tuning-knob view of a row). Holds NO concrete knob declarations. |
-| `search/space.py` | **The single home of concrete `Knob` declarations.** It declares schedule codec knobs and kernel-lowering policy knobs; the classic typed move catalogs live with the classic model under `ir/schedule`. Registration is construction (`Knob.__post_init__`), and `knob.registry()` imports `space.py` before answering. |
+| `search/space.py` | **The single home of concrete `Knob` declarations.** It declares the structural, schedule codec, pin-only and precision knobs; the classic typed move catalogs live with the classic model under `ir/schedule`. Registration is construction (`Knob.__post_init__`), and `knob.registry()` imports `space.py` before answering. |
 | `search/features.py` | The featurizers (`Featurizer`, the one feature row every prior reads; `stamps`, a kernel's `S_*` features computed from its body; `knob_features`, `tile_signature`, the `D_*` / `MMA_*` encodings) — kept beside `space.py` so the whole space (dimensions × values × encoding) is analyzable in one package. |
 | `search/db.py` | `SearchDB`, the persistent SQLite store (Part 6). |
 | `search/policy/greedy.py` | `greedy_decide` — the fork resolver `compile` / `run` / `serve` use: Part 3's hierarchy, one pick per fork. |
 | `search/strategy/` | The search shape above the loop: `base.SearchStrategy` and its one realization, `greedy.GreedyStrategy` — the greedy compile's retry orchestration (Part 4). |
 | `search/inventory.py` | `KernelInventory`, the splice watcher that reports each kernel-set decision a lowering takes, and the tune-DB routing-row writers. The golden restamp and `run --golden PATH` compose one into their pipeline (Parts 5–7). |
-| `search/autotune.py` | `run --tune`'s proposal side: `schedule_space` enumerates the one scheduled kernel under the greedy kernel set — each schedule row crossed with every value of the knobs the kernel lowering decides afterwards (`SHARED_CARRY`; `ranking.later_arms`, shared with the dataset's pools) — `prior_scores` ranks its rows, and `Autotuner` proposes the prior's best rows, then Bayesian optimization batches over the knob values split into their parts. A nonempty pool of all-off rows has zero feature dimensions; its rows are still measured, not skipped. It never touches the GPU; `run` measures. |
-| `search/bench_record.py` | The perf-row writers: `persist_kernel_perf` (a `kernel` + `perf` row per benched kernel), `persist_bench_failure` (the `bench_fail` row of the kernel a failure names), `kernel_row` and `point_stats`. `run --bench` records through them (Part 5). |
+| `search/autotune.py` | `run --tune`'s proposal side: `kernel_set` walks a program as a greedy compile does and returns its kernels, each alone as a program, and the kernel-set forks it met with their arms by the placement prior — what a tune of a whole program measures; `schedule_space` enumerates one scheduled kernel under the greedy kernel set — every complete schedule row, a carried state's storage among its sites — `prior_scores` ranks its rows, and `Autotuner` proposes the prior's best rows, then Bayesian optimization batches over the knob values split into their parts. A nonempty pool of all-off rows has zero feature dimensions; its rows are still measured, not skipped. It never touches the GPU; `run` measures. |
+| `search/bench_record.py` | The perf-row writers: `persist_kernel_perf` (a `kernel` + `perf` row per benched kernel), `persist_bench_failure` (the `bench_fail` row of the kernel a failure names) and `kernel_row`. `run --bench` records through them (Part 5). |
 | `search/prior/` | The ONE ranking path: the `Prior` ABC (`base.py`) and its one implementation, `OfflinePrior` (`offline.py`), which `load_prior` builds from the weights artifact. `catboost_model.py` holds `CatBoostModel`, the offline prior's scoring function as a value object — the one definition the fitter trains and the deploy path ranks by. `fit/` is the offline fitter, split by responsibility — `catboost.py` trainer, `cv.py` fold harness, `tables.py` the rank-table rendering, `run.py` the pure `emmy fit` run harness. The candidate pool it all trains over is `search/dataset/group.Group`, one layer down: a pool is data, not a fitter detail. |
 | `search/metrics.py` | What a scored candidate pool is worth, as pure functions over numbers: golden ranks and their tie conventions, `topk_pick` / `topk_regret` against measured latencies, and Spearman ρ. No model, no I/O, no strings, so the callers cannot each hold a slightly different definition — every rank and regret metric resolves here. Rendering lives with the caller (`prior/fit/tables.py` for the fit's rank tables; the other top-k summaries have not been unified yet). |
 | `search/dataset/` | The training data as values and as a document. `Group` (`group.py`) — one candidate pool packed as a matrix plus one label per row; the base says nothing about what the labels mean, which is all a ranking metric needs. `GoldenGroup` is the subclass whose labels MARK rows (`golden_ids`) rather than measure them, and it carries the `GoldenPool`s it was built from (`pool.py`: card, regime, sizes, the verified `GoldenRow`s, and the `KernelDef` the pool is enumerated from — `kernel.py`); `MeasuredGroup` is the one whose labels ARE the microseconds. `Dataset` (`document.py`) is the groups as a directory — `manifest.json` beside one `.npy` per group — written by `emmy db export`, read by `emmy fit` and `eval prior`; the leaf values are wire classes. `measured_features` (`sample.py`) is the feature row of a measured `perf` row, computed from the row's kernel, and `ShapeKey` the compact shape key read off a kernel's stamps. Nothing here reads a DB — `db/export.py` builds the groups, the one place the two packages meet — and nothing imports `search/prior/`: a group carries every column it was given, and the model narrows to the ones it wants when it asks for the matrix. |
-| `search/db/` | The SQLite store (`SearchDB`: the kernels, the decisions that minted them, their measurements) and what fills and drains it: `freeze.py`, a DB's admitted rows as a golden file per card (`freeze_reason` is the one admission rule every measured-pool reader applies), and `export.py`, its rows as the dataset (`golden_pools`, `measured_groups`, `export_dataset`) — where `db` rows become `dataset` values, in that one direction. |
+| `search/db/` | The SQLite store (`SearchDB`: the kernels, the decisions that minted them, their measurements) and what drains it: `admission.py`, the one rule for which rows a pool reads (`admission_reason`), and `export.py`, its rows as the dataset (`golden_pools`, `measured_groups`, `export_dataset`) — where `db` rows become `dataset` values, in that one direction. |
 | `search/golden/` | The golden package, one module per job: the file format in the DB's shape (`format`: `GoldenFile`, `Kernel`, `Row`), the import into the DB a compile reads (`evidence`), the repository index and the evidence scope (`repository`), the rewrite onto a fresh lowering (`restamp`: `restamp`, `mint`, `lift_targets`), the working golden's writers (`working`: trace inventories, `record_greedy_pick`, `record_latency`). |
 | `slice.py` | Isolates one finalized kernel into a standalone graph (used by the working golden's per-kernel slices). |
 | `dump.py`, `rule_diff.py` | The dump and `-vv` presentation layers (see the end of this file). |
@@ -306,7 +306,7 @@ pass 0, so a rule whose output is already in the graph must `RuleSkipped` or hav
 Most rules satisfy this implicitly via op-type changes (`LoopOp` → `TileOp`); the rest carry explicit
 `raise RuleSkipped("already X")` guards.
 
-### How fragments are spliced in (`engine._apply_replacement`)
+### How fragments are spliced in (`Graph.splice`)
 
 1. Walk the fragment in topo order. `InputOp` nodes forward their id to the existing graph buffer (external
    reference); non-Input nodes are added with fresh ids.
@@ -338,16 +338,25 @@ trees. `Fork` (`fork.py`) is an interface with four members:
   the pool identity and its index, on `EMMY_WORKERS` forked processes (`fork.parallel_descent_rows`; one per
   core by default, `1` in this process, which the test suite sets). A worker returns knob rows, since the lazy tree
   cannot be pickled, and the greedy builds only the leaf it picks; the rows are the same at any worker count.
+  Every forked pool (`fork.forked`) also takes no more workers than the available memory holds copies of the
+  parent's private resident memory, since over a long job a child writes most of the pages it shares. The available
+  memory is the least of the machine's and what the limits of the process's control groups leave: a CI runner's
+  service and a systemd scope see the whole machine in `/proc/meminfo`.
   A kernel-set fork's arms are built the same way before the placement prior ranks them (`fork.parallel_expand`):
   each arm is a splice of the whole kernel, so a cut offering dozens of seams costs one arm per worker instead of
   their sum, and the parent memoizes what each worker built on the arm, where its own expansion would. The worker
   also binds each piece the arm leaves to the fragment's buffers and computes what the pick reads of every arm —
-  the piece's derived body, its exact identity and its `S_*` stamps — which come back beside the fragment and are
+  the piece's derived body, its `S_*` stamps and, where a measurement or a failed kernel is in scope, its exact
+  identity — which come back beside the fragment and are
   memoized on the piece where its own computation would put them (`fork._piece_facts`): a `TileOp` pickles its
   stored fields only, and without them the parent lowered every piece of every arm again, once to featurize it and
   once more to price or check it by identity when the DB holds a row or a failure. Nothing else comes back, so the
   redirect of the kernel's buffers onto its outputs rides the arm as data (`DeferredFork.output`), set at
   enumeration and applied to the match when the arm is spliced.
+  An offered arm the compiler refuses to build is left out with a warning that names the kernel, the arm and the reason
+  (`fork.ArmLeftOut`), and the compile goes on with the others; so is a stored decision that cannot be built. An arm a
+  pin took is the only one of its fork, so its refusal stops the compile, as it does where no arm is left. An offer that
+  cannot be built is a compiler fault, and the suite turns the warning into an error (`pyproject.toml`).
 
 A pick calls `expand()` only on the branches it descends into, so only the subtrees a resolve actually walks ever get
 built. `DeferredFork` is a leaf whose selected rewrite is materialized only when expanded — what the cut and split
@@ -410,8 +419,10 @@ before it explain the machinery that order leans on; the ones after it are the g
 
 Ranking always happens in one place: the greedy pick asks a single `Prior`. Forks carry no score of their own, and
 nothing builds or scores a `TileOp` merely to rank it — the one featurizer (`features.Featurizer`) turns the kernel
-and the row's knob values straight into features. Several older per-variant scoring mechanisms were removed in favor
-of this single path and the design it retired.
+and the row's knob values straight into features. It reads the schedule, not the keys: a site with one legal value
+spells no key (`ir/schedule/ARCHITECTURE.md`), so the featurizer walks the kernel's sites and reads each at the row's
+value or the site's one value. Several older per-variant scoring mechanisms were removed in favor of this single path
+and the design it retired.
 
 That one path has one model: the `OfflinePrior` that ships with the repo, which `load_prior` builds from its weights
 artifact. It is the *cold* ranker — what answers on a machine that has no measurement of the kernel, a freshly rented
@@ -440,23 +451,28 @@ included, so a cone recomputed per output counts per output where the per-cell `
 flat extent products cannot see the recompute; and the arm's `P_trips_ratio` reads its pieces' work against the
 kernel the fork decides — 1 for the arm that keeps it whole, far below it for a cut that computes a cone once. A
 whole Gated DeltaNet decode kernel recomputes its chunk's solve per output element, and before this column every
-arm but one left that recompute standing and the prior could not tell them apart. A split arm's `REDUCE` width also
+arm but one left that recompute standing and the prior could not tell them apart. Beside it stands
+`S_ext_varying_trips`, the same count with each statement run only as often as its value changes — once per trip of
+the loops its value depends on — and the arm's `P_varying_ratio` over it. A recurrence with a rank-one step and one
+with a dense step have the same loop nest and the same `S_ext_trips`, but the first walks a row of work a step: a
+composition of its steps into dense maps does a matrix product where the walk paid a row, a ratio that grows with the
+state's width, where composing a dense step stays within a few times its walk. A split arm's `REDUCE` width also
 gives it the `D_*` occupancy features — its CTA count, its waves against the card's SM count and how full the last
 wave is — which say what a split buys on a given card where the piece stamps only say how large the pieces are. Its
 dataset is
 `emmy db export --space placement`: one pool per kernel-set fork of every golden kernel, walked through the lift and
 the cut pass only (`ranking.walk_placement`) one seam at a time, as a deploy with no recorded route walks it. A
 several-seam cut a golden recorded is the kernel set it left: at the kernel's fork every single seam carving a piece
-of that set is positive, the deepest first, and the remainder's fork is the next pool, until the remainder is itself
-a piece of the set and stays whole; a naturally offered arm leaving exactly that set is positive instead of the
+of that set is positive, the deepest first, and each piece the set does not hold yet re-enters the walk owing what is
+left to carve, until it is itself a piece of the set and stays whole; a naturally offered arm leaving exactly that set is positive instead of the
 seams. A split fork's positive is the width the golden took; the first arm, which keeps the kernel as it is, is the
-positive where it took none. A composed route — the one decision a pinned compile consumed several seams as — steers
-no walk and is no arm: a cold compile never sees one. A kernel set no single-seam walk reaches is skipped by name.
-Dataset version 6 requires re-exporting older labels; the feature vocabulary and artifact version are unchanged. A
+positive where it took none. A decision of several seams — the one a pinned compile took them as — steers no walk and
+is no arm of the ballot: a cold compile never offers one. A kernel set no single-seam walk reaches is skipped by name.
+Dataset version 8 requires re-exporting older labels; the feature vocabulary and artifact version are unchanged. A
 fork's group carries the report tier of its domain — `place`, `split` or `layout` — or `dyn` where the kernel has a
 symbolic axis, as every golden group of a symbolic kernel does. The tier comes from the root kernel's derived shape
 and must agree with the dynamic flag in every arm's features. The greedy asks it at every kernel-set fork no
-measured arm decides (`policy/greedy._kernel_set_pick`), with the same featurizer, so the dataset's rank and the
+measured arm decides (`policy/greedy.kernel_set_ranking`), with the same featurizer, so the dataset's rank and the
 deploy's pick are one computation. Both artifacts name their `space`, and a reader refuses the other's. A kernel's
 standalone definition reads every input as an activation, so the import files, beside a file's rows, the constant
 inputs its program binds on each target at the sizes the rows reach it (`GoldenFile.executable`, the `constant`
@@ -466,13 +482,17 @@ fork is a training pool rather than an extrapolation, and the export opens no go
 The card's `H_*` features (capability, SM count, memory, fast math, …) are constant inside a fork, but a tree
 can combine them with arm features to learn a different ranking per card, including same-die SKUs with different VRAM,
 and per precision regime: a golden can split a kernel under fast math and keep it whole in the precise regime.
-The export prices nothing: the label is what the golden did. The import marks every decision on the way down to a
+The export prices nothing: the label is what the golden did. A golden therefore records on a kernel only the
+decision that won there: an arm that was measured and lost keeps its pieces' measured rows and no
+routing row, which the fit would read as the kernel's label. The import marks every decision on the way down to a
 golden row as taken under that row's card, precision regime and sizes (the `taken` table), whether or not the row
-holds a time, so a golden that cut a kernel marks the cut and one that kept it whole marks keep-fused. A routing row
+holds a time, so a golden that cut a kernel marks the cut and one that kept it whole marks keep-fused. Two
+decisions on one kernel can share a piece, and one way down names one of them, so a decision whose pieces all have a
+time is taken too where it beats the times of the whole kernel and of the named ones; the fastest one is the label. A routing row
 names no card, so it cannot mark a cut on a card whose golden did not take it. Shared cut parents receive one pool
 per context a golden cut them under, and the walk keeps decisions within it.
 At that same fork, a natural arm leaving the same exact kernel identities, with multiplicity, also matches the
-recorded decision. Cutting the last output explicitly can leave the same kernel set as keeping it as the remainder.
+recorded decision. Cutting the last output explicitly can leave the same kernel set as leaving it in the other piece.
 
 The proxy stays uncalibrated, and nothing in the deploy path corrects it by hand. Where a prior ends up deciding a
 production election, the defect is the missing evidence — no recorded golden or measured row for that kernel — and
@@ -481,8 +501,16 @@ log-scaled, rides the featurization as an ordinary fit signal.)
 
 What a newcomer needs to know about the fit:
 
+- **Each model is an average.** It is four fits with the seeds 0 to 3, averaged into one artifact (`fit/catboost.FITS`):
+  a single fit decides near ties on a kernel nobody recorded by chance. With a single placement fit an untuned Gated
+  DeltaNet layer or a plain decoder block keeps a kernel that never ends on some seeds; `test_untuned_work.py` holds such
+  programs.
 - **The objective is the deployed ranking.** `QuerySoftMax` over one group per candidate pool: every row a golden
-  verified is a positive, and a uniform draw of the other rows (`--negatives` per pool) are the negatives. The rank
+  verified is a positive. The negatives are the labeled ones (`GoldenGroup.negative_ids`: a candidate from the card's
+  candidate file, or a verified row, measured more than `ranking.POSITIVE_WITHIN` slower than the pool's golden),
+  every one in every fit, and a uniform draw (`--negatives` per pool) of the rows with no measurement
+  (`GoldenGroup.measured_ids`): a candidate within the noise of the golden, or faster than it (a stale golden, which
+  the dataset lists), is neither a positive nor a negative. The rank
   every report quotes is still taken over the FULL pool, through the same `CatBoostModel.score_rows` the deploy path
   ranks by, so the sampling never reaches a metric.
 - **The trainer is an object, and fitting is pure.** `CatBoostTrainer` carries the hyperparameters — feature names,
@@ -508,7 +536,8 @@ What a newcomer needs to know about the fit:
   an A/B.
 - **Symbolic-axis kernels are one more split.** A kernel whose tiles are masked because an axis is symbolic carries
   the stamp `S_ext_n_symbolic_axis`, a feature like any other, and the trees split on it to price both regimes in
-  one model.
+  one model. Every size feature counts a symbolic axis at the size the kernel is compiled for (a deploy's own, or the
+  one a row was measured at), so one kernel at two token counts is two rows.
 - **The quality score is turned into a positive stand-in for latency by an exponential** (`exp(-scale·quality)`),
   so a greedy argmin reads it like a latency.
 
@@ -520,7 +549,7 @@ the model can rate some of them far above the golden. On the V100 Qwen3.8-27B-FP
 reproduced. The fix is a fit and a gate that draw the way the deploy draws; until then a cold V100 compile needs
 recorded evidence.
 
-**A subtlety about features.** The `H_*` features (which GPU, which nvcc level) have the same value for every
+**A subtlety about features.** The `H_*` features (which GPU, which regime) have the same value for every
 candidate competing at one fork, so on their own they cannot change a ranking within that set. A tree can still
 combine one with a per-candidate feature — split on the card, then on the accumulator width — which is how a single
 model can prefer f16 accumulation on one architecture and f32 on another; the default view carries `H_cc` for that
@@ -558,30 +587,43 @@ emission-order fallback raises the same way at a node with several leaves left.
 
 At a **schedule fork** (one kernel's row):
 
-1. the **evidence index** (`greedy._db_measured_index`): the fastest row of the same kernel — rows are indexed by the
-   exact identity of the kernel they measured and the sizes they were measured at, and the fork asks for its own
-   (`wire.kernel_identity`, `wire.kernel_bindings`; a row that names no size, recorded before rows named one, answers
-   at every size) — that agrees with an offered leaf, whether it came from the tune DB or from a golden file. `_direct_measured_pick` descends the
-   lazy tree straight to it, asking each branch whether it admits the row (`Fork.admits`: a schedule branch spells a
-   prefix of what its leaves will spell, a level branch a projection of it, and a knob the row leaves undecided is
-   free), so a partial row reaches its leaf whatever the pool size. The prefix reading excludes the empty spelling: a
+1. the **evidence index** (`SearchDB.measured`): the fastest row of the same kernel — rows are keyed by the
+   exact identity of the kernel they measured and the sizes they were measured at, and the fork asks the DB for its
+   own (`wire.kernel_identity`, `wire.kernel_bindings`) — that an offered leaf realizes, whether it came from the
+   tune DB or from a golden file.
+   A leaf realizes a row when it carries every schedule knob the row names at the row's value (`knob.realizes`, the
+   reading `unreproducible_pin_flag` holds a pinned row to before a bench or `golden realize` keeps it). A row that
+   names a schedule at a site the kernel does not carry, because the lift moved the site and kept the kernel's
+   identity, is no evidence: the fork takes the next row or the prior, and strict evidence refuses it.
+   `_direct_measured_pick` descends the lazy tree straight to it, asking each branch whether it admits the row
+   (`Fork.admits`: a schedule branch spells a
+   prefix of what its leaves will spell, a level branch a projection of it, a knob the row leaves undecided is
+   free, and a row naming a site no leaf spells is admitted by none), so a partial row reaches its leaf whatever the
+   pool size. The prefix reading excludes the empty spelling: a
    site the branch itself DECIDED off admits only off, since every string extends the empty one and the descent would
    otherwise fail no earlier than leaf matching. An off merely inherited down the branch is a pin rather than a
-   decision and still admits. The index is built once per compile and memoized per process on
-   the DB path and mtime, the context key and the card. It holds the DB's `perf` rows of the context's backend for this
-   compile's context key (one lane, because a sweep measures in the regime a deploy compiles in; rows from a
-   deliberately non-deployable `--nvcc-flags` run key elsewhere and are simply never consulted) — the box's own
+   decision and still admits. Every such question is a query of the DB, one per kernel: nothing loads the rows into
+   a second index, so what a pick reads is what the tables hold. They are the DB's `perf` rows of the context's
+   backend, card and regime (one lane, because a sweep measures in the regime a deploy compiles in) — the box's own
    `run --bench` rows and the **golden rows** in scope, which the compile imports before it picks
    (`golden.evidence.evidence_db`): the live card's repository files, or the file `--golden PATH` names, once per
-   golden digest into the tune DB — created on first use, and imported under the lock beside the file so the workers
-   of a parallel boot sharing one DB import it once — or into an in-memory instance when the compile has none; a
-   re-recorded file changes the digest, and its earlier rows on this card and regime are let go first. A golden file is
+   golden digest, card and regime into the tune DB — created on first use, and imported under the lock beside the file
+   so the workers of a parallel boot sharing one DB import it once — or into an in-memory instance when the compile
+   has none. The DB notes the import itself (the `source` table), so a scope none of whose rows is evidence in the
+   live regime is read once too. A re-recorded file changes the digest, and what the earlier scope imported on this
+   card and regime is let go first (`SearchDB.forget`): its rows, the decisions it took, and the routing rows it
+   stored once no regime holds that scope — never a row or a decision a bench here recorded. A golden file is
    the DB's shape, so the import goes row for row: every kernel a `kernel` row, every decision a `routing` row (and a
    `taken` row where a row of the file sits below it), every measured row in the live input regime
-   (`evidence.regime_live`) a `perf` row of its kernel. The one thing the import computes is the key: the file names
-   a kernel by a local `ref`, the DB by the exact identity of its Loop IR (`GoldenFile.identities`). An unmeasured
-   row (a proposal) is not evidence: `run --golden PATH --bench` measures it under a hand pin and writes the
-   measurement as `perf` rows, after which it deploys like any other;
+   (`evidence.regime_live`) a `perf` row of its kernel. The import computes two things of each kernel, both off its
+   Loop IR (`GoldenFile.identities`): the exact identity the DB names it by, where the file points at it by its
+   position, and the key a kernel in another spelling is found by. And it names each
+   decision: a file may spell a cut as an earlier compiler did, while a fork spells it by the key of its value, so the
+   import reads the arm off the kernels the decision minted (`evidence.arms_by_key`, `passes/ARCHITECTURE.md`). The
+   named arm is a computed value, held in the DB under its version and never in the file. A decision whose pieces do
+   not say which cut it is keeps the arm it is stored with, which no fork offers, and the log counts it. An
+   unmeasured row (a proposal) is not evidence: `run --golden PATH --bench` measures it under a hand pin and writes
+   the measurement as `perf` rows, after which it deploys like any other;
 2. the prior's `mean_scores` argmin — only when no candidate has any evidence at all. Score ties break by
    `knob.canonical_row_key`, never by the order options were emitted in.
 
@@ -589,31 +631,29 @@ At a **kernel-set fork** (the cut pass's placement fork and its cross-CTA split 
 first — over one more kind of evidence. A kernel-set decision is a `routing` row on the exact kernel — a golden's cut
 or split, imported as one — and its price on this card is the sum of its pieces' fastest rows, each piece at its own
 projection of the fork's bindings, all-or-nothing (`SearchDB.priced_arms`); a decision no piece's row prices is off
-the measured ballot, which is what a golden's cross-CTA split timed as a whole is until its pieces are benched. An
+the measured ballot, which is what a golden's cross-CTA split timed as a whole is until its pieces are benched. A
+decision's pieces never include its parent, whose price would then read itself: the DB refuses to store such a row
+(`SearchDB.record_routing`), and the cut pass offers no cut that hands the kernel back. An
 offered split or cut that no routing row names is priced the same way, from its own pieces' rows, so a bench that
 measured a split's partial and finalize (and wrote no routing row) still puts that split on the ballot. Pricing an
 arm from its pieces builds them, so the pick asks the DB whether the regime holds any clean row before it prices the
 offered arms, and computes a piece's exact identity only where a kernel's measured variants have failed; a fresh
-card's compile skips both.
+card's compile skips both. Nor does it build a cut that no measured kernel can price: a kernel is a stored one only over
+buffers of the same shapes, and what the kernels of a cut of one value or one output region write, and which of them read
+the value, is known ahead of the build (`DeferredFork.leaves_kernels`). Each has to be the shapes of a kernel the DB can
+price (`SearchDB.shapes`, `can_price`).
 `greedy._route_candidates` maps measured rows and priced decisions to the pass's OWN arms (`pins.spelled_arm`).
 A schedule row prices fused / unsplit. A later layout decision prices fuse at a placement fork so replay reaches
-that layout; it does not price a later split fork. A cut route prices the composed arm cutting exactly its offered
-seams, or the first offered seam it marks. The cut pass offers composed arms beside single seams wherever a stored
-decision names them (`pins.composed_routes`, registered by `GreedyStrategy.run` under the parent's exact identity).
-A split route prices the offered plan matching the `g<n>` half of its `REDUCE` value. Cut seams absent from the
-ballot decide nothing. The fastest measured arm wins; strict evidence refuses an unmeasured fork with multiple
+that layout; it does not price a later split fork. A cut route prices the arm of its decision (`pins.spelled_arm`): the
+ballot's arm where the decision is one, else the arm `arm` builds for it. A split route prices the offered plan matching the `g<n>` half of its `REDUCE` value. A route whose seams are not all the kernel's decides nothing. The fastest measured arm wins; strict evidence refuses an unmeasured fork with multiple
 arms. A hand pin leaving one arm decides it, allowing a kernel set to be recorded before its routing row exists;
 the strict check then falls on the pieces. With no measured arm,
-the fork goes to the placement prior (`_kernel_set_pick`: its argmin over the arms' `P_*` rows, the arm that keeps the
-kernel whole included); without the shipped placement weights, the first arm wins — the kernel stays fused, unsplit
-and folded. Disabling the schedule prior does not disable placement ranking. No arm is scheduled to decide the fork (Part 4). A measurement can
+the fork goes to the placement prior (`kernel_set_ranking`: the first of the arms by their `P_*` rows, the arm that
+keeps the kernel whole included); without the shipped placement weights, the first arm wins — the kernel stays fused,
+unsplit and folded. Disabling the schedule prior does not disable placement ranking. No arm is scheduled to decide the fork (Part 4). A measurement can
 also disqualify: an arm that leaves a kernel whose every measured variant failed (`_Measured.failed`, the watchdog's
-`bench_fail` rows) is off the ballot while another arm remains. A failure also rules out keeping whole every kernel that
-contains the failed one: each piece a cut leaves computes part of its parent, so the arm that keeps a kernel whole is
-off where the kernel failed, where a piece one of its cuts leaves failed, or where the kernel is the remainder of one
-an earlier fork of the same compile refused to keep whole, and the remainders its cuts leave are refused in turn. One
-failure thus cuts the whole remainder chain in one compile, where before the fork traded the fused variant that hung
-for its one-producer-lighter sibling compile after compile. Nothing is installed on the kernel: a piece a cut or
+`bench_fail` rows) is off the ballot while another arm remains. A failure also rules out keeping a kernel whole where
+the kernel failed or where a piece one of its cuts leaves failed: each piece computes part of its parent. Nothing is installed on the kernel: a piece a cut or
 split mints is a brand-new kernel (`knob.consume_kernel_row` strips every decision family), its own forks consult the
 rows of its own identity, and a piece that fails to lower re-ranks at its own forks and, once no row of it binds,
 retires the one cut that minted it (`Pipeline.run`'s retry).
@@ -632,9 +672,9 @@ any fork reaches a decide. That is how a row is MEASURED — `run --golden PATH 
 
 **What a compile read.** Every lookup above names the exact identity it asks for, and a greedy compile inside
 `policy.greedy.evidence_reads` records each one: the fork's kernel, the pieces a priced arm leaves, a layout arm's
-readers, the kernels a failure check names. Beside the routing rows those kernels carry, and whether the regime holds
-any row at all, nothing else of the evidence can move the compile's picks, so the golden rows those identities reach
-(`golden.rows_digests`) are what a serving pack entry is keyed by (`backend/ARCHITECTURE.md`).
+readers, the kernels a failure check names, and the shape of each cut no kernel can price. Beside the routing rows those kernels carry, and whether the regime holds
+any row at all, nothing else of the evidence can move the compile's picks, so a digest of the DB rows those
+identities reach (`SearchDB.evidence_digest`) is what a serving pack entry is keyed by (`backend/ARCHITECTURE.md`).
 
 **Auditing the golden rows.** Whether the recorded goldens still decide a deploy is the strict-evidence question
 asked of a whole serving matrix. `eval golden --golden … --serving-config` compiles each precision lane's serving
@@ -650,13 +690,16 @@ beside the traced programs the targets were lowered from. Its uses are measured 
 (above), pinned measurement (`run --golden PATH --bench`, `--ab`), training data for the offline prior (`emmy fit`,
 through `emmy db import` and `emmy db export`), the `emmy eval` datasets, and regression reference points.
 
-At deploy a golden is tune DB rows, nothing more (`golden.evidence.import_rows`): each kernel entry is a `kernel`
-row, each routing entry the `routing` row of the decision it records, each measured row the `perf` row of its
-kernel — captured, with the golden's digest as its source. A file stores no identity, so the import computes the key:
-each stored kernel's exact identity, from its Loop IR (`GoldenFile.identities` — a lift per formed kernel, once per
-loaded file), and the rows are filed under it. A stored kernel whose body no longer lowers is skipped with a warning,
-and its rows are no evidence. Whether a file still describes what the compiler builds is the restamp's question
-(Part 7): a stale file is one `emmy golden restamp` would change.
+At deploy a golden is tune DB rows, nothing more (`golden.evidence.import_rows`): each kernel entry is a `kernel` row,
+each routing entry the `routing` row of the decision it records, each measured row the `perf` row of its kernel, with
+the golden's digest as its source. A file stores no identity, so the import computes it: each stored kernel's exact
+identity and its key, from its Loop IR (`GoldenFile.identities` — a lift per formed kernel, once per loaded file, on
+`EMMY_WORKERS` forked processes), and the rows are filed under it. A kernel the DB stores word for word takes both from
+there (`SearchDB.recall`), so a changed file lifts only its new kernels. A record finds a kernel already stored through
+the same identities (`GoldenFile.add_kernel`). A stored kernel whose body no longer lowers is skipped with a warning,
+and its rows are no evidence. An import writes in one transaction (`SearchDB.transaction`): the tune DB otherwise commits
+each statement on its own, and a working golden is imported again whenever it changed. Whether a file still describes
+what the compiler builds is the restamp's question (Part 7): a stale file is one `emmy golden restamp` would change.
 
 **Goldens are the prior's training data.** `emmy fit` enumerates, for each kernel a golden row was measured on, the
 candidates that kernel offers, and trains the weights to rank the recorded row well inside that set (Part 8).
@@ -692,7 +735,8 @@ lives on the `Run` and is reached through the candidate (`cand.run.dump`, `cand.
 `Run.resolve(graph, decide) -> (Graph, list[Decision])` walks the graph once, one rule batch (`Run._step`) at a time:
 ONE live graph is mutated in place, with no sibling snapshots and no per-fork copies, so the terminal IS the graph it
 started from. The symbolic sizes of the graph's inputs are bound for the whole walk, as its launch binds them, so a
-golden replay lowers a piece over a symbolic axis exactly as a compile does. At each
+golden replay lowers a piece over a symbolic axis exactly as a compile does. A piece may read a size that none of its
+buffers has: a name its Loop kernel reads free is a size too, with no walk around it (`TileOp.extents`). At each
 undecided fork a `decide` callback gets a `ForkPoint` (the `Match`, the raw options as the rule emitted them, the op
 as it was before the decision, `ctx`) and returns the option to apply. The fork point owns the walk over its offer:
 `leaves()` streams the complete leaves depth-first in emission order (the order a score tie falls back to, option-0
@@ -717,27 +761,28 @@ copied once per attempt and resolved in place — no per-fork copies.
 in the current process, or one selected with `--realization NAME`. A named realization benches as a pinned row
 whatever its measurement state; the whole-file walk benches a name's verified rows and skips its proposals (the
 unmeasured rows). The ordinary strict run accepts only captured whole-forward
-timing with direct eager correctness at `rtol=atol=1e-3`. Process isolation and repeated observations come from
+timing with direct strict eager correctness. Process isolation and repeated observations come from
 independent command invocations, not a second orchestration layer inside `run`.
 
 **Greedy compares complete rows.** A branch carries only a partial schedule and is not a valid prior input. Measured
 rows descend directly to their exact offered row; otherwise the prior ranks the complete offered rows
-and selects the global argmin. A schedule row is scored at the best value of every knob the kernel lowering decides
-afterwards (`ranking.later_arms`), so the schedule the shared storage makes fastest wins the schedule fork and the
-storage fork then takes the arm the same prior scores best for it: the fork is decided in two steps, but on the rows
-the pools were fit over. This preserves the fitted model's semantics, at the
+and selects the global argmin. A carried state's storage is a site of the row, so the schedule and the storage
+are picked together, in one step. This preserves the fitted model's semantics, at the
 cost of traversing the row space until schedule composition and scoring are factorized end to end. The `OfflinePrior` ranks (including a positive
 `MMA_tier` warp preference — a fitted weight, not a hand-written rule); if `load_prior` returns nothing every fork
 falls to the first leaf in emission order, which is meaningless and may be slow. Greedy benches nothing, so it can
 only *use* a prior.
 
-**And it scores each decision once.** A decision is a conclusion over evidence, so it is memoized GREEDY-SIDE (one
-factory call — one compile attempt; never shared ambient state): the memo
-keys on the minted pool identity (`Fork.pool_id` — the deploy identity plus the knob / hint / pin
-discriminators it excludes) plus the node's blocklist content, so N same-shape kernels score once and the rest replay
-by descending the lazy tree to the one matching leaf (`_find_decided_leaf`, through the same `Fork.admits` — an
-O(path) descent),
-while a validate-retry with a blocked tile is a different key and re-decides.
+**And it scores each decision once.** A decision is a conclusion over evidence, so it is memoized GREEDY-SIDE, for
+one compile and every attempt of it (`GreedyStrategy.run` makes the memo; within one run the DB is the same object;
+never shared ambient state). A schedule fork keys on the minted pool identity (`Fork.pool_id` — the deploy identity
+plus the knob / hint / pin discriminators it excludes) plus the node's blocklist content, so N same-shape kernels
+score once and the rest replay by descending the lazy tree to the one matching leaf (`_find_decided_leaf`, through
+the same `Fork.admits` — an O(path) descent). A kernel-set fork keys on its domain (one kernel meets its placement,
+layout and split forks in turn), the root's exact variant, its sizes, the live pins and the cuts retired at its node,
+and replays onto the offered arm with the kept receipt, or, where the ballot offers no such leaf (a recurrence's cut of
+its steps), onto the arm that takes it (`pins.spelled_arm`), so no ballot is ranked again. A retry is a different key only where it blocked something, and decides again there alone; an `unranked` node
+of the last resolve takes nothing from the memo, which holds the prior's pick there.
 
 **Every deploy pick breaks ties by candidate content, never enumeration order.** The model can score many
 same-featurized siblings identically (the offline `D_*` geometry doesn't separate an `f2x4` from an `f4x2` fragment or
@@ -753,22 +798,45 @@ Rendered bytes are pinned across fresh interpreters by `test_source_determinism.
 is decided from what its arms are: a measured arm, else the placement prior over the kernels each arm leaves, else
 the first arm (Part 3). No arm is scheduled to price it, so the two kinds of decision never meet: the pieces an arm
 mints are brand-new kernels, and each gets its schedule at its own schedule fork, from its own pool, like any other
-kernel. A pipeline that ends between `tile/cut` and `tile/schedule` (`compile --passes dolfstp`) therefore decides
+kernel. A pipeline that ends between `tile/cut` and `tile/schedule` (`compile --passes dolftp`) therefore decides
 its cuts exactly as a full compile does, and schedules nothing. **No arm is withheld to keep a kernel set
 unchanged.** A retired cut withdraws ONE splice — the blocklisted decision identity at that node — and the fork is
 decided again over what remains.
 
-**Evidence joins on the kernel's exact identity and the context, and nothing else.** A measured row describes a
-candidate when it was measured on the candidate's kernel: the index (`greedy._Measured`) is keyed by exact identity
-for the evidence pick (tune DB rows and golden rows alike) and for the disqualification tier, and a fork asks for
-the rows of its own kernel (`wire.kernel_identity`). No feature takes part in the join, so a featurizer change
-cannot disable a measured read, distinct bodies with equal histograms never exchange schedules, and a piece a cut
-mints never reads its parent's rows. The index spans the deploy's own context key — one regime, one key, one lane —
-and the pick is the plain argmin over the matching measured rows.
+**Evidence joins on the kernel's exact identity and the context, and no feature takes part.** A measured row describes a
+candidate when it was measured on the candidate's kernel: the index (`SearchDB`) is keyed by exact identity for
+the evidence pick (tune DB rows and golden rows alike) and for the disqualification tier, and a fork asks for the rows
+of its own kernel (`wire.kernel_identity`), or of the stored kernel that is its kernel in another spelling (below). So a
+featurizer change cannot disable a measured read, distinct bodies with equal histograms never exchange schedules, and a
+piece a cut mints never reads its parent's rows. The index spans the deploy's own context key — one regime, one key, one
+lane — and the pick is the plain argmin over the matching measured rows.
+
+**Which stored kernel a live one is, the key decides** (`SearchDB.same_as`). The exact identity is a key of a kernel's
+text, so one kernel written in two ways has two. A kernel the DB holds no row of is asked for among the stored kernels
+with its key (`KernelKey`, the `emmy_ir.labelled_key` of its body), which follows no spelling and no name. The key is
+a text that says what the kernel stores. The `key` column holds a hash of it, which finds the rows that may have it,
+and `key_text` holds the text, which decides. The key comes with a label for each buffer and an order of the named
+sizes: buffers of one label are one buffer, and sizes at one place are one size. The matched buffers have to have one
+type and shape, compared by label.
+
+How much of the stored kernel's evidence applies depends on the order of its body (`Same.in_order`). Where the buffers
+fill the same roles, all of it does, at the live kernel's sizes under the stored kernel's names: a schedule row names
+buffers by role and places by the order of the body, so it applies as spelled. Where they fill other roles, a place such
+as `TILE@map.1/inner` may be another fold, so no schedule row is read, and neither is a split or a layout. A row whose
+keys name no place is left out too, since the one place it means is found by the order as well. A cut is named by the
+key (`passes/ARCHITECTURE.md`) and means one cut on both, so the cuts are read, each at the sum of its stored pieces'
+prices. Where one is priced, the time the stored kernel ran whole in is read beside it (`SearchDB.whole_time`), as the
+price of keeping the kernel whole and never as a schedule. A compile then takes such a cut on evidence, and the forks of
+the pieces it mints ask for their own rows under the same rule: a piece in another order than the stored one takes a
+schedule by the prior.
+
+Of several stored kernels of one key, one in the live kernel's order goes first, then one that holds a decision.
+Nothing is taken for a kernel with no key, or for one with a buffer that no stored cell depends on, which has no
+label. Each outcome is counted (`SearchDB.matched`) and logged. A live kernel's key is computed once per DB object.
 
 **Retries are decide-wrappers over a deterministic re-resolve** — every other choice replays identically (cheap
 non-chronological backtracking, no snapshots). A fragment kernel's refused row blocklists at that piece's own schedule
-fork, so the composed route replays while the piece re-ranks, across as many retries as the piece has rows. Only once
+fork, so the route of several seams replays while the piece re-ranks, across as many retries as the piece has rows. Only once
 no row of it binds is a structural pick retired, and only one: the cut that minted the piece (the trace's `Decision`
 records the ids a splice minted), blocklisted by its decision identity at its own fork, where the decide withdraws
 that splice and decides the fork again over the remaining arms with the same evidence — so a disqualified fused side
@@ -780,8 +848,8 @@ retirement is logged at WARNING with the rejection reason.
 predicted latency, which can rank a tile that fails `validate(ctx)` (smem / thread budget) first, and greedy
 benches nothing, so it cannot find out by trying. So when a deterministic compile leaves a node un-lowered, the
 strategy blocklists the `tile_identity` of the pick the resolve made at that node — read off the trace, never off
-the terminal node's own knob row, which a kernel-stage pass can stamp with a policy knob (`LOOPIFY`) no schedule
-leaf spells — and re-resolves: `greedy_decide(blocked=…)` drops the matching leaf and picks the next-best. This is
+the terminal node's own knob row, which a later pass may stamp with a knob no schedule leaf spells — and
+re-resolves: `greedy_decide(blocked=…)` drops the matching leaf and picks the next-best. This is
 bounded by `_MAX_GREEDY_RETRIES`.
 When the retry budget runs out, or the retries have nothing left to block, with the node still un-lowered (a prior
 can rank many over-budget tiles above the first in-budget one), the strategy takes one last **emission-order resolve**
@@ -803,8 +871,8 @@ design, so there only a node with a recorded rejection counts.
 ## Part 5: Recording evidence
 
 Nothing in this package benchmarks on its own initiative. A measurement is taken by `run --bench`, and it reaches
-the next compile as a `perf` row of the tune DB. Every writer records in the deployable regime — the flags `compile` /
-`run` / `serve` use — so a recorded latency is the deployed latency and no store carries a per-regime lane (Part 3).
+the next compile as a `perf` row of the tune DB. Every writer records in the deployable regime — the precision
+decisions `compile` / `run` / `serve` use — so a recorded latency is the deployed latency and no store carries a per-regime lane (Part 3).
 
 - **`run --bench`** records every clean pinned row (a golden row, an `--ab` row) and the greedy pick's own isolated
   re-bench, one `kernel` + `perf` row per benched kernel (`bench_record.persist_kernel_perf`), so a replayed golden
@@ -827,19 +895,32 @@ the next compile as a `perf` row of the tune DB. Every writer records in the dep
   golden digest, before a compile picks (Part 3). That is how a row recorded on one card reaches every compile on that
   card.
 
-All bench timings are **CUDA-graph-captured** by default (pure GPU time); each `perf` row records its mode in the
-`captured` column, and on write a captured measurement supersedes a wall-semantics one for the same key (never the
-reverse), so old rows upgrade in place.
+All bench timings are **CUDA-graph-captured** by default (pure GPU time). A `perf` row keeps the median of its
+timed launches and nothing else of them.
 
-**One measurement regime.** The single-regime rule was measured, not assumed. An earlier sweep ranked candidates at
-`-Xcicc -O1` and re-benched near-best configs at `-O3`, which put a proxy in charge of the search. The proxy's error
-was *biased along tile area* — the axis being tuned — so it systematically priced wide tiles as slow (paired over
-1,818 configs: p90 regret 1.68×, and the `-O1` argmin was the `-O3` argmin on only 44.5% of pools), and the compile
-time it was buying no longer existed: over 4,888 nvcc compiles, `-O3` compiled at a median 0.96× of `-O1`.
+**One measurement regime.** A search ranks candidates by the code a deploy runs, never by a cheaper proxy build: a
+proxy's error lies along the axes being tuned. ptxas assembles every kernel one way, and no context, feature or `perf`
+row names an optimization level.
 
-Searching a kernel's schedule space on the card is future work: a ranked sweep that scores the kernel's complete rows
-with the offline prior, benches the top few, searches locally from the best measured one, and writes what it measures
-as rows of this same DB.
+`run --bench --tune N` searches one kernel's schedule space on the card (`search/autotune.py`): the prior's best rows
+first, then the rows Bayesian optimization expects to improve most, each benched as an `--ab` row and written as rows
+of this same DB.
+
+**A program's tune measures kernel sets through their pieces.** A kernel-set arm has no time of its own, and a piece
+benched once, at the schedule the prior guessed, prices its arm at that guess: a merged piece whose tuned schedule
+runs in 9 us lost at 60 to 500 us, so the kernel set that merges it lost before anyone tuned it. A tune of a program of
+several kernels therefore tunes kernels, never sets (`autotune.kernel_set`, driven by `run`): each kernel of the
+kernel set the greedy compile takes, alone, then the kernels each untaken arm of each fork that compile met leaves —
+the arm taken on the fork's kernel alone, its pieces deciding their own forks as a deploy would — with every decision
+whose pieces hold rows stored as a routing row. Before those it times the kernel set the priors take with nothing
+measured (`kernel_set(measured=False)`), the one way a stored set that few schedules were tried for meets another set
+as a whole. Nothing new decides: the compile that follows reads those rows at
+the same forks through the same measured pick (Part 3), and an arm with an unmeasured piece stays off the measured
+ballot. The arms are ranked by the placement prior (`policy/greedy.kernel_set_ranking`, the ranking whose first is
+the greedy pick), which only orders what is measured first and bounds how many arms a fork has measured; it prices
+nothing. A kernel alone is the slice of the live graph at its fork (`slice.KernelAlone`), so its rows land
+under the identity the whole program's compile asks for. The search is local: arms one decision off the compiled
+kernel set, round after round while the set changes.
 
 ## Part 6: Persistence and keys
 
@@ -856,11 +937,9 @@ pick one; don't invent a third:
   (`features.stamps`: a stmt/op histogram, loop extents and operand dtypes) and the knob row (tuning knobs encode by
   type, `MMA` expands to atom props). The knob row holds decisions only; every fact about the kernel is computed
   from the kernel.
-- **Measurement identity = the kernel's exact identity, the sizes it was benched at and its knobs**, under the card
-  and the regime — ground truth about *materialized kernels*: `perf` rows (the per-variant replay cache) and the
-  kernels a routing row names. The exact identity (`identity_key(structural=False, with_io=True)`)
-  keys the `kernel` table too: the clustered deploy identity merges kernels that differ only in their pointwise op,
-  so it cannot key a definition.
+- **Measurement identity = the kernel's exact identity, the sizes it was benched at and its knobs**, under the card and
+  the regime — ground truth about *materialized kernels*: `perf` rows and the kernels a routing row names. The exact
+  identity (`identity_key(with_io=True)`) keys the `kernel` table too.
 
 ### Kernel facts are computed, never stored
 
@@ -869,22 +948,59 @@ truth are an op (its body, its io, and the decisions on `op.knobs`), a golden fi
 the decisions, the measurements). What is computed:
 
 - **The kernel of an op** is the tile its schedule fork was offered: the nearest unscheduled `TileOp` on the op's
-  `source` chain (`wire.kernel_tile`). A schedule that realizes the kernel through another term (a carried state's
-  serial form) does not change which tile that is, so a scheduled tile and the `KernelOp` and `CudaOp` lowered from
+  `source` chain (`wire.kernel_tile`). A schedule that realizes the kernel through another term (the kernel launched once a
+  step) does not change which tile that is, so a scheduled tile and the `KernelOp` and `CudaOp` lowered from
   it name the same kernel.
 - **Its exact identity** is that tile's (`wire.kernel_identity`) — the one key measured evidence joins on: a `perf`
   row, a routing row, a fork's offer and a golden's stored kernel name one kernel alike.
+- **Its name** is `k_` and the first 12 hex digits of that identity (`wire.kernel_name`, a property of every loop,
+  tile and kernel op): every kernel of one identity has one name, and two identities have two. An op no tile stands
+  behind is named by its own exact identity, a bodiless placeholder by a digest of the op. A name is never stored —
+  not on an op, in a golden or in the tune DB — and says nothing about the ops a kernel realizes: that provenance is a
+  graph fact (a golden's `origins`).
 - **Its `S_*` stamps** are `features.stamps(op)`: `structure_features` of the body the identity digests — the tile's
-  derived `loop_body`, or a loop op's own body where no tile stands behind it — with the operand dtypes read off the
-  kernel's own io, memoized on the kernel.
+  derived `loop_body`, or a loop op's own body where no tile stands behind it — with each recurrence stored in place
+  and the operand dtypes read off the kernel's own io, memoized on the kernel. The identity keeps a state's step in a
+  subroutine; read as one call, a state kernel would show no load, no reduction and one statement of work per cell.
 - **Warp eligibility** is the classic scheduling problem's answer on that kernel (`Featurizer.warp_eligible`), asked
   when a schedule row is featurized and emitted there as the column `S_warp_eligible`. A placement arm gets none.
+- **The launch of a schedule row with a tile** — its blocks, the threads of one, the blocks a sum is split over — is read
+  off the axes the kernel's grid binds and the row, once for the whole kernel. The other `D_*` columns are sums over the
+  nodes that carry a schedule; summed the same way, a node with no tile would count a block for every output cell beside
+  the tiled one's. A row that tiles nothing keeps the sums. A placement arm has no such row, and its split's occupancy is
+  counted from the cells of the output alone.
 
 A cache may hold a computed value under a version, and is re-created when stale: the tune DB's `kernel` key (below),
 a dataset (its format version and `feat_ver`), the weights (`feat_ver`), a memo on an immutable kernel. Nothing
 writes a computed value into a source of truth: `tests/architecture/test_layering.py` pins the golden field lists,
 and `tests/compiler/pipeline/test_strategies.py` checks that every knob on every op of a lowered program is a
 registered decision knob.
+
+### Measured evidence is read from a DB instance
+
+`SearchDB` is the one representation of what was measured: the kernels, the decisions that minted them and their
+measurements, in one schema, whichever instance holds them — the tune DB, a dataset DB, an in-memory one. Every
+reader asks an instance through `SearchDB`'s methods: the pick (`measured`, `failed`, `priced_arms`), a serving
+pack's key (`evidence_digest`), the candidate build (`measured`), the export (`iter_perf_rows`, `iter_taken`). The
+join on a kernel's exact identity, its sizes, the card and the regime, the rule for which of two rows stands, and the
+price of a kernel-set decision are each written once, there.
+
+A golden-shaped file — a golden, a candidate file — is how rows are kept in the repository and exchanged. It enters
+an instance through the one importer (`golden/evidence.py`); a record run writes its file from the kernels and the
+timings of its own bench, and a candidate build from the rows a tune DB holds. Nothing else reads a file's rows as
+evidence:
+
+- **A reader that needs a file's measurements imports the file and queries the instance.** It never groups rows by
+  identity, sizes or regime itself.
+- **Nothing keeps the rows in a second structure beside the tables.** A pick asks per kernel; a dictionary of every
+  row, kept fresh by the file's times, is a second evidence index with its own staleness.
+- **A new question about measurements is a `SearchDB` method**, never a walk of documents.
+- **A file is read directly only for what it alone holds**: its traced programs; its row names, pins and notes, by
+  which a command lists, replays or benches a row; and its own upkeep (`check`, `restamp`, `realize`, a record's
+  write-back, the rows a candidate file already holds).
+
+`tests/architecture/test_layering.py` pins the modules that read a measurement off a file's row, and holds the
+compile path to the DB alone: a new reader there is one going around it.
 
 ### Search persistence: the tables on disk
  **`SearchDB`** (`db.py`) is a SQLite store — one schema in several instances. The tune DB (`EMMY_TUNE_DB`) is what
@@ -895,13 +1011,13 @@ it picks (`golden/evidence.py`); a dataset DB (the file `emmy db … --db PATH` 
 tables hold compilable kernels, the decisions that minted them, and measurements of them — nothing else.
 
 - **`kernel`** — one row per kernel, keyed by its exact identity: its Loop IR wire (`wire.kernel_wire` — the one-node
-  program of the loop body the kernel was formed from, bound to its own buffers), its C name and `formed`. The key
+  program of the loop body the kernel was formed from, bound to its own buffers) and `formed`. The key
   is the one computed value the DB holds: a cache key, computed from the wire by whoever writes the row (a bench off
   its live kernel, an import off a golden's stored one) and valid under the DB's version (below). Nothing else
   computed from a kernel is stored — its `S_*` stamps are computed from the wire where a row is featurized. The
   lowering passes take a formed kernel's wire back to the kernel — the lift and the twist give the same tile, so the
   same exact identity and stamps are computed from it (`tests/compiler/ir/test_kernel_wire.py` holds every kind of
-  kernel the corpus mints to it) — which is what a freeze re-lowers. A piece carved from a twisted tree (an attention
+  kernel the corpus mints to it) — which is what an export lowers again. A piece carved from a twisted tree (an attention
   cut or split piece) is formed from no loop op: the lift does not take its derived body back, so its row keeps that
   body, `formed` false — a loop op over it has the kernel's identity and stamps as it stands — and only its parent's
   program reaches it. The fused kernel of a slice and a piece a cut or a split minted are rows alike, so the same
@@ -910,130 +1026,124 @@ tables hold compilable kernels, the decisions that minted them, and measurements
 - **`context`** — one row per backend, card and regime: the card (`Context.hardware_id`, the PCIe product name — two
   SKUs off one die, H100 and H200, RTX 5090 and RTX PRO 6000, share a compute capability, and without it their rows
   would overwrite each other), the target as the backend spells it (`sm_120`; on the CPU backend, LLVM's name for
-  the host CPU, with the card its product name and thread count — `Context.for_cpu`), the cicc opt level and the
-  residual compiler flags (`""` in the plain regime, so `""` and `-Xcicc -O3` are one regime), every effective
-  precision decision, and `cold_cache`. Independent overrides of the `FAST_MATH` umbrella partition evidence even
-  when they leave nvcc flags unchanged. The context captures these inputs before compilation; A/B recording
-  reconstructs it inside each row's replay-pin scope. Omitted independent pins inherit the recorded umbrella.
+  the host CPU, with the card its product name and thread count — `Context.for_cpu`), every effective precision
+  decision, and `cold_cache`. Independent overrides of the `FAST_MATH` umbrella partition evidence like any other
+  decision. The context captures these
+  inputs before compilation; A/B recording reconstructs it inside each row's replay-pin scope. Omitted independent pins
+  inherit the recorded umbrella.
   Publishing a recorded regime spells those effective defaults explicitly, so ambient overrides cannot leak in;
   equivalent omitted and explicit defaults share one regime without rewriting the stored row's pins.
   Cold measurements evict L2 and the instruction caches before each timed launch. The replayable `COLD_CACHE` golden input pin carries that
-  regime through import, freeze and export; an omitted pin means hot. Neither regime prices the other's rows.
+  regime through import and export; an omitted pin means hot. Neither regime prices the other's rows.
   The regime knobs are one tuple, `space.REGIME_KNOBS` — the precision-trading family and `COLD_CACHE` — and every
   reader of a regime iterates it through `space.regime_pins`: the live-regime test (`evidence.regime_live`), the
   pins a record writes (`pins.measured_regime_pins`), the dataset's `REGIME_PINS`, and the context a recorded row is
   filed under (`Context.from_target(precision=pins)`). A knob a row omits reads as its default — a precision knob
   the recorded umbrella, the cache knob hot; no reader names one of them on its own.
-- **`schedule`** / **`schedule_knob`** — one row per distinct schedule row, the in-kernel choices a leaf kernel was
-  measured with, keyed by the digest of its knobs as strings (a knob's value is its spelling). Never a placement
-  knob: a `PLACE` key or a cross-CTA `REDUCE` half is refused as a measurement.
-- **`placement`** / **`placement_knob`** — one row per distinct kernel-set decision a cut arm spells, with one key
-  per seam actually cut (the fork's other spellings of a seam resolved through the splice event's aliases).
+- **A knob row is a text column** (`db.row_text`: the knobs as strings, since a knob's value is its spelling, keys
+  sorted), which is also its key. A `perf` row's `schedule` is the in-kernel choices a leaf kernel was measured
+  with, never a placement knob: a `PLACE` key or a cross-CTA `REDUCE` half is refused as a measurement. A
+  `routing` or `taken` row's `arm` is the kernel-set decision a cut arm spells, with one key per seam actually cut.
 - **`routing`** — one row per PIECE of one decision on one parent, in the fragment's order: the parent's exact
-  identity, the placement, the position and the piece's exact identity, resolved after the splice, when a piece's
+  identity, the arm, the position and the piece's exact identity, resolved after the splice, when a piece's
   buffers are bound and its identity is the one the assembled route runs (`inventory.record_routing`, from the
-  `KernelInventory` splice watcher a record run composes in). A piece with forks of its own is the parent of
-  further rows. A decision has no
+  `KernelInventory` splice watcher a record run composes in), and the `source` that stored it: `measured` for a
+  bench here, which no import takes over, else the golden scope or file it was imported from, which goes when no
+  context holds that scope any more. A piece with forks of its own is the parent of further rows. A decision has no
   measurement of its own: its price on a context is the sum of its pieces' fastest rows there, all-or-nothing
   (`SearchDB.priced_arms`), which is what the deploy pick reads.
 - **`perf`** — one measurement per compilable kernel variant per context, keyed `(context, kernel, bindings,
   schedule)`: the sizes a dynamic kernel's symbolic dims were benched at (`bindings`, `{}` for a static kernel — the
-  identity ignores the hint, so without them one kernel at two sizes would be one row), then the stats, `status`,
-  `captured`, a `bench_fail` row's `error` and `source` (`measured`; `golden:<digest>` or `freeze:<digest>` for an
-  imported row — the digest of the golden scope or the freeze it came from, which is how a re-recorded golden's rows
-  are told from the current file's and let go). The row written last wins: a schedule benched again takes the new
-  numbers, faster or slower. Three rows are never replaced: a row measured here by an import, a golden file's row by
-  a freeze's (the golden readers read `golden:` rows alone, so a freeze repeating a golden's schedule would otherwise
-  take the pool out of the fit), and an `ok` row by a later failure. Failed rows ARE recorded — the next compile
-  disqualifies that arm instead of failing the same way again; a config whose **compile** ran past its budget is
-  not recorded at all, since a stored row would
-  make it a permanent cache hit that is never re-benched (see the two bench budgets in
-  `backend/cuda/ARCHITECTURE.md`). No route rows, no whole-slice totals, no kernel-set verdicts.
+  identity ignores the hint, so without them one kernel at two sizes would be one row), then `status`, the median
+  of its timed launches (`us`), a `bench_fail` row's `error` and `source` (`measured`; `golden:<digest>` or
+  `tune:<digest>` for an imported row — the digest of the golden scope or file, or of the tune DB, it came from, which
+  is how a re-recorded golden's rows are told from the current file's and let go). The row written last wins: a schedule
+  benched again takes the new number, faster or slower. Three rows are never replaced: a row measured here by an
+  import, a golden file's row by a tune DB's (the golden readers read `golden:` rows alone, so a tune repeating a
+  golden's schedule would otherwise take the pool out of the fit), and an `ok` row by a later failure. Failed rows ARE
+  recorded — the next compile disqualifies that arm instead of failing the same way again; a config whose **compile**
+  ran past its budget is not recorded at all, since a stored row would make it a permanent cache hit that is never
+  re-benched (see the two bench budgets in `backend/cuda/ARCHITECTURE.md`). No route rows, no whole-slice totals, no kernel-set verdicts.
 - **`constant`** — one row per constant input a golden file's program binds on a target kernel at one set of sizes,
   keyed `(source, kernel, bindings, name)`, holding the constant's wire. `emmy db import` copies them out of the
   file's traced programs (`golden.evidence.import_constants`, through `GoldenFile.executable`, at the sizes the
   file's rows reach the target) and the placement export reads them back by the pool's source, kernel and sizes
   (Part 8). A wire the file holds, not a fact computed from the kernel; a compile never writes or reads the table.
+- **`source`** — one row per import the instance holds: a golden-shaped file `emmy db import` read, whatever became
+  of its rows, or the golden scope a compile imported under one context. An import asks it before it reads a file
+  again, so a file or a scope none of whose rows is a measurement is still read once.
 
 Readers see a FLAT `PerfRow` — the context's columns, the kernel named by its exact identity (`PerfRow.kernel`),
 the sizes, and `knobs`, the schedule row alone. A reader that needs the kernel's features lifts its stored definition
-(`freeze.kernel_ops`: `KernelDef.op` at the row's sizes) and computes them; the joins live in `db.py` and nowhere
+(`admission.kernel_ops`: `KernelDef.op` at the row's sizes) and computes them; the joins live in `db.py` and nowhere
 else.
 
 **Nothing migrates.** A file whose tables have other columns than the DDL was written by another emmy: a writer open
 re-creates EVERY table empty (dropping one would orphan the rows that reference it) — the rows are regenerable
-(re-bench, or `emmy db import --fresh`) — and a read-only open refuses the file. Foreign keys are enforced on
-every connection. The same holds for the `kernel` key: `PRAGMA user_version` (`db._VERSION`) names the wire and the
-identity computation the rows were written under, and a file under another version is re-created the same way. Bump
-it when either changes — `tests/compiler/pipeline/search/db/test_db.py` pins a few identities and goes red when the
-computation moves.
+(re-bench, or `emmy db import --fresh`) — and a read-only open refuses the file. Foreign keys are enforced on every
+connection. The same holds for what a `kernel` row holds computed, its exact identity and its key with the text, the
+labels and the order of sizes behind it: `PRAGMA user_version` (`db.VERSION`) names the wire and the two computations
+the rows were written under, and a file under another version is re-created the same way. Bump it when any of them
+changes — `tests/compiler/pipeline/search/db/test_db.py` pins a few identities and goes red when the computation moves.
 
 **Drift checks** (`emmy db check`, `SearchDB.drift`). A tune DB is a cache: a row the current code disagrees with
-is re-benched or re-imported, never patched, so the checks are the cheap ones over the tables themselves — a schedule or
-placement digest matches its knob rows, every row names the rows it references, every CUDA context names a registry card,
-schedule knobs and placement knobs stay apart. Nothing decodes a stored wire here. The artifact that has to survive
-a code change is the freeze, which is re-lowered on import.
+is re-benched or re-imported, never patched, so the checks are the cheap ones over the tables themselves: every row
+names the rows it references and every CUDA context names a registry card. Nothing decodes a stored wire here.
 
-**Measurement freeze** (`db/freeze.py`, written by `emmy db freeze`). The tune DB is a live store, so a model
-fit or evaluated straight from it is not reproducible. A *freeze* is a snapshot written as a golden file per card
-(Part 7's format), the DB's tables with each kernel named by a ref of the file: every measured kernel's definition
-with the routing rows that reach it and the parents they reach it from, and a row per measurement — its schedule
-row, its regime as the input pin `FAST_MATH`, its median. A freeze has no traced programs, so it is evidence and
-training data but nothing a restamp can lower again; a compiler change that re-keys a kernel leaves its frozen rows
-behind.
+**What a dataset reads of an instance** (`db/admission.py`, `db/export.py`). A DB instance holds every row a bench
+wrote, the failed and the implausible among them, so the readers of the measurement data share one admission rule and
+one way in.
 
-- **What freezes** is `freeze_reason(row, shape)`'s call, `shape` being the stamps of the row's kernel, computed
-  from its stored definition (`freeze.kernel_ops`): an `ok` row on a card the GPU registry knows, at the deployable
-  opt level, whose kernel still lowers (one that does not is dropped as a stale kernel), that passes the two
-  physical-plausibility checks (`implausible_value_reason`, which reads the row's
-  `bindings` as the size a symbolic axis ran at, and `impossible_kernel_reason`). The effective precision decisions
-  and cache mode define its regime (`regime_of`), including independent overrides; other compiler flags are not
-  stored or gated on. A failed bench is not a measurement (the tune DB keeps it), and a row a compile imported from
-  a golden file is the file's. The opt-level gate is what keeps a freeze a fair yardstick: a freeze is the corpus
-  a reported prior number is computed over, so rows from a regime nothing deploys in would put half a card's pools
-  in a lane no one runs.
-  `measured_groups` inherits the same filter, and keys its pools by regime, so an analysis over a live DB agrees with
-  one over a freeze.
-- **Freezing the same DB twice yields the same bytes**: rows sort by content, and the golden dump is deterministic.
-  A file's identity is its bytes: `emmy db import` sources its rows by the file's kind and digest —
-  `freeze:<sha256[:12]>` for a freeze directory's files, `golden:<sha256[:12]>` for a golden file
-  (`golden.evidence.file_source`) — so a report over an instance names the exact files it was computed over, and
-  naming a file again is a no-op. A held file is a fact of its own (the `source` table, written by the import whatever
-  became of the file's rows), so a golden none of whose rows is a measurement — a restamped one keeps its schedules
-  and loses its microseconds — is held and simply contributes no row.
-- **Importing goes row for row, and computes the key.** `emmy db import` reads freeze directories, golden files and
-  tune DBs (frozen first, so one path serves all) named on its command line, or every repository golden
-  (`--repository`: the hardware goldens and each maintained recipe's, the priors' training set — README, "Fit the priors");
-  nothing by default — and hands each file's tables to the golden importer (`golden.evidence.import_file`) once per
-  regime the file holds: `record_kernel`, `record_routing`, `record_perf`, each under the exact identity computed
-  from the stored kernel's Loop IR, then `record_constants` for each target the rows reach. A stored kernel whose
-  body no longer lowers is skipped with a warning, with its rows; a stale file is a restamp, not an import option. A
-  golden file's rows become, through `emmy db export`, the golden pools `emmy fit` and `eval prior` read (Part 8); a
-  compile never reads this instance, and the tune DB imports the goldens on its own.
-- **The freeze kept with the repository** is the directory `search/freezes/` (`freeze.REPOSITORY_FREEZE`): one
-  file per card, exactly what `emmy db freeze` writes, payload in git LFS and left out of the wheel. `emmy db import
-  --repository` reads it beside the repository goldens, and nothing else does — not a compile, not the reproduction
-  gate, not the placement export, which iterate the golden paths. It grows by the files tunes write: a `run --bench
-  --tune N` that records evidence freezes the same rows into `<card>.r<UTC stamp>.<digest>.json` beside the card's
-  file (`freeze.write_run_freeze`, into the directory `EMMY_FREEZE_DIR` names — the repository freeze of an editable
-  checkout by default, none when set empty, as the test suite sets it), a name that sorts after `<card>.json` and in
-  time order, so the import, which reads a directory in name order, files the tune's rows last and they win at the
-  same schedule. The nightly refresh folds the files into one per card (the directory alone imported, frozen back),
-  which is also the manual merge of a tune DB copied from a machine with no checkout (README, "Keep what a tune
-  measured"); folding the same files again rewrites the same bytes. A row whose kernel no longer lowers drops out at
-  the next import, with a warning per kernel and no count: the measured pools the nightly refresh reports, rows and
-  regret per card, are where a large drop shows.
+- **What is admitted** is `admission_reason(row, shape)`'s call, `shape` being the stamps of the row's kernel,
+  computed from its stored definition (`admission.kernel_ops`): an `ok` row on a card the GPU registry knows whose
+  kernel still lowers (one that does not is dropped as a stale kernel), that passes the two physical-plausibility
+  checks (`implausible_value_reason` and `impossible_kernel_reason`). The effective precision decisions and cache mode define its regime (`regime_of`),
+  including independent overrides. A failed bench is not a measurement (the tune DB keeps it). The golden pools and
+  `measured_groups` apply the same filter and key their pools by regime.
+- **A source's identity is its bytes.** `emmy db import` files a source's rows under its kind and digest —
+  `golden:<sha256[:12]>` for a golden file, `tune:<sha256[:12]>` for a tune DB (`golden.evidence.file_source`) — so
+  a report over an instance names the exact sources it was computed over, and naming one again is a no-op. A held
+  source is a fact of its own (the `source` table, written by the import whatever became of the rows), so a golden
+  none of whose rows is a measurement — a restamped one keeps its schedules and loses its microseconds — is held and
+  simply contributes no row.
+- **Importing goes row for row.** `emmy db import` reads the golden files and tune DBs named on its command line, or
+  every hardware golden (`--repository`: the priors' training set, which a recipe golden's rows join only once
+  promoted into the card's hardware golden — README, "Fit the priors"); nothing by default. A golden file goes to the golden importer
+  (`golden.evidence.import_file`) once per regime it holds: `record_kernel`, `record_routing`, `record_perf`, each
+  under the exact identity computed from the stored kernel's Loop IR, then `record_constants` for each target the
+  rows reach. A stored kernel whose body no longer lowers is skipped with a warning, with its rows; a stale file is
+  a restamp, not an import option. A tune DB is an instance of the same schema, so the rows it measured itself are
+  copied under the keys it holds them by (`SearchDB.import_measured`); a row it imported from a golden file is the
+  file's and stays behind. A golden file's rows become, through `emmy db export`, the golden pools `emmy fit` and
+  `eval prior` read, and a tune DB's the measured pools of `eval prior --pools measured` (Part 8); a compile never
+  reads this instance, and the tune DB imports the goldens on its own.
+- **The candidate files** (`search/candidates`, one file per hardware golden under its `records/`) hold measured
+  schedules that are not the best known one, for the groups the hardware golden holds: a group is filled to a count
+  set by the size of its kernel's schedule space (`candidates.target`: 3 at ten schedules or fewer, 10 at a million or
+  more, by the logarithm between; the size is the bound the schedule fork declares, `Fork.pool_bound`, and only a
+  space of at most 64 schedules is walked, to ask its group for no more than it holds). A file is in the golden file
+  format and copies its golden's programs, kernels and decisions; its rows are the candidates alone, and join the
+  golden's rows on the kernel's exact identity, the sizes and the regime. A candidate is never a schedule its golden
+  holds: two rows are one schedule when they agree on every knob that is not at its default or OFF value and is no
+  regime knob, each read as its knob parses it, since a tune's row spells every knob its kernel carries and a golden
+  row only what its record pinned (`db.schedule_of`). A record's write-back asks the same question of the row it
+  replaces, beside the kernel, the sizes and the regime its pins name.
+  `candidates.build` fills a file from the DB instance the card's tunes wrote (`SearchDB.measured`, the group's
+  kernel on the card, in its regime and at its sizes) and keeps the rows it already holds. It is not a repository
+  golden: no compile, import, fit or gate reads it. The schedule export reads it when `--candidates` names it, to
+  label each golden pool's negatives (Part 8). It restamps as its golden does, and a change to a
+  hardware golden is followed by a build, which copies the golden's tables again.
 
 **Recording benches** is Part 5's subject: a `run --bench` that benched rows with hand-forced knob values (golden or
 `--ab` rows) records each clean measurement — plus the greedy pick, through its comparable `greedy (isolated)`
 re-bench — per kernel through `bench_record.persist_kernel_perf`, so a replayed golden and a hand-pinned row are
-indistinguishable to the evidence pick. Rows that were flagged (a pin that did not match, a wrong answer, an
-implausible arithmetic intensity) and anything from the `--ir` path are never recorded.
+indistinguishable to the evidence pick. Rows that were flagged (a pin that did not match, a wrong answer) and
+anything from the `--ir` path are never recorded.
 
 **A failure blames one kernel** (`bench_record.persist_bench_failure`, the one writer for a failed bench, which `run
 --bench`'s greedy row comes through). A kernel whose row is a `bench_fail` fails every graph it is in — its identity
-is its rendered source and launch geometry, the same bytes wherever it appears — so a failure is recorded only
-against the kernel the failure names — the watchdog's hang, or nvcc's refusal of a kernel's source — and the innocent
+is its PTX and launch geometry, the same bytes wherever it appears — so a failure is recorded only
+against the kernel the failure names — the watchdog's hang, or ptxas's refusal of a kernel's PTX — and the innocent
 kernels stay rowless; the name is read off the message text, since the exception class does not cross the worker
 pipe, and with the quote `repr` escapes when the message also holds a `"`. A failure that names no kernel in a
 multi-kernel graph — a wall kill — blames none of them and records nothing: the DB holds measurements of kernels and
@@ -1054,27 +1164,31 @@ restamp that keeps it current, and the checks that keep the A/B honest.
 **The file is the DB's shape.** `golden/format.py` declares it as `GoldenFile`: the card and model; `programs`, the
 traced Torch IR programs the targets were lowered from (provenance: the Torch twin a bench compares against, and what
 a record run re-compiles); `kernels`, one `Kernel` per kernel — its definition (`dataset.KernelDef`: the standalone
-Loop IR body, the C name and `formed`) and an optional `key`, plus, for a target, the traced program it came from
+Loop IR body and `formed`), plus, for a target, the traced program it came from
 (`traced`), the ops it computes whole (`origins`) and the sizes that specialized it (`bindings`); `routing`, the
 `RoutingRow` of every kernel-set decision — the parent, the arm, the pieces it minted; and `rows`, one `Row` per
 `perf` row — the kernel, the sizes its symbolic dims were benched at, the input regime (`pins`), the
 schedule row (`knobs`), the measurement, and a `name` a command selects it by. A piece a decision minted has no
-program of its own: a routing row reaches it from its parent (`GoldenFile.path_to`). A row with no measurement is a
+program of its own: a routing row reaches it from its parent (`GoldenFile.path_to`). A target that a bigger target's
+decisions mint too is still a target: its name runs its own program. A row with no measurement is a
 proposal, not evidence; a row with no schedule is a target that has only been traced. Every object writes its own
 wire (`emmy/compiler/wire.py`: one mixin, one walker, a field at its default omitted), `GoldenFile.check` holds the
-cross-object rules (every reference resolves, a `ref` names one kernel, a row spells a schedule and never a kernel-set
+cross-object rules (every reference resolves to one kernel, a row spells a schedule and never a kernel-set
 decision, a repository golden names its card and measures with a reference), `load` / `dump` read and write a file
 through it, and `edit` is the one locked read-modify-write every record run goes through. The dump writes a header key
-per line with `gpu_name` alone on the first (a card-scoped reader skips a foreign file off that line) and an entry per
-line in each table, so a diff lands on the entry that changed.
+per line with `gpu_name` alone on the first (a card-scoped reader skips a foreign file off that line), an entry per
+line in each table, and inside an entry a graph's nodes, a body's statements and a row's fields a line each — a body
+as a list of its lines, joined back on load — so a diff lands on the node, statement or knob that changed.
 
-**The file stores inputs only.** A stored kernel has no identity and no stamps beside its Loop IR. Rows and routing
-rows name a kernel by its `ref` in the file (`Kernel.ref`): its `key`, or its C name where no key is set — a second
-kernel sharing a C name takes a key like `k_name#2`. The exact identity is computed from the wire when something
-asks (`KernelDef.exact_identity`, through `KernelDef.op`: a formed kernel's body goes through `tile/lift`; a kernel
-formed from no loop op stores its derived body, and a loop op over it has the kernel's identity as it stands), and
-`GoldenFile.identities` gives every kernel's by `ref` — which only an import, a restamp or a record asks. A stored
-kernel whose body the compiler no longer takes back has no identity: a stale kernel, whose rows are no evidence.
+**The file stores inputs only.** A stored kernel has no identity, no name and no stamps beside its Loop IR. Rows
+(`kernel`), routing rows (`parent`, `children`) and latencies (`kernels`) point at a kernel by its position in the
+file's kernel list. In memory each `Kernel` carries a `ref` handle that never travels: its position when the file is
+read, a fresh number for a kernel added since, and its position again when the file is written. The exact identity is
+computed from the wire when something asks (`KernelDef.exact_identity`, through `KernelDef.op`: a formed kernel's
+body goes through `tile/lift`; a kernel formed from no loop op stores its derived body, and a loop op over it has the
+kernel's identity as it stands), and the name from the identity (`KernelDef.name`); `GoldenFile.identities` gives
+every kernel's by `ref` — which only an import, a restamp or a record asks. `run --golden PATH --kernel NAME` selects a
+kernel by its computed name, exact or else a unique substring. A stored kernel whose body the compiler no longer takes back has no identity: a stale kernel, whose rows are no evidence.
 `tests/architecture/test_layering.py` pins the field lists, so a new field is an input or it does not go in the file.
 
 **Isolating a recorded kernel preserves its identity.** A formed kernel's stored body runs on its own. A derived
@@ -1104,14 +1218,15 @@ takes the new timings. Matching includes later decisions and ignores only declar
 compare by their effective regime, so recording fills an existing proposal while preserving its name and stored
 pin spelling. Recorded this way, a strict-evidence compile picks the same kernel set again from the file's rows alone
 (no tune DB, no prior). A routing row the unpinned cut pass does not take again is
-refused before anything is written, since the next restamp would drop it. A composed cut leaves its children open,
-so a cut pinned on one of them (`PLACE@place_<token>/…`) records as a later decision on that child. The pin spells the
-child's own seams, bare where it has one (`PLACE@place_<token>=cut`), and the strict record needs rows for the pieces
-that cut mints — a remainder's cross-CTA split fork refuses with none — so the child is benched first under the pin
-alone (`run --golden PATH --kernel CHILD --bench` with `EMMY_KNOBS=PLACE=cut` at the tune standard, which writes its
+refused before anything is written, since the next restamp would drop it. A cut of several seams leaves its children
+open, so a cut pinned on one of them by its name (`PLACE@k_<hash>/<seam>`) records as a later decision on that child.
+The pin spells the child's own seams after its name; the child's name
+is read off a dump or a first compile. The strict record needs rows for the pieces
+that cut mints — a piece's cross-CTA split fork refuses with none — so the child is benched first under the pin
+alone (`run --golden PATH --kernel CHILD --bench` with `EMMY_KNOBS=PLACE@<child>=cut` at the tune standard, which writes its
 routing row and its pieces' rows into the tune DB); the strict whole-target record then takes the cut from those rows
 with no pin. The isolated record of a named row (`--kernel CHILD --realization ROW`) pins the row's kernel whole, so it
-takes no hand `PLACE` pin. A `place_<token>` pin that names none of the child's seams decides nothing, and the audit
+takes no hand `PLACE` pin. A kernel pin whose site names none of the child's seams decides nothing, and the audit
 answers with the seams it offers. Each measured row
 carries `tried`: the schedules of its kernel the tune DB held at its sizes and regime on the card
 (`bench_record.measured_schedules`) —
@@ -1119,20 +1234,25 @@ the search behind the row, which nothing else in the file can tell, and which go
 demotes the row. `--record` writes a row's per-card latencies (`golden.record_latency`), the corpus's ratchet. A record
 run requests `torch.compile`, and `--record-greedy` writes the same block onto the seed row: the whole pick's time
 beside `torch.compile` and eager, the number `emmy golden list` reads a gap against `torch.compile` from. Each latency
-names the kernel set it timed, by `ref`: `--record-greedy` the seed's target, every kernel its decisions name and every
-kernel that ran; `--record` the row's target and every piece the file's decisions reach from it. That set is what a
-restamp holds the timing to, and what `--pin-route` pins for a timed row that benches as no pinned row. A file stores
+names the kernel set it timed, by position in the file: `--record-greedy` the seed's target, every kernel its
+decisions name and every kernel that ran; `--record` the row's target and every piece the file's decisions reach from
+it. That set is what a restamp holds the timing to, and what `--pin-route` pins for a timed row that benches as no
+pinned row. A route replays as pins on names: each recorded decision becomes a pin on its parent's name, computed
+from the parent's stored body — `PLACE@<parent>/<seam>` for a cut (a bare `PLACE` as `PLACE@<parent>`),
+`REDUCE@<parent>` for a split. A file stores
 one kernel per identity, so a re-record that reaches a stored kernel by another route leaves it the child of two
 decisions; the pin takes the route whose parent and children all lie in the timed set, never another route that
 mints the same kernel. An isolated
-`--kernel REF --realization NAME --record-greedy` refreshes only the selected kernel's measurement; its timing cannot
-stand for the target and never writes that latency block. A row's `note` is free text a person writes about it, never
+`--kernel KERNEL --realization NAME --record-greedy` refreshes only the selected kernel's measurement; its timing cannot
+stand for the target and never writes that latency block. A latency whose run did not pass the strict check holds
+how far beyond it the run was (`beyond_strict`: the mean and the largest error over eager's, or the share of inner
+4-bit codes off), a measurement like the time, which a restamp clears with it. A row's `note` is free text a person writes about it, never
 a label computed from the numbers. Both writers refuse a canonical path:
 a re-record works on a copy.
 
 **One builder writes every kernel entry.** `golden.definition` builds every entry — a trace inventory's, a record
-run's, a restamp's — from the tile kernel through `bench_record.kernel_row` and spells the body under the entry's own
-name, so a kernel recorded off a compiled program and the same kernel re-derived from its program are one entry.
+run's, a restamp's — from the tile kernel through `bench_record.kernel_row`, so a kernel recorded off a compiled
+program and the same kernel re-derived from its program are one entry.
 
 **The restamp keeps a file current, and a current file is one the restamp leaves unchanged.** `golden.restamp`
 lowers every traced program afresh (`lift_targets`: the loop passes and the lift, at the kernel's sizes), matches each
@@ -1142,30 +1262,53 @@ the arm its routing row spells through the same `pins.spelled_arm` the deploy re
 splice watcher). The watcher matches fresh children to stored references by exact identity before replaying the
 next decision; unmatched children pair in relative order for re-keying. A reordered child keeps its measured rows,
 and a changed child identity cannot close its placement fork. Where the stored path has no decision,
-the replay keeps the piece fused, and compiles under the path's recorded layouts settled (`settled_layouts`, the
-one carrier serving and the bench walk use), so an earlier sibling cannot default to a conflicting layout. A reader
-fixed in the other layout outranks a settled layout and still refuses the path. What it keeps is
+the replay keeps the piece fused and takes the layouts the path recorded, so an earlier sibling cannot default to a
+conflicting one. A kernel the path decides takes no layout but its own: one split first is split as it was recorded,
+and a piece of it may read the weight another way. A reader fixed in the other layout still refuses the path. What it keeps is
 decided per entry, never guessed: a kernel that kept its identity
-keeps its entry — body and name (one identity can be minted by several parents, each spelling the body's buffers its
-own way); one the fresh lowering re-keys — the stored body and the fresh one are two kernels, their exact identities,
-both computed now, differ — takes the fresh body under the stored name and `ref`; a piece two
+keeps its entry, and its stored body where that is the fresh one up to its buffers' names (one identity can be minted
+by several parents, each spelling the body's buffers its own way; an identity is of a body written out, so a stored
+body that keeps other subroutines than the fresh one gives way to it, re-written, its rows as they are); one the fresh
+lowering re-keys — the stored body and the fresh one are two kernels, their exact
+identities, both computed now, differ — takes the fresh body in the stored entry's place; a piece two
 decisions shared that one of them now mints as another kernel is re-pointed by that decision to the kernel of the
 fresh identity (a stored one, or the fresh piece stored anew) while the decisions that still mint the stored kernel
 keep it and its rows, whatever order the file lists them in (when none does, the decision replayed first keeps it,
 re-keyed), and a piece that only
-a decision outside the restamp's scope still reaches is carried through unchanged; a target no fresh kernel writes is
-dropped with its decisions and rows; a decision whose seams the fresh parent no longer offers is re-spelled when the
-nearest offered seams of the same kind, or a swap of two operands on its route, mint exactly its stored pieces (a seam
-address is an operand position, so a change of canonical operand order moves it while the computation stays; the
-pieces' identities, computed now from their stored bodies, are what the decision cut) — or, where the change
+a decision outside the restamp's scope still reaches is carried through unchanged (a kernel no program of the file
+reaches has no fresh lowering at all, and a restamp of the whole file stores it as a loop op reads it, re-written
+where an older compiler stored another body); a target stands for the fresh
+kernel that writes its outputs, re-keyed when that kernel writes more (targets the fresh lowering merges are one kernel,
+stored once, their rows proposals on it); a target whose outputs took another name — the lift names the buffer a
+recurrence is stored in after the recurrence — stands for the fresh kernel of its own exact identity and keeps its
+body and rows; a target no fresh kernel writes all the outputs of, and none is under another name, is dropped with its
+decisions and rows; the fresh kernels that write a split target's outputs, and every fresh kernel of a program no
+stored target stands in, become targets with no row, so no traced program loses its kernels (one that holds some of
+its kernels on purpose, as a realization case does, keeps just those);
+a decision whose seams the fresh parent no longer offers is re-spelled by the values its stored pieces store, which
+name the cut by their keys (`arm_of_pieces`), or, where they do not, when
+another cut of the fresh parent — subroutines that store the stored workspaces' dtypes and sizes, output regions that
+store the stored outputs — mints exactly its stored pieces (the pieces' identities, computed now from their stored
+bodies, are what the decision cut; every combination of subroutines is tried, the seams the decision still names first,
+and a cut of too many for that is found one workspace at a time; and a decision stores one workspace per subroutine it
+cuts, so a write of its pieces beyond those is an output, whatever the piece calls it) — or, where the change
 re-keyed a piece too, pieces that read the same target inputs and write outputs of the same dtypes and sizes, one to
-one, at the seam that mints the most stored pieces again and at none on a tie between kernel sets (seams that mint
-one kernel set are one re-spelling, the first taken); a seam a re-keyed parent still offers but whose pieces are
+one (a stored kernel the file holds for several places, the pieces of two projections of one shape or another
+program's target, has the buffer names of one of them, so it counts by what it writes), at the seam that mints the
+most stored pieces again, then the most pieces that load, apply and fold what a stored one does, and at none on a tie
+between kernel sets (seams that mint one kernel set are one re-spelling, the first taken); a seam a re-keyed parent still offers but whose pieces are
 neither the stored ones nor read and write as they do (a chain of single cuts peeling the projections off one kernel,
 in another order) is re-spelled the same way — and is otherwise dropped with its pieces' rows, as is a decision the
-fresh parent takes with another arm or that mints another number of pieces; a row whose kernel was re-keyed keeps its
-schedule and loses its measurement — a proposal,
-no evidence until a record run on the card measures it again. A whole-target latency is
+fresh parent takes with another arm, or one that mints another number of pieces of a re-keyed parent. Of a parent that
+kept its exact identity such a decision is the one it was, since a cut's name is of one value there: the pieces that
+stand as they are stored keep their rows and the decisions on them, a new piece comes in with no row, and one that goes
+takes its own rows along; a row whose kernel was re-keyed keeps its schedule and loses its measurement — a proposal,
+no evidence until a record run on the card measures it again. A row's schedule is spelled as the offer spells the
+kernel it builds (`ClassicScheduleCodec.canonical`: a value the kernel builder does not read takes the one the offer
+keeps), and a key no registered knob declares is dropped; both keep the measurement, since the kernel is the one
+measured. Rows on one measurement key — kernel, regime, sizes and schedule — are measurements of one kernel, whether
+a re-spelling put them there or the file already held them, and the one a DB import leaves standing stays (the row
+written last, a proposal never over a measurement). A whole-target latency is
 cleared exactly when a kernel of the set it names is re-keyed or dropped, whichever row carries it; one written before
 latencies named their set is filled once, with every kernel the file's decisions reach from its row's target, and
 `GoldenFile.dump` refuses a latency naming no kernel, so no file keeps that shape. Unchanged isolated kernel
@@ -1180,14 +1323,31 @@ check and the suite read the restamp's report beside the file: a kernel re-keyed
 equal (a golden stores no identity) while the compile meets an identity the file's rows are not keyed by. The
 realization corpus's staleness test is the same restamp (`tests/compiler/realization/ARCHITECTURE.md`). Both are
 GPU-free; the `refresh-golden` skill is the flow around them, including the record run a demoted row needs.
-A measurement freeze stores no program, so a restamp lowers nothing afresh in it and leaves it as it is; its check is
-`emmy golden realize` (`search/golden/realize.py`): every row compiled under its own schedule, the row's kernel as the
-whole program and the file as the evidence, at the file's card, and the rows the compiler no longer realizes named.
-A piece is rebuilt through the route a repository golden of the same card records for the same kernel, and through
-the file's own only when none does: a golden's decisions are held to the fresh lowering, a freeze's go stale with
-it, and a tune of one piece of a golden freezes the piece's rows with no decision at all. The nightly refresh runs
-the check over the freeze after the fold and drops those rows (`--drop`), then folds once more so each card's file
-sheds the kernels and decisions no row is left under.
+A row's time was measured on its kernel's code, and the identity is only what names the kernel. So a restamp given a
+PTX baseline (`emmy golden restamp --ptx-baseline DIR`, the baseline written by `emmy golden realize --ptx DIR` on the
+tree before the change) decides each time by the code (`restamp.carried`): every row of the restamped file is
+compiled under its own schedule, and it keeps its measurement exactly when the instructions are the baseline's, byte
+for byte with the comments left out, whether or not its kernel was re-keyed. A row whose code changed, or that no
+longer realizes, becomes a proposal and is named. A change that re-spells kernels without changing what they compile
+to then costs no measurement, and one that changes the code under an unchanged identity does not keep a stale one.
+The baseline also says what each schedule key of a row's kernel names (`restamp.site_terms`): the kind of the site, the
+length of its loop and the loads below it, with no position and no name. A key names a site by its position, so a
+change that writes two sums in another order makes each key name the other sum, and the new tree alone cannot tell.
+With the baseline the key goes to the site that computes what it named; without it, a key whose name still stands stays.
+`emmy golden realize` (`search/golden/realize.py`) asks the other question of a file's rows: every row compiled under
+its own schedule, the row's kernel as the whole program and the file as the evidence, at the file's card, a piece
+rebuilt through the decisions the file records, and the rows the compiler no longer realizes named. `--drop` writes
+the file back without them; it is how a candidate file is pruned.
+
+**A replay holds the row's kernel whole.** A row is of one kernel; a cut or a split of it is a kernel-set decision,
+which the file records in its routing and never in a row. So every replay of a row with a schedule pins its kernel whole
+beside that schedule (`pins.held_whole`): no cut, and no split where the row leaves the split's key out because its site
+offers one value. `golden realize`, `candidates realize`, the PTX check of a restamp, `run --kernel --realization` and
+the pinned rows of a bench all take their pins there. A replay of the kernel alone also reads each weight as the stored
+kernel does (`realize.isolated_pins`); in a whole target the layout stays the program's. A row without a schedule, or
+with none for a site that offers several values, leaves the kernel's forks open there. So does a target's row whose
+schedule is empty and that has no measurement: it names the target, as a row that holds its whole time does. A compile
+and a serve hold nothing: they take the kernel set the evidence says.
 
 When a row is dropped, restamp rechecks the surviving rows against their remaining siblings until no further row is
 lost. A kernel set missing a member loses its verified state even if it has a stored measurement. Kept and demoted
@@ -1198,11 +1358,26 @@ target's slice is its stored origins cut from the traced program (`GoldenFile.re
 kernel writes only values those ops compute and reads no activation the slice does not; nothing is lowered to find
 it. The program a compile or a bench of the target starts from is its stored body with every input the slice's
 lowering produces from a constant bound the same way (`GoldenFile.executable`): a weight the kernel reads is the
-checkpoint's beside the twin's, through the same transpose, never a random input. A kernel with no stored origins has
+checkpoint's beside the twin's, through the same transpose, never a random input. A kernel that reads a buffer
+neither the trace nor such a constant holds — a recurrence another kernel of its set stores — has no slice: the
+bench would feed it random data where the slice computes the state. A kernel with no stored origins has
 no frontend callable; such a target may use a separately
 compiled, repeated O3 `same-input-greedy` row as its reference only when the candidate and reference execute on
 identical deterministic inputs, their outputs pass the normal accuracy policy, and the model report discloses that
 this checks compiler-configuration parity rather than independent framework correctness.
+
+**A kernel benched alone reads what its program computes.** A cut stores a value in a buffer, a sum of squares say, and
+random numbers in its place are inputs no program gives: a root of a negative sum is NaN, and a check of NaN proves
+nothing. So a bench of one piece of a cut (`run --kernel`) or a tune of one kernel of a program first runs the kernels
+ahead of it, once, on random inputs of the program (`slice.producers_graph`; for a stored piece the program is its
+target under its recorded decisions, `restamp.producing_program`), and every row of the session reads what they stored.
+The kernels ahead take measured schedules, or the prior's pick of a small draw, since nobody times them; both sides of
+the comparison read the same values, whatever they are. Where one of them does not compile, fails or hangs, nothing is
+benched and the bench names the reason: the piece earns no row, no verdict and no failure. A piece whose recorded
+decisions no longer make it, or that no decision reaches, reads random inputs and says so. The end of a range alone
+stays the bench's own, the longest walk (`compare._range_end_inputs`), since the time depends on it. The states a kernel
+runs are its own and no data of the program: a slice lists them neither as an output of the kernel nor as an input of
+the next, so a schedule lays them out alone as it does in the program.
 
 **A matmul golden's layout is part of what it measures.** The embedded Torch IR spells the serving Linear layout — B
 given `(N, K)`, contracted as `x @ w.T`; the traced contraction carries `b_trans`. The warp tier stages it like any
@@ -1223,7 +1398,7 @@ goldens (`repository_documents`) — names repeat across per-GPU golden files wi
 union can select another card's spelling — and every file on an uncovered card or off-GPU. `--golden PATH` instead
 names an explicit file, whose GPU header is checked against the live device.
 
-**The A/B carries three integrity gates:**
+**The A/B carries two integrity gates:**
 
 1. **Realized-vs-pinned knob check — a miss FAILS the row before it benches.** A structurally invalid pin silently
    falls back to the planner's own pick, so benching it would compare greedy against itself and report a fake 1.00×
@@ -1236,17 +1411,15 @@ names an explicit file, whose GPU header is checked against the live device.
    alarm. A pin satisfied by ANY kernel counts as honored, which is what makes split main+finalize pairs
    work, but it does mean that a pin dropped on its intended kernel goes undetected if a sibling kernel happens to
    match it. `PLACE` is consumed before CUDA emission, so the final greedy resolution's placement receipts ride the
-   compiled graph as attribution and supply its realized side. Bare `PLACE=fuse` accepts an empty placement trace;
-   a site-scoped pin still requires its site. A child or remainder-step pin also retains the exact source key the cut
-   pass applied, including a root-most cut without a site suffix. The `g<n>` cross-CTA stage of a `REDUCE` value is
-   structural and cannot be read off a knob stamp, so the check skips it. A split replaces the kernel it splits, and
+   compiled graph as attribution and supply its realized side. Bare `PLACE=fuse` and `LAYOUT=folded` accept an empty
+   trace; a site-scoped pin still requires its site. A kernel pin (`PLACE@k_<hash>…`) also retains the exact source key
+   the cut pass applied. The `g<n>` cross-CTA stage of a `REDUCE` value is structural and cannot be read
+   off a knob stamp, so the check skips it. A split replaces the kernel it splits, and
    `knob.consume_kernel_row` strips the schedule row from the pieces it mints — no piece may carry the `g<n>` it came
    from — so the receipt is the piece's sliced reduce axis, not a stamp. Only that stage is exempt: the rest of the
    value (`coop` / `r<n>`) is decided by the piece on its own body and stays gated. The cost of the exemption is that a
    `g<n>` pin which genuinely never split cannot be told apart from one that did.
-2. **Arithmetic-intensity check.** A row whose FLOP/s, implied by its shape, exceeds the peak recorded in the live
-   GPU's `GpuSpec` is flagged as a bad measurement rather than a fast kernel.
-3. **Wrong-answer check.** Each pinned config is executed once on the greedy run's inputs and its outputs are
+2. **Wrong-answer check.** Each pinned config is executed once on the greedy run's inputs and its outputs are
    compared, which catches kernels that are silently wrong (a skipped finalize produces plausible-looking garbage).
 
 **Every `run --bench` row is measured in a bench worker process that can be SIGKILLed — the parent never launches a
@@ -1266,18 +1439,21 @@ fresh child — no escalation modes, no `os._exit`.
   `greedy.isolated` block in `--json`. Those are the baseline the pinned rows' speedups are measured against.
   **Record goldens from `--ab` / golden rows only, never from the greedy row's number.**
 - The greedy pick hanging, or blowing the bench budget, is itself a *finding* — precisely the hazard a golden exists
-  to prevent — so the pinned rows are still benched afterwards. Pinned rows that fail to compile or to bench are kept
-  as `bench_fail` rows, never dropped, and the run exits non-zero if any row failed.
+  to prevent — so the pinned rows are still benched afterwards: unverified where the target has a Torch twin (the flag
+  keeps them out of every record), refused where the greedy outputs were the only reference. The failed pick is not
+  benched again in isolation and is not tuned. Pinned rows that fail to compile or to bench are kept as `bench_fail`
+  rows, never dropped, and the run exits non-zero if any row failed.
 - The greedy job also carries the accuracy check: the emmy program runs on the rebuilt module's real inputs in-child,
   and a numeric failure aborts the run, because a latency table for a miscompiling program is meaningless. That run's
-  `(inputs, outputs)` become the pinned rows' wrong-answer reference.
+  `(inputs, outputs)` become the pinned rows' wrong-answer reference; under `--strict` the outputs handed on are
+  eager's, since a strict row is held to eager directly.
 - Only the no-`--bench` accuracy probe still runs in-process (it hosts the `--debug` per-launch dumps and the ncu
   child's profiled launches), so with `--bench` those two want a separate plain `run`.
 
 Plus `--json PATH` — a machine-readable record of the whole comparison (backends / greedy kernels / pinned rows with
 their flags and a `status` field: `ok` / `pin_unmatched` / `bench_fail` / `compile_timeout` (the config's compile ran
-past its budget, so nothing about it was measured and the row is reported but never recorded); a failed greedy block carries
-`status: bench_fail` and an `error`, with null timings), so a sweep's judgments can be traced to flagged fields
+past its budget, so nothing about it was measured and the row is reported but never recorded) / `lock_timeout` (the
+same: the bench ended while it waited for the GPU lock); a failed greedy block carries `status: bench_fail` and an `error`, with null timings), so a sweep's judgments can be traced to flagged fields
 instead of to parsed terminal text. Each kernel row also carries **`record_knobs`**: the tuning knobs the compile
 actually produced, validated as one complete exact classic row by `knob.complete_kernel_row`. That is the map to
 copy verbatim into a golden file `knobs:` entry; no recording helper fills absent choices or drops scopes. Golden
@@ -1291,19 +1467,21 @@ lands in the record.
 over a dataset `emmy db export` wrote — its golden pools or its measured pools — and scores them with the shipped
 prior of the dataset's space, or with the artifact `--offline-file` names. Beside the ranks it re-decides every pool
 with no measurement in scope (`prior/reproduce.py`: the greedy tile lowering against the closest golden row; the cut
-pass with the placement prior deciding against the golden's arm) — the deploy-faithful check the reproduction gate in
-`make test` asserts a rate on, per slice of a repository golden's pools.
+pass with the placement prior deciding against the golden's arm) — the deploy-faithful check the reproduction gate
+asserts a rate on, per slice of a repository golden's pools.
 
 **The reproduction gate.** `tests/compiler/pipeline/search/prior/test_reproduction.py` checks both shipped priors
-against every hardware golden and maintained recipe golden with no measurements in scope. A placement fork must
+against every hardware golden with no measurements in scope. A placement fork must
 choose its recorded arm, at every fork of the golden's path to its kernel set; a recorded schedule must rank within
 the better half of its sampled pool. Tests split each golden's pools into slices of 16 — a placement slice walks with
 every decision of its golden in scope — drawing schedule rows with the same `EMMY_POOL_DRAW` as a greedy compile in
-the suite. A failure names the rows the prior cannot reproduce. A PR that changes a hardware golden refits both priors;
-a recipe golden that fails needs a refit or the recipe tag `prior-pending`. That tag skips its reproduction check
-until a refit reproduces it and removes the tag; the golden remains evidence and training data. Never lower the
-tolerance or exempt a hardware golden. The [refit commands](../../../README.md#fit-the-priors) and
-[routine refresh workflow](../../../.github/ARCHITECTURE.md) document the two maintenance paths.
+the suite. A failure names the rows the prior cannot reproduce. The whole gate costs hours of CPU and runs off the PR
+lane, under the `goldens` marker; `make test` holds a proxy of it, the RTX 5090's smallest placement pools that carry a
+recorded decision, which is where a change to the prior's inputs shows first. A PR that changes a hardware golden, or
+turns the gate or its proxy red with a compiler change, refits both priors; no nightly job does.
+A recipe golden is evidence for compiles, but neither training data nor gated: its rows reach the priors once promoted
+into the card's hardware golden. Never lower the tolerance or exempt a hardware golden. The
+[refit commands](../../../README.md#fit-the-priors) are that refit.
 
 **Two datasets, two questions, one report.** `search/prior/report.py` assembles both into one serialisable schema
 (`--json`). With `--compare-to`, `eval prior` scores two weights on the same golden pools and compares their median
@@ -1311,26 +1489,26 @@ ranks group by group; changed coverage or a higher median in any group prevents 
 skips the separate reproduction walk. Without it, `--json` also carries one entry per pool of that walk: the prior's
 pick, the closest golden row and, when a golden row of the pool is exactly the pick, its time over the pool's best as
 `regret` (`unmeasured` in the table otherwise — the cost of a pick nobody measured is unknown until that schedule is
-recorded as an ordinary row). The nightly refresh posts those counts per space.
+recorded as an ordinary row).
 `emmy fit` writes the same summaries into its `metrics.json`, through the same
 `report.rank_metrics`. The report does not define the metrics:
 `search/metrics.py` owns every metric's definition, and `Prior.score_rows(group)` — the pool-shaped scoring surface,
 projecting the packed matrix onto the model's own columns with its own absent-value fill — is where a score comes
 from.
  - A MEASURED pool (`--pools measured`: the dataset's measured pools — the DB's `perf` rows, every candidate benched,
-grouped by `(gpu, kernel signature, H_opt)`) can answer what a wrong pick COST — Spearman over the pool, and regret at
+grouped by `(gpu, kernel signature, regime)`) can answer what a wrong pick COST — Spearman over the pool, and regret at
 k=1 (the deploy question: the pick ships, so its latency IS the cost) and k=10 (the tuning question: bench the top
 ten, keep the measured best). This is the half that tracks deployed speed.
 - A GOLDEN pool (`--pools golden`: an enumeration with the verified-optimum row marked) can only answer WHERE the
   known-good row landed, and is reported as a SCREEN. A rank is blind to the latency gap behind it, and the corpus
   aggregate is dominated by pools small enough to rank by accident, so golden summaries are stratified by pool size.
 
-**Every summary publishes what it covered.** Summaries carry the axes they were keyed on as a dict — measured: `gpu` ×
-`H_opt`; golden: `gpu` × `tier` × pool-size bucket — along with how many pools keyed into them, how many the model
+**Every summary publishes what it covered.** Summaries carry the axes they were keyed on as a dict — measured: `gpu`;
+golden: `gpu` × `tier` × pool-size bucket — along with how many pools keyed into them, how many the model
 could not score at all, and — where a metric has a size minimum and so covers fewer pools than the summary holds —
-that metric's own count. The minimums differ (regret needs two rows, Spearman five, regret@10 eleven), so on the RTX
-5090 freeze's 176 pools those counts are 149, 107 and 45. An aggregate that averaged the excluded pools in would be
-reporting mostly arithmetic.
+that metric's own count. The minimums differ (regret needs two rows, Spearman five, regret@10 eleven), so over 176
+measured pools of the RTX 5090 those counts were 149, 107 and 45. An aggregate that averaged the excluded pools in
+would be reporting mostly arithmetic.
 
 **A measured pool is keyed on the KERNEL, not on the site that offered it.** The key digests the `S_*` stamps of
 the kernel the row measured (`export.kernel_sig`, over `features.stamps` of the kernel's stored definition). Two
@@ -1339,7 +1517,7 @@ stricter: it joins on the exact identity, so distinct bodies with equal histogra
 The stamps are a function of the kernel alone — the tile its schedule fork was offered — so nothing a schedule fork
 decides can move an `S_*` value, and sibling schedules cannot be split apart.
 
-Keying on the site that offered the kernel gets it wrong in both directions, and the RTX 5090 freeze shows both. It
+Keying on the site that offered the kernel gets it wrong in both directions, and the RTX 5090's rows showed both. It
 **over-merges**, because that key digests the *pre-descent offer op*: nine pools paired a fused `rms_norm`→linear
 megakernel with a row for just one kernel of the same op's unfused realization — a 5.9 µs norm kernel filed as a
 rival of a 131 ms whole-op row, where the unfused pair actually costs 24–191 µs. And it **fragments**: 73 structures
@@ -1363,20 +1541,15 @@ goldens that real cold deploys missed by 12–29×. Both counts come from ONE co
 the pessimistic rank is the one that gates, and the strictly-better **optimistic** rank is reported beside it in `emmy
 fit`'s metrics file. The gap between them is the width of the tie plateau at the golden's score, and thus an early
 warning that the scores are saturating. **A golden pool is one kernel's schedule space, read from the dataset DB by
-the export.** `db/export.golden_pools` groups the instance's `golden:` rows the freeze admits (`freeze_reason`, the
-one admission rule) by card, regime, kernel (the exact one the rows were measured on — the pool has to be enumerated
+the export.** `db/export.golden_pools` groups the instance's `golden:` rows the admission rule keeps
+(`admission_reason`) by card, regime, kernel (the exact one the rows were measured on — the pool has to be enumerated
 from a definition, which is why it keys on the kernel where the measured pools key on the stamp signature) and sizes,
 beside a count of the rows it dropped, as `measured_groups` does; `ranking.build_golden_groups` enumerates each pool
 from the kernel's own definition (`KernelDef.program`: the stored body at the rows' sizes, through the tile and kernel
-lowering, under the regime's pins) and finds each golden row in it by `features.tile_signature` and the value of every
-knob the kernel lowering decides afterwards. The rows are the schedule rows crossed with the arms of each fork the
-kernel lowering opens on the scheduled kernel (`SHARED_CARRY`; `ranking.LaterForks`), read at the first golden row's
-schedule so the arm that golden took is offered: a pool spells every knob a greedy compile decides on the kernel, and
-only the values the lowering offers there, so every labelled row is a real alternative. The greedy's schedule fork and
-`run --tune` cross with every registered value instead (`ranking.later_arms`); a value the lowering never offers scores
-as a row nothing was measured on and is never the pick at the fork that decides it. Fitting on registry-crossed pools
-was measured and rejected: the phantom twins of every golden on kernels that never open the fork cost 5–7% of top-1
-over the pools. A pool's positives are its fastest verified rows (`ranking.POSITIVE_WITHIN`):
+lowering, under the regime's pins) and finds each golden row in it by `features.tile_signature`. The rows are the
+kernel's schedule rows, the same ones the greedy's schedule fork and `run --tune` enumerate: a pool spells every knob
+a greedy compile decides on the kernel, and only the values the schedule offers there, so every labelled row is a real
+alternative. A pool's positives are its fastest verified rows (`ranking.POSITIVE_WITHIN`):
 a verified row another verified row of the same pool beats by more than measurement noise — the row a re-record
 replaced — is a measured slower row, neither a positive nor a drawn negative. The base features are the pool's context
 and the kernel's stamps, computed from that definition — a golden's program is never read. Two pools that featurize byte-identically fold into one group after packing, so pointwise siblings of one shape
@@ -1387,7 +1560,7 @@ seed, and the results are folded in the pools' order, so the groups are the same
 one process (the suite runs its own workers) and the CLI asks for every core. A pool's context is
 `Context.from_target(cap, gpu_name=…, precision=pins)` — the card the rows were measured on with its known SM count
 and smem specs, and the regime its input pins spell (precision decisions and cache mode; the fast-math flag follows
-the decision) — never the host's. Import, freeze and export preserve those decisions; incompatible DB and dataset
+the decision) — never the host's. Import and export preserve those decisions; incompatible DB and dataset
 versions must be rebuilt.
 Offline pools publish every effective precision and cache pin, so ambient overrides cannot change their candidates.
 The host's context makes golden ranks machine-dependent, because the occupancy features then describe tiles for a
@@ -1397,17 +1570,6 @@ holding the rows measured on it.
 The export packs the pools over the FULL featurization, and a fit trains on every column it packed: the featurizer
 (`search/features.Featurizer`) is the one definition of what both priors read, at fit and at deploy, so no
 hand-written list can leave a computed feature out. The model records the columns it reads.
-
-**The per-fork view is retired.** Until 2026-08 this part also documented three node-tree diagnostics: fork-sibling
-regret (what following the prior's pick at each fork cost, bucketed by knob family), a golden-anchored descent (how
-far a golden's path was covered by the explored tree), and per-feature blame / ablation Δ. They are gone, with
-`Dataset.from_node_rows` and the `Prior.masking_exact` chain that existed only to caveat the ablation numbers.
-
-Two reasons, and the second is why nothing replaced them in kind. They answered questions about a search tree, and
-the store holds none: every `perf` row is a benched kernel variant with no parent, so the fork metrics had nothing to
-group by and degraded to leaf-level numbers that `eval prior`'s summaries now compute directly. And the ablation half
-rested on hiding one feature at a time, which attributes an effect among correlated features with no unique answer —
-hiding any one of a redundant block of geometry features costs the same Δ.
 
 `--offline-file` (env `EMMY_OFFLINE_FILE`) swaps in a candidate weights artifact — comparing two fits is running the
 same eval against two files and diffing the reports.
@@ -1425,13 +1587,13 @@ operand, same-value cones become one shared object. No Tile IR classifier runs. 
 projection is a zero-axis term evaluated over its sweep axis, while its writes live as `OutputSpec`s at the `TileOp`
 boundary.
 
-`020_twisted` rewrites the exp-family composition over that canonical tree. The single `030_cut` pass reaches a
-fixpoint over three ordered domains: it offers the maximal tree and every semantically closed stored child-Fold seam
-through `PLACE`, then folded and source storage for eligible transposed constants through `LAYOUT`, then the unsplit
-tree beside every cross-CTA reduce split the head Fold admits. A selected cut writes the complete child state to
-workspaces; a selected split slices the same Fold and folds partial state tuples with its stored combine. Those pieces
-and a selected source-layout variant return fresh unmapped TileOps. `040_schedule` then enumerates schedules over each
-stored Fold tree only. Independent roots stay fused and combine only schedules with matching
+`020_twisted` rewrites the exp-family composition over that canonical tree. The single `030_cut` pass reaches a fixpoint
+over three ordered domains: it offers the maximal kernel and every seam of its outlined body through `PLACE`, then
+folded and source storage for eligible transposed constants through `LAYOUT`, then the unsplit tree beside every
+cross-CTA reduce split the head Fold admits. A selected cut stores a subroutine's value in a workspace and loads it
+where the kernel called it; a selected split slices the same Fold and folds partial state tuples with its stored
+combine. Those pieces and a selected source-layout variant return fresh unmapped TileOps. `040_schedule` then enumerates
+schedules over each stored Fold tree only. Independent roots stay fused and combine only schedules with matching
 physical output-axis tile widths and unit counts.
 
 The complete structural invariant is documented in
@@ -1482,15 +1644,15 @@ All declared in `search/space.py`; see [`passes/ARCHITECTURE.md`](passes/ARCHITE
 The "owning rule" for the schedule codecs is the tile scheduler (the `040_schedule` rule), whose recursive row
 enumerator spells each family exactly once, site-local, where a row becomes stored state.
 
-**`PLACE`** (STR structural fork, `fuse` or `cut`) — a stored Fold edge's kernel placement, addressed by the
-structural tree-path codec before classic sites exist. The maximal fused kernel and every semantically closed cut are
-siblings — closure counting the offer-time provider closure and dependent-seam composition `passes/ARCHITECTURE.md`
-describes. A cut is
+**`PLACE`** (STR structural fork, `fuse` or `cut`) — the kernel placement of a seam: a subroutine of the
+kernel's outlined body, addressed by the key of its value (`PLACE@v_<12 hex>`, `PLACE@s_<12 hex>` for a value with no
+key), or an output region (`PLACE@store.b<n>`), decided
+before classic sites exist. The maximal fused kernel and every cut are siblings (`passes/ARCHITECTURE.md`). A cut is
 consumed by the graph splice and therefore is not stamped on either fresh kernel; exact routing replay reads it from
-the structural decision trace. A pinned cut decides the one fork its pins name; the remainder and the pieces it
-leaves re-enter placement and take their own fork, which a `step.<n>` or `place_<token>` pin, evidence or the prior
-decides. Bare `PLACE=cut` selects the root-most seam at every step, so it cuts the remainder chain until no seam is
-left, and never reaches a piece.
+the structural decision trace. A pinned cut decides the one fork its pins name; the pieces it leaves are kernels of
+their own names, re-enter placement and take their own fork, which a kernel pin naming them
+(`PLACE@k_<hash>/<seam>`), evidence or the prior decides. A pin names its seam: a bare `PLACE=cut` is refused, and a
+pin that names no seam of a kernel says nothing about it.
 
 **`WORK`** (STR codec) — the kernel-global **worker inventory**, spelled exactly once per row (step 7):
 `w<M>x<N>[+p<np>]` (warps — the mma tier; `+p<np>` the dedicated producer band the retired per-row `WSPEC` key
@@ -1510,9 +1672,10 @@ reading. There is no alias vocabulary: old `a:scalar` / `a:none` scalar tags, al
 tokens, leading-zero widths, and surrounding whitespace all raise rather than naming the same schedule twice.
 
 **`REDUCE`** (STR codec, the tile schedule) — the reduce-axis partition codec, site-local since step 7:
-`[g<n>[a|k]][/coop[-t]][/v<n>][/r<n>]` — `g` cross-CTA split-K (+ finalize letter), `coop` the cooperative-thread
-fold (its WIDTH lives in `WORK`; `-t` the transposed lane map), `v` the lane's contiguous run (adjacent reduce
-elements under `coop`, which one vector load reads; adjacent output columns under `coop-t`), `r` ILP register fold.
+`[g<n>[a|k[<p>]]][/coop[-t]][/v<n>][/r<n>]` — `g` cross-CTA split-K (+ finalize letter, and under `k` the pairwise
+compositions of a carried state's part maps), `coop` the cooperative-thread fold (its WIDTH lives in `WORK`; `-t`
+the transposed lane map), `v` the lane's contiguous run (adjacent reduce elements under `coop`, which one vector
+load reads; adjacent output columns under `coop-t`), `r` ILP register fold.
 Empty = serial (the per-thread remainder is derived, never spelled); the retired `b<n>` coop-width spelling raises.
 The cross-CTA split is the `g<n>` field (GRID stage), and the
 **finalize** is that field's trailing letter — `g<n>a` = in-place `atomicAdd` (one kernel, additive single-fold
@@ -1550,7 +1713,7 @@ under those would hand every re-tune consumer the wrong kernel to rebuild. So th
 contractions and the LayerNorm statistic reduce now deploy off the prior; adding a LayerNorm-cone kind is what would
 let them be recorded.
 
-**`STAGE`** (STR codec, the tile schedule → `lowering/kernel/010_materialize`) — the operand-staging codec
+**`STAGE`** (STR codec, the tile schedule → `lowering/materialize/010_materialize`) — the operand-staging codec
 `d<depth>/smem|smem-async|smem-tma[/p<reg_depth>]` on the typed `Stage` schedule struct (composes with both
 fragments of the `TILE` knob): `d<depth>` the gmem→smem ring depth, `sync`/`cp.async`/TMA transport, `p<reg_depth>` the
 smem→register double-buffer (on a `wgmma` drain, which loads no fragments, the MMA groups left in flight).
@@ -1559,78 +1722,99 @@ the schedule CHOOSES — rotation and refill discipline derive at materializatio
 retired `ring` flag compiled byte-identically with and without it), and `smem` / `bk_elems` are resolver outputs,
 never spelled. See `lowering/kernel/ARCHITECTURE.md`.
 
-`d1/reg` selects persistent register storage for a matrix recurrence whose rows are independent across warps.
-The chunk loop runs inside each CTA, with one FP32 carry slot and reused matrix fragments. Its promotion interval
-is the `TILE` K chunk. The prior receives a register-storage indicator rather than shared-memory pipeline features;
-existing fitted artifacts have no coefficient for the new indicator until refitted.
+`STAGE` names where a site keeps a value it reads more than once. A staged operand is one such value; a buffer of the
+kernel's own (a state's slots) is another, with a site at the content of each, `s_<hex>`, never bare
+(`ir/schedule/ARCHITECTURE.md`). That site takes four values:
 
-**`WSPEC`** (STR codec, RETIRED) — the warp-specialization producer band `p<np>` is INVENTORY: realized rows spell
-it as `WORK`'s `+p<np>` suffix, `SCHEDULE_FAMILIES` no longer lists it, no shipped golden carries the key, and the
-enumeration neither reads the `EMMY_WSPEC` pin nor offers a `WSPEC` level — pin `EMMY_WORK=w4x2+p2` instead. A stray
-`WSPEC` key on a stored row is no longer stripped before matching; it simply names a family no row decides, which
-the "family not decided at this fork" rule already reads as free. The `Knob` declaration is gone, and so is the
-codec that served it — what survives is one integer, `WarpSpec.producer_warps`, which the materializer reads off
-`TileOp.workers`. A band is
+- empty — the buffers live in global memory and the steps run inside one launch, on every kernel.
+- `serial` — the buffers live in global memory and each step is one ordered launch (`_row.launched`). The schedule
+  offers it only where the kernel's steps are its outermost loop and each reads its state one step back.
+- `d1/smem` — the buffer lives in the shared memory of the block that owns it, each row padded by one column, and the
+  steps run inside one launch. Each buffer takes it or global memory on its own. The schedule offers it only where one
+  block owns the buffer's cells with their readers and they fit the card's shared memory, and declines a row whose
+  buffers do not fit there together. `lowering/materialize/010_materialize` realizes it. A store that does not
+  read the step — the state a recurrence ends with — is written once under every storage. Shared storage is not a
+  rule: with few independent batches and a large per-step grid it serializes the card (2 CTAs doing every row: 163
+  ms against 2.8 ms for ordered launches on a V100), so evidence decides.
+- `d1/reg` — persistent register storage for a matrix recurrence whose rows are independent across warps. The chunk
+  loop runs inside each CTA, with one FP32 carry slot and reused matrix fragments. The row spells the register
+  geometry as the `TILE` of the same route, whose K chunk is the promotion interval, and leaves every site of the
+  step off.
+
+The prior reads the storage as two indicators, one for shared and one for register storage, rather than
+shared-memory pipeline features.
+
+**The producer band** — the warp-specialization band `p<np>` is INVENTORY: a row spells it as `WORK`'s `+p<np>` suffix
+(pin `EMMY_WORK=w4x2+p2`), and the materializer reads it off `TileOp.workers` as `WarpSpec.producer_warps`. A band is
 legal on a warp `TILE` over a resolved **TMA** `STAGE` within the thread budget (`block_threads + 32·p ≤ 1024`,
 `32·p ≤ block_threads`) with no cross-CTA split; an inventory whose band nothing can drive enumerates no row at
 all, rather than silently degrading to uniform. Empty = uniform SIMT. Materialized as the staged K-loop's
 producer/compute band split (`_stage._producer_band_kloop`).
 
-**`RASTER`** (STR codec, the tile schedule → `lowering/kernel/010_materialize`) — the CTA launch-order
+**`RASTER`** (STR codec, the tile schedule → `lowering/materialize/010_materialize`) — the CTA launch-order
 codec (bare/root-global; the fifth schedule-fork level): `gm<G>` iterates `G` M block-tiles fastest per
 launch stripe so consecutive CTAs share the streamed B slab (L2 reuse — the flat order streams B from DRAM once per
 M-row: `A + C + B×2` measured on the 4090's `mlp_gate_up`, 503.6 vs cuBLAS's 365.8 MB); `gn<G>` is the transpose
 (A streamed); empty = the flat N-fastest row-major order. Changes
 no per-CTA work, layout, or schedule — only the block-id decode (`ir/kernel` `Tile`'s render, `Tile.raster_axes` the
-`grid_tile` eligibility). The fixed 2-D contraction domain is `('', 'gm8', 'gn4', 'gn8')`; the schedule restriction
+`grid_tile` eligibility), and only where the tiled grid spans the grouped side in more than one block: with one block
+there the decode renders the flat order. The fixed 2-D contraction domain is `('', 'gm8', 'gn4', 'gn8')`; the schedule restriction
 keeps `gn4` and `gn8` out unless an exact `RASTER` parameter selects one. Wall-time effect is small and shape-dependent
 (±2–4% measured), so golden evidence arbitrates per shape.
-
-**`SHARED_CARRY`** (INT, `lowering/kernel/035_shared_carry`) — late carried-state storage: `0` keeps global storage
-and one launch per ordered step, `1` keeps the state in two shared buffers, each row padded by one column. The pass
-offers the shared layout only when state reads prove CTA ownership and both buffers plus existing scratch fit. The
-choice is part of the measured kernel row, so a recorded row replays its storage without a manual pin. Shared
-storage is not a rule: with few independent batches and a large per-step grid it serializes the card (2 CTAs doing
-every row: 163 ms against 2.8 ms for ordered launches on a V100), so evidence decides.
 
 **`S_*` and `H_*` are not knobs.** They are feature columns (`features.STRUCT_PREFIX` / `CTX_PREFIX`): `S_*` a
 kernel's structural features (statement/op histogram + loop extents + operand dtypes), computed from the kernel
 (`features.stamps`); `H_*` the card and regime (`Context.features`). Neither is written onto an op: an op's knobs
 hold decisions only, every key a registered knob (Part 6).
 
-**`FAST_MATH` / `F16_MMA_F32_ACC` / `FP8_MMA` / `FAST_EXP`** (BOOL, pin-only precision restrictions /
-`lowering/kernel/085_fast_exp`) — the **precision-trading family**. Precedence per knob: its own pin > the
-`FAST_MATH` umbrella > true (`space.precision_pin`). `FAST_EXP` swaps libm `expf` for `__expf`;
-`F16_MMA_F32_ACC` admits the fixed domain's f16-accumulate atom choices (`mma_m16n8k16_f16_f16` — chunked f32
-register promote), while `FP8_MMA` admits its native fp8 atoms. Without the effective gate, Algorithm 1's immutable
-context excludes those choices while composing its lazy frontier.
-`FAST_MATH` also controls NVCC `--use_fast_math` and the typed invariant-divide rewrite. It remains `unfeatured`:
-schedule choices keep their concrete knob identity, and effective compiler flags separate measurement contexts.
+**`FAST_MATH` / `F16_MMA_F32_ACC` / `FP8_MMA` / `TF32_MMA` / `F32_AS_BF16_MMA` / `FAST_EXP` / `FAST_DIV` /
+`FAST_SQRT` / `FLUSH_TO_ZERO` / `CONTRACT_FMA`** (BOOL, pin-only precision restrictions) — the **precision-trading
+family**. Precedence per knob: its own pin > the `FAST_MATH` umbrella > true (`space.precision_pin`); `CONTRACT_FMA`
+alone keeps its own default, on in both regimes, so only its own pin turns contraction off
+(`space.precision_default`). Four of them are atom gates (`space.ATOM_GATES`): `F16_MMA_F32_ACC` admits the fixed
+domain's f16-accumulate atom choices (`mma_m16n8k16_f16_f16` — chunked f32 register promote), `FP8_MMA` its native fp8
+atoms, `TF32_MMA` the TF32 atom of a product of two f32 operands, and `F32_AS_BF16_MMA` the bf16 atoms on that same
+product, each operand rounded to bf16 where its slab is filled. A product with a bf16 or f16 operand takes that
+operand's cell whatever the last gate says. Without the effective gate, Algorithm 1's immutable context excludes those
+choices while composing its lazy frontier.
+The other five are one knob per instruction class, each picking the instruction its class compiles to.
+`FAST_EXP` swaps the exact exponential for the approximate one (`lowering/kernel/130_approximate_math`); `FAST_DIV`
+picks approximate division and reciprocal, and is the one home of multiplying by a reciprocal
+(`lowering/kernel/040_split_invariant_divides`);
+`FAST_SQRT` the approximate square root; `FLUSH_TO_ZERO` flushes subnormals; `CONTRACT_FMA` fuses a multiply and an
+add. `FAST_EXP` with `FLUSH_TO_ZERO` off is the fast exponential that keeps subnormal results: ptxas lowers the
+non-flushing `ex2.approx.f32` to one hardware exponential on a halved argument and a squaring of its
+result, as accurate there as an explicit shift and scale. The approximate instruction of a class is an operation the
+kernel body names (`exp_fast`, `divide_fast`, `reciprocal_fast`, `sqrt_fast`), written by
+`lowering/kernel/130_approximate_math`; with the umbrella and `FAST_EXP` both on, the same pass picks the approximate
+logarithm, sine, cosine, hyperbolic tangent and power, which no knob names. Flush to zero and contraction hold for a
+whole kernel, so they reach the PTX compiler as its two precision decisions. What the body does not name approximate
+is compiled exact. The context key folds in every effective precision decision, the umbrella's included, and a
+dataset names a regime by the umbrella and the decisions that differ from it (`dataset.regime_of`: `FAST_MATH`,
+`FAST_MATH CONTRACT_FMA=0`). `FAST_MATH` remains `unfeatured`: schedule choices keep their concrete knob identity,
+and the regime separates measurement contexts.
 New golden inventories and measurements record the effective umbrella explicitly, so replay preserves that regime.
 
 ### Classic schedule keys
 
-Structural choices finish before the `TileOp` indexes its Fold root. Each shared Fold object gets
-one preorder integer id; every consumer operand position gets a distinct `(consumer id, operand position)` tuple, even
-when two edges reach the same producer. The strict codec spells kernel choices as bare `WORK` / `RASTER`. `TILE`,
-`REDUCE`, and `STAGE` are also
-bare when their family has one applicable consumer node; only an ambiguous family carries the site's route
-(`TILE@map.1/twist.1/inner`, the placement grammar). `STAGE` is one
-transport decision shared by the applicable operand edges at that consumer. Empty direct values remain explicit, so
-every leaf has the same key vocabulary.
+Structural choices finish before the `TileOp` indexes its Fold root. Each shared Fold object gets one preorder integer
+id; every consumer operand position gets a distinct `(consumer id, operand position)` tuple, even when two edges reach
+the same producer. The strict codec spells kernel choices as bare `WORK` / `RASTER`. `TILE`, `REDUCE`, and `STAGE` are
+also bare when their family has one applicable consumer node; only an ambiguous family names its site, by its route from
+the root (`TILE@map.1/twist.1/inner`). `STAGE` is one transport decision shared by the applicable operand edges at that
+consumer. Empty direct values remain explicit, so every leaf has the same key vocabulary.
 
-`PLACE` alone retains the Fold tree-path grammar because it changes kernel boundaries before classic sites exist.
-Repository goldens retain the shortest unambiguous grammar; mutable tune DB rows are discarded after a re-key,
-never migrated. `tuning_knob_items` renders keys as stored and all decode paths use `ClassicScheduleCodec`.
+`PLACE` names no node: a cut is spelled by the key of its value, since it changes kernel boundaries before classic sites
+exist (`passes/ARCHITECTURE.md`). Mutable tune DB rows are discarded after a re-key, never migrated. `tuning_knob_items`
+renders keys as stored and all decode paths use `ClassicScheduleCodec`.
 
 ### Odds and ends
 
 - `BINMASK` parsing accepts a binary string (`"101"` = bits 0 and 2), the keywords `"all"` / `"none"`, or a decimal /
   `0x`-hex int clamped to the candidate width.
-- `tuning_knob_items` leaves `BOOL` knobs out of the tuning-knob view — they are treated as markers saying that a
-  pass ran.
-- `HOIST_COMPUTE` and `PAD_SMEM` are BOOL autotune forks emitted in a fixed order, with the greedy default first
-  (inline-fuse and pad-on respectively); both honor their `EMMY_*` pin.
+- `tuning_knob_items` leaves `BOOL` knobs out of the tuning-knob view: a `BOOL` a row carries is a decision of its
+  regime (`FAST_EXP`, …), not a schedule choice. No pass stamps a marker knob; a kernel-lowering peephole that always
+  runs stops where it changes nothing.
 - The alignment padding for a masked-K MMA block is **not** a fork. It is written onto the `Source` at staging as an
   intrinsic property, because it is almost always a win, and a greedy compile deploys it without needing a measurement.
 
@@ -1645,16 +1829,18 @@ of algebraic rewrites they may apply are documented there too.
 |---------------------------|----------------------------------------------------------------------------------------------|
 | `frontend/decomposition/` | Rewrite frontend ops (`LinearOp`, `MatmulOp`, `SdpaOp`, layout ops, fused `rms_norm` / `layer_norm` / `softmax`) into tensor-IR primitives + layout-only `IndexMapOp`s, broadcast-explicit via `_broadcast.broadcast_to`. |
 | `frontend/optimization/`  | `compose_indexmaps`: collapse chains of single-source / single-consumer `IndexMapOp` into one coord_map, so trivial layout kernels don't block fusion. |
-| `loop/lowering/`           | `lower_*` rules wrap each surviving tensor primitive in a single-op `LoopOp`; an additive scan writes its accumulator after every ordered scan-axis update. |
-| `loop/fusion/`            | `roll_recurrence` first rolls an unrolled recurrence into one kernel that carries its state (`passes/ARCHITECTURE.md`). `merge_loop_ops` then maximally splices each downstream Loop region without consulting Tile IR or schedule support. Non-reconvergent consumers become ports of one multi-output `LoopOp`; one shared splicer worklist deduplicates their common producers. Only semantic splice legality stops a merge. |
-| `loop/stamp/`             | `stamp_loop_names` (`provenance.name_for`, e.g. `k_rms_norm_3f2a1b`) — the name is the one thing stamped. Runs last in the loop dialect, after maximal fusion. |
-| `tile/{lift,cut,schedule}/` | `010_lift` forms each kernel through `lift_kernel`, the formation cut and split pieces share: it re-fuses free axes a fused reshape split (`p → f/Q, q → f%Q`, kept only when every access folds clean), so split and unsplit spellings of one contraction converge to one kernel identity, then converts the complete inner loop nest to a canonically factored Fold tree; `020_twisted` rewrites the exp family; `030_cut` reaches a fixpoint over stored-edge cuts, constant layouts, then cross-CTA splits; `040_schedule` schedules each stored tree. |
+| `loop/lowering/`           | `lower_*` rules wrap each surviving tensor primitive in a single-op `LoopOp` (one wrapper, `_kernel.lowered`); a scan writes its running fold after every ordered scan-axis update. |
+| `loop/fusion/` | `merge_loop_ops` decides every region of the Loop subgraph, then joins each into one kernel without consulting Tile IR or schedule support: each loop's stored value is a subroutine and each read of it a call (`assembly.joined`), and normalization rolls an unrolled recurrence into one (`passes/ARCHITECTURE.md`). Non-reconvergent consumers become ports of one multi-output `LoopOp`. Only semantic splice legality stops a merge. `type_loads` then writes on every load of a fused kernel, and of the subroutines it keeps, the type of the buffer it reads, so the body says how wide each value is. |
+| `tile/{lift,cut,schedule}/` | `010_lift` forms each kernel through `lift_kernel`, its recurrences included (each a loop of the term whose state is a buffer of the kernel's own; cutting one out is a choice of `030_cut`, and launching the kernel once a step one of `040_schedule`), the formation cut and split pieces share: it re-fuses free axes a fused reshape split (`p → f/Q, q → f%Q`, kept only when every access folds clean), so split and unsplit spellings of one contraction converge to one kernel identity, then converts the complete inner loop nest to a canonically factored Fold tree; `020_twisted` rewrites the exp family; `030_cut` reaches a fixpoint over stored-edge cuts, constant layouts, then cross-CTA splits; `040_schedule` schedules each stored tree. |
 | `lowering/kernel/`        | `010_materialize` lowers the selected schedule through `_factor.factorize`, followed by the Kernel IR peepholes. See [`passes/lowering/kernel/ARCHITECTURE.md`](passes/lowering/kernel/ARCHITECTURE.md). |
-| `lowering/cuda/`          | `delegate_zero_init` (first) moves an atomic accumulator's per-launch zero-init off the runtime memset and into a dataflow-predecessor kernel as a `ZeroPrologue` stmt (every thread of the grid writes a stride of zero words ahead of the kernel's own work; stream order guarantees happen-before) — one CUDA-graph MEMSET node saved per site; the capture's first launch and symbolic-shaped accumulators keep their memset, and the slab planner starts the buffer's live interval at the delegating launch (`CudaOp.zero_prologues`). `lower_kernelop` then renders the `KernelOp` body to a `__global__` source string (`ir/kernel/render.py::render_kernelop`) and mutates the node's op to `CudaOp` in place. |
+| `lowering/cuda/`          | `delegate_zero_init` (first) moves an atomic accumulator's per-launch zero-init off the runtime memset and into a dataflow-predecessor kernel as a `ZeroPrologue` stmt (every thread of the grid writes a stride of zero words ahead of the kernel's own work; stream order guarantees happen-before) — one CUDA-graph MEMSET node saved per site; the capture's first launch and symbolic-shaped accumulators keep their memset, and the slab planner starts the buffer's live interval at the delegating launch (`CudaOp.zero_prologues`). `lower_kernelop` then compiles the kernel to PTX with the Kernel IR to PTX compiler (`ir/kernel/ptx.py`, the `emmy-ptx` crate) and mutates the node's op to `CudaOp` in place; a refusal of the compiler is an error. |
 
-SiLU decomposition follows PyTorch opmath precision: f16 and bf16 inputs widen once to f32, the primitive
-negative/exp/denominator/reciprocal chain and final product compute in f32, and the result converts once to the
-declared output dtype. F32 and f64 inputs retain their dtype, so decomposition never demotes a wider input.
+`020_operation_texts` holds one table: each operation Loop IR does not hold, as its text over the ones it does. One
+rule gives the types. The steps of a text compute at f32 where the value is f16 or bf16, and the last step has the type
+of the operation, so a composite (`silu`, `sigmoid`, `softplus`, `gelu`) rounds once, as PyTorch's does. A text of one
+step has the type of the operation, a text of truth values is a truth value, and one of whole numbers or f64 keeps its
+type. The lift into Loop IR (`010_lower_elementwise`) refuses an operation outside the set, which is what holds the
+rule to having run everywhere.
 
 ## Dump hooks (`dump.py`)
 
@@ -1671,14 +1857,14 @@ provenance stay in memory for `run --bench`'s per-kernel benchmarking and are ne
 
 At `compile -vv` (DEBUG) the engine emits one block per rule application: a unified diff between the matched subgraph
 and the rewritten fragment, bracketed by `>>> <pass>:NNN_rulename` and `<<< <pass>:NNN_rulename` markers. The `<pass>`
-prefix is the single-letter shorthand from `PASS_SHORTHAND` (`d` / `o` / `l` / `f` / `n` / `s` / `t` / `p` / `h` / `k`
-/ `c`) — the same letters the CLI accepts in `--passes dolfstph` (`commands/compile.py` imports `PASS_SHORTHAND` so
-the flag and the marker prefix can't drift). The three tile passes have a letter each, so `--passes dolfstp` ends
+prefix is the single-letter shorthand from `PASS_SHORTHAND` (`d` / `o` / `l` / `f` / `t` / `p` / `h` / `k` / `c`) —
+the same letters the CLI accepts in `--passes dolftph` (`commands/compile.py` imports `PASS_SHORTHAND` so the flag
+and the marker prefix can't drift). The three tile passes have a letter each, so `--passes dolftp` ends
 after the cut pass: the greedy decides every kernel-set fork as a full compile does (no arm is scheduled to decide
 one) and the tile IR shows the chosen kernel set unscheduled. Skipped rules collapse to a one-liner. The bracketing
 makes per-rule / per-pass slicing trivial via `awk`; ANSI color is applied only inside the diff body so the markers
-stay plain ASCII. Color follows `compile --color`. Body-carrying ops render through their own `pretty_body` (the
-in-flight `TileGraphOp` pretty-prints its block-DAG), so a tile-pass diff reads as a readable block-DAG delta. The
+stay plain ASCII. Color follows `compile --color`. Body-carrying ops render through their own `pretty_body`, so a
+tile-pass diff reads as a change of the term. The
 structured `.rules.json` dump is unaffected — the diff is purely presentation.
 
 ## Invariants

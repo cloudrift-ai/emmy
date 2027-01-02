@@ -1,0 +1,25 @@
+# A number that every operand of a sum is taken by stands behind the sum, as a sign does: the sum of `2.0 * x` is twice
+# the sum of `x`. The loop over a range is written backwards in the second body, and is walked forwards.
+# body
+for i in 0..3:
+  for k in 0..i + 1 of 4:
+    f32 x = load X[i, k]
+    s <- add(s, x) over k
+  m = 2.0 * s
+  O[i] = m
+# body
+for i in 0..3:
+  for k in 0..i + 1 of 4:
+    f32 x = load X[i, i - k]
+    y = 2.0 * x
+    m <- add(m, y) over k
+  O[i] = m
+# form
+sub s_76ca2fa728fa(p0 in 0..3) -> v0:
+  for a0 in 0..p0 + 1 of 4:
+    f32 in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+  v0 = 2.0 * acc0
+for a0 in 0..3:
+  v0 = call s_76ca2fa728fa[X](a0)
+  O[a0] = v0

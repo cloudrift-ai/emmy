@@ -11,7 +11,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from emmy.compiler.pipeline.search.dataset.group import GoldenGroup
+from emmy.compiler.pipeline.search.dataset.group import GoldenGroup, pack_features
 from emmy.compiler.pipeline.search.features import FEATURIZER_VERSION
 from emmy.compiler.pipeline.search.prior import OfflinePrior
 from emmy.compiler.pipeline.search.prior.catboost_model import ABSENT, CatBoostModel
@@ -164,6 +164,31 @@ def test_a_verified_row_is_never_drawn_as_a_negative():
     assert len(mined) == 12 and not {0, 1} & set(mined.tolist())
 
 
+def test_every_labeled_negative_trains_and_no_measured_row_is_drawn(monkeypatch):
+    """A pool's labeled negatives ride into every fit at label 0.0, and the uniform draw takes only rows with no
+    measurement: a candidate measured within noise of the golden (row 5 here) is neither a positive nor a negative."""
+    import catboost
+
+    seen = []
+    real = catboost.Pool
+
+    def spy(data, label, group_id):
+        seen.append((data, label))
+        return real(data, label, group_id=group_id)
+
+    monkeypatch.setattr(catboost, "Pool", spy)
+    rows = [{"D_a": float(i), "D_b": 0.0} for i in range(20)]
+    packed = pack_features(rows)
+    group = GoldenGroup.over("gpuA/p", "p", "warp", "gpuA", "s", packed, 19, negatives=(0, 1), measured=(0, 1, 5, 19))
+    fit = CatBoostTrainer(feature_names=FEATURES, iterations=5, negatives=100).fit([group])
+    [(data, label)] = seen
+    trained = dict(zip(data[:, FEATURES.index("D_a")].astype(int).tolist(), label.tolist(), strict=True))
+    assert trained == {19: 1.0, 0: 0.0, 1: 0.0, **{i: 0.0 for i in range(20) if i not in (0, 1, 5, 19)}}
+    assert fit.rows == len(trained) == 19
+    mined = CatBoostTrainer(feature_names=FEATURES, negatives=3)._hard(-np.abs(np.arange(20.0) - 5), (0, 1, 5, 19))
+    assert len(mined) == 3 and not {0, 1, 5, 19} & set(mined.tolist())  # row 5 scores highest, and is measured
+
+
 def test_row_accounting_covers_every_positive():
     """``rows`` is what the fit reports it trained on, so a pool with two pins must count two — otherwise the
     number silently understates the training set as the corpus grows siblings."""
@@ -289,3 +314,14 @@ def test_shipped_artifacts_load():
 
     for space in ("schedule", "placement"):
         assert OfflinePrior(path=str(default_file(space))).space == space
+
+
+def test_a_trainer_of_several_fits_gives_the_average_of_its_seeds():
+    """The average ranks by the mean quality of the single fits, each with the next seed, and survives the artifact."""
+    groups = _groups()
+    trainer = CatBoostTrainer(feature_names=FEATURES, iterations=20, negatives=5)
+    single = [replace(trainer, random_state=seed).fit(groups).score_rows(groups[0]) for seed in range(3)]
+    average = replace(trainer, fits=3).fit(groups)
+    np.testing.assert_allclose(average.score_rows(groups[0]), np.mean(single, axis=0), atol=1e-6)
+    loaded = CatBoostModel.from_artifact(average.model.to_artifact(provenance={}))
+    np.testing.assert_allclose(loaded.score_rows(groups[0]), average.score_rows(groups[0]), atol=1e-6)

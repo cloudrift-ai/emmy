@@ -5,18 +5,18 @@ the dirty CUDA stream (or a non-terminating kernel) dies with the child.
 Protocol (length-prefixed pickle on stdin/stdout):
 
 - Parent writes ``<8-byte little-endian length><pickled request>``.
-- One request shape, handled by :func:`_run_job`: ``{"graph": Graph, "nvcc_flags": str|None,
-  "torch_spec": None | (...), ...}``. ``torch_spec`` selects the work — ``None`` is a pure
-  emmy bench (the autotune sweep and ``run --bench``'s pinned golden / ``--ab`` rows; ``kwargs``
-  carries warmup / num_iters / timeouts, an optional ``run_inputs`` ndarray dict adds one
+- One request shape, handled by :func:`_run_job`: ``{"graph": Graph, "torch_spec": None | (...), ...}``.
+  ``torch_spec`` selects the work — ``None`` is a pure emmy bench (``run --bench``'s pinned golden / ``--ab`` /
+  ``--tune`` rows; ``kwargs`` carries warmup / num_iters / timeouts, an optional ``run_inputs`` ndarray dict adds one
   pre-bench execution on those inputs with the outputs returned — the wrong-answer gate's
   measurement side), otherwise the deployable eager / torch.compile / emmy comparison
-  (``tune --bench`` / ``run --bench``'s greedy row), rebuilt and run *here* so a hung kernel
+  (``run --bench``'s greedy row), rebuilt and run *here* so a hung kernel
   hangs this child (SIGKILL-recoverable). A ``trace_args`` comparison honors two extra flags:
   ``accuracy`` (bind the rebuilt module's real inputs, run the emmy program on them, compare vs
   eager — the verdict rides back as ``accuracy_error``, and a numeric failure skips the bench)
   and ``want_ref`` (return that run's ``(input_data, outputs)`` as ``run_io`` — the reference
-  the parent feeds each pinned row's wrong-answer check).
+  the parent feeds each pinned row's wrong-answer check; under ``strict_accuracy`` the outputs are
+  eager's, which a strict pinned row is held to).
 - Response: ``{"ok": True, "result": BenchmarkResult, "results": dict|None, "torch_available": bool,
   "captured": bool, "run_outputs": dict|None, "accuracy_error": str|None, "run_io": tuple|None,
   "greedy_error": str|None, "reference_run_us": float|None}``
@@ -24,8 +24,9 @@ Protocol (length-prefixed pickle on stdin/stdout):
   "_retire_worker": bool}`` on exception — the two kind flags rebuild parent-side the exception
   kinds a pickled string loses; ``_retire_worker`` is the child's own verdict that its context is
   done for (both response shapes carry it).
+- Ahead of its response the worker sends ``{"waiting": True}`` when it starts to wait for the GPU lock and
+  ``{"waiting": False}`` once it holds it: the parent's time limit stands still in between.
 - Worker imports the runtime / torch lazily on first request, writes ``<8-byte length><pickled response>``.
-- A ``worker_warmup`` request creates the CUDA context without consuming a candidate's wall budget.
 - EOF on stdin (or parent SIGKILL) terminates the worker.
 
 Errors raised inside ``benchmark_program`` (bench_compile_timeout_s,
@@ -53,33 +54,10 @@ alive, so they don't pay the respawn cost.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import os
 import pickle
 import sys
 import traceback
-
-
-@contextlib.contextmanager
-def _reference_precision(strict: bool):
-    """Use full-width reductions for strict Torch comparisons, without changing the next worker job."""
-    if not strict:
-        yield
-        return
-    import torch
-
-    matmul = torch.backends.cuda.matmul
-    # Newer Torch versions pair the precision flag with an independent split-K flag.
-    # The native getter retains both; the public getter returns only the first.
-    fp16 = torch._C._get_cublas_allow_fp16_reduced_precision_reduction()
-    bf16 = torch._C._get_cublas_allow_bf16_reduced_precision_reduction()
-    try:
-        matmul.allow_fp16_reduced_precision_reduction = (False, fp16[1]) if isinstance(fp16, tuple) else False
-        matmul.allow_bf16_reduced_precision_reduction = (False, bf16[1]) if isinstance(bf16, tuple) else False
-        yield
-    finally:
-        matmul.allow_fp16_reduced_precision_reduction = fp16
-        matmul.allow_bf16_reduced_precision_reduction = bf16
 
 
 def _read_n(fd: int, n: int) -> bytes:
@@ -111,13 +89,13 @@ def _hung(exc: BaseException) -> bool:
     parent's SIGKILL (``_retire_worker``) ends the context that holds the kernel."""
     from emmy.compiler.backend.cuda.program import HungKernelError
 
-    return isinstance(exc, HungKernelError)
+    return isinstance(exc, HungKernelError) or isinstance(exc.__cause__, HungKernelError)
 
 
 async def _run_job(req: dict) -> dict:
     """Run one bench job; return ``{"result": BenchmarkResult, "results": dict|None,
-    "torch_available": bool, "captured": bool}`` (``captured``: timings came from
-    CUDA-graph-captured windows; False = the all-or-nothing uncaptured fallback ran).
+    "torch_available": bool, "captured": bool}`` (``captured``: Emmy's timing came from
+    CUDA-graph-captured windows; a side without one has its reason in ``results``).
 
     ``req["torch_spec"]`` picks the work — a pure emmy bench is just the comparison with a
     no-op torch request:
@@ -128,22 +106,11 @@ async def _run_job(req: dict) -> dict:
     - ``("frontend_graph", Graph | None)`` → ``bench_lowered_vs_torch`` (per-kernel reproducer).
 
     Rebuilding the torch side **here** (not pickling a live module) means a hung emmy kernel
-    hangs *this* child, which the parent SIGKILLs — recovering the device. ``nvcc_flags`` re-points
-    the compile at a given opt level (the cubin cache key folds it in)."""
-    if req.get("worker_warmup"):
-        from emmy.compiler.backend.cuda.device import device
-
-        device().synchronize()
-        return {"warmed": True}
-
-    from emmy import config
+    hangs *this* child, which the parent SIGKILLs — recovering the device."""
+    from emmy.compiler.backend.correctness import reference_precision
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
-    with (
-        pinned_knobs({**({"FAST_MATH": req["fast_math"]} if "fast_math" in req else {}), "COLD_CACHE": req.get("cold_cache", False)}),
-        config.nvcc_flags_override(req.get("nvcc_flags")),
-        _reference_precision(req.get("strict_accuracy", False)),
-    ):
+    with pinned_knobs({**req.get("precision", {}), "COLD_CACHE": req.get("cold_cache", False)}):
         spec = req.get("torch_spec")
         if spec is None:
             from emmy.compiler.backend.cuda.program import benchmark_program
@@ -151,6 +118,9 @@ async def _run_job(req: dict) -> dict:
             run_outputs = None
             run_inputs, key = req.get("run_inputs"), req.get("run_inputs_key")
             if key is not None and run_inputs is not None:
+                for array in run_inputs.values():
+                    if hasattr(array, "setflags"):
+                        array.setflags(write=False)  # every row reads the same values: its bytes are made once
                 _RUN_INPUTS_CACHE.clear()
                 _RUN_INPUTS_CACHE[key] = run_inputs
             elif key is not None:
@@ -161,7 +131,12 @@ async def _run_job(req: dict) -> dict:
                 # One pre-bench execution on the caller's inputs — the pinned-row
                 # wrong-answer gate's measurement side (outputs cross back as ndarrays;
                 # ``CudaBackend.run`` resolves symbolic output shapes from the inputs).
+                # The inputs are the greedy lowering's: a weight this row reads in the
+                # other layout is bound from them, never left unbound.
                 from emmy.compiler.backend.cuda.backend import CudaBackend
+                from emmy.compiler.pipeline.passes.tile._layout import layout_inputs
+
+                run_inputs = layout_inputs(req["graph"], run_inputs)
 
                 run_result, _ = CudaBackend(bench_compile_timeout_s=60.0, bench_run_timeout_s=60.0).run(req["graph"], input_data=run_inputs)
                 run_outputs = run_result.outputs
@@ -178,7 +153,7 @@ async def _run_job(req: dict) -> dict:
         accuracy_error = run_io = correctness = greedy_error = reference_run_us = stats_sym_env = None
         retire_worker = False
         if kind == "frontend_graph":
-            from emmy.commands.run import bench_lowered_vs_torch
+            from emmy.compiler.backend.cuda.compare import bench_lowered_vs_torch
 
             want_reference = req.get("want_ref", False) or req.get("strict_accuracy", False)
             refs, ref_times, sym_envs = [], [], []
@@ -197,6 +172,7 @@ async def _run_job(req: dict) -> dict:
                     sym_env_out=sym_envs,
                     strict_accuracy=req.get("strict_accuracy", False),
                     return_reference=want_reference,
+                    ahead=req.get("ahead", ()),
                 )
                 results, bench, avail, captured, accuracy_error = response[:5]
                 if want_reference:
@@ -223,7 +199,7 @@ async def _run_job(req: dict) -> dict:
             import types
 
             from emmy.commands.compile import load_or_trace
-            from emmy.commands.run import bench_full_model_real
+            from emmy.compiler.backend.cuda.compare import bench_full_model_real
 
             _, _, bundle = load_or_trace(types.SimpleNamespace(**payload))
             if bundle is None:
@@ -237,27 +213,31 @@ async def _run_job(req: dict) -> dict:
                 # benching a miscompiling program would be wasted GPU time. ``want_ref``
                 # ships this run's (inputs, outputs) back as the pinned rows' wrong-answer
                 # reference (bounded: pinned rows only exist for --code inputs).
-                from emmy.commands.run import (
-                    _bind_inputs,
-                    _check_accuracy,
-                    _comparison_outputs,
-                    _eager_output,
-                    _strict_correctness_proof,
-                    correctness_oracle,
+                from emmy.compiler.backend.correctness import (
+                    check_accuracy,
+                    comparison_outputs,
+                    eager_output,
+                    eager_outputs_by_name,
+                    strict_correctness_proof,
                 )
+                from emmy.compiler.backend.gpu_lock import torch_gpu_lock
+                from emmy.compiler.loader.binder import bind_inputs
 
-                input_data = _bind_inputs(req["graph"], module, args_t, kwargs, checkpoint=payload.get("input"))
+                input_data = bind_inputs(req["graph"], module, args_t, kwargs, checkpoint=payload.get("input"))
                 run_result, _ = backend.run(req["graph"], input_data=input_data)
-                run_outputs = _comparison_outputs(run_result.outputs, req["graph"])
+                run_outputs = comparison_outputs(run_result.outputs, req["graph"])
+                reference_outputs = run_outputs
                 if req.get("accuracy") or req.get("strict_accuracy"):
-                    with correctness_oracle():
-                        eager_out = _eager_output(module, args_t, kwargs)
+                    with torch_gpu_lock(), reference_precision():
+                        eager_out = eager_output(module, args_t, kwargs)
                     if req.get("strict_accuracy"):
-                        correctness = _strict_correctness_proof(run_outputs, eager_out)
+                        correctness = strict_correctness_proof(run_outputs, eager_out)
+                        # A strict pinned row is held to eager directly, as the greedy row is.
+                        reference_outputs = eager_outputs_by_name(run_outputs, eager_out, req["graph"])
                         if correctness["status"] != "pass":
                             accuracy_error = f"strict eager correctness failed: {correctness.get('error', 'tolerance exceeded')}"
                     else:
-                        accuracy_error = _check_accuracy(run_outputs, eager_out)
+                        accuracy_error = check_accuracy(run_outputs, eager_out)
                     if accuracy_error is not None:
                         return {
                             "result": None,
@@ -268,7 +248,7 @@ async def _run_job(req: dict) -> dict:
                             "run_io": None,
                         }
                 if req.get("want_ref"):
-                    run_io = (input_data, run_outputs)
+                    run_io = (input_data, reference_outputs)
             results, bench, captured = await bench_full_model_real(
                 module,
                 args_t,
@@ -315,12 +295,22 @@ def main() -> None:
     # A bench worker never dumps compiler artifacts — but a child-built ``CudaBackend()``
     # defaults its dump to ``CompilerDump.from_env()``, whose ``__post_init__`` rmtrees the
     # directory. With ``EMMY_DUMP_DIR`` inherited from the parent that would wipe the
-    # parent's dump while ``tune --bench`` consumes its in-memory frontend slices.
+    # parent's dump while the run still reads it.
     from emmy import config
+    from emmy.compiler.backend import gpu_lock
 
     os.environ.pop(config.DUMP_DIR, None)
     in_fd = sys.stdin.buffer.fileno()
     out_fd = sys.stdout.buffer.fileno()
+
+    def send(resp: dict) -> None:
+        payload = pickle.dumps(resp, protocol=pickle.HIGHEST_PROTOCOL)
+        for part in (len(payload).to_bytes(8, "little"), payload):
+            pending = memoryview(part)
+            while pending:
+                pending = pending[os.write(out_fd, pending) :]
+
+    gpu_lock.on_wait = lambda waiting: send({"waiting": waiting})
     while True:
         header = _read_n(in_fd, 8)
         if len(header) < 8:
@@ -335,7 +325,7 @@ def main() -> None:
             dirty = bool(result.get("_retire_worker", False))
             resp = {"ok": True, **result}
         except BaseException as exc:  # noqa: BLE001 — surface every failure mode to the parent
-            from emmy.compiler.backend.cuda.program import CompileBudgetExceeded
+            from emmy.compiler.backend.cuda.program import CompileBudgetExceeded, KernelAheadError
 
             # A bare ``SystemExit`` repr hides the cause (a CLI-style ``sys.exit`` after a
             # logged error) — point the parent at the traceback + stderr, where it lives.
@@ -351,17 +341,14 @@ def main() -> None:
                 "traceback": traceback.format_exc(),
                 "cache_miss": isinstance(exc, InputsCacheMissError),
                 "compile_budget": isinstance(exc, CompileBudgetExceeded),
+                "ahead": isinstance(exc, KernelAheadError),
                 # The parent retires a dirty child itself (SIGKILL + reap): the ``return`` below
                 # cannot end a hung kernel's context — the interpreter's CUDA teardown blocks
                 # behind the resident kernel, and a request sent to that zombie wedged the next
                 # candidate before its first launch.
                 "_retire_worker": dirty,
             }
-        payload = pickle.dumps(resp, protocol=pickle.HIGHEST_PROTOCOL)
-        for part in (len(payload).to_bytes(8, "little"), payload):
-            pending = memoryview(part)
-            while pending:
-                pending = pending[os.write(out_fd, pending) :]
+        send(resp)
         if dirty:
             # Corrupted context — don't serve more requests from it. Exit so the
             # parent respawns a fresh context on its next bench (program.py

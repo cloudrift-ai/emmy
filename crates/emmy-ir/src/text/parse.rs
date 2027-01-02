@@ -4,11 +4,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::axis::{Axis, Dim, Window};
-use crate::body::{Body, Subroutine};
+use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::ElementwiseOp;
 use crate::expr::{Expression, Num, Parser, TokenKind};
-use crate::field::{FieldType, Float, NumOr, Value, Values};
+use crate::field::{FieldType, Float, Value, Values};
 use crate::protocol::finished;
 use crate::statement::*;
 use crate::{Error, Name, Result};
@@ -161,6 +161,14 @@ impl Line {
         Ok(Some(self.parser.take()?.text == "true"))
     }
 
+    fn count(&mut self, key: &str) -> Result<Option<i64>> {
+        if !(self.parser.at_word(key, 0) && self.parser.at("=", 1)) {
+            return Ok(None);
+        }
+        self.parser.index += 2;
+        Ok(Some(self.value()? as i64))
+    }
+
     fn end<T>(&mut self, value: T) -> Result<T> {
         if !self.parser.done() {
             return Err(self.parser.error("unexpected text"));
@@ -220,10 +228,48 @@ impl Line {
         }
         self.parser.require("->")?;
         let result = self.name()?;
+        let seed = if !self.word("seed") {
+            None
+        } else if let Some(number) = self.parser.number()? {
+            Some(Seed::Number(number))
+        } else {
+            let label = self.name()?;
+            let Some(seed) = subs.get(&label).cloned() else {
+                return Err(self.parser.error(&format!(
+                    "no subroutine {} is defined above",
+                    crate::expr::python_repr(&label)
+                )));
+            };
+            // The seed's buffers, as the recurrence binds them: one seed text serves every binding.
+            Some(Seed::Value(self.bound(seed)?))
+        };
         self.parser.require(":")?;
         let body = block(nested, subs)?;
-        let sub = Subroutine::new(name, axes.into(), body, result)?;
+        let sub = Subroutine::new(name, axes.into(), body, result, seed)?;
         self.end(sub)
+    }
+
+    /// `sub` bound to the buffers the text lists next, `[a, b]`: one for each buffer it reads, in its own order.
+    fn bound(&mut self, sub: Arc<Subroutine>) -> Result<Arc<Subroutine>> {
+        self.parser.require("[")?;
+        let buffers = self.names(Some("]"))?;
+        if buffers.len() != sub.buffers.len() {
+            return Err(self.parser.error(&format!(
+                "the subroutine {} reads {} buffers, [{}]",
+                crate::expr::python_repr(&sub.name),
+                sub.buffers.len(),
+                sub.buffers
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        Ok(if buffers[..] == sub.buffers[..] {
+            sub
+        } else {
+            sub.with_buffers(buffers.into())
+        })
     }
 
     fn window(&mut self) -> Result<Option<Window>> {
@@ -242,8 +288,6 @@ impl Line {
             self.parser.require("=")?;
             match &*key {
                 "parent" => window.parent = Some(self.whole_axis()?),
-                "base" => window.base = Some(self.parser.expression()?),
-                "bound" => window.bound = Some(self.parser.expression()?),
                 "partition"
                     if self.parser.at_word("true", 0) || self.parser.at_word("false", 0) =>
                 {
@@ -389,6 +433,15 @@ impl Line {
             return Err(self.parser.error("only a load binds several names"));
         };
         let name = *name;
+        if self.parser.at_word("recur", 0) && self.parser.at("(", 1) {
+            self.parser.index += 2;
+            let args = self.parser.expressions(")")?;
+            let recur = Recur {
+                name,
+                args: args.into(),
+            };
+            return self.end(Arc::new(Statement::Recur(recur)));
+        }
         if self.parser.at_word("call", 0) && !self.parser.at("(", 1) {
             self.parser.index += 1;
             let label = self.name()?;
@@ -398,32 +451,29 @@ impl Line {
                     crate::expr::python_repr(&label)
                 )));
             };
-            self.parser.require("[")?;
-            let buffers = self.names(Some("]"))?;
+            let target = self.bound(target)?;
             self.parser.require("(")?;
-            let target = if buffers[..] == target.buffers[..] {
-                target
-            } else {
-                target.with_buffers(buffers.into())
-            };
             let args = self.parser.expressions(")")?;
+            let recur = if self.word("recur") {
+                let label = self.name()?;
+                let Some(held) = subs.get(&label).cloned() else {
+                    return Err(self.parser.error(&format!(
+                        "no subroutine {} is defined above",
+                        crate::expr::python_repr(&label)
+                    )));
+                };
+                Some(crate::field::SubroutineRef(self.bound(held)?))
+            } else {
+                None
+            };
             let call = Call {
                 name,
                 target: crate::field::SubroutineRef(target),
                 args: args.into(),
+                recur,
             };
+            call.validate()?;
             return self.end(Arc::new(Statement::Call(call)));
-        }
-        if self.parser.at_word("pre", 0) && !self.parser.at("(", 1) {
-            self.parser.index += 1;
-            let carrier = self.name()?;
-            self.parser.require("[")?;
-            let index = self.parser.expressions("]")?;
-            return self.end(Arc::new(Statement::Pre(Pre {
-                name,
-                carrier,
-                index: index.into(),
-            })));
         }
         if self.parser.at_word("select", 0) && self.parser.at(":", 1) {
             self.parser.index += 2;
@@ -538,10 +588,6 @@ impl Line {
                 }
                 self.typed(inner)
             }
-            FieldType::NumOr(inner) => match self.parser.number()? {
-                Some(lit) => Ok(Value::Number(lit.value)),
-                None => self.typed(inner),
-            },
             FieldType::Seq(inner) => {
                 self.parser.require("(")?;
                 let mut out = Vec::new();
@@ -624,30 +670,13 @@ impl Line {
         Ok((None, self.name()?))
     }
 
-    /// What follows `name[index]`: a carried state's next value, or a write.
+    /// What follows `name[index]`: a write.
     fn store(
         &mut self,
         dtype: Option<DType>,
         name: Name,
         index: crate::field::Exprs,
     ) -> Result<Statement> {
-        if self.parser.accept("<-") {
-            let value = self.name()?;
-            if !self.word("seed") {
-                return Err(self.parser.error("expected 'seed'"));
-            }
-            let seed = match self.parser.number()? {
-                Some(lit) => NumOr::Num(Num::Float(lit.value.as_f64())),
-                None => NumOr::Value(self.name()?),
-            };
-            return Ok(Statement::Carry(Carry {
-                name,
-                value,
-                index,
-                seed,
-                dtype,
-            }));
-        }
         let atomic = self.parser.accept("+=");
         if !atomic {
             self.parser.require("=")?;
@@ -675,12 +704,16 @@ impl Line {
 
     fn loop_(&mut self, body: Body) -> Result<Arc<Statement>> {
         let (name, start, extent) = self.axis()?;
-        let step = if self.word("step") {
-            Some(self.parser.expression()?)
+        // `start..end of extent`: the loop walks a range, and what follows `of` is the most trips it takes. Without
+        // `of` the range ends with the axis, and a start of zero is no range to state.
+        let (range, extent) = if self.word("of") {
+            (Some((start, extent.expression)), self.dim()?)
+        } else if start != Expression::int(0) {
+            (Some((start, extent.expression.clone())), extent)
         } else {
-            None
+            (None, extent)
         };
-        let end = if self.word("until") {
+        let step = if self.word("step") {
             Some(self.parser.expression()?)
         } else {
             None
@@ -693,29 +726,18 @@ impl Line {
         });
         let unroll = self.flag("unroll")?.unwrap_or(false);
         let seed = self.flag("seed")?.unwrap_or(true);
+        let unrolled = self.flag("unrolled")?.unwrap_or(false);
+        let loops = self.count("loops")?.unwrap_or(1);
         self.parser.require(":")?;
-        if let Some(step) = step {
-            let loop_ = StridedLoop {
-                axis,
-                start,
-                step,
-                body,
-                unroll,
-                end,
-                seed,
-            };
-            return self.end(Arc::new(Statement::StridedLoop(loop_)));
-        }
-        if start != Expression::int(0) || end.is_some() {
-            return Err(self
-                .parser
-                .error("a loop that does not start at 0, or stops early, names its step"));
-        }
         self.end(Arc::new(Statement::Loop(Loop {
             axis,
             body,
             unroll,
             seed,
+            unrolled,
+            loops,
+            range,
+            step,
         })))
     }
 }
