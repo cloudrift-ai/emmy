@@ -1183,52 +1183,52 @@
     "    mul_1[a0, a1] = v__28"
    ]},"inputs":["mul_1__place_6f7d727e2c_0","w_down","w_down_scale"],"outputs":[["mul_1","bf16",[{"sym":"num_tokens","hint":512},2048]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["x","w_gate_up","w_gate_up_scale"],"outputs":["mul_1__place_edda1f7354_0__partial"],"nodes":[
+  {"loop_ir":{"inputs":["x","w_gate_up","w_gate_up_scale"],"outputs":["mul_1__place_6f7d727e2c_0__partial"],"nodes":[
    {"id":"w_gate_up","op":"input","outputs":[["w_gate_up","f8e4m3",[1536,2048]]]},
    {"id":"w_gate_up_scale","op":"input","outputs":[["w_gate_up_scale","f32",[12,1,16,1]]]},
    {"id":"x","op":"input","outputs":[["x","bf16",[{"sym":"num_tokens","hint":512},2048]]]},
-   {"id":"mul_1__place_edda1f7354_0__partial","op":"loop","attrs":{"body":[
-    "for _L9_31_ks in 0..2:",
-    "  for L1_16 in 0..768:",
-    "    for L0_11 in 0..num_tokens:",
-    "      for L9_31 in _L9_31_ks * 1024.._L9_31_ks * 1024 + 1024 of 2048 window(parent=L9_31 in 0..2048, partition=true):",
-    "        bf16 v33 = load x[L0_11, L9_31]",
-    "        f8e4m3 v36 = load w_gate_up[L1_16, L9_31]",
-    "        f32 v37 = load w_gate_up_scale[L1_16 / 128, 0, L9_31 / 128, 0]",
-    "        bf16 v35 = from_f8e4m3(v36)",
-    "        bf16 v34 = v37 * v35",
-    "        f8e4m3 v41 = load w_gate_up[L1_16 + 768, L9_31]",
-    "        f32 v42 = load w_gate_up_scale[L1_16 / 128 + 6, 0, L9_31 / 128, 0]",
-    "        bf16 v40 = from_f8e4m3(v41)",
-    "        bf16 v39 = v42 * v40",
-    "        v32 = v33 * v34",
-    "        v38 = v33 * v39",
-    "        acc23 <- add(acc23, v32) over L9_31",
-    "        acc30 <- add(acc30, v38) over L9_31",
-    "      mul_1__place_edda1f7354_0__partial[0, _L9_31_ks, L0_11, L1_16] = acc23",
-    "      mul_1__place_edda1f7354_0__partial[1, _L9_31_ks, L0_11, L1_16] = acc30"
-   ]},"inputs":["x","w_gate_up","w_gate_up_scale"],"outputs":[["mul_1__place_edda1f7354_0__partial","f32",[2,2,{"sym":"num_tokens","hint":512},768]]]}
+   {"id":"mul_1__place_6f7d727e2c_0__partial","op":"loop","attrs":{"body":[
+    "for _a1__c13__c13_ks in 0..2:",
+    "  for p1 in 0..768:",
+    "    for p0 in 0..num_tokens:",
+    "      for a1__c13__c13 in _a1__c13__c13_ks * 1024.._a1__c13__c13_ks * 1024 + 1024 of 2048 window(parent=a1__c13__c13 in 0..2048, partition=true):",
+    "        bf16 in0__13__c14__c9 = load x[p0, a1__c13__c13]",
+    "        f8e4m3 in0__8__c18__c16 = load w_gate_up[p1, a1__c13__c13]",
+    "        f32 in1__10__c17__c15 = load w_gate_up_scale[p1 / 128, 0, a1__c13__c13 / 128, 0]",
+    "        bf16 in0__10__c16__c14 = from_f8e4m3(in0__8__c18__c16)",
+    "        bf16 in1__13__c15__c10 = in0__10__c16__c14 * in1__10__c17__c15",
+    "        f8e4m3 in0__8__c18__c24 = load w_gate_up[p1 + 768, a1__c13__c13]",
+    "        f32 in1__10__c29__c23 = load w_gate_up_scale[p1 / 128 + 6, 0, a1__c13__c13 / 128, 0]",
+    "        bf16 in0__10__c28__c22 = from_f8e4m3(in0__8__c18__c24)",
+    "        bf16 in1__13__c27__c18 = in0__10__c28__c22 * in1__10__c29__c23",
+    "        in0__14__c12__c11 = in0__13__c14__c9 * in1__13__c15__c10",
+    "        in0__14__c24__c19 = in0__13__c14__c9 * in1__13__c27__c18",
+    "        in0__15__c11__c12 <- add(in0__15__c11__c12, in0__14__c12__c11) over a1__c13__c13",
+    "        in0__15__c23__c20 <- add(in0__15__c23__c20, in0__14__c24__c19) over a1__c13__c13",
+    "      mul_1__place_6f7d727e2c_0__partial[0, _a1__c13__c13_ks, p0, p1] = in0__15__c11__c12",
+    "      mul_1__place_6f7d727e2c_0__partial[1, _a1__c13__c13_ks, p0, p1] = in0__15__c23__c20"
+   ]},"inputs":["x","w_gate_up","w_gate_up_scale"],"outputs":[["mul_1__place_6f7d727e2c_0__partial","f32",[2,2,{"sym":"num_tokens","hint":512},768]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["mul_1__place_edda1f7354_0__partial"],"outputs":["mul_1__place_edda1f7354_0"],"nodes":[
-   {"id":"mul_1__place_edda1f7354_0__partial","op":"input","outputs":[["mul_1__place_edda1f7354_0__partial","f32",[2,2,{"sym":"num_tokens","hint":512},768]]]},
-   {"id":"mul_1__place_edda1f7354_0","op":"loop","attrs":{"body":[
-    "for L0_11 in 0..num_tokens:",
-    "  for L1_16 in 0..768:",
-    "    for _L9_31_ks in 0..2 window(parent=_L9_31_ks in 0..2, partition=true):",
-    "      f32 acc23__p = load mul_1__place_edda1f7354_0__partial[0, _L9_31_ks, L0_11, L1_16]",
-    "      f32 acc30__p = load mul_1__place_edda1f7354_0__partial[1, _L9_31_ks, L0_11, L1_16]",
-    "      acc23 <- add(acc23, acc23__p) over _L9_31_ks",
-    "      acc30 <- add(acc30, acc30__p) over _L9_31_ks",
-    "    bf16 v21 = acc23",
-    "    v27 = -v21",
-    "    v26 = exp(v27)",
-    "    bf16 v28 = acc30",
-    "    let f32 v25 = 1.0",
-    "    v24 = v26 + v25",
-    "    bf16 v20 = v21 / v24",
-    "    bf16 v19 = v28 * v20",
-    "    mul_1__place_edda1f7354_0[L0_11, L1_16] = v19"
-   ]},"inputs":["mul_1__place_edda1f7354_0__partial"],"outputs":[["mul_1__place_edda1f7354_0","bf16",[{"sym":"num_tokens","hint":512},768]]]}
+  {"loop_ir":{"inputs":["mul_1__place_6f7d727e2c_0__partial"],"outputs":["mul_1__place_6f7d727e2c_0"],"nodes":[
+   {"id":"mul_1__place_6f7d727e2c_0__partial","op":"input","outputs":[["mul_1__place_6f7d727e2c_0__partial","f32",[2,2,{"sym":"num_tokens","hint":512},768]]]},
+   {"id":"mul_1__place_6f7d727e2c_0","op":"loop","attrs":{"body":[
+    "for p0 in 0..num_tokens:",
+    "  for p1 in 0..768:",
+    "    for _a1__c13__c13_ks in 0..2 window(parent=_a1__c13__c13_ks in 0..2, partition=true):",
+    "      f32 in0__15__c11__c12__p = load mul_1__place_6f7d727e2c_0__partial[0, _a1__c13__c13_ks, p0, p1]",
+    "      f32 in0__15__c23__c20__p = load mul_1__place_6f7d727e2c_0__partial[1, _a1__c13__c13_ks, p0, p1]",
+    "      in0__15__c11__c12 <- add(in0__15__c11__c12, in0__15__c11__c12__p) over _a1__c13__c13_ks",
+    "      in0__15__c23__c20 <- add(in0__15__c23__c20, in0__15__c23__c20__p) over _a1__c13__c13_ks",
+    "    bf16 in0__17__c10__c1 = in0__15__c11__c12",
+    "    in0__19__c21__c4 = -in0__17__c10__c1",
+    "    in1__20__c20__c5 = exp(in0__19__c21__c4)",
+    "    bf16 in1__23__c7__c8 = in0__15__c23__c20",
+    "    let f32 in0__20__c19__c3 = 1.0",
+    "    in1__21__c9__c6 = in0__20__c19__c3 + in1__20__c20__c5",
+    "    bf16 in0__23__c6__c7 = in0__17__c10__c1 / in1__21__c9__c6",
+    "    bf16 mul_1__place_6f7d727e2c_0__value = in0__23__c6__c7 * in1__23__c7__c8",
+    "    mul_1__place_6f7d727e2c_0[p0, p1] = mul_1__place_6f7d727e2c_0__value"
+   ]},"inputs":["mul_1__place_6f7d727e2c_0__partial"],"outputs":[["mul_1__place_6f7d727e2c_0","bf16",[{"sym":"num_tokens","hint":512},768]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["x","w_gate_up","w_gate_up_scale"],"outputs":["mul_1__place_d6ba223948_0"],"nodes":[
    {"id":"w_gate_up","op":"input","outputs":[["w_gate_up","f8e4m3",[1536,2048]]]},
@@ -2226,99 +2226,99 @@
     "      view_3__place_fcf7826c8a_0[p0, p1] += view_3__place_fcf7826c8a_0__value"
    ]},"inputs":["view_3__place_422a463ffb_0"],"outputs":[["view_3__place_fcf7826c8a_0","f32",[{"sym":"num_tokens","hint":512},32]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["x","w_gate_up","w_gate_up_scale"],"outputs":["mul_1__place_f8c4884a8c_0__partial"],"nodes":[
+  {"loop_ir":{"inputs":["x","w_gate_up","w_gate_up_scale"],"outputs":["mul_1__place_d6ba223948_0__partial"],"nodes":[
    {"id":"w_gate_up","op":"input","outputs":[["w_gate_up","f8e4m3",[1536,2048]]]},
    {"id":"w_gate_up_scale","op":"input","outputs":[["w_gate_up_scale","f32",[12,1,16,1]]]},
    {"id":"x","op":"input","outputs":[["x","bf16",[16,2048]]]},
-   {"id":"mul_1__place_f8c4884a8c_0__partial","op":"loop","attrs":{"body":[
-    "for _L9_31_ks in 0..4:",
-    "  for L1_16 in 0..768:",
-    "    for L0_11 in 0..16:",
-    "      for L9_31 in _L9_31_ks * 512.._L9_31_ks * 512 + 512 of 2048 window(parent=L9_31 in 0..2048, partition=true):",
-    "        bf16 v33 = load x[L0_11, L9_31]",
-    "        f8e4m3 v36 = load w_gate_up[L1_16, L9_31]",
-    "        f32 v37 = load w_gate_up_scale[L1_16 / 128, 0, L9_31 / 128, 0]",
-    "        bf16 v35 = from_f8e4m3(v36)",
-    "        bf16 v34 = v37 * v35",
-    "        f8e4m3 v41 = load w_gate_up[L1_16 + 768, L9_31]",
-    "        f32 v42 = load w_gate_up_scale[L1_16 / 128 + 6, 0, L9_31 / 128, 0]",
-    "        bf16 v40 = from_f8e4m3(v41)",
-    "        bf16 v39 = v42 * v40",
-    "        v32 = v33 * v34",
-    "        v38 = v33 * v39",
-    "        acc23 <- add(acc23, v32) over L9_31",
-    "        acc30 <- add(acc30, v38) over L9_31",
-    "      mul_1__place_f8c4884a8c_0__partial[0, _L9_31_ks, L0_11, L1_16] = acc23",
-    "      mul_1__place_f8c4884a8c_0__partial[1, _L9_31_ks, L0_11, L1_16] = acc30"
-   ]},"inputs":["x","w_gate_up","w_gate_up_scale"],"outputs":[["mul_1__place_f8c4884a8c_0__partial","f32",[2,4,16,768]]]}
+   {"id":"mul_1__place_d6ba223948_0__partial","op":"loop","attrs":{"body":[
+    "for _a1__c13__c13_ks in 0..4:",
+    "  for p1 in 0..768:",
+    "    for p0 in 0..16:",
+    "      for a1__c13__c13 in _a1__c13__c13_ks * 512.._a1__c13__c13_ks * 512 + 512 of 2048 window(parent=a1__c13__c13 in 0..2048, partition=true):",
+    "        bf16 in0__13__c14__c9 = load x[p0, a1__c13__c13]",
+    "        f8e4m3 in0__8__c18__c16 = load w_gate_up[p1, a1__c13__c13]",
+    "        f32 in1__10__c17__c15 = load w_gate_up_scale[p1 / 128, 0, a1__c13__c13 / 128, 0]",
+    "        bf16 in0__10__c16__c14 = from_f8e4m3(in0__8__c18__c16)",
+    "        bf16 in1__13__c15__c10 = in0__10__c16__c14 * in1__10__c17__c15",
+    "        f8e4m3 in0__8__c18__c24 = load w_gate_up[p1 + 768, a1__c13__c13]",
+    "        f32 in1__10__c29__c23 = load w_gate_up_scale[p1 / 128 + 6, 0, a1__c13__c13 / 128, 0]",
+    "        bf16 in0__10__c28__c22 = from_f8e4m3(in0__8__c18__c24)",
+    "        bf16 in1__13__c27__c18 = in0__10__c28__c22 * in1__10__c29__c23",
+    "        in0__14__c12__c11 = in0__13__c14__c9 * in1__13__c15__c10",
+    "        in0__14__c24__c19 = in0__13__c14__c9 * in1__13__c27__c18",
+    "        in0__15__c11__c12 <- add(in0__15__c11__c12, in0__14__c12__c11) over a1__c13__c13",
+    "        in0__15__c23__c20 <- add(in0__15__c23__c20, in0__14__c24__c19) over a1__c13__c13",
+    "      mul_1__place_d6ba223948_0__partial[0, _a1__c13__c13_ks, p0, p1] = in0__15__c11__c12",
+    "      mul_1__place_d6ba223948_0__partial[1, _a1__c13__c13_ks, p0, p1] = in0__15__c23__c20"
+   ]},"inputs":["x","w_gate_up","w_gate_up_scale"],"outputs":[["mul_1__place_d6ba223948_0__partial","f32",[2,4,16,768]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["mul_1__place_f8c4884a8c_0__partial"],"outputs":["mul_1__place_f8c4884a8c_0"],"nodes":[
-   {"id":"mul_1__place_f8c4884a8c_0__partial","op":"input","outputs":[["mul_1__place_f8c4884a8c_0__partial","f32",[2,4,16,768]]]},
-   {"id":"mul_1__place_f8c4884a8c_0","op":"loop","attrs":{"body":[
-    "for L0_11 in 0..16:",
-    "  for L1_16 in 0..768:",
-    "    for _L9_31_ks in 0..4 window(parent=_L9_31_ks in 0..4, partition=true):",
-    "      f32 acc23__p = load mul_1__place_f8c4884a8c_0__partial[0, _L9_31_ks, L0_11, L1_16]",
-    "      f32 acc30__p = load mul_1__place_f8c4884a8c_0__partial[1, _L9_31_ks, L0_11, L1_16]",
-    "      acc23 <- add(acc23, acc23__p) over _L9_31_ks",
-    "      acc30 <- add(acc30, acc30__p) over _L9_31_ks",
-    "    bf16 v21 = acc23",
-    "    v27 = -v21",
-    "    v26 = exp(v27)",
-    "    bf16 v28 = acc30",
-    "    let f32 v25 = 1.0",
-    "    v24 = v26 + v25",
-    "    bf16 v20 = v21 / v24",
-    "    bf16 v19 = v28 * v20",
-    "    mul_1__place_f8c4884a8c_0[L0_11, L1_16] = v19"
-   ]},"inputs":["mul_1__place_f8c4884a8c_0__partial"],"outputs":[["mul_1__place_f8c4884a8c_0","bf16",[16,768]]]}
+  {"loop_ir":{"inputs":["mul_1__place_d6ba223948_0__partial"],"outputs":["mul_1__place_d6ba223948_0"],"nodes":[
+   {"id":"mul_1__place_d6ba223948_0__partial","op":"input","outputs":[["mul_1__place_d6ba223948_0__partial","f32",[2,4,16,768]]]},
+   {"id":"mul_1__place_d6ba223948_0","op":"loop","attrs":{"body":[
+    "for p0 in 0..16:",
+    "  for p1 in 0..768:",
+    "    for _a1__c13__c13_ks in 0..4 window(parent=_a1__c13__c13_ks in 0..4, partition=true):",
+    "      f32 in0__15__c11__c12__p = load mul_1__place_d6ba223948_0__partial[0, _a1__c13__c13_ks, p0, p1]",
+    "      f32 in0__15__c23__c20__p = load mul_1__place_d6ba223948_0__partial[1, _a1__c13__c13_ks, p0, p1]",
+    "      in0__15__c11__c12 <- add(in0__15__c11__c12, in0__15__c11__c12__p) over _a1__c13__c13_ks",
+    "      in0__15__c23__c20 <- add(in0__15__c23__c20, in0__15__c23__c20__p) over _a1__c13__c13_ks",
+    "    bf16 in0__17__c10__c1 = in0__15__c11__c12",
+    "    in0__19__c21__c4 = -in0__17__c10__c1",
+    "    in1__20__c20__c5 = exp(in0__19__c21__c4)",
+    "    bf16 in1__23__c7__c8 = in0__15__c23__c20",
+    "    let f32 in0__20__c19__c3 = 1.0",
+    "    in1__21__c9__c6 = in0__20__c19__c3 + in1__20__c20__c5",
+    "    bf16 in0__23__c6__c7 = in0__17__c10__c1 / in1__21__c9__c6",
+    "    bf16 mul_1__place_d6ba223948_0__value = in0__23__c6__c7 * in1__23__c7__c8",
+    "    mul_1__place_d6ba223948_0[p0, p1] = mul_1__place_d6ba223948_0__value"
+   ]},"inputs":["mul_1__place_d6ba223948_0__partial"],"outputs":[["mul_1__place_d6ba223948_0","bf16",[16,768]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["x","w_gate_up","w_gate_up_scale"],"outputs":["mul_1__place_c6ed79b169_0__partial"],"nodes":[
+  {"loop_ir":{"inputs":["x","w_gate_up","w_gate_up_scale"],"outputs":["mul_1__place_0f0ecd5d1e_0__partial"],"nodes":[
    {"id":"w_gate_up","op":"input","outputs":[["w_gate_up","f8e4m3",[1536,2048]]]},
    {"id":"w_gate_up_scale","op":"input","outputs":[["w_gate_up_scale","f32",[12,1,16,1]]]},
    {"id":"x","op":"input","outputs":[["x","bf16",[256,2048]]]},
-   {"id":"mul_1__place_c6ed79b169_0__partial","op":"loop","attrs":{"body":[
-    "for _L9_31_ks in 0..4:",
-    "  for L1_16 in 0..768:",
-    "    for L0_11 in 0..256:",
-    "      for L9_31 in _L9_31_ks * 512.._L9_31_ks * 512 + 512 of 2048 window(parent=L9_31 in 0..2048, partition=true):",
-    "        bf16 v33 = load x[L0_11, L9_31]",
-    "        f8e4m3 v36 = load w_gate_up[L1_16, L9_31]",
-    "        f32 v37 = load w_gate_up_scale[L1_16 / 128, 0, L9_31 / 128, 0]",
-    "        bf16 v35 = from_f8e4m3(v36)",
-    "        bf16 v34 = v37 * v35",
-    "        f8e4m3 v41 = load w_gate_up[L1_16 + 768, L9_31]",
-    "        f32 v42 = load w_gate_up_scale[L1_16 / 128 + 6, 0, L9_31 / 128, 0]",
-    "        bf16 v40 = from_f8e4m3(v41)",
-    "        bf16 v39 = v42 * v40",
-    "        v32 = v33 * v34",
-    "        v38 = v33 * v39",
-    "        acc23 <- add(acc23, v32) over L9_31",
-    "        acc30 <- add(acc30, v38) over L9_31",
-    "      mul_1__place_c6ed79b169_0__partial[0, _L9_31_ks, L0_11, L1_16] = acc23",
-    "      mul_1__place_c6ed79b169_0__partial[1, _L9_31_ks, L0_11, L1_16] = acc30"
-   ]},"inputs":["x","w_gate_up","w_gate_up_scale"],"outputs":[["mul_1__place_c6ed79b169_0__partial","f32",[2,4,256,768]]]}
+   {"id":"mul_1__place_0f0ecd5d1e_0__partial","op":"loop","attrs":{"body":[
+    "for _a1__c13__c13_ks in 0..4:",
+    "  for p1 in 0..768:",
+    "    for p0 in 0..256:",
+    "      for a1__c13__c13 in _a1__c13__c13_ks * 512.._a1__c13__c13_ks * 512 + 512 of 2048 window(parent=a1__c13__c13 in 0..2048, partition=true):",
+    "        bf16 in0__13__c14__c9 = load x[p0, a1__c13__c13]",
+    "        f8e4m3 in0__8__c18__c16 = load w_gate_up[p1, a1__c13__c13]",
+    "        f32 in1__10__c17__c15 = load w_gate_up_scale[p1 / 128, 0, a1__c13__c13 / 128, 0]",
+    "        bf16 in0__10__c16__c14 = from_f8e4m3(in0__8__c18__c16)",
+    "        bf16 in1__13__c15__c10 = in0__10__c16__c14 * in1__10__c17__c15",
+    "        f8e4m3 in0__8__c18__c24 = load w_gate_up[p1 + 768, a1__c13__c13]",
+    "        f32 in1__10__c29__c23 = load w_gate_up_scale[p1 / 128 + 6, 0, a1__c13__c13 / 128, 0]",
+    "        bf16 in0__10__c28__c22 = from_f8e4m3(in0__8__c18__c24)",
+    "        bf16 in1__13__c27__c18 = in0__10__c28__c22 * in1__10__c29__c23",
+    "        in0__14__c12__c11 = in0__13__c14__c9 * in1__13__c15__c10",
+    "        in0__14__c24__c19 = in0__13__c14__c9 * in1__13__c27__c18",
+    "        in0__15__c11__c12 <- add(in0__15__c11__c12, in0__14__c12__c11) over a1__c13__c13",
+    "        in0__15__c23__c20 <- add(in0__15__c23__c20, in0__14__c24__c19) over a1__c13__c13",
+    "      mul_1__place_0f0ecd5d1e_0__partial[0, _a1__c13__c13_ks, p0, p1] = in0__15__c11__c12",
+    "      mul_1__place_0f0ecd5d1e_0__partial[1, _a1__c13__c13_ks, p0, p1] = in0__15__c23__c20"
+   ]},"inputs":["x","w_gate_up","w_gate_up_scale"],"outputs":[["mul_1__place_0f0ecd5d1e_0__partial","f32",[2,4,256,768]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["mul_1__place_c6ed79b169_0__partial"],"outputs":["mul_1__place_c6ed79b169_0"],"nodes":[
-   {"id":"mul_1__place_c6ed79b169_0__partial","op":"input","outputs":[["mul_1__place_c6ed79b169_0__partial","f32",[2,4,256,768]]]},
-   {"id":"mul_1__place_c6ed79b169_0","op":"loop","attrs":{"body":[
-    "for L0_11 in 0..256:",
-    "  for L1_16 in 0..768:",
-    "    for _L9_31_ks in 0..4 window(parent=_L9_31_ks in 0..4, partition=true):",
-    "      f32 acc23__p = load mul_1__place_c6ed79b169_0__partial[0, _L9_31_ks, L0_11, L1_16]",
-    "      f32 acc30__p = load mul_1__place_c6ed79b169_0__partial[1, _L9_31_ks, L0_11, L1_16]",
-    "      acc23 <- add(acc23, acc23__p) over _L9_31_ks",
-    "      acc30 <- add(acc30, acc30__p) over _L9_31_ks",
-    "    bf16 v21 = acc23",
-    "    v27 = -v21",
-    "    v26 = exp(v27)",
-    "    bf16 v28 = acc30",
-    "    let f32 v25 = 1.0",
-    "    v24 = v26 + v25",
-    "    bf16 v20 = v21 / v24",
-    "    bf16 v19 = v28 * v20",
-    "    mul_1__place_c6ed79b169_0[L0_11, L1_16] = v19"
-   ]},"inputs":["mul_1__place_c6ed79b169_0__partial"],"outputs":[["mul_1__place_c6ed79b169_0","bf16",[256,768]]]}
+  {"loop_ir":{"inputs":["mul_1__place_0f0ecd5d1e_0__partial"],"outputs":["mul_1__place_0f0ecd5d1e_0"],"nodes":[
+   {"id":"mul_1__place_0f0ecd5d1e_0__partial","op":"input","outputs":[["mul_1__place_0f0ecd5d1e_0__partial","f32",[2,4,256,768]]]},
+   {"id":"mul_1__place_0f0ecd5d1e_0","op":"loop","attrs":{"body":[
+    "for p0 in 0..256:",
+    "  for p1 in 0..768:",
+    "    for _a1__c13__c13_ks in 0..4 window(parent=_a1__c13__c13_ks in 0..4, partition=true):",
+    "      f32 in0__15__c11__c12__p = load mul_1__place_0f0ecd5d1e_0__partial[0, _a1__c13__c13_ks, p0, p1]",
+    "      f32 in0__15__c23__c20__p = load mul_1__place_0f0ecd5d1e_0__partial[1, _a1__c13__c13_ks, p0, p1]",
+    "      in0__15__c11__c12 <- add(in0__15__c11__c12, in0__15__c11__c12__p) over _a1__c13__c13_ks",
+    "      in0__15__c23__c20 <- add(in0__15__c23__c20, in0__15__c23__c20__p) over _a1__c13__c13_ks",
+    "    bf16 in0__17__c10__c1 = in0__15__c11__c12",
+    "    in0__19__c21__c4 = -in0__17__c10__c1",
+    "    in1__20__c20__c5 = exp(in0__19__c21__c4)",
+    "    bf16 in1__23__c7__c8 = in0__15__c23__c20",
+    "    let f32 in0__20__c19__c3 = 1.0",
+    "    in1__21__c9__c6 = in0__20__c19__c3 + in1__20__c20__c5",
+    "    bf16 in0__23__c6__c7 = in0__17__c10__c1 / in1__21__c9__c6",
+    "    bf16 mul_1__place_0f0ecd5d1e_0__value = in0__23__c6__c7 * in1__23__c7__c8",
+    "    mul_1__place_0f0ecd5d1e_0[p0, p1] = mul_1__place_0f0ecd5d1e_0__value"
+   ]},"inputs":["mul_1__place_0f0ecd5d1e_0__partial"],"outputs":[["mul_1__place_0f0ecd5d1e_0","bf16",[256,768]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["p_o_proj_weight_bits","p_o_proj_weight_scale"],"outputs":["add__place_43b0ac5bca_0__place_59f0efe460_0"],"nodes":[
    {"id":"p_o_proj_weight_bits","op":"input","outputs":[["p_o_proj_weight_bits","f8e4m3",[2048,4096]]]},
@@ -2390,25 +2390,25 @@
     "      view_3__place_422a463ffb_0[p0, p1, p2] = view_3__place_422a463ffb_0__value"
    ]},"inputs":["view_3__place_422a463ffb_0__place_91af374d91_0","p_q_proj_weight_bits","p_q_proj_weight_scale"],"outputs":[["view_3__place_422a463ffb_0","bf16",[{"sym":"num_tokens","hint":512},32,128]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["view_3__place_02e301bb26_0","p_q_proj_weight_bits","p_q_proj_weight_scale"],"outputs":["view_3__place_68d4b9f570_0__partial"],"nodes":[
+  {"loop_ir":{"inputs":["view_3__place_07d5c7e4ca_0","p_q_proj_weight_bits","p_q_proj_weight_scale"],"outputs":["view_3__place_679377cb28_0__partial"],"nodes":[
    {"id":"p_q_proj_weight_bits","op":"input","outputs":[["p_q_proj_weight_bits","f8e4m3",[4096,2048]]]},
    {"id":"p_q_proj_weight_scale","op":"input","outputs":[["p_q_proj_weight_scale","f32",[32,1,16,1]]]},
-   {"id":"view_3__place_02e301bb26_0","op":"input","outputs":[["view_3__place_02e301bb26_0","bf16",[16,2048]]]},
-   {"id":"view_3__place_68d4b9f570_0__partial","op":"loop","attrs":{"body":[
-    "for L0_9 in 0..4:",
-    "  for L2_15 in 0..32:",
-    "    for L1_12 in 0..16:",
-    "      for L3_18 in 0..128:",
-    "        for L9_22 in L0_9 * 512..L0_9 * 512 + 512 of 2048 window(parent=L9_22 in 0..2048, partition=true):",
-    "          f32 v28 = load p_q_proj_weight_scale[L2_15, 0, L9_22 / 128, 0]",
-    "          f8e4m3 v30 = load p_q_proj_weight_bits[128 * L2_15 + L3_18, L9_22]",
-    "          bf16 v29 = from_f8e4m3(v30)",
-    "          bf16 v27 = v28 * v29",
-    "          bf16 v31 = load view_3__place_02e301bb26_0[L1_12, L9_22]",
-    "          v26 = v27 * v31",
-    "          acc21 <- add(acc21, v26) over L9_22",
-    "        view_3__place_68d4b9f570_0__partial[L0_9, L1_12, L2_15, L3_18] = acc21"
-   ]},"inputs":["view_3__place_02e301bb26_0","p_q_proj_weight_bits","p_q_proj_weight_scale"],"outputs":[["view_3__place_68d4b9f570_0__partial","f32",[4,16,32,128]]]}
+   {"id":"view_3__place_07d5c7e4ca_0","op":"input","outputs":[["view_3__place_07d5c7e4ca_0","bf16",[16,2048]]]},
+   {"id":"view_3__place_679377cb28_0__partial","op":"loop","attrs":{"body":[
+    "for _a1__c7__c5__c5_ks in 0..4:",
+    "  for p1 in 0..32:",
+    "    for p2 in 0..128:",
+    "      for p0 in 0..16:",
+    "        for a1__c7__c5__c5 in _a1__c7__c5__c5_ks * 512.._a1__c7__c5__c5_ks * 512 + 512 of 2048 window(parent=a1__c7__c5__c5 in 0..2048, partition=true):",
+    "          f8e4m3 in0__16__c28__c6 = load p_q_proj_weight_bits[128 * p1 + p2, a1__c7__c5__c5]",
+    "          f32 in1__19__c27__c8 = load p_q_proj_weight_scale[p1, 0, a1__c7__c5__c5 / 128, 0]",
+    "          bf16 in0__19__c26__c7 = from_f8e4m3(in0__16__c28__c6)",
+    "          bf16 in1__43__c9__c2__c2 = in0__19__c26__c7 * in1__19__c27__c8",
+    "          bf16 in0__43__c8__c1__c1 = load view_3__place_07d5c7e4ca_0[p0, a1__c7__c5__c5]",
+    "          in0__44__c6__c3__c3 = in0__43__c8__c1__c1 * in1__43__c9__c2__c2",
+    "          in0__45__c5__c4__c4 <- add(in0__45__c5__c4__c4, in0__44__c6__c3__c3) over a1__c7__c5__c5",
+    "        view_3__place_679377cb28_0__partial[_a1__c7__c5__c5_ks, p0, p1, p2] = in0__45__c5__c4__c4"
+   ]},"inputs":["view_3__place_07d5c7e4ca_0","p_q_proj_weight_bits","p_q_proj_weight_scale"],"outputs":[["view_3__place_679377cb28_0__partial","f32",[4,16,32,128]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["view_3__place_679377cb28_0__partial"],"outputs":["view_3__place_679377cb28_0"],"nodes":[
    {"id":"view_3__place_679377cb28_0__partial","op":"input","outputs":[["view_3__place_679377cb28_0__partial","f32",[4,16,32,128]]]},
@@ -2468,25 +2468,25 @@
     "    view_3__place_0f8def3b2a_0[p1 / 32, p1 % 32] += view_3__place_0f8def3b2a_0__value"
    ]},"inputs":["view_3__place_679377cb28_0"],"outputs":[["view_3__place_0f8def3b2a_0","f32",[16,32]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["view_3__place_02e301bb26_0","p_k_proj_weight_bits","p_k_proj_weight_scale"],"outputs":["view_3__place_12fc3374ed_0__partial"],"nodes":[
+  {"loop_ir":{"inputs":["view_3__place_07d5c7e4ca_0","p_k_proj_weight_bits","p_k_proj_weight_scale"],"outputs":["view_3__place_a93b98c8dc_0__partial"],"nodes":[
    {"id":"p_k_proj_weight_bits","op":"input","outputs":[["p_k_proj_weight_bits","f8e4m3",[512,2048]]]},
    {"id":"p_k_proj_weight_scale","op":"input","outputs":[["p_k_proj_weight_scale","f32",[4,1,16,1]]]},
-   {"id":"view_3__place_02e301bb26_0","op":"input","outputs":[["view_3__place_02e301bb26_0","bf16",[16,2048]]]},
-   {"id":"view_3__place_12fc3374ed_0__partial","op":"loop","attrs":{"body":[
-    "for L0_9 in 0..8:",
-    "  for L2_15 in 0..4:",
-    "    for L1_12 in 0..16:",
-    "      for L3_18 in 0..128:",
-    "        for L9_22 in L0_9 * 256..L0_9 * 256 + 256 of 2048 window(parent=L9_22 in 0..2048, partition=true):",
-    "          f32 v28 = load p_k_proj_weight_scale[L2_15, 0, L9_22 / 128, 0]",
-    "          f8e4m3 v30 = load p_k_proj_weight_bits[128 * L2_15 + L3_18, L9_22]",
-    "          bf16 v29 = from_f8e4m3(v30)",
-    "          bf16 v27 = v28 * v29",
-    "          bf16 v31 = load view_3__place_02e301bb26_0[L1_12, L9_22]",
-    "          v26 = v27 * v31",
-    "          acc21 <- add(acc21, v26) over L9_22",
-    "        view_3__place_12fc3374ed_0__partial[L0_9, L1_12, L2_15, L3_18] = acc21"
-   ]},"inputs":["view_3__place_02e301bb26_0","p_k_proj_weight_bits","p_k_proj_weight_scale"],"outputs":[["view_3__place_12fc3374ed_0__partial","f32",[8,16,4,128]]]}
+   {"id":"view_3__place_07d5c7e4ca_0","op":"input","outputs":[["view_3__place_07d5c7e4ca_0","bf16",[16,2048]]]},
+   {"id":"view_3__place_a93b98c8dc_0__partial","op":"loop","attrs":{"body":[
+    "for _a1__c69__c30__c5_ks in 0..8:",
+    "  for p1 in 0..4:",
+    "    for p2 in 0..128:",
+    "      for p0 in 0..16:",
+    "        for a1__c69__c30__c5 in _a1__c69__c30__c5_ks * 256.._a1__c69__c30__c5_ks * 256 + 256 of 2048 window(parent=a1__c69__c30__c5 in 0..2048, partition=true):",
+    "          f8e4m3 in0__10__c90__c6 = load p_k_proj_weight_bits[128 * p1 + p2, a1__c69__c30__c5]",
+    "          f32 in1__13__c89__c8 = load p_k_proj_weight_scale[p1, 0, a1__c69__c30__c5 / 128, 0]",
+    "          bf16 in0__13__c88__c7 = from_f8e4m3(in0__10__c90__c6)",
+    "          bf16 in1__37__c71__c27__c2 = in0__13__c88__c7 * in1__13__c89__c8",
+    "          bf16 in0__37__c70__c26__c1 = load view_3__place_07d5c7e4ca_0[p0, a1__c69__c30__c5]",
+    "          in0__38__c68__c28__c3 = in0__37__c70__c26__c1 * in1__37__c71__c27__c2",
+    "          in0__58__c67__c29__c4 <- add(in0__58__c67__c29__c4, in0__38__c68__c28__c3) over a1__c69__c30__c5",
+    "        view_3__place_a93b98c8dc_0__partial[_a1__c69__c30__c5_ks, p0, p1, p2] = in0__58__c67__c29__c4"
+   ]},"inputs":["view_3__place_07d5c7e4ca_0","p_k_proj_weight_bits","p_k_proj_weight_scale"],"outputs":[["view_3__place_a93b98c8dc_0__partial","f32",[8,16,4,128]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["view_3__place_a93b98c8dc_0__partial"],"outputs":["view_3__place_a93b98c8dc_0"],"nodes":[
    {"id":"view_3__place_a93b98c8dc_0__partial","op":"input","outputs":[["view_3__place_a93b98c8dc_0__partial","f32",[8,16,4,128]]]},
@@ -2501,24 +2501,24 @@
     "      view_3__place_a93b98c8dc_0[p0, p1, p2] = view_3__place_a93b98c8dc_0__value"
    ]},"inputs":["view_3__place_a93b98c8dc_0__partial"],"outputs":[["view_3__place_a93b98c8dc_0","bf16",[16,4,128]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["view_3__place_02e301bb26_0","p_v_proj_weight_bits","p_v_proj_weight_scale"],"outputs":["view_5__partial"],"nodes":[
+  {"loop_ir":{"inputs":["view_3__place_07d5c7e4ca_0","p_v_proj_weight_bits","p_v_proj_weight_scale"],"outputs":["view_5__partial"],"nodes":[
    {"id":"p_v_proj_weight_bits","op":"input","outputs":[["p_v_proj_weight_bits","f8e4m3",[512,2048]]]},
    {"id":"p_v_proj_weight_scale","op":"input","outputs":[["p_v_proj_weight_scale","f32",[4,1,16,1]]]},
-   {"id":"view_3__place_02e301bb26_0","op":"input","outputs":[["view_3__place_02e301bb26_0","bf16",[16,2048]]]},
+   {"id":"view_3__place_07d5c7e4ca_0","op":"input","outputs":[["view_3__place_07d5c7e4ca_0","bf16",[16,2048]]]},
    {"id":"view_5__partial","op":"loop","attrs":{"body":[
-    "for L0_8 in 0..8:",
-    "  for L1_11 in 0..16:",
-    "    for L2_14 in 0..512:",
-    "      for L9_18 in L0_8 * 256..L0_8 * 256 + 256 of 2048 window(parent=L9_18 in 0..2048, partition=true):",
-    "        bf16 v22 = load view_3__place_02e301bb26_0[L1_11, L9_18]",
-    "        f32 v24 = load p_v_proj_weight_scale[L2_14 / 128, 0, L9_18 / 128, 0]",
-    "        f8e4m3 v26 = load p_v_proj_weight_bits[L2_14, L9_18]",
-    "        bf16 v25 = from_f8e4m3(v26)",
-    "        bf16 v23 = v24 * v25",
-    "        v21 = v22 * v23",
-    "        acc17 <- add(acc17, v21) over L9_18",
-    "      view_5__partial[L0_8, L1_11, L2_14] = acc17"
-   ]},"inputs":["view_3__place_02e301bb26_0","p_v_proj_weight_bits","p_v_proj_weight_scale"],"outputs":[["view_5__partial","f32",[8,16,512]]]}
+    "for _a1__c54__c4_ks in 0..8:",
+    "  for a2 in 0..512:",
+    "    for a0 in 0..16:",
+    "      for a1__c54__c4 in _a1__c54__c4_ks * 256.._a1__c54__c4_ks * 256 + 256 of 2048 window(parent=a1__c54__c4 in 0..2048, partition=true):",
+    "        f8e4m3 in0__21__c145__c5 = load p_v_proj_weight_bits[a2, a1__c54__c4]",
+    "        f32 in1__24__c144__c7 = load p_v_proj_weight_scale[a2 / 128, 0, a1__c54__c4 / 128, 0]",
+    "        bf16 in0__24__c143__c6 = from_f8e4m3(in0__21__c145__c5)",
+    "        bf16 in1__40__c126__c52__c2 = in0__24__c143__c6 * in1__24__c144__c7",
+    "        bf16 in0__40__c125__c51__c1 = load view_3__place_07d5c7e4ca_0[a0, a1__c54__c4]",
+    "        in0__41__c53__c3 = in0__40__c125__c51__c1 * in1__40__c126__c52__c2",
+    "        acc__41 <- add(acc__41, in0__41__c53__c3) over a1__c54__c4",
+    "      view_5__partial[_a1__c54__c4_ks, a0, a2] = acc__41"
+   ]},"inputs":["view_3__place_07d5c7e4ca_0","p_v_proj_weight_bits","p_v_proj_weight_scale"],"outputs":[["view_5__partial","f32",[8,16,512]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["view_5__partial"],"outputs":["view_5"],"nodes":[
    {"id":"view_5__partial","op":"input","outputs":[["view_5__partial","f32",[8,16,512]]]},
