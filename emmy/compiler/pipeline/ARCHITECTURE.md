@@ -1326,6 +1326,10 @@ compiled under its own schedule, and it keeps its measurement exactly when the i
 for byte with the comments left out, whether or not its kernel was re-keyed. A row whose code changed, or that no
 longer realizes, becomes a proposal and is named. A change that re-spells kernels without changing what they compile
 to then costs no measurement, and one that changes the code under an unchanged identity does not keep a stale one.
+The baseline also says what each schedule key of a row's kernel names (`restamp.site_terms`): the kind of the site, the
+length of its loop and the loads below it, with no position and no name. A key names a site by its position, so a
+change that writes two sums in another order makes each key name the other sum, and the new tree alone cannot tell.
+With the baseline the key goes to the site that computes what it named; without it, a key whose name still stands stays.
 `emmy golden realize` (`search/golden/realize.py`) asks the other question of a file's rows: every row compiled under
 its own schedule, the row's kernel as the whole program and the file as the evidence, at the file's card, a piece
 rebuilt through the decisions the file records, and the rows the compiler no longer realizes named. `--drop` writes
