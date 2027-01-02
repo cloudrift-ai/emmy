@@ -1302,20 +1302,20 @@
     "    reshape__place_453dd6d55a_0[p0, p1] = reshape__place_453dd6d55a_0__value"
    ]},"inputs":["reshape__place_b31e8c4b9b_0","k_b"],"outputs":[["reshape__place_453dd6d55a_0","f16",[16,1024]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["reshape__place_453dd6d55a_0","reshape__place_a3a61da6ff_0","lora_mask"],"outputs":["reshape_1"],"nodes":[
+  {"loop_ir":{"inputs":["reshape__place_7618d8f4e2_0","reshape__place_7836a9b812_0","lora_mask"],"outputs":["reshape_2"],"nodes":[
    {"id":"lora_mask","op":"input","outputs":[["lora_mask","f16",[16,1]]]},
-   {"id":"reshape__place_453dd6d55a_0","op":"input","outputs":[["reshape__place_453dd6d55a_0","f16",[16,1024]]]},
-   {"id":"reshape__place_a3a61da6ff_0","op":"input","outputs":[["reshape__place_a3a61da6ff_0","f16",[16,1024]]]},
-   {"id":"reshape_1","op":"loop","attrs":{"body":[
+   {"id":"reshape__place_7618d8f4e2_0","op":"input","outputs":[["reshape__place_7618d8f4e2_0","f16",[16,1024]]]},
+   {"id":"reshape__place_7836a9b812_0","op":"input","outputs":[["reshape__place_7836a9b812_0","f16",[16,1024]]]},
+   {"id":"reshape_2","op":"loop","attrs":{"body":[
     "for a0 in 0..16:",
     "  for a1 in 0..1024:",
-    "    f16 in0__55 = load reshape__place_a3a61da6ff_0[a0, a1]",
-    "    f16 in0__54__c71 = load reshape__place_453dd6d55a_0[a0, a1]",
-    "    f16 in1__54__c72 = load lora_mask[a0, 0]",
-    "    in1__55 = in0__54__c71 * in1__54__c72",
-    "    v__55 = in0__55 + in1__55",
-    "    reshape_1[a0, a1] = v__55"
-   ]},"inputs":["reshape__place_453dd6d55a_0","reshape__place_a3a61da6ff_0","lora_mask"],"outputs":[["reshape_1","f16",[16,1024]]]}
+    "    f16 in0__65 = load reshape__place_7618d8f4e2_0[a0, a1]",
+    "    f16 in0__64__c120 = load reshape__place_7836a9b812_0[a0, a1]",
+    "    f16 in1__64__c121 = load lora_mask[a0, 0]",
+    "    in1__65 = in0__64__c120 * in1__64__c121",
+    "    v__65 = in0__65 + in1__65",
+    "    reshape_2[a0, a1] = v__65"
+   ]},"inputs":["reshape__place_7618d8f4e2_0","reshape__place_7836a9b812_0","lora_mask"],"outputs":[["reshape_2","f16",[16,1024]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["reshape__place_1d6d76bb43_0","reshape__place_c0dc385329_0","lora_mask"],"outputs":["reshape"],"nodes":[
    {"id":"lora_mask","op":"input","outputs":[["lora_mask","f16",[16,1]]]},
@@ -1790,27 +1790,12 @@
     "    f16 reshape__place_a7bf2f2db6_0__value = in0__51__c1__c52__c4",
     "    reshape__place_a7bf2f2db6_0[p0, p1] = reshape__place_a7bf2f2db6_0__value"
    ]},"inputs":["reshape__place_a7bf2f2db6_0__partial"],"outputs":[["reshape__place_a7bf2f2db6_0","f16",[16,4096]]]}
-  ]},"formed":true},
-  {"loop_ir":{"inputs":["reshape__place_32915725a0_0","reshape__place_1f3734bdf6_0","lora_mask"],"outputs":["reshape_2"],"nodes":[
-   {"id":"lora_mask","op":"input","outputs":[["lora_mask","f16",[16,1]]]},
-   {"id":"reshape__place_1f3734bdf6_0","op":"input","outputs":[["reshape__place_1f3734bdf6_0","f16",[16,1024]]]},
-   {"id":"reshape__place_32915725a0_0","op":"input","outputs":[["reshape__place_32915725a0_0","f16",[16,1024]]]},
-   {"id":"reshape_2","op":"loop","attrs":{"body":[
-    "for a0 in 0..16:",
-    "  for a1 in 0..1024:",
-    "    f16 in0__65 = load reshape__place_1f3734bdf6_0[a0, a1]",
-    "    f16 in0__64__c120 = load reshape__place_32915725a0_0[a0, a1]",
-    "    f16 in1__64__c121 = load lora_mask[a0, 0]",
-    "    in1__65 = in0__64__c120 * in1__64__c121",
-    "    v__65 = in0__65 + in1__65",
-    "    reshape_2[a0, a1] = v__65"
-   ]},"inputs":["reshape__place_32915725a0_0","reshape__place_1f3734bdf6_0","lora_mask"],"outputs":[["reshape_2","f16",[16,1024]]]}
   ]},"formed":true}
  ],
  "routing": [
   {"parent":0,"arm":{"REDUCE":"g2k"},"children":[1,2]},
   {"parent":10,"arm":{"REDUCE":"g2k"},"children":[11,12]},
-  {"parent":44,"arm":{"PLACE@v_f35122a63712":"cut","PLACE@v_9aadfabdf534.1":"cut","PLACE@v_8c248934d3cc.2":"cut","PLACE@v_9aadfabdf534.2":"cut","PLACE@v_8c248934d3cc.1":"cut","PLACE@v_6f0df73a956c":"cut","PLACE@v_a77486cfb872":"cut","PLACE@v_25e38f45ef68.3":"cut","PLACE@v_25e38f45ef68.2":"cut","PLACE@v_25e38f45ef68.1":"cut","PLACE@store.b5":"cut","PLACE@store.b14":"cut"},"children":[45,46,47,48,49,50,48,66]},
+  {"parent":44,"arm":{"PLACE@v_f35122a63712":"cut","PLACE@v_9aadfabdf534.1":"cut","PLACE@v_8c248934d3cc.2":"cut","PLACE@v_9aadfabdf534.2":"cut","PLACE@v_8c248934d3cc.1":"cut","PLACE@v_6f0df73a956c":"cut","PLACE@v_a77486cfb872":"cut","PLACE@v_25e38f45ef68.3":"cut","PLACE@v_25e38f45ef68.2":"cut","PLACE@v_25e38f45ef68.1":"cut","PLACE@store.b5":"cut","PLACE@store.b14":"cut"},"children":[45,46,47,48,49,50,48,49]},
   {"parent":46,"arm":{"PLACE@store.b10":"cut"},"children":[51,52]},
   {"parent":51,"arm":{"PLACE@v_be9c14096295":"cut"},"children":[53,63]},
   {"parent":63,"arm":{"REDUCE":"g4k"},"children":[64,65]},
