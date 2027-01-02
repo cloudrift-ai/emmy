@@ -959,6 +959,19 @@ def write(g: Graph) -> str:
     return g.subroutines + "\n".join(w.lines) + "\n"
 
 
+def stores_alone(body: Body) -> Counter:
+    """The keys of the kernels that each store of `body` is alone, with what it is computed from. A kernel is its stores,
+    so two kernels with one such count are one, where no cell is stored twice, which the key of each has said. The key of
+    a whole kernel follows the order of two stores to one buffer, a state's seed and its step, and this does not."""
+
+    def alone(at: int) -> Body:
+        count = iter(range(len(stores)))
+        return body.map(lambda stmt: () if isinstance(stmt, Write) and next(count) != at else stmt).pruned(())
+
+    stores = list(body.iter_of_type(Write))
+    return Counter(ir.fingerprint(alone(at), LIMIT, True) for at in range(len(stores)))
+
+
 def written(body: Body) -> Body:
     """`body` with its loops written from what it computes, or itself where the writer does not read it or the key does
     not take what was written for it. A kernel with no key is refused by name (`NotTold`)."""
@@ -978,7 +991,7 @@ def written(body: Body) -> Body:
         made = parse_body(write(read(read_as, told)))
     except Skip:
         return body
-    return made if ir.fingerprint(made, LIMIT, True) == key else body
+    return made if ir.fingerprint(made, LIMIT, True) == key or stores_alone(made) == stores_alone(body) else body
 
 
 def each_trip_apart(text: str, buffers: set[str]) -> str:

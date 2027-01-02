@@ -161,3 +161,32 @@ def test_a_kernel_with_no_key_keeps_its_loops() -> None:
     """A store that adds to its cell has no key, so nothing says that what would be written is the same kernel."""
     given = parse_body("for a in 0..4:\n  x = load X[a]\n  O[0] += x\n")
     assert loops_shared(given) is given
+
+
+def test_two_states_in_one_kernel_share_their_cells() -> None:
+    """The key of the whole kernel follows the order of a state's seed and its step, so the stores are compared alone."""
+    body = _shared("""
+        for c in 0..4:
+          x = load X[c]
+          S[0, c] = x
+        for d in 0..6:
+          y = load Y[d]
+          T[0, d] = y
+        for t in 0..3:
+          for c in 0..4:
+            a = load S[t, c]
+            b = exp(a)
+            S[t + 1, c] = b
+        for u in 0..5:
+          for d in 0..6:
+            e = load T[u, d]
+            f = e * 2.0
+            T[u + 1, d] = f
+        for c in 0..4:
+          for d in 0..6:
+            g = load S[3, c]
+            h = load T[5, d]
+            i = g * h
+            O[c, d] = i
+    """)
+    assert sorted(_ranges(body)) == ["0:0..4", "0:0..6", "1:0..3", "1:0..5", "1:0..6"]
