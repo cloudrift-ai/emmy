@@ -57,6 +57,7 @@ from .refusals import (
     _Relation,
     _relation_refusal,
     _resolve_stage,
+    _rounding_state_atoms,
     _stage_candidates,
     _swept_root_refusal,
     _warp_atoms,
@@ -931,10 +932,13 @@ class ClassicKernelSite(Site[ClassicSchedule]):
 
     def _in_registers(self) -> tuple[KernelSchedule, ...]:
         """The kernel choices that keep the state in registers: warps to a CTA and a fragment geometry the state's
-        shape gives (:attr:`ClassicProblem.state_tiles`). A narrow accumulator is offered under the
-        f16-accumulate policy; a row that names a geometry gets it whatever the policy."""
+        shape gives (:attr:`ClassicProblem.state_tiles`). The atoms are under the precision policy of any product: one
+        of 16-bit operands rounds a product of f32 values, and a narrow accumulator has a gate of its own. Where the
+        policy takes no atom of f32 operands that rounds them, the one that splits each operand is offered, which a
+        product elsewhere gets by name alone. A row that names a geometry gets it whatever the policy."""
         problem = self.problem
         (key,) = classic_state_tile_keys(problem.tile)
+        rounded = () if problem.allow_f32_as_bf16 else _rounding_state_atoms(problem.tile, problem.target)
         named = problem.row.get(key) or (problem.bare_pins.get("TILE") if self._states == (_RESIDENT,) else None)
         pinned = problem.row.get("WORK")
         return tuple(
@@ -942,7 +946,11 @@ class ClassicKernelSite(Site[ClassicSchedule]):
             for work in (Work.parse(f"w{warps}x1") for warps in (1, 2, 4, 8))
             if pinned is None or work.spell() == pinned
             for tile in problem.state_tiles
-            if tile.spell() == named or (not named and not tile.atom.row_only and _atom_policy_ok(tile.atom, problem))
+            if tile.spell() == named
+            or not named
+            and tile.atom.name not in rounded
+            and not (tile.atom.row_only and problem.allow_tf32)
+            and _atom_policy_ok(tile.atom, problem)
         )
 
     @cached_property

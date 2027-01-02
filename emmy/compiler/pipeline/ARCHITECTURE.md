@@ -1296,10 +1296,7 @@ re-keyed a piece too, pieces that read the same target inputs and write outputs 
 one (a stored kernel the file holds for several places, the pieces of two projections of one shape or another
 program's target, has the buffer names of one of them, so it counts by what it writes), at the seam that mints the
 most stored pieces again, then the most pieces that load, apply and fold what a stored one does, and at none on a tie
-between kernel sets (seams that mint one kernel set are one re-spelling, the first taken); a decision that keeps a
-value mints no piece to find it by, so
-each value the fresh parent can keep is tried in the place of a key it no longer offers, and the one that leaves the
-stored kernel is the decision; a seam a re-keyed parent still offers but whose pieces are
+between kernel sets (seams that mint one kernel set are one re-spelling, the first taken); a seam a re-keyed parent still offers but whose pieces are
 neither the stored ones nor read and write as they do (a chain of single cuts peeling the projections off one kernel,
 in another order) is re-spelled the same way — and is otherwise dropped with its pieces' rows, as is a decision the
 fresh parent takes with another arm, or one that mints another number of pieces of a re-keyed parent. Of a parent that
@@ -1333,6 +1330,10 @@ compiled under its own schedule, and it keeps its measurement exactly when the i
 for byte with the comments left out, whether or not its kernel was re-keyed. A row whose code changed, or that no
 longer realizes, becomes a proposal and is named. A change that re-spells kernels without changing what they compile
 to then costs no measurement, and one that changes the code under an unchanged identity does not keep a stale one.
+The baseline also says what each schedule key of a row's kernel names (`restamp.site_terms`): the kind of the site, the
+length of its loop and the loads below it, with no position and no name. A key names a site by its position, so a
+change that writes two sums in another order makes each key name the other sum, and the new tree alone cannot tell.
+With the baseline the key goes to the site that computes what it named; without it, a key whose name still stands stays.
 `emmy golden realize` (`search/golden/realize.py`) asks the other question of a file's rows: every row compiled under
 its own schedule, the row's kernel as the whole program and the file as the evidence, at the file's card, a piece
 rebuilt through the decisions the file records, and the rows the compiler no longer realizes named. `--drop` writes
@@ -1643,12 +1644,10 @@ All declared in `search/space.py`; see [`passes/ARCHITECTURE.md`](passes/ARCHITE
 The "owning rule" for the schedule codecs is the tile scheduler (the `040_schedule` rule), whose recursive row
 enumerator spells each family exactly once, site-local, where a row becomes stored state.
 
-**`PLACE`** (STR structural fork, `fuse`, `cut` or `keep`) — the kernel placement of a seam: a subroutine of the
+**`PLACE`** (STR structural fork, `fuse` or `cut`) — the kernel placement of a seam: a subroutine of the
 kernel's outlined body, addressed by the key of its value (`PLACE@v_<12 hex>`, `PLACE@s_<12 hex>` for a value with no
 key), or an output region (`PLACE@store.b<n>`), decided
-before classic sites exist. The maximal fused kernel and every cut are siblings (`passes/ARCHITECTURE.md`). A value no
-piece can compute ahead of the steps it reads (a value of a step, or a value that reads a recurrence the kernel runs
-itself) is a seam whose one arm is `keep`: the kernel computes it once into a buffer of its own. A cut is
+before classic sites exist. The maximal fused kernel and every cut are siblings (`passes/ARCHITECTURE.md`). A cut is
 consumed by the graph splice and therefore is not stamped on either fresh kernel; exact routing replay reads it from
 the structural decision trace. A pinned cut decides the one fork its pins name; the pieces it leaves are kernels of
 their own names, re-enter placement and take their own fork, which a kernel pin naming them
@@ -1724,7 +1723,7 @@ retired `ring` flag compiled byte-identically with and without it), and `smem` /
 never spelled. See `lowering/kernel/ARCHITECTURE.md`.
 
 `STAGE` names where a site keeps a value it reads more than once. A staged operand is one such value; a buffer of the
-kernel's own (a state's slots, a kept value) is another, with a site at the content of each, `s_<hex>`, never bare
+kernel's own (a state's slots) is another, with a site at the content of each, `s_<hex>`, never bare
 (`ir/schedule/ARCHITECTURE.md`). That site takes four values:
 
 - empty — the buffers live in global memory and the steps run inside one launch, on every kernel.

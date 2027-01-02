@@ -23,7 +23,6 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     full_projection_seams,
     joined_halves,
     kernel_seams,
-    reads_kept,
     region_seams,
 )
 from emmy.compiler.pipeline.passes.tile.cut import takes_kernel_set_decision
@@ -74,10 +73,10 @@ def _placement_pins(tile: TileOp, piece: bool) -> tuple[tuple[tuple[str, str], .
 def _pinned(tile: TileOp, seams, piece: bool) -> dict[str, str] | None:
     """The decision the live PLACE pins take on this kernel, or ``None`` where they take none.
 
-    The pins that name a seam of this kernel are one decision (:func:`arm`), whatever their values: a cut, a kept
-    value and a fuse beside each other. A pin that names no seam of this kernel says nothing about it: it addresses
-    another kernel of the graph, and this one takes its own fork. A bare ``PLACE=fuse`` fuses every kernel no pin
-    names a seam of; a pin that names no seam at ``cut`` or ``keep`` is refused where it is read
+    The pins that name a seam of this kernel are one decision (:func:`arm`), a cut and a fuse beside each other. A pin
+    that names no seam of this kernel says nothing about it: it addresses another kernel of the graph, and this one
+    takes its own fork. A bare ``PLACE=fuse`` fuses every kernel no pin
+    names a seam of; a ``cut`` that names no seam is refused where it is read
     (:func:`~emmy.compiler.pipeline.knob.family_pins`). A pin decides the
     forks it names: every piece a pinned cut mints takes its own fork, which a pin naming the piece or the bare one
     decides."""
@@ -104,8 +103,8 @@ def _pinned(tile: TileOp, seams, piece: bool) -> dict[str, str] | None:
 
 def _placement_forks(root: Node, tile: TileOp):
     """Return the next placement fork, or ``None`` when that domain is consumed: the decision the pins take, else
-    the fuse arm, one arm for each value but ``fuse`` of each seam (:func:`kernel_seams`), and the full-projection
-    cut. Any other decision is no arm of the ballot: whoever takes it asks :func:`arm` for it."""
+    the fuse arm, the cut of each seam (:func:`kernel_seams`), and the full-projection cut. Any other decision is no arm
+    of the ballot: whoever takes it asks :func:`arm` for it."""
     seams = kernel_seams(tile)
     if not seams:
         return None
@@ -113,17 +112,13 @@ def _placement_forks(root: Node, tile: TileOp):
     if pinned is not None:
         chosen = arm(root, pinned, seams)
         if chosen is None:
-            named = {seam.spelling: seam for seam in seams}
-            cut, kept = ([named[key] for key, value in pinned.items() if value == want and key in named] for want in ("cut", "keep"))
-            if cut and kept and (reading := reads_kept(tile, tuple(cut), tuple(kept))):
-                raise ValueError(f"the PLACE pins {pinned} cut {reading}, which read a value the kernel {tile.name!r} keeps")
             raise ValueError(f"the PLACE pins {pinned} name seams of the kernel {tile.name!r} no one decision takes")
         return chosen
     # Of two output regions, cutting either leaves the same two pieces: one arm, the first region's.
     regions = [seam for seam in seams if seam.outputs and seam.target is None]
     alone = [seam for seam in seams if len(regions) != 2 or seam is not regions[1]]
-    options = [arm(root, {}, seams), *(arm(root, {seam.spelling: value}, seams) for seam in alone for value in seam.values[1:])]
-    whole = full_projection_seams(tile, [seam for seam in seams if "cut" in seam.values and not (seam.target is not None and seam.outputs)])
+    options = [arm(root, {}, seams), *(arm(root, {seam.spelling: "cut"}, seams) for seam in alone)]
+    whole = full_projection_seams(tile, [seam for seam in seams if seam.target is None or not seam.outputs])
     if whole:
         options.append(arm(root, {seam.spelling: "cut" for seam in whole}, seams))
     return options
