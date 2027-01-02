@@ -959,17 +959,17 @@ def write(g: Graph) -> str:
     return g.subroutines + "\n".join(w.lines) + "\n"
 
 
-def stores_alone(body: Body) -> Counter:
-    """The keys of the kernels that each store of `body` is alone, with what it is computed from. A kernel is its stores,
-    so two kernels with one such count are one, where no cell is stored twice, which the key of each has said. The key of
-    a whole kernel follows the order of two stores to one buffer, a state's seed and its step, and this does not."""
-
-    def alone(at: int) -> Body:
-        count = iter(range(len(stores)))
-        return body.map(lambda stmt: () if isinstance(stmt, Write) and next(count) != at else stmt).pruned(())
-
-    stores = list(body.iter_of_type(Write))
-    return Counter(ir.fingerprint(alone(at), LIMIT, True) for at in range(len(stores)))
+def named_apart(body: Body) -> Body:
+    """`body` with each value a name of its own. Two nests that were written out alone may name two values alike, and the
+    key reads the type of a value by its name."""
+    seen: set[str] = set()
+    out = []
+    for at, stmt in enumerate(body):
+        names = set(Body((stmt,)).defined)
+        twice = names & seen
+        seen |= names
+        out.append(stmt.rename(lambda name, at=at, twice=twice: f"{name}__nest{at}" if name in twice else name) if twice else stmt)
+    return Body(tuple(out))
 
 
 def written(body: Body) -> Body:
@@ -991,7 +991,7 @@ def written(body: Body) -> Body:
         made = parse_body(write(read(read_as, told)))
     except Skip:
         return body
-    return made if ir.fingerprint(made, LIMIT, True) == key or stores_alone(made) == stores_alone(body) else body
+    return made if ir.fingerprint(made, LIMIT, True) == key else body
 
 
 def each_trip_apart(text: str, buffers: set[str]) -> str:
@@ -1048,7 +1048,7 @@ def loops_shared(body: Body) -> Body:
     """``body`` with its loops written from what it computes (the module's note), or ``body`` itself where it has no
     key, holds what the writer does not read, or the key does not take what was written for the same kernel. Nothing
     that names a kernel reads it."""
-    given = body
+    given, body = body, named_apart(body)
     if (blocks := in_blocks(body)) != body:
         with contextlib.suppress(ValueError):  # Nests of states that are in no order yet.
             body = written_out(blocks)

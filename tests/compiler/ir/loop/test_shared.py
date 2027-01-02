@@ -163,30 +163,17 @@ def test_a_kernel_with_no_key_keeps_its_loops() -> None:
     assert loops_shared(given) is given
 
 
-def test_two_states_in_one_kernel_share_their_cells() -> None:
-    """The key of the whole kernel follows the order of a state's seed and its step, so the stores are compared alone."""
+def test_two_values_of_one_name_and_two_types_are_told_apart() -> None:
+    """The nests of a kernel's states are written out one by one, and may name two values alike. The key would read the
+    first one here at the type of the second."""
     body = _shared("""
-        for c in 0..4:
-          x = load X[c]
-          S[0, c] = x
-        for d in 0..6:
-          y = load Y[d]
-          T[0, d] = y
-        for t in 0..3:
-          for c in 0..4:
-            a = load S[t, c]
-            b = exp(a)
-            S[t + 1, c] = b
-        for u in 0..5:
-          for d in 0..6:
-            e = load T[u, d]
-            f = e * 2.0
-            T[u + 1, d] = f
-        for c in 0..4:
-          for d in 0..6:
-            g = load S[3, c]
-            h = load T[5, d]
-            i = g * h
-            O[c, d] = i
+        for a in 0..4:
+          f32 x = load X[a]
+          v = exp(x)
+          O[a] = v
+        for b in 0..4:
+          f32 w = load Y[b]
+          bf16 v = exp(w)
+          P[b] = v
     """)
-    assert sorted(_ranges(body)) == ["0:0..4", "0:0..6", "1:0..3", "1:0..5", "1:0..6"]
+    assert _ranges(body) == ["0:0..4"]
