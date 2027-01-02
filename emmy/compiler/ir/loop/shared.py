@@ -70,6 +70,31 @@ def past(text: str, var: str) -> int | None:
     return match and int(f"{match[1] or '+'}{match[2] or 0}")
 
 
+def sides(text: str) -> list[str]:
+    """What the choice `text` may be: the sides of `test ? one : other`, each a choice too, or `text` itself."""
+    text, depth, tests, one = strip(text), 0, 0, 0
+    for at, ch in enumerate(text):
+        depth += (ch == "(") - (ch == ")")
+        if depth:
+            continue
+        if ch == "?":
+            tests += 1
+            one = one or at + 1
+        elif ch == ":":
+            tests -= 1
+            if not tests:
+                return sides(text[one:at]) + sides(text[at + 1 :])
+    return [text]
+
+
+def stored_by(stored: str, var: str, loaded: str, at: str, least: int) -> bool:
+    """Whether a coordinate `stored`, in the loop `var`, is `least` trips or more past the coordinate `loaded` where the
+    loops `var` and `at` are one, whichever side a choice takes. No trip is ahead of nought."""
+    ahead = past(stored, var)
+    behind = [0 if side == "0" else past(side, at) for side in sides(loaded)]
+    return ahead is not None and all(steps is not None and ahead - steps >= least for steps in behind)
+
+
 def paren(text: str) -> str:
     return text if re.fullmatch(r"-?\w+", text) else f"({text})"
 
@@ -512,9 +537,8 @@ class Writer:
             pairs = list(zip(stored, place, strict=True))
             if any(a != b and self.g.vars_of([a, b]) <= bound for a, b in pairs):
                 continue
-            steps = [(past(a, var), past(b, at)) for a, b in pairs]
             least = 0 if store.at <= reader.at else 1
-            if not any(a is not None and b is not None and a - b >= least for a, b in steps):
+            if not any(stored_by(a, var, b, at, least) for a, b in pairs):
                 return False
         return True
 
@@ -632,7 +656,7 @@ class Writer:
         ready = [d for d in work if not d.rem]
 
         # Which loop each asks for.
-        def offers(d: Demand):
+        def open_to(d: Demand) -> list[tuple]:
             rem = d.rem[:1] if d.ordered else d.rem
             out = []
             for var, rng in rem:
@@ -641,6 +665,13 @@ class Writer:
                     out.append((var, g.find(var), rng))
             # A loop that mixes the cells of a state opens behind the loop over its steps. The first as given may open.
             return [offer for at, offer in enumerate(out) if not at or self.behind(d, offer[0], d, offer[0], bound_set)]
+
+        def offers(d: Demand) -> list[tuple]:
+            """A store of what a step has just stored, in the nest of that step, asks for the loops of the step."""
+            nest, read = {var for var, _ in d.rem}, g.own_loads(d.value[0])
+            step = next((e for e in asking if e is not d and e.buffer in read and {var for var, _ in e.rem} == nest), None)
+            mine, steps = open_to(d), {offer[0] for offer in open_to(step)} if step else set()
+            return [offer for offer in mine if offer[0] in steps] or mine
 
         # The loop opened first is the one the most demands have, then the one the most have first as they were
         # written, then the one written first. Every demand that has a loop of that range takes it, so a loop inside
@@ -1013,11 +1044,10 @@ def each_trip_apart(text: str, buffers: set[str]) -> str:
 
 
 def in_blocks(body: Body) -> Body:
-    """`body` with each loop of a nest that is read by its quotient, in the place of a buffer another nest loads too, as
-    the two loops of its digits where that nest has a loop as long as the quotient: the blocks of the one are the trips
-    of the other, and the two then share them. A loop that is folded stays whole."""
+    """`body` with each loop of a nest that is read by its quotient, in the place of a buffer, as the two loops of its
+    digits where another nest has a loop as long as the quotient: the blocks of the one are the trips of the other, and
+    the two then share them. A loop that is folded stays whole."""
     nests = [Body((stmt,)) for stmt in body]
-    loads = [{load.input for load in nest.iter_of_type(Load)} for nest in nests]
     sizes = [{str(loop.axis.extent) for loop in nest.iter_of_type(Loop)} for nest in nests]
 
     def split(stmt: Statement, at: int) -> Statement:
@@ -1028,8 +1058,7 @@ def in_blocks(body: Body) -> Body:
                 int(n)
                 for load in inside.iter_of_type(Load)
                 for n in re.findall(rf"(?<!\w){name} / (\d+)", " ".join(map(str, load.index)))
-                if size % int(n) == 0
-                and any(load.input in loads[k] and str(size // int(n)) in sizes[k] for k in range(len(nests)) if k != at)
+                if size % int(n) == 0 and any(str(size // int(n)) in sizes[k] for k in range(len(nests)) if k != at)
             }
             if blocks and not any(name in accum.axes or not accum.axes for accum in inside.iter_of_type(Accum)):
                 n = min(blocks)

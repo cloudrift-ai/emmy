@@ -177,3 +177,38 @@ def test_two_values_of_one_name_and_two_types_are_told_apart() -> None:
           P[b] = v
     """)
     assert _ranges(body) == ["0:0..4"]
+
+
+def test_a_state_read_at_a_cell_or_at_nought_shares_the_loop_over_it() -> None:
+    """A step under a test reads the state at its own row, or at row 0 where the test fails: the same row or an earlier
+    one. What the step has just stored is stored again by its own nest, and not by another one that loads it."""
+    body = _shared("""
+        for r in 0..4:
+          for c in 0..8:
+            x = load X[r, c]
+            S[0, r, c] = x
+        for t in 0..7:
+          for r in 0..4:
+            for c in 0..8:
+              y = load S[t, c == t ? r : 0, c == t ? c : 0]
+              z = load S[t, r, c]
+              w = y + z
+              S[t + 1, r, c] = w
+              u = load S[t + 1, r, c]
+              O[r, c] = u
+    """)
+    assert _ranges(body) == ["0:0..4", "1:0..8", "1:0..7", "2:0..8"]
+
+
+def test_blocks_are_shared_by_two_stores_that_load_no_buffer_in_common() -> None:
+    body = _shared("""
+        for b in 0..4:
+          x = load X[b]
+          y = exp(x)
+          P[b] = y
+        for a in 0..32:
+          z = load Z[a, a / 8]
+          w = exp(z)
+          O[a] = w
+    """)
+    assert _ranges(body) == ["0:0..4", "1:0..8"]
