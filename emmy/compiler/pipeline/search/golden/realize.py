@@ -6,7 +6,7 @@ bench holds a pinned row to) — is evidence no compile can take; ``emmy golden 
 
 With a PTX directory the compile of each row also writes the code it built (:func:`ptx_path`): its instructions
 without the comments, the kernel named alike in every file, under a line that says how it is launched and above one that
-says what each of its schedule sites computes, which the restamp follows a key by. A row's time was
+says what each schedule key names (``restamp.site_terms``), so a restamp can follow a key whose site moved. A row's time was
 measured on that code, which is what a restamp given such a baseline decides it by (``restamp.carried``): two kernels
 are one where they do the same work (:func:`work`) over the same blocks and threads (:func:`launches`)."""
 
