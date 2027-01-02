@@ -23,7 +23,6 @@ from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline, RuleSkipp
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import _ordered
 from emmy.compiler.pipeline.passes.lowering.kernel._stage import CtaTile, cp_async_fill
-from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import binder_refusal, compile_with_kernels, one_kernel, requires_cuda, tile_shapes
 
@@ -128,7 +127,7 @@ CTX = Context.from_target((12, 0), gpu_name="NVIDIA GeForce RTX 5090")
 
 
 def _kept(code: str, ctx=CTX):
-    """The program, the pins that keep its step's values and cut nothing, and its one kernel, with the node id."""
+    """The program, the pins that cut nothing, and its one kernel, with the node id."""
     graph, keep, cut, node = _cut(code, ctx)
     return graph, keep, node, cut.nodes[node].op
 
@@ -140,8 +139,7 @@ def _cut(code, ctx=CTX, placed: dict[str, str] | None = None):
     (walk,) = [
         node for node in Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph, ctx=ctx).nodes.values() if isinstance(node.op, TileOp)
     ]
-    kept = {seam.spelling: "keep" for seam in kernel_seams(walk.op) if "keep" in seam.values}
-    keep = placed if placed is not None else {"PLACE": "fuse", **kept}
+    keep = placed if placed is not None else {"PLACE": "fuse"}
     with pinned_knobs({**keep, "FAST_MATH": "off"}):
         cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph, ctx=ctx)
     (node,) = [node for node, n in cut.nodes.items() if isinstance(n.op, TileOp) and n.op.op is not None]
@@ -160,8 +158,8 @@ def _swept_sites(piece: TileOp) -> list[int]:
 
 
 def _row(keep: dict, piece: TileOp, tiles: dict[str, str], work: str) -> dict[str, str]:
-    """The pins of the tiled products over the sweep, ``tiles`` by ``TILE`` key, every other product on no tile: the
-    kept values, every state read straight from its buffer."""
+    """The pins of the tiled products over the sweep, ``tiles`` by ``TILE`` key, every other product on no tile,
+    every state read straight from its buffer."""
     states = {key: "" for key in classic_state_keys(piece)}
     untiled = {classic_node_key(piece, "TILE", site): "" for site in piece.family_sites["TILE"]}
     return {**keep, **states, **untiled, "FAST_MATH": "off", "WORK": work, **tiles}
@@ -606,8 +604,8 @@ def test_a_tile_that_seeds_a_state_matches_its_steps_on_the_gpu() -> None:
 
 @_SLOW
 def test_every_offered_tile_over_the_sweep_of_program_7_binds() -> None:
-    """The same of the kernel of golden program 7 that runs both recurrences of Qwen3.8's Gated DeltaNet layer, its
-    steps' values kept and nothing cut, under one inventory: every inventory would take hours."""
+    """The same of the kernel of golden program 7 that runs both recurrences of Qwen3.8's Gated DeltaNet layer, nothing
+    cut, under one inventory: every inventory would take hours."""
     from emmy.compiler.pipeline.search.golden import GoldenFile  # noqa: PLC0415
 
     golden = GoldenFile.load("recipes/Qwen3.8-27B-NVFP4/golden/rtx5090_sm120.json")

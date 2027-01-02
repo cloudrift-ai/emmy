@@ -50,7 +50,7 @@ def arm_of_pieces(tile, decision: Mapping[str, str], pieces: Sequence) -> dict[s
     if not placed:
         return dict(decision)
     if getattr(tile, "loop", None) is None or set(placed.values()) != {"cut"}:
-        raise Unnamed("a kernel of no Loop body, or a value the kernel keeps, which no piece stores for another")
+        raise Unnamed("a kernel of no Loop body, or a decision that is no cut")
     try:
         keys = _keys(tile, placed, pieces)
     except (NotSupported, RuntimeError, ValueError) as refused:
