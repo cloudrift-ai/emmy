@@ -239,7 +239,7 @@ def test_strict_result_requires_backends_capture_and_correctness():
         "status": "pass",
         "reference": "eager",
         "rtol": 1e-3,
-        "atol": 1e-3,
+        "atol": {"o": 1e-3},
         "max_abs_error": 0.0,
         "mean_abs_error": 0.0,
         "max_rel_error": 0.0,
@@ -259,7 +259,7 @@ def test_strict_result_requires_every_requested_exact_row():
         "status": "pass",
         "reference": "eager",
         "rtol": 1e-3,
-        "atol": 1e-3,
+        "atol": {"o": 1e-3},
         "max_abs_error": 0.0,
         "mean_abs_error": 0.0,
         "max_rel_error": 0.0,
@@ -277,7 +277,7 @@ def test_strict_result_accepts_same_input_greedy_only_for_reference_free_loop():
         "status": "pass",
         "reference": "same-input-greedy",
         "rtol": 1e-3,
-        "atol": 1e-3,
+        "atol": {"o": 1e-3},
         "max_abs_error": 0.0,
         "mean_abs_error": 0.0,
         "max_rel_error": 0.0,
@@ -314,6 +314,11 @@ def test_strict_result_accepts_same_input_greedy_only_for_reference_free_loop():
         )
         == []
     )
+    # The pick beside itself checks no value: a run that says so has no failure, where eager could not be asked.
+    unchecked = {"status": "unchecked", "reason": "no PyTorch reference: values not checked"}
+    alone = dict(frontend_runnable=False, same_input_reference=True)
+    assert run_mod._strict_benchmark_errors(args, results, bench, True, unchecked, [], **alone) == []
+    assert "strict eager correctness" in " ".join(run_mod._strict_benchmark_errors(args, results, bench, True, unchecked, []))
 
 
 def test_golden_walk_resolves_one_name_in_two_regimes_to_each_regimes_rows(monkeypatch, tmp_path):

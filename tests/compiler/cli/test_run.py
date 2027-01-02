@@ -1059,7 +1059,7 @@ def test_strict_correctness_proof_uses_compiler_baseline_tolerance():
     passed = strict_correctness_proof({"o": np.array([1.0015, 100.05], dtype=np.float32)}, eager)
     assert passed["status"] == "pass"
     assert passed["reference"] == "eager"
-    assert passed["rtol"] == passed["atol"] == 1e-3
+    assert passed["rtol"] == 1e-3 and passed["atol"] == {"o": 1e-3}
     assert passed["max_abs_error"] > 0
     assert passed["mean_abs_error"] > 0
 
@@ -1074,10 +1074,59 @@ def test_strict_correctness_proof_uses_compiler_baseline_tolerance():
     )
     assert greedy["status"] == "pass"
     assert greedy["reference"] == "same-input-greedy"
-    assert greedy["rtol"] == greedy["atol"] == 1e-3
+    assert greedy["rtol"] == 1e-3 and greedy["atol"] == {"o": 1e-3}
     assert greedy["max_abs_error"] > 0
     assert greedy["mean_abs_error"] > 0
     assert greedy["max_rel_error"] > 0
+
+
+@pytest.mark.parametrize("size", [0.01, 50.0])
+def test_the_strict_limit_follows_the_size_of_a_small_output(size):
+    """An error of 5e-4 is a twentieth of an output of values around 0.01, and a fixed limit of 1e-3 passed it. The limit
+    shrinks with the output and never grows with it."""
+    from emmy.compiler.backend.correctness import strict_correctness_proof
+
+    exact = {"o": np.array([1.0, -1.0, 1.0, -1.0]) * size}
+    eager = {"o": exact["o"] + 1e-7}
+    off = np.array([5e-4, 0.0, 0.0, 0.0])
+    proof = strict_correctness_proof({"o": eager["o"] + off}, eager, exact_out=exact)
+    assert proof["atol"] == {"o": pytest.approx(1e-3 * min(size, 1.0))}
+    assert proof["status"] == ("fail" if size < 1 else "pass")
+    far = strict_correctness_proof({"o": eager["o"] + 120 * off}, eager, exact_out=exact)
+    assert far["status"] == "fail", "0.06 off 50 is over 0.051, and would be under a limit grown to 0.05"
+
+    # Eager is no nearer to the exact values, so the same distance from eager proves nothing wrong.
+    assert strict_correctness_proof(exact, {"o": exact["o"] + off}, exact_out=exact)["status"] == "pass"
+
+
+def test_an_output_inside_its_limit_is_not_weighed_against_the_exact_values():
+    """One output leaves its limit and is as near to the exact values as eager. Another stays inside its own, so that its
+    mean error is twice eager's fails nothing. Over the limit, a mean error a twentieth above eager's is no loss, which
+    is what one set of random inputs moves it by on a small output; a tenth is."""
+    from emmy.compiler.backend.correctness import strict_correctness_proof
+
+    exact = {"o": np.zeros(4), "p": np.arange(1.0, 5.0)}
+    eager = {"o": np.array([0.02, 0.02, 0.02, 0.03]), "p": exact["p"] + 1e-6}
+    near = {"o": -eager["o"], "p": exact["p"] + 2e-6}
+    assert strict_correctness_proof(near, eager, exact_out=exact)["status"] == "pass"
+    for grown, status in ((1.04, "pass"), (1.1, "fail")):
+        worse = np.array([-0.02, -0.02, -0.02, -0.03]) - np.array([(grown - 1) * 0.09, 0.0, 0.0, 0.0])
+        assert strict_correctness_proof({**near, "o": worse}, eager, exact_out=exact)["status"] == status
+
+
+def test_the_strict_limit_stays_where_nothing_weighs_a_failure():
+    """With no exact values a good kernel over a smaller limit has no second rule to pass by, so the limit is the fixed
+    one: where the caller has none, and where their evaluation turns out unavailable. An output of zeros leaves no room."""
+    from emmy.compiler.backend.correctness import strict_correctness_proof
+
+    small = {"o": np.array([0.01, -0.01])}
+    off = {"o": small["o"] + 5e-4}
+    for given in (None, lambda: None):
+        proof = strict_correctness_proof(off, small, exact_out=given)
+        assert proof["status"] == "pass" and proof["atol"] == {"o": 1e-3}
+        assert strict_correctness_proof({"o": small["o"] + 5e-3}, small, exact_out=given)["status"] == "fail"
+    zeros = {"o": np.zeros(4), "p": np.arange(4.0)}
+    assert strict_correctness_proof({**zeros, "o": np.full(4, 1e-6)}, zeros, exact_out=zeros)["status"] == "fail"
 
 
 def test_strict_correctness_proof_accepts_a_mask_that_matches_its_reference():
@@ -2697,7 +2746,7 @@ def test_the_bench_record_always_says_whether_the_emmy_row_was_checked(tmp_path)
     failed = record(both, checked=True, accuracy_error="CORRECTNESS FAIL: output o contains NaN")
     assert failed["status"] == "fail" and "NaN" in failed["error"]
 
-    proof = {"status": "pass", "reference": "eager", "rtol": 1e-3, "atol": 1e-3}
+    proof = {"status": "pass", "reference": "eager", "rtol": 1e-3, "atol": {"o": 1e-3}}
     assert record(both, checked=True, correctness=proof, accuracy_error=None) == proof, "a strict proof stands as written"
 
     assert record(both, checked=False) == {"status": "unchecked"}, "no eager reference is its own state, not a pass"
@@ -2708,6 +2757,31 @@ def test_the_bench_record_always_says_whether_the_emmy_row_was_checked(tmp_path)
     tc = {"Emmy": 10.0, "torch.compile": 8.0}
     assert record(tc, "torch.compile") == {"status": "pass", "reference": "eager", "tolerance": "scaled", "fullgraph": True}
     assert record(tc, "torch.compile", tc_checked=False) == {"status": "unchecked", "fullgraph": True}
+
+
+def test_a_strict_run_with_no_torch_twin_says_its_values_are_not_checked(tmp_path):
+    """The pick of a target PyTorch has no form of was held to its own output, which cannot fail, and the record said the
+    strict check passed. It says that nothing checked the values, and for a target the pick cuts how to compare two forms."""
+    import json
+    from types import SimpleNamespace
+
+    from emmy.commands.run import _unchecked, _write_ab_json
+    from emmy.compiler.graph import Graph, Tensor
+    from emmy.compiler.ir.cuda.ir import CudaOp
+
+    graph = Graph()
+    graph.add_node(op=CudaOp(kernel_name="k", knobs=_classic_row()), inputs=[], output=Tensor("o", (4,)), node_id="n0")
+    alone = _unchecked(graph)
+    assert alone == "no PyTorch reference: values not checked"
+
+    args = SimpleNamespace(json=str(tmp_path / "ab.json"), code=None, input=None, ir=None, golden=None, dynamic=None, warmup=1, iters=1)
+    _write_ab_json(args, {"Emmy": 10.0}, graph, None, [], correctness={"status": "unchecked", "reason": alone}, strict_errors=[])
+    written = json.loads((tmp_path / "ab.json").read_text())
+    assert written["strict"] == {"status": "unchecked", "errors": []}
+    assert written["backends"]["Emmy"]["correctness"] == {"status": "unchecked", "reason": alone}
+
+    graph.add_node(op=CudaOp(kernel_name="l", knobs=_classic_row()), inputs=["n0"], output=Tensor("p", (4,)), node_id="n1")
+    assert _unchecked(graph).startswith(alone) and '--ab "PLACE=fuse"' in _unchecked(graph)
 
 
 def test_build_torch_fns_times_an_unchecked_twin_without_holding_it_to_eager(monkeypatch):

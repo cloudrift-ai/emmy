@@ -91,11 +91,11 @@ impl<'a> Kernel<'a> {
         let body = match self.cells {
             Cells::Free => {
                 run::bound_once(&given, &mut Default::default())?;
-                let given = nest::running_as_loops(&given)?;
+                let given = nest::running_as_loops(&nest::types_apart(&given)?)?;
                 let named = nest::one_by_one(&nest::own_names(&given)?)?;
                 nest::in_digits(&named).unwrap_or(named)
             }
-            Cells::Every => given,
+            Cells::Every => nest::types_apart(&given)?,
         };
         Ok(Rc::new(run::Known::of(body, sizes, slices_of(self.body)?)))
     }
@@ -106,6 +106,7 @@ impl<'a> Kernel<'a> {
         let sizes = named_sizes(self.body)?;
         let given = nest::loads_typed(&distinct_names(self.body)?, self.buffers)?;
         run::bound_once(&given, &mut Default::default())?;
+        let given = nest::types_apart(&given)?;
         Ok(Rc::new(run::Known::of(given, sizes, slices_of(self.body)?)))
     }
 

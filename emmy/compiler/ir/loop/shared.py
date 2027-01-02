@@ -991,19 +991,6 @@ def write(g: Graph) -> str:
     return g.subroutines + "\n".join(w.lines) + "\n"
 
 
-def named_apart(body: Body) -> Body:
-    """`body` with each value a name of its own. Two nests that were written out alone may name two values alike, and the
-    key reads the type of a value by its name."""
-    seen: set[str] = set()
-    out = []
-    for at, stmt in enumerate(body):
-        names = set(Body((stmt,)).defined)
-        twice = names & seen
-        seen |= names
-        out.append(stmt.rename(lambda name, at=at, twice=twice: f"{name}__nest{at}" if name in twice else name) if twice else stmt)
-    return Body(tuple(out))
-
-
 def written(body: Body) -> Body:
     """`body` with its loops written from what it computes, or itself where the writer does not read it or the key does
     not take what was written for it. A kernel with no key is refused by name (`NotTold`)."""
@@ -1078,7 +1065,7 @@ def loops_shared(body: Body) -> Body:
     """``body`` with its loops written from what it computes (the module's note), or ``body`` itself where it has no
     key, holds what the writer does not read, or the key does not take what was written for the same kernel. Nothing
     that names a kernel reads it."""
-    given, body = body, named_apart(body)
+    given = body
     if (blocks := in_blocks(body)) != body:
         with contextlib.suppress(ValueError):  # Nests of states that are in no order yet.
             body = written_out(blocks)
