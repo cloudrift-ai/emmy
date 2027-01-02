@@ -26,6 +26,7 @@ from emmy.compiler.ir.expression import (
     affine_form,
 )
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope
+from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
     Assign,
     Body,
@@ -314,11 +315,14 @@ def cut_subroutines(
     *,
     in_place: frozenset[Subroutine] = frozenset(),
     last: frozenset[Subroutine] = frozenset(),
+    parts: dict[Subroutine, tuple[Subroutine, tuple]] | None = None,
 ):
     """``body`` cut at every subroutine of ``cuts`` it reaches, each named with the workspace that holds its value:
     the piece that writes each workspace, and the rest of ``body`` reading them. ``orders`` gives, per subroutine,
     the order its parameters index the workspace in, where that is not their own; a ``None`` there is a size-one
-    dimension, indexed at 0. A subroutine with no parameter is stored in one cell.
+    dimension, indexed at 0. A subroutine with no parameter is stored in one cell. ``parts`` names values that are
+    some of the cells of another one, each with that one and the cell it is there (``parts_of``): where ``cuts`` stores
+    that one, a call of the part loads its workspace.
 
     A recurrence's piece is the kernel of its steps: its workspace holds every step, and a read of it before the
     first step reads its seed, which is a workspace too where ``cuts`` names it. A recurrence of ``last`` is read
@@ -332,7 +336,7 @@ def cut_subroutines(
     it cannot run ahead of the steps. It is stored in the loop of ``body`` that is the step of the recurrence its
     calls name, at the head of that loop, by one call that names the recurrence; every call of it, the one in the
     recurrence's own step too, reads the workspace."""
-    orders = orders or {}
+    orders, parts = orders or {}, parts or {}
     rounds: dict[Subroutine, int] = {}
     for loop in body.loops:
         if in_place and loop.axis.extent.is_static and not loop.is_reduce:
@@ -363,6 +367,10 @@ def cut_subroutines(
             return stored_step(stmt, workspace)
         if workspace is not None:
             return (Load((stmt.name,), workspace, stored_at(stmt.target, stmt.args)),)
+        whole, cell = parts.get(stmt.target, (None, ()))
+        if whole in cuts:
+            given = Sigma(dict(zip(stmt.target.params, stmt.args, strict=True)))
+            return (Load((stmt.name,), cuts[whole], stored_at(whole, tuple(given.apply(at) for at in cell))),)
         return (stmt.replace(target=reading[stmt.target], recur=stmt.recur and reading[stmt.recur]),)
 
     def stored_step(stmt: Call, workspace: str) -> tuple[Statement, ...]:

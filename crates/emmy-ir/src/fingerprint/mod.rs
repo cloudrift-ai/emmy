@@ -8,7 +8,8 @@
 //! decide.
 //!
 //! The body is read in its digits first ([`nest`]), so a loop that is read by quotients and the nest it stands for are one
-//! kernel. No body is written for a key beyond that: each rule on a loop is a law about values.
+//! kernel. Ahead of that a nest that a fold runs on across is read as the one loop it stands for. No body is written for
+//! a key beyond that: each rule on a loop is a law about values.
 //!
 //! A run over every cell ([`Cells::Every`]) is the plain reading of the same laws, for a short kernel: every trip of every
 //! loop is taken, on numbers in place of symbols ([`every`], [`model`]). It shares the reading of the statements with the
@@ -89,6 +90,7 @@ impl<'a> Kernel<'a> {
         let body = match self.cells {
             Cells::Free => {
                 run::bound_once(&given, &mut Default::default())?;
+                let given = nest::running_as_loops(&given)?;
                 let named = nest::one_by_one(&nest::own_names(&given)?)?;
                 nest::in_digits(&named).unwrap_or(named)
             }

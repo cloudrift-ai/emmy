@@ -198,6 +198,12 @@ first met in and every whole number on a coordinate by a hole, and the numbers o
 index with no number beside its terms has the number zero. The step is that body, the seed the state ahead of the run,
 and a call of the k-th link a call at step k.
 
+A link may also call older values beside that state: every row of a substitution may read a row of the matrix it
+starts from, and a chunk of the keys may have the shape of the state by chance. Such links are asked for only where no
+other chain is left, and only where the chain would compute a state more than once. The state before is then the
+nearest subroutine of the same parameters. Links of one text read the same older values, since a text names what its
+link reads that is older than the state before.
+
 The ends of a run are often written another way: the first row of a triangle is one cell and has no loop. Such a link
 belongs to the run where the step at its place is the same kernel, told by the key. The key does not tell which cells
 a kernel reads, and a load runs where a test throws its value away too, so the step is taken there only if it reads no
@@ -231,15 +237,18 @@ body is an error, since a chain read at two cells doubles at every link and woul
 a number. `reductions_outlined` (`normalize/outline.rs`) is the kernel a cut reads: each reduction, and each value that
 reads fewer coordinates than its reader or goes into two computations, a call of a subroutine over what its body reads.
 What the other parameters tell is no parameter: two query heads that share a key head read it as half their own number,
-so a score is over the query heads and not over the key heads beside them. A subroutine is named by a hash of its text
-(`normalize/subroutines.rs`), so two spellings of one value are two subroutines. What it defines is named by the order
-it is first met in: a process holds one object for one content, and the names of the first body it met would make every
-later kernel follow what the process lowered before. One content at two expected sizes of a symbolic axis is two
-objects, for the same reason: a kernel reads its features, and the sizes its rows are stored at, off the axes. Two
-subroutines that are one value over the same cells, as a value of a recurrence's step and the same value behind the
-steps, are one (`normalize/one_value.rs`): the text of the value written out, its parameters named in the order it reads
-them, says so. A value over some of the cells of another one stays a cut of its own. `loops_in_their_digits` returns the
-body as it is. None of them is a step of the body a kernel is written as, and no identity reads one.
+so a score is over the query heads and not over the key heads beside them, and a column tells the block of columns a
+scale is read for. A subroutine is named by a hash of its text (`normalize/subroutines.rs`), so two spellings of one
+value are two subroutines. What it defines is named by the order it is first met in: a process holds one object for one
+content, and the names of the first body it met would make every later kernel follow what the process lowered before.
+One content at two expected sizes of a symbolic axis is two objects, for the same reason: a kernel reads its features,
+and the sizes its rows are stored at, off the axes. Two subroutines that are one value over the same cells, as a value
+of a recurrence's step and the same value behind the steps, are one (`normalize/one_value.rs`): the text of the value
+written out, its parameters named in the order it reads them, says so. A value over some of the cells of another one
+stays a cut of its own, and `parts_of` says which cells they are: the whole value's text with the part's cell in the
+place of its parameters, simplified under the ranges of the part, is the part's text, and the cell lies inside the whole.
+A cut that stores the whole value reads the part there. `loops_in_their_digits` returns the body as it is. None of them is a step of the body a kernel
+is written as, and no identity reads one.
 
 **The exact identity** (`identity.rs`) is a hash of the body's text with every name replaced by the order it is first
 met in, without the size hints and with the type of each buffer. A name a subroutine defines is numbered within that
@@ -349,6 +358,21 @@ a least and a most, and bounds of the whole. It is settled where an end of that 
 trips put at the ends of their ranges, the innermost first. Bounds of the whole that were known with a trip in it are
 dropped when the trip is replaced. Everything else, a range that may be empty included, leaves the test open.
 
+**A test that turns at the end of its range asks for that end** (`negative` in `fingerprint/free.rs`). Where the
+difference of the two sides is at most nought at every trip, it is below nought wherever it is not nought, and where
+it is at least minus one it is below nought where it is minus one. So `7 < i` over nine rows is `i == 8`, and every
+spelling of the last row or the first is one. This holds inside the range only: a recurrence read past its end is
+refused as before.
+
+**A row that a test pins is read at its number** (`read_at_pins` in `fingerprint/fold.rs`). Under `i == 1` the row `i`
+is the row 1, so in all that the test is multiplied with the number stands for the coordinate. It is done once, over
+the value a store leaves, and for the coordinates of a stored cell alone. A loop's own trip has another rule, the cut
+of its fold where a test turns, and the two would work against each other. The number reads no trip: `i == j` does not
+put one coordinate for the other, since that may join two kernels that are two. One key does not say that two kernels
+read the same cells: `X[3]` at every row reads past the end of two rows, and `X[i]` under `i == 3` never does. A
+reader that takes the code of one for the other has to ask that by itself. `Core/TestedTrips` in the proofs has both
+laws.
+
 **What a run remembers and shares.** A value of a step is remembered under the recurrences being run. A loop with the
 name of one around it takes a name of its own first (`nest::own_names`). A name that a trip binds by a value and that
 the loop folds is refused. A fold starts from what its first update says. A loop whose fold is started again or gone on
@@ -420,6 +444,16 @@ open in one spelling, since the trips of a row are free too; the runs over every
 is written as the nest of those digits first, so the loop and the nest have one key. `Kernel::read` is the one place
 that does it, and every way to ask for a key starts there. A body with no such reading is taken as it stands. The two
 mix, since each is a body that stores what the kernel stores.
+
+**A nest that a fold runs on across is the loop it stands for.** Ahead of the digits, a loop that holds one inner loop
+which does not start its folds again is read as one loop over the trips of both: its trip divided by the trips of the
+inner loop stands for the outer trip, and the rest of that for the inner one. The trips come in the order they had, so
+the folds apply their operations in the same order and nothing is grouped anew. Both spellings are then one body before
+a digit is cut, whatever the number of blocks. The nest is taken only where both loops run from nought and neither is a
+slice, each fold of the inner loop is one over both, and what stands beside the inner loop is a value that reads no
+fold: a value of the state at the start of a block is another one than at the trip. A deeper nest is joined from the
+innermost loop out. The proofs hold this for a model of the key (`proofs/ARCHITECTURE.md`, a fold across the digits of
+a loop).
 
 **The operations a key reads** (`fingerprint/run.rs`) are those with a law: a sum, a difference, a sign, a product, a
 quotient, a maximum, a minimum, an absolute value, the three operations on whole numbers that divide, the tests and a

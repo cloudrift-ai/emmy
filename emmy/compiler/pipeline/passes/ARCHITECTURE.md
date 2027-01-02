@@ -163,6 +163,12 @@ one place, with no search:
   same: the boundary between two kernels. It is the value its reader takes: where a rounding is the reduction's one
   reader, the seam is the rounded reduction, so a reduction and its rounding are never two seams over the same cells.
 
+**A part is read from the stored whole.** A value can be some of the cells of another one: the rows of the keys in a
+projection of queries, keys and values. Where the two are one text over what they read, they are one subroutine already.
+A weight with a scale for each block of rows is read at a row and at the block of that row, so its parts are values, and
+cuts, of their own. Each stays a cut, and a kernel may take either alone. A decision that stores the whole one reads the
+part from its workspace, whether it names the part too or not (`parts_of`): no kernel set computes those cells twice.
+
 `outlined` gives the body with every seam a call, and `cuttable_seams` lists them: the cut offers exactly those. A value
 the kernel decodes from codes it computed itself (a quantized FP8 activation) is a call of the subroutine of the codes,
 so the codes are the seam and every reader decodes them. The outlined body is the cut's own working body and is not

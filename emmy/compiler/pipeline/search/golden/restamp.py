@@ -18,7 +18,9 @@ split), is dropped with its decisions and rows, since a row is a schedule of one
 write its outputs are added with no row; a decision the fresh parent no longer
 takes the same way (another arm, another number of pieces) is dropped with its pieces' rows, unless only its seam
 keys moved and another cut of the fresh parent stores the values its stored pieces store or mints exactly those pieces,
-or another value it can keep leaves the stored kernel (:func:`_respelled`); a row whose kernel kept its
+or another value it can keep leaves the stored kernel (:func:`_respelled`), or the parent kept its identity and the cut
+leaves another number of pieces now: then the pieces that stand as stored keep their rows, and a new one has none; a row
+whose kernel kept its
 identity and whose keys name the same sites keeps its measurement, and one whose kernel was re-keyed, or whose
 scoped keys were re-spelled onto the nearest offered sites or dropped, keeps its schedule and loses its microseconds
 — a proposal, no evidence until a record run on the card measures it again. Re-keyed means the stored body and the
@@ -143,7 +145,8 @@ def mint(
     Decisions may follow sibling branches of the root, with at most one route per parent.
     Returns, per route of the path in the order the decisions were taken, the route, whether the fresh lowering
     takes it the same way (``False`` when the fresh parent takes it with another arm — a stale key dropped from a
-    route the cut pass still offers — or mints another number of pieces) and the pieces' fresh definitions.
+    route the cut pass still offers — or mints another number of pieces) and the pieces' fresh definitions, none for
+    another arm.
     With ``document``, fresh pieces align to stored children by exact identity first, then by what they read and
     write, then by order (:func:`_paired`). ``root`` is the kernel ``path[0]`` names as its parent. With ``minted``,
     each piece's tile is recorded there under its exact identity."""
@@ -259,15 +262,16 @@ def _replay(
         if minted is not None:
             minted.update((piece.identity_key(with_io=True), piece) for piece in pieces)
         kernels = [definition(piece) for piece in pieces]
-        same = len(kernels) == len(route.children) and {str(k): str(v) for k, v in arm.items()} == {
-            str(k): str(v) for k, v in route.arm.items()
-        }
+        taken = {str(k): str(v) for k, v in arm.items()} == {str(k): str(v) for k, v in route.arm.items()}
+        same = taken and len(kernels) == len(route.children)
         if same:
             if document is not None:
                 kernels = _paired([document.kernel(ref) for ref in route.children], kernels, frozenset(root.loop_ir["inputs"]))
             for ref, kernel in zip(route.children, kernels, strict=True):
                 ref_of[kernel.exact_identity] = ref
-        out.append((route, same, kernels))
+        elif taken and document is not None:  # the pieces that stand as they are stored keep the decisions on them
+            ref_of.update((_identity(document.kernel(ref)), ref) for ref in route.children)
+        out.append((route, same, kernels if taken else []))
 
     pipeline = Pipeline.build(CUT_PASSES).with_strategies(KernelInventory(on_routing=on_routing))
     graph = None
@@ -624,12 +628,14 @@ def restamp(
             # A seam a re-keyed parent still offers can name another sibling now (a chain of single cuts peeling the
             # projections off one kernel, in another order), so a spelling whose pieces are neither the stored ones
             # nor read and write as they do is re-spelled like a lost one. So is one whose parent kept its identity
-            # while its pieces did not: a cut of one kernel at one seam mints one set of pieces, so the name moved.
+            # while its pieces did not, in kind or in number: a cut of one kernel at one seam mints one set of pieces,
+            # so the name moved. Where no cut mints the stored pieces, the cut itself builds others now: under one exact
+            # identity a name is of one value, so the decision is the one it was.
             stored = [document.kernel(ref) for ref in route.children]
             wanted = Counter(_identity(kernel) or "" for kernel in stored)
             misnamed = same and not _stands_for(stored, kernels, frozenset(root.loop_ir["inputs"]), shared)
             moved = (
-                same
+                bool(kernels)
                 and _identity(document.kernel(route.parent)) == fresh[route.parent].exact_identity
                 and Counter(kernel.exact_identity for kernel in kernels) != wanted
             )
@@ -643,7 +649,7 @@ def restamp(
                 routing[index] = respelled
                 reached.update({child: respelled for child, via in reached.items() if via is route})
                 same = True
-            if not same:
+            if not same and not moved:
                 routing[index] = None
                 why = unfound or _untaken(document, route, tiles.get(fresh[route.parent].exact_identity))
                 report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: {why}")
@@ -651,8 +657,19 @@ def restamp(
                     fresh.setdefault(child, None)
                     gone.setdefault(child, why)
                 continue
-            for position, (child, kernel) in enumerate(zip(route.children, kernels, strict=True)):
-                minted.setdefault(child, []).append((index, position, kernel))
+            children = route.children
+            if not same:
+                # Another number of pieces: one that stands as it is stored keeps its ref, and with it its rows and the
+                # decisions on it. Every other fresh piece is stored anew, with no row, and the stored ones go.
+                held = {_identity(kernel): kernel.ref for kernel in stored}
+                children = tuple(held[kernel.exact_identity] if kernel.exact_identity in held else entry(kernel) for kernel in kernels)
+                routing[index] = replace(route, children=children)
+                stand = sum(ref in route.children for ref in children)
+                counts = f"{len(children)} pieces now, {len(stored)} before, {stand} stand"
+                report.repointed.append(f"{_label(document.kernel(route.parent))} {dict(route.arm)}: {counts}")
+            for position, (child, kernel) in enumerate(zip(children, kernels, strict=True)):
+                if child in route.children:
+                    minted.setdefault(child, []).append((index, position, kernel))
         for child in [ref for ref, at in depth.items() if at == level + 1]:
             settle(child)
 

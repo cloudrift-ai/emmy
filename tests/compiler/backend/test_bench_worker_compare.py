@@ -612,7 +612,7 @@ def test_run_job_trace_args_strict_accuracy_records_direct_proof(monkeypatch) ->
             "status": "pass",
             "reference": "eager",
             "rtol": 1e-3,
-            "atol": 1e-3,
+            "atol": {"o": 1e-3},
             "max_abs_error": 0.0,
             "mean_abs_error": 0.0,
             "max_rel_error": 0.0,
