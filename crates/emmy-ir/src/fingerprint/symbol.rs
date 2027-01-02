@@ -835,6 +835,8 @@ pub(super) fn applied(name: Name, operands: &[Value]) -> Value {
         match (name.as_str(), operands) {
             (EXP, [of]) if !is_literal(of) => return real_exp(of),
             (QUOTIENT, [x, y]) => return times(x, &real_reciprocal(y)),
+            // The number that 8-bit float bits hold is the number a load of them at that type is.
+            ("from_f8e4m3" | "from_f8e5m2", [bits]) => return *bits,
             _ => {}
         }
     }
