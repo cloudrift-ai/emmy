@@ -252,7 +252,8 @@ _OBSOLETE_TABLES = (
 #: The schema and cached identities (``PRAGMA user_version``): kernel wire, exact kernel identity, kernel key, the
 #: names of the cuts in a decision's arm and context key, and what a context's regime measures. A file holding another
 #: is re-created; bump when any changes. The DB tests pin kernel and context identities.
-#: 82: a kernel's loops are written from what it computes, which moves the identities of the pieces a cut makes.
+#: 82: a kernel's loops are written from what it computes, which moves the identities of the pieces a cut makes, and two loads of one
+#: place stand in the order of what reads them, whatever their buffers are called.
 VERSION = 82
 
 # What one perf read selects, in ``_row_to_perf`` order: the context's columns, then the row's.
