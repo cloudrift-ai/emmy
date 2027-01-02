@@ -1102,6 +1102,23 @@ def test_load_quantized_split_rejects_missing_laguna_router_bias(tmp_path):
         load_quantized_split(tmp_path, torch.float16, compress_trunk=True)
 
 
+def test_load_quantized_split_reads_one_layers_experts_without_the_router_bias(tmp_path):
+    """``trunk=False`` reads the routed experts alone, so the correction bias it leaves in the checkpoint is not missing."""
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+
+    from emmy.compiler.trace.huggingface import load_quantized_split
+
+    correction = torch.tensor([-0.25, 0.75, 0.125, 0.5], dtype=torch.float32)
+    _exl3_moe_checkpoint(tmp_path, _tiny_glm4_moe_config(transformers), routing_bias=correction)
+    _, whole = load_quantized_split(tmp_path, torch.float16, compress_trunk=True)
+    _, alone = load_quantized_split(tmp_path, torch.float16, layer_range=(1, 2), trunk=False)
+
+    assert alone["layers"][1].keys() == whole["layers"][1].keys()
+    for name, tensor in whole["layers"][1].items():
+        assert torch.equal(alone["layers"][1][name], tensor), name
+
+
 def test_load_quantized_split_keeps_exl3_experts_coded(tmp_path):
     """The serving load: the dense trunk DECODES to values on the twin (it binds off the module,
     which has no checkpoint path), while each routed expert keeps its packed codes — stacked
