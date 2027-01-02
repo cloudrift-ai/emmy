@@ -849,8 +849,10 @@ resolves that commit (see `serving/ARCHITECTURE.md`); without it a repo publishi
 takes its default. `MODEL` itself also accepts the `<repo>@<revision>` spelling `emmy pull` / `compile` / `run` use:
 the handler splits it into the bare id plus `--revision` before building either command, because vLLM takes the two
 apart and, left joined, the id resolves nowhere — every local config probe then returns `None` and the checkpoint
-special cases those feed (the coded-checkpoint unquantized override, the MoE capture-size cap) silently no-op. An
-explicit `--revision` wins. So a served rung can be reproduced off the CLI. Generative serving
+special cases those feed (the coded-checkpoint unquantized override, the MoE capture-size cap) no-op. An
+explicit `--revision` wins. So a served rung can be reproduced off the CLI. A probe also returns `None` for a config
+it cannot read, a family Transformers does not know among them: `serve` then warns once, with the model and the error,
+and goes on. Only a config that is not in the local cache, or a hub out of reach, stays quiet. Generative serving
 defaults to **whole-step CUDA graphs for decode AND chunk/mixed steps** (a `--compilation-config` with
 `cudagraph_mode: FULL` + capture sizes laddered up to `--max-num-seqs` plus the chunk rungs, and
 `--attention-backend TRITON_ATTN` — mixed-batch full capture needs a backend declaring always-supported capture;

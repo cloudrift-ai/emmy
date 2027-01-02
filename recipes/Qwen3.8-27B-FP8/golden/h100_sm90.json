@@ -42668,7 +42668,7 @@
    "bindings":{"num_tokens":1},
    "pins":{"CONTRACT_FMA":true,"F16_MMA_F32_ACC":false,"F32_AS_BF16_MMA":false,"FAST_DIV":false,"FAST_EXP":false,"FAST_MATH":false,"FAST_SQRT":false,"FLUSH_TO_ZERO":false,"FP8_MMA":false,"TF32_MMA":false},
    "knobs":{},
-   "latency":{"NVIDIA H100 80GB":{"emmy_us":220.5599993467331,"tcompile_us":228.8907960403797,"kernels":[0,7,8,28,29,30,31,32,33,34,35,27,36,37,38,39,40,51,52,53,54,55,58,59,60,61,41,42,56,57,62,43,44,45,46,49,50,47,48]}}},
+   "latency":{"NVIDIA H100 80GB":{"emmy_us":219.40000355243683,"tcompile_us":215.82152048746744,"eager_us":5287.6482009887695,"kernels":[0,7,8,28,29,30,31,32,33,34,35,27,36,37,38,39,40,51,52,53,54,55,58,59,60,61,41,42,56,57,62,43,44,45,46,49,50,47,48]}}},
   {"name":"gdn16-dense-linear@fp8.m16.k_1f734131a7dc",
    "kernel":63,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false,"TF32_MMA":false,"F32_AS_BF16_MMA":false,"FAST_DIV":false,"FAST_SQRT":false,"FLUSH_TO_ZERO":false,"CONTRACT_FMA":true},
