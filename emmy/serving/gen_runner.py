@@ -233,7 +233,7 @@ class _Program:
             return [outs[n].clone() if clone else outs[n] for n in self.output_names]
 
 
-def combine_routed_experts(xn, gated, run_experts, *, num_experts, accumulate_float32=False):
+def combine_routed_experts(xn, gated, run_experts, *, num_experts, accumulate_float32=False, position=None):
     """Route + combine for one MoE layer — shared by :meth:`EmmyGenRunner._moe_combine` and its
     parity tests so both always exercise the same math. ``gated`` is the HF router module's
     return, whose LAST two entries are ``scores[T, k]`` / ``indices[T, k]``. One
@@ -255,20 +255,30 @@ def combine_routed_experts(xn, gated, run_experts, *, num_experts, accumulate_fl
     takes each expert's rows from one stable sort; on a sliced-expert rank a step reaches most of the
     experts, so one device wait per expert would pace the whole layer. A single row (every decode
     step of one request) reads its ``k`` picks instead and runs each picked expert on the row, in the
-    same ascending expert order, with no sort."""
+    same ascending expert order, with no sort.
+
+    ``position`` is the layer's expert order (``EMMY_GEN_EXPERTS_ORDER``): the place each expert is stored at.
+    ``run_experts`` then takes stored places, in ascending order of them, and a row's sum still takes its picks
+    in ascending expert id, so an order changes no bit of the result."""
     import torch
 
     scores, indices = gated[-2], gated[-1]
     accumulate_dtype = torch.float32 if accumulate_float32 else xn.dtype
     scores = scores.to(accumulate_dtype)
     if indices.shape[0] == 1:
-        picks = indices[0].tolist()
+        picks = stored = indices[0].tolist()
+        if position is not None:
+            stored = position[indices[0].long()].tolist()
         counts = [0] * num_experts
-        for e in picks:
+        for e in stored:
             counts[e] += 1
         outputs, at = run_experts(xn, torch.zeros(len(picks), dtype=torch.long, device=xn.device), counts)
-        # ``take`` lists the picks in ascending expert order.
-        pos, scores = at.view(1, -1), scores[:, sorted(range(len(picks)), key=picks.__getitem__)]
+        # ``take`` lists the picks in ascending order of their stored places; the sum takes them by expert id.
+        by_id = sorted(range(len(picks)), key=picks.__getitem__)
+        if position is not None:
+            taken = sorted(range(len(picks)), key=stored.__getitem__)
+            at = at[[taken.index(pick) for pick in by_id]]
+        pos, scores = at.view(1, -1), scores[:, by_id]
     else:
         # Every hit expert's rows in one sort and ONE host read of the per-expert counts: a stable
         # sort of the flattened picks lists each expert's (row, slot) pairs in row order, exactly the
@@ -279,6 +289,8 @@ def combine_routed_experts(xn, gated, run_experts, *, num_experts, accumulate_fl
         indices, by_expert = indices.sort(dim=1, stable=True)
         scores = scores.gather(1, by_expert)
         flat = indices.reshape(-1).long()
+        if position is not None:
+            flat = position[flat]
         order = torch.argsort(flat, stable=True)
         counts = torch.zeros(num_experts, dtype=torch.long, device=flat.device).scatter_add_(0, flat, torch.ones_like(flat))
         outputs, at = run_experts(xn, order // k, counts.tolist())
@@ -315,13 +327,27 @@ def _pinned(tensor, nbytes=0):
     return raw, device_view(raw)
 
 
-def _place_experts(tensors, paging):
+def _expert_order(layers, layer, num_experts):
+    """One MoE layer's expert order from an order file's ``layers`` (``EMMY_GEN_EXPERTS_ORDER``): the expert ids, the
+    ones to keep on the device first, as an index along the expert axis."""
+    import torch
+
+    order = layers.get(str(layer))
+    if order is None:
+        raise ValueError(f"the expert order lists no layer {layer}")
+    if sorted(order) != list(range(num_experts)):
+        raise ValueError(f"the expert order of layer {layer} is not a permutation of its {num_experts} experts")
+    return torch.tensor(order, dtype=torch.long)
+
+
+def _place_experts(tensors, paging, order=None):
     """One MoE layer's E-stacked expert tensors where the expert budget puts them, each entry of ``tensors`` replaced
     as it lands, so the host holds one loaded tensor at most beside the pinned pages: on the device whole when
     ``paging`` is ``None``, else, under its ``(slots, resident)`` split (``config.gen_expert_slots``), as ``(the first
-    resident experts on the device, the rest's pinned bytes, those bytes' device view)``."""
+    resident experts on the device, the rest's pinned bytes, those bytes' device view)``, the experts stored in
+    ``order`` (:func:`_expert_order`) when the layer has one."""
     for n in list(tensors):
-        t = tensors[n]
+        t = tensors[n] if order is None else tensors[n][order]
         tensors[n] = t.cuda() if paging is None else (t[: paging[1]].cuda(), *_pinned(t[paging[1] :]))
     return tensors
 
@@ -1050,6 +1076,7 @@ class EmmyGenRunner:
         self._routing_histogram_calls = 0
         self._routing_histogram_counts = None
         self._routing_histogram_capture_seen = False
+        self._routing_histogram_file = emmy_config.gen_routing_histogram_file() if moe else ""
         # The fixed-slot tier is ALL-OR-NOTHING across groups: a whole-step CUDA graph capture
         # records one launch set for every layer, so a group left on the routed (eager) path
         # would make the captured step wrong for its layers.
@@ -2693,6 +2720,12 @@ class EmmyGenRunner:
                     free / 2**30,
                     total / 2**30,
                 )
+                orders = None
+                if path := emmy_config.gen_experts_order():
+                    import json
+
+                    with open(path) as f:
+                        orders = json.load(f)["layers"]
                 for m in self._moe:
                     if m is None:
                         continue
@@ -2708,7 +2741,13 @@ class EmmyGenRunner:
                     # A streamed load read the layer's shapes alone: its values are read now, one layer at a time.
                     if (read := m.pop("read", None)) is not None:
                         m["inputs"] = read(layer_range=(m["layer"], m["layer"] + 1))[1]["layers"][m["layer"]]
-                    m["inputs"] = _place_experts(m["inputs"], paging)
+                    # Under an expert order the layer stores its experts in it, so the resident ones are the order's
+                    # first, and both combines map the router's picks to their stored places (``position``).
+                    order = None
+                    if paging is not None and orders is not None:
+                        order = _expert_order(orders, m["layer"], num_e)
+                        m["position"] = torch.argsort(order).cuda()
+                    m["inputs"] = _place_experts(m["inputs"], paging, order)
                     if paging is not None:
                         resident = paging[1]
                         m["addrs"] = {
@@ -2724,7 +2763,7 @@ class EmmyGenRunner:
                     m["slices"] = [[(n, m["addrs"][n][e], sizes[n]) for n in m["inputs"]] for e in range(num_e)]
                 if self._routing_histogram_interval:
                     width = max(m["num_experts"] for m in self._moe if m is not None)
-                    self._routing_histogram_counts = torch.zeros(len(self._moe), width, dtype=torch.int64, device="cuda")
+                    self._routing_histogram_counts = torch.zeros(2, len(self._moe), width, dtype=torch.int64, device="cuda")
                 if self._slots_ok:
                     # One fixed-slot program INSTANCE per layer over its group's plan, its E-stacked inputs bound to
                     # the layer's experts: the device tensors, or — paged — the pager's tables (the page table the
@@ -3271,7 +3310,7 @@ class EmmyGenRunner:
 
         self._ensure_device()
         gated = self._route(moe, xn, token_ids)
-        self._record_routing(moe, gated[-1])
+        self._record_routing(moe, gated[-1], 0)
         with gpu_lock():
             return combine_routed_experts(
                 xn,
@@ -3279,6 +3318,7 @@ class EmmyGenRunner:
                 lambda xn, take, counts: self._launch_experts(moe, xn, take, counts),
                 num_experts=moe["num_experts"],
                 accumulate_float32=moe.get("accumulate_float32", False),
+                position=moe.get("position"),
             )
 
     def _moe_combine_slots(self, moe, xn, token_ids=None, shared=None):
@@ -3300,7 +3340,10 @@ class EmmyGenRunner:
         self._ensure_device()
         gated = self._route(moe, xn, token_ids)
         scores, indices = gated[-2], gated[-1]  # [T, k] each
-        self._record_routing(moe, indices)
+        self._record_routing(moe, indices, 1)
+        if (position := moe.get("position")) is not None:
+            # The programs read each pick at its stored place: one fixed-shape gather, which a capture records.
+            indices = position[indices.long()]
         t = xn.shape[0]
         if t > 1 and (width := min((rows for rows in moe.get("slot_rows", ()) if rows >= t), default=0)):
             # Every row's picks at once through the narrowest slot program that holds the step: the rows past this
@@ -3367,8 +3410,9 @@ class EmmyGenRunner:
         out = p.buffer_view(slots.output_names[0])[:t]
         return out if capturing else out.clone()
 
-    def _record_routing(self, moe, indices) -> None:
-        """Count routed rows per persistent E-leading input slice on the current device.
+    def _record_routing(self, moe, indices, decode) -> None:
+        """Count the router's picks per expert on the current device, the fixed-slot decode's (``decode`` 1) apart
+        from the routed path's (0).
 
         ``scatter_add_`` has a fixed destination and no host read, so the mutation is recorded
         by an outer CUDA graph and repeated by every decode replay. The histogram is optional;
@@ -3381,7 +3425,7 @@ class EmmyGenRunner:
         if counts.is_cuda and torch.cuda.is_current_stream_capturing():
             self._routing_histogram_capture_seen = True
         flat = indices.reshape(-1).to(torch.int64)
-        counts[moe["local_layer"]].scatter_add_(0, flat, torch.ones_like(flat, dtype=torch.int64))
+        counts[decode, moe["local_layer"]].scatter_add_(0, flat, torch.ones_like(flat, dtype=torch.int64))
 
     def routing_histogram(self, *, reset: bool = False) -> dict | None:
         """Return the cumulative routed-buffer selection histogram, or ``None`` when disabled.
@@ -3400,7 +3444,7 @@ class EmmyGenRunner:
         for moe in self._moe:
             if moe is None:
                 continue
-            selections = host[moe["local_layer"], : moe["num_experts"]].tolist()
+            selections = host[:, moe["local_layer"], : moe["num_experts"]].sum(0).tolist()
             layers.append(
                 {
                     "layer": moe["layer"],
@@ -3419,6 +3463,7 @@ class EmmyGenRunner:
         if not self._routing_histogram_interval:
             return
         import json
+        import os
 
         import torch
 
@@ -3439,6 +3484,18 @@ class EmmyGenRunner:
             return
         if payload := self.routing_histogram():
             logger.info("[gen_runner] routing histogram %s", json.dumps(payload, separators=(",", ":")))
+        if path := getattr(self, "_routing_histogram_file", ""):
+            # The expert order the decode steps so far ask for (``EMMY_GEN_EXPERTS_ORDER`` reads it): every layer's
+            # experts, the most picked first. Renamed into place, so a reader never sees half a file.
+            decode = counts[1].cpu()
+            layers = {}
+            for moe in self._moe:
+                if moe is not None:
+                    picked = decode[moe["local_layer"], : moe["num_experts"]].tolist()
+                    layers[str(moe["layer"])] = sorted(range(len(picked)), key=lambda e: (-picked[e], e))
+            with open(f"{path}.tmp", "w") as f:
+                json.dump({"layers": layers}, f)
+            os.replace(f"{path}.tmp", path)
 
     def _launch_experts(self, moe, xn, take, counts):
         """Every hit expert of one MoE layer on its routed rows (caller holds the GPU lock; the runs
