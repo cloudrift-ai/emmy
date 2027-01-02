@@ -94,13 +94,12 @@ class Graph:
         self.fresh = 0
         self.places: dict[int, set] = {}  # the places a load is read at, by its function
         self.taken: set[str] = set()  # the names the kernel holds as it is read
-        # A load, by its function: the sets of ranges that may take no trip which a read of it stood under.
+        # A load, by its function: the ranges that may take no trip which a read of it stood under, and whether a fold
+        # was open there.
         self.under: dict[int, set[tuple[frozenset[str], bool]]] = {}
         self.folded: set[str] = set()  # the loops a fold runs over
         # Of the key: the first function met of each key function at each list of argument functions, and the
         # functions the text tells apart that the key says are that one, with the order of their arguments.
-        # The names of the folds that are read while their loop runs: such a fold has no total to read behind the loop.
-        self.so_far: set[str] = set()
         self.canon: dict[tuple, tuple[int, list[str]]] = {}
         self.alias: dict[int, tuple[int, list[int]]] = {}
 
@@ -265,14 +264,12 @@ def read(body, told: dict | None = None) -> Graph:
                     raise Skip("a loop with a step")
                 mine = g.var("V")
                 rng = sub(header[len(f"for {axis} in ") : -1], {**rename, axis: "__self__"})
-                accums = [s for s in st.body if type(s).__name__ == "Accum"]
                 inner_env, inner_rename = dict(env), {**rename, axis: mine}
                 folds: list = []
                 inner_ids = {**ids, axis: mine}
                 walk_loop(st, frames + [(mine, rng)], inner_env, inner_rename, running, folds, here, ids, inner_ids)
                 for name, ref in folds:
                     env[name] = ref
-                del accums
             elif kind == "Load":
                 index = tuple(sub(str(e), rename) for e in st.index)
                 shown = ", ".join(str(e) for e in st.index)
@@ -371,7 +368,6 @@ def read(body, told: dict | None = None) -> Graph:
                 ahead = []
                 so_far.discard(st.name)
                 env[st.name] = fold_so_far(st, frames, env, rename, running | names | so_far)
-                g.so_far.add(st.name)
         walk(ahead, frames, env, rename, running | names, here, ids)
         by_name = {v: k for k, v in ids.items()}
         for acc in folds:  # One that is read while its loop runs may be read behind it too, as the total it is then.
@@ -569,8 +565,9 @@ class Writer:
                 func = g.funcs[inst[0]]
                 number = func[0] == "op" and not func[3] and (func[1].startswith("let ") or re.fullmatch(r"-?\d[\w.+-]*", func[2]))
                 if inst in seen or (number and top and not here_now):
-                    return  # A number, and what is computed from coordinates alone, is written beside each value that reads it. Ahead of
-                    # a loop it would end the nest, and the lift would take it for an operand to stage.
+                    # A number, and what is computed from coordinates alone, is written beside each value that reads it.
+                    # Ahead of a loop it would end the nest, and the lift would take it for an operand to stage.
+                    return
                 seen.add(inst)
                 if inst in here:
                     here[inst]["at"] = min(here[inst]["at"], d.at)
@@ -626,11 +623,8 @@ class Writer:
                 info = here.get(inst)
                 if info is None or inst in out:
                     continue
-                if info["fold"] is not None:
-                    out.add(inst)
-                else:
-                    out.add(inst)
-                    todo.extend(info["deps"])
+                out.add(inst)
+                todo.extend(info["deps"])
             return out
 
         needs = {id(d): totals(frontier[id(d)]) for d in work}
@@ -965,6 +959,19 @@ def write(g: Graph) -> str:
     return g.subroutines + "\n".join(w.lines) + "\n"
 
 
+def named_apart(body: Body) -> Body:
+    """`body` with each value a name of its own. Two nests that were written out alone may name two values alike, and the
+    key reads the type of a value by its name."""
+    seen: set[str] = set()
+    out = []
+    for at, stmt in enumerate(body):
+        names = set(Body((stmt,)).defined)
+        twice = names & seen
+        seen |= names
+        out.append(stmt.rename(lambda name, at=at, twice=twice: f"{name}__nest{at}" if name in twice else name) if twice else stmt)
+    return Body(tuple(out))
+
+
 def written(body: Body) -> Body:
     """`body` with its loops written from what it computes, or itself where the writer does not read it or the key does
     not take what was written for it. A kernel with no key is refused by name (`NotTold`)."""
@@ -1041,7 +1048,7 @@ def loops_shared(body: Body) -> Body:
     """``body`` with its loops written from what it computes (the module's note), or ``body`` itself where it has no
     key, holds what the writer does not read, or the key does not take what was written for the same kernel. Nothing
     that names a kernel reads it."""
-    given = body
+    given, body = body, named_apart(body)
     if (blocks := in_blocks(body)) != body:
         with contextlib.suppress(ValueError):  # Nests of states that are in no order yet.
             body = written_out(blocks)
