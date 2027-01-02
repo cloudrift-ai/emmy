@@ -1,7 +1,7 @@
 //! The order of a pure fragment's statements, the one spelling of a value under names as they stand, and the affine
 //! form of a sum. What ordered and named a whole kernel, so that its form could be hashed, is gone.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::body::Body;
@@ -18,9 +18,9 @@ use crate::{Name, Result};
 // --- the canonical order --------------------------------------------------------------------------------
 
 /// A fragment's statements in the canonical order, its names as they stand: dependency-valid, then by what each gives.
-/// Nothing is renamed or dropped, so a pure fragment with named results (a lambda's body) keeps them; what its buffers
-/// are called decides only between statements that are alike but for them, and what its values are called decides
-/// nothing. `outer` are the names the fragment's reader binds (a lambda's parameters), in its order: a read of one
+/// Nothing is renamed or dropped, so a pure fragment with named results (a lambda's body) keeps them. Statements that are
+/// alike but for their buffers stand in the order of what is computed from them, and what the buffers are called decides
+/// only where that is alike too. What its values are called decides nothing. `outer` are the names the fragment's reader binds (a lambda's parameters), in its order: a read of one
 /// ahead of its first binding in the fragment reads the outer one. A body whose statements wait on each other has no
 /// order, and is an error.
 pub fn fragment_order(body: &Body, outer: &[Name]) -> Result<Body> {
@@ -45,14 +45,16 @@ pub fn fragment_order(body: &Body, outer: &[Name]) -> Result<Body> {
     }
     // Each decides in full, its integers too, before the next one is read. One key ranks every shape ahead of every
     // integer, so there the names of the buffers would order `x[i]` and `y[i + 1]` ahead of their indices.
-    let mut priorities = vec![
-        given(&unbound, &|_| Key::None),
-        given(&unbound, &spelled_key),
-    ];
+    let incoming = ordering_constraints_within(body, true, &outer.iter().copied().collect());
+    let alike = given(&unbound, &|_| Key::None);
+    let mut priorities = vec![alike.clone()];
+    if alike.iter().collect::<HashSet<_>>().len() < alike.len() {
+        priorities.push(computed_from(&alike, &incoming));
+    }
+    priorities.push(given(&unbound, &spelled_key));
     if all.len() > bound.len() + 1 {
         priorities.push(given(&all, &|_| Key::None));
     }
-    let incoming = ordering_constraints_within(body, true, &outer.iter().copied().collect());
     let rank = |index: usize| -> Vec<Key> {
         priorities
             .iter()
@@ -66,6 +68,38 @@ pub fn fragment_order(body: &Body, outer: &[Name]) -> Result<Body> {
             .map(|index| body.stmts()[index].clone())
             .collect(),
     ))
+}
+
+/// What is computed from each statement, by what each gives: the statements that wait on it, near and far, in one order.
+fn computed_from(given: &[Key], incoming: &[HashSet<usize>]) -> Vec<Key> {
+    let mut after: Vec<HashSet<usize>> = vec![HashSet::new(); given.len()];
+    let mut ahead = incoming.to_vec();
+    // Each statement that waits on nothing left hands its own readers to what it waited on.
+    let mut left: Vec<usize> = (0..given.len()).collect();
+    while !left.is_empty() {
+        let read: HashSet<usize> = left
+            .iter()
+            .flat_map(|at| ahead[*at].iter().copied())
+            .collect();
+        let (last, rest): (Vec<usize>, Vec<usize>) = left.iter().partition(|at| !read.contains(at));
+        if last.is_empty() {
+            break;
+        }
+        for at in last {
+            let mut behind = after[at].clone();
+            behind.insert(at);
+            for source in std::mem::take(&mut ahead[at]) {
+                after[source].extend(&behind);
+            }
+        }
+        left = rest;
+    }
+    let sorted = |behind: &HashSet<usize>| {
+        let mut keys: Vec<Key> = behind.iter().map(|at| given[*at].clone()).collect();
+        keys.sort();
+        Key::Tuple(keys)
+    };
+    after.iter().map(sorted).collect()
 }
 
 /// Each of `names` with the place it is first met at, spelled so that two places sort as their numbers do.
@@ -607,6 +641,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(one, two);
+    }
+
+    /// Two loads of one place stand in the order of what is computed from them, whatever their buffers are called.
+    #[test]
+    fn loads_of_one_place_stand_in_the_order_of_what_reads_them() {
+        let order = |first: &str, second: &str| {
+            let given = format!(
+                "a = load {first}[k]\nt = tanh(a)\nb = load {second}[k]\nc = multiply(t, b)"
+            );
+            fragment_names(&given, &["k"]).unwrap()
+        };
+        assert_eq!(order("x", "y"), order("y", "x"));
+        // Nothing but the name tells two loads apart that one sum reads alike.
+        let sum = |first: &str, second: &str| {
+            let given = format!("a = load {first}[k]\nb = load {second}[k]\nc = add(a, b)");
+            fragment_names(&given, &["k"]).unwrap()
+        };
+        assert_eq!(
+            (sum("x", "y"), sum("y", "x")),
+            (
+                vec!["a".into(), "b".into(), "c".into()],
+                vec!["b".into(), "a".into(), "c".into()]
+            )
+        );
     }
 
     #[test]

@@ -191,8 +191,13 @@ def test_equal_symbolic_sweeps_form_one_loop_of_their_size() -> None:
     assert formed.place.free[-1].extent == Dim("width")
 
 
-def test_sweeps_over_a_part_of_an_axis_stay_apart() -> None:
-    _kept_apart(_resized(_siblings(), Dim(8), Window(parent=Axis("whole", 8))))
+def test_sweeps_over_one_part_of_an_axis_form_one_loop() -> None:
+    """Two sweeps over the same part of one axis take the same trips, so the kernel formed of the piece runs them as one."""
+    tile = _resized(_siblings(), Dim(8), Window(parent=Axis("whole", 8)))
+    formed = reformed(tile, {})
+    first, second = (spec.sweep for spec in formed.output_specs)
+    assert first == second
+    _same_values(tile, formed)
 
 
 def test_two_input_coordinates_cannot_map_to_one_shared_axis() -> None:

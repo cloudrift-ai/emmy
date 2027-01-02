@@ -22,6 +22,7 @@
 
 mod every;
 mod fold;
+pub mod memo;
 mod model;
 mod nest;
 mod order;
@@ -97,6 +98,16 @@ impl<'a> Kernel<'a> {
             Cells::Every => nest::types_apart(&given)?,
         };
         Ok(Rc::new(run::Known::of(body, sizes, slices_of(self.body)?)))
+    }
+
+    /// The kernel as it stands, its names distinct and its loads typed: its loops are the ones it was given, none
+    /// joined, taken apart or cut in digits. What a reader that keeps the loops of a kernel asks the run of.
+    fn read_as_given(&self) -> Result<Rc<run::Known>> {
+        let sizes = named_sizes(self.body)?;
+        let given = nest::loads_typed(&distinct_names(self.body)?, self.buffers)?;
+        run::bound_once(&given, &mut Default::default())?;
+        let given = nest::types_apart(&given)?;
+        Ok(Rc::new(run::Known::of(given, sizes, slices_of(self.body)?)))
     }
 
     /// The kernel as `known` read it.

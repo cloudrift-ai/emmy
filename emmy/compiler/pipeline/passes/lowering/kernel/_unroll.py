@@ -87,12 +87,22 @@ def side_by_side(copies: Sequence[Sequence[Statement]]) -> list[Statement]:
     return [stmt for copy in copies for stmt in copy]
 
 
-def _joined(copies: Sequence[Sequence[Statement]]) -> list[Statement]:
+def _joined(copies: Sequence[Sequence[Statement]], first: Sequence[dict[str, str]] = ()) -> list[Statement]:
     """:func:`side_by_side` where no copy reads what another stores, scope by scope. The loop says how many loops it
-    stands for: copies that load the same cells throughout are one value, which the optimizer computes once."""
+    stands for: copies that load the same cells throughout are one value, which the optimizer computes once. ``first``
+    holds, for each copy, the names of its values that the first copy has too, and the first copy's name of each: loops
+    that end at a position each copy loads walk one range."""
+    first = [dict(names) for names in first] or [{} for _ in copies]
     out: list[Statement] = []
     since = 0
-    for at, each in enumerate(zip(*copies, strict=True)):
+    for at, given in enumerate(zip(*copies, strict=True)):
+        each = [stmt.rename(names) if names else stmt for stmt, names in zip(given, first, strict=True)]
+        if isinstance(given[0], (Load, Assign, Let)):
+            for names, stmt in zip(first, each, strict=True):
+                own = dict(zip(stmt.defines(), given[0].defines(), strict=True))
+                if stmt.rename(own) == given[0]:
+                    names.update(own)
+            continue
         if len(each) == 1 or not all(isinstance(stmt, Loop) and stmt.with_bodies((each[0].body,)) == each[0] for stmt in each):
             continue
         if _trips(each[0]) <= FLAGGED_WHOLE:
@@ -101,7 +111,7 @@ def _joined(copies: Sequence[Sequence[Statement]]) -> list[Statement]:
         if not frozenset.intersection(*loaded):
             continue
         out.extend(stmt for copy in copies for stmt in copy[since:at])
-        body = Body(_joined([tuple(stmt.body) for stmt in each]))
+        body = Body(_joined([tuple(stmt.body) for stmt in given], first))
         out.append(each[0].replace(body=body, loops=each[0].loops * len(set(loaded))))
         since = at + 1
     out.extend(stmt for copy in copies for stmt in copy[since:])

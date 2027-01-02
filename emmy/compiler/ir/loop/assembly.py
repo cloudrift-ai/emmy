@@ -26,6 +26,7 @@ from emmy.compiler.ir.expression import (
     affine_form,
 )
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope
+from emmy.compiler.ir.loop.shared import loops_shared
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
     Assign,
@@ -44,7 +45,6 @@ from emmy.compiler.ir.stmt import (
     canonical_subroutine,
     expand_calls,
     loops_in_their_digits,
-    loops_shared,
     steps_written_out,
     stored_subroutine,
     written_out,

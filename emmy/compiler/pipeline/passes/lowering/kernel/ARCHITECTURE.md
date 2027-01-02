@@ -556,7 +556,8 @@ no copy ends in it: two values of one type under one name would be a wrong value
 **The copies of a loop that load one cell are one loop** (`_unroll.side_by_side`). A copied body can hold a loop: the
 product of query and key under a softmax, which each row of the tile computes for itself, or the row a sweep's every
 column sums over. Where the copies of such a loop walk one range and load a cell in common, whoever copies the body writes
-one loop that holds every copy's statements, so the thread walks the range once and loads the cell once. Every place that
+one loop that holds every copy's statements, so the thread walks the range once and loads the cell once. Copies that each
+load the position their loop ends at walk one range: what two copies compute alike is one value. Every place that
 copies does so: the operand reads and the stores of a register tile, the chains and the columns of a reduce, a vector fill
 and the unroll. Copies that load no cell in common keep a loop each, since one loop would remove no work, and so do the
 copies of a loop that runs at most 64 trips, those of the loops inside it counted: it is written out in full and then
@@ -809,9 +810,10 @@ streamed value are ever asked for a slab. A mask a PROGRAM wrote over the coordi
 causal attention spells `key − row <= position` as a comparison and a `where` added to the score, the position
 loaded from memory, and the form every tier takes reads that mask as the carrier's range (`keys_ranged` in
 `ir/schedule/mask.py`, called by `TileOp.scheduled`). It folds the `Let` aliases of the coordinates into the
-predicate, takes the bound the predicate states of the key (`0 .. min(window, row + position + 1)`), and drops the
-mask's statements from the lift; the position stays an operand's value, which the range reads and the lowering
-places ahead of the loop. A fill above `-1e4`, or a predicate that scales the key, is not read: that mask stays
+predicate, and the whole numbers computed from what one walk holds still (`position + 0`), takes the bound the
+predicate states of the key (`0 .. min(window, row + position + 1)`), and drops the mask's statements from the lift;
+the position stays an operand's value, which the range reads and the lowering places ahead of the loop. A fill above
+`-1e4`, or a predicate that scales the key, is not read: that mask stays
 arithmetic in the lift, and the chunk tier's gate refuses a prefix that still reads a coordinate. A key split's
 piece binds the absolute key as an expression over its partition coordinate, uniform per CTA like the batch axes and
 the symbolic extents (`cell_uniform`), so its range carries the partition. The range's bounds are also read ONCE,

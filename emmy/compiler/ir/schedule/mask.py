@@ -86,6 +86,12 @@ def select_masks(
             return None
         return apply(op.name, left, right)
 
+    def still(expression: Expression) -> Expression | None:
+        """``expression`` over uniform values, where it is a whole number affine in them; ``None`` for any other value."""
+        value = resolved(expression)
+        value = _integral(value) if value is not None else None
+        return value if value is not None and affine_form(value, value.free_vars()) is not None else None
+
     def branch(operand: Expression, name: str) -> str | None:
         """The name a select branch carries: a uniform value, a bound scalar, or a literal bound here."""
         if isinstance(operand, Var):
@@ -124,6 +130,10 @@ def select_masks(
             continue
         reads = set(stmt.deps())
         op = stmt.value.operation if isinstance(stmt, Assign) else None
+        if isinstance(stmt, Assign) and reads <= uniform | scalars.keys() and (value := still(stmt.value)) is not None:
+            scalars[stmt.name] = value  # a bound computed beside the mask: a position loaded from memory, and an offset
+            out.append(stmt)
+            continue
         if isinstance(stmt, Assign) and reads & coords.keys():
             if op is not None and op.name in _NEGATED:
                 predicate = comparison(stmt.value)

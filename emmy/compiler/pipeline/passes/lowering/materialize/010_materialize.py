@@ -28,10 +28,11 @@ from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.expression import BinaryExpression, Literal, Var
 from emmy.compiler.ir.kernel import KernelOp, Smem
 from emmy.compiler.ir.kernel.ir import ELEM_COL, ELEM_ROW, FRAG_COL, FRAG_ROW, THREAD_COORDS
+from emmy.compiler.ir.loop.shared import loops_shared
 from emmy.compiler.ir.pure.fold import EXTENTS
 from emmy.compiler.ir.schedule.packing import copied_reading, pair_tables
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Body, Load, Loop, Write, exposed_defines, free_names, loops_shared, optimize_body
+from emmy.compiler.ir.stmt import Body, Load, Loop, Write, exposed_defines, free_names, optimize_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, reduce_plan, sched_of
 from emmy.compiler.loader.binder import is_f4_pair_table
@@ -115,8 +116,7 @@ def _loading_once(body: Body) -> Body:
     """``body``, the statements of a cell one thread computes, with the loops that walk one range joined where that
     saves a load. The lift stands a store of a fold's round in a loop beside the fold, so that both spellings are
     offered one schedule; a schedule that shares neither loop out leaves both to the thread, which would load the row
-    twice. Each value is computed once first: the copies a tile makes of a loop walk one range only when its end, loaded
-    by each copy, is one value. A loop the schedule does share out steps, and that body stays as the schedule wrote it."""
+    twice. A loop the schedule does share out steps, and that body stays as the schedule wrote it."""
     if any(isinstance(stmt, Loop) and stmt.step is not None for stmt in body.iter()):
         return body
 

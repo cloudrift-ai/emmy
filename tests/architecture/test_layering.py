@@ -33,8 +33,9 @@ _POST_DECOMPOSITION_ROOTS = (
 
 # The entry points (the normal form, its optimizing half, the expansion of calls, the reading of a stored value as a
 # subroutine over its cells, the kernel the cut reads, with the values of its steps written out and its reductions
-# subroutines, and the kernel's loops in their digits, which the Tile lift reads, or each shared by all that may share
-# it), the order of a kernel's stores and the steps a pass may run on its own.
+# subroutines, and the kernel's loops in their digits), the order of a kernel's stores and the steps a pass may run on
+# its own. The kernel's loops as the Tile lift reads them are written in ``emmy.compiler.ir.loop.shared``, from the
+# key's run and not by a step of normalization.
 _STEPS = (
     "normalize_body",
     "expand_calls",
@@ -43,7 +44,6 @@ _STEPS = (
     "written_out",
     "steps_written_out",
     "loops_in_their_digits",
-    "loops_shared",
     "in_store_order",
     "optimize_body",
     "normalize_lambda_body",

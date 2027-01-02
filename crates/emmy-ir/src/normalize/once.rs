@@ -427,29 +427,6 @@ pub(crate) fn moved_out(body: &Body) -> (Body, HashSet<Name>) {
     out_of_loops(body, &HashSet::new())
 }
 
-/// [`moved_out`] for a body a reader goes on with: a value that costs nothing to repeat, made of coordinates, sizes and
-/// constants alone, stays where it is read. One that leaves a loop takes a copy of those it reads along.
-pub(super) fn work_moved_out(body: &Body) -> Body {
-    fn walk(body: &Body, bound: &HashMap<Name, usize>, free: &mut HashSet<Name>) {
-        for stmt in body.stmts() {
-            let costs = matches!(&**stmt, Statement::Load(_)) || !plain(stmt);
-            let of_none = |name: &Name| !bound.contains_key(name) || free.contains(name);
-            if !costs && reads(stmt).iter().all(of_none) {
-                free.extend(stmt.defines());
-            }
-            for inner in stmt.nested() {
-                walk(&inner, bound, free);
-            }
-        }
-    }
-    let (mut bound, mut stored) = (HashMap::new(), HashSet::new());
-    counted(body, &mut bound, &mut stored);
-    let mut free = HashSet::new();
-    walk(body, &bound, &mut free);
-    free.retain(|name| bound.get(name) == Some(&1));
-    out_of_loops(body, &free).0
-}
-
 /// [`moved_out`], with each value of `free` left where it is read.
 fn out_of_loops(body: &Body, free: &HashSet<Name>) -> (Body, HashSet<Name>) {
     let mut bound: HashMap<Name, usize> = HashMap::new();

@@ -1018,6 +1018,151 @@ pub(super) fn reads(value: &Value) -> u128 {
     table(|t| t.sum_of(at(value)).1.reads)
 }
 
+/// Prototype ([`super::memo`]): values with their free symbols replaced, each put in its one form again through the
+/// table. A fold keeps the form its run gave it: only its operands are replaced.
+pub(super) struct Renamed<'a> {
+    map: &'a dyn Fn(Free) -> Free,
+    /// Whether a sum over a loop is counted again behind the renaming ([`super::fold::summed`]): the way to count it
+    /// follows hashes that read the numbers of the trips around it.
+    again: Option<u64>,
+    /// The number of a loop whose folds within stand as they are: they bind that number for themselves.
+    pub bound: Option<u64>,
+    nodes: WordMap<u32, Value>,
+    terms: WordMap<u32, Value>,
+    sums: WordMap<u32, Value>,
+}
+
+impl<'a> Renamed<'a> {
+    /// With `again`, a sum over a loop is counted again, its trip under that number meanwhile: one no loop has.
+    pub fn by(map: &'a dyn Fn(Free) -> Free, again: Option<u64>) -> Renamed<'a> {
+        Renamed {
+            map,
+            again,
+            bound: None,
+            nodes: WordMap::default(),
+            terms: WordMap::default(),
+            sums: WordMap::default(),
+        }
+    }
+
+    pub fn value(&mut self, value: &Value) -> Value {
+        self.sum(at(value))
+    }
+
+    fn sum(&mut self, sum: u32) -> Value {
+        if let Some(held) = self.sums.get(&sum) {
+            return *held;
+        }
+        let held = table(|t| t.sum_of(sum).0.clone());
+        let mut literal = held.literal.clone();
+        let mut parts: Vec<(u32, Q)> = Vec::new();
+        for (term, by) in &held.terms {
+            let value = self.term(*term);
+            let of = table(|t| t.of(&value).clone());
+            literal = &literal + &(&of.literal * by);
+            parts.extend(
+                of.terms
+                    .into_iter()
+                    .map(|(term, times)| (term, &times * by)),
+            );
+        }
+        let out = table(|t| t.collected(literal, parts));
+        self.sums.insert(sum, out);
+        out
+    }
+
+    fn term(&mut self, term: u32) -> Value {
+        if let Some(held) = self.terms.get(&term) {
+            return *held;
+        }
+        let factors = table(|t| t.term_of(term).0.clone());
+        // A sum over a loop counted again may be the difference of two where it was an atom. Alone in its term it is
+        // that value, and no factor of a product.
+        if let [(node, 1)] = factors[..]
+            && self.again.is_some()
+            && table(|t| matches!(t.node_of(node).0, Node::Fold(..)))
+        {
+            let made = self.node(node);
+            self.terms.insert(term, made);
+            return made;
+        }
+        let mut coefficient = Q::ONE;
+        let mut out: Factors = Vec::new();
+        for (node, times) in factors {
+            let value = self.node(node);
+            let (by, of) = table(|t| t.factors(&value));
+            for _ in 0..times.min(64) {
+                coefficient = &coefficient * &by;
+            }
+            let of: Factors = (of.into_iter())
+                .map(|(node, held)| (node, held.saturating_mul(times)))
+                .collect();
+            out = joined(&out, &of);
+        }
+        let made = table(|t| {
+            let term = t.term(out);
+            t.collected(Q::ZERO, vec![(term, coefficient)])
+        });
+        self.terms.insert(term, made);
+        made
+    }
+
+    fn node(&mut self, node: u32) -> Value {
+        if let Some(held) = self.nodes.get(&node) {
+            return *held;
+        }
+        let held = table(|t| t.node_of(node).0.clone());
+        let out = match held {
+            Node::Fold(_, level, _) if Some(level) == self.bound => table(|t| t.of_atom(node)),
+            Node::Free(of) => free((self.map)(of)),
+            Node::Load(label, place) => {
+                let place: Vec<Value> = place.iter().map(|sum| self.sum(*sum)).collect();
+                load(label, &place)
+            }
+            Node::Op(name, operands) => {
+                let operands: Vec<Value> = operands.iter().map(|sum| self.sum(*sum)).collect();
+                applied(name, &operands)
+            }
+            Node::Most(operands, literal) => {
+                let operands: Vec<Value> = operands.iter().map(|sum| self.sum(*sum)).collect();
+                let literal = literal.map(|sum| self.sum(sum));
+                most(&operands, literal)
+            }
+            Node::Sum(sum) => self.sum(sum),
+            Node::Whole(factors) => {
+                let mut product = whole(1);
+                for (term, times) in factors {
+                    let value = self.term(term);
+                    for _ in 0..times.min(64) {
+                        product = whole_times(&product, &value);
+                    }
+                }
+                product
+            }
+            Node::Fold(fold, level, operands) => {
+                let operands: Vec<Value> = operands.iter().map(|sum| self.sum(*sum)).collect();
+                let open = |scratch: u64| super::fold::renumbered(&operands[0], level, scratch);
+                match (self.again, fold) {
+                    (Some(scratch), Fold::Sum) => {
+                        super::fold::summed(&open(scratch), scratch, &whole(0), &operands[1], true)
+                    }
+                    (Some(scratch), Fold::Terms) => {
+                        let (first, count) = (&operands[1], &operands[2]);
+                        super::fold::summed(&open(scratch), scratch, first, count, false)
+                    }
+                    // A fold binds the number its loop took, so a renaming of that number renames what it binds.
+                    _ => match (self.map)(Free::Trip(level)) {
+                        Free::Trip(to) => folded(fold, to, &operands),
+                        _ => folded(fold, level, &operands),
+                    },
+                }
+            }
+        };
+        self.nodes.insert(node, out);
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
