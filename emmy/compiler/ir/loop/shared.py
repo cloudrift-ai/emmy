@@ -95,7 +95,8 @@ class Graph:
         self.places: dict[int, set] = {}  # the places a load is read at, by its function
         self.taken: set[str] = set()  # the names the kernel holds as it is read
         # A load, by its function: the sets of ranges that may take no trip which a read of it stood under.
-        self.under: dict[int, set[frozenset[str]]] = {}
+        self.under: dict[int, set[tuple[frozenset[str], bool]]] = {}
+        self.folded: set[str] = set()  # the loops a fold runs over
         # Of the key: the first function met of each key function at each list of argument functions, and the
         # functions the text tells apart that the key says are that one, with the order of their arguments.
         # The names of the folds that are read while their loop runs: such a fold has no total to read behind the loop.
@@ -151,8 +152,9 @@ class Graph:
         match = re.fullmatch(r"(-?\w+)\.\.(-?\w+)", re.sub(r"~\d+", "", rng))  # a hint says nothing of a trip
         return bool(match) and any(not re.fullmatch(r"-?\d+", b) and b not in self.vars for b in match.groups())
 
-    def guard(self, frames) -> frozenset[str]:
-        return frozenset(rng for _, rng in frames if self.may_be_empty(rng))
+    def guard(self, frames) -> tuple[frozenset[str], bool]:
+        """The ranges of `frames` that may take no trip, and whether one of the loops is folded."""
+        return frozenset(rng for _, rng in frames if self.may_be_empty(rng)), any(v in self.folded for v, _ in frames)
 
     def find(self, v: str) -> str:
         while self.parent.get(v, v) != v:
@@ -352,6 +354,8 @@ def read(body, told: dict | None = None) -> Graph:
         """The body of a loop: its folds are values of the scope around the outermost loop they fold."""
         items = list(enumerate(loop.body))
         folds = [s for _, s in items if type(s).__name__ == "Accum"]
+        if folds:
+            g.folded.add(frames[-1][0])
         beside = "\n".join(str(s) for _, s in items if type(s).__name__ != "Accum")
         # A fold that a statement of its own loop reads is the fold so far: a value of each trip.
         so_far = {s.name for s in folds if s.name in IDENT.findall(beside)}
@@ -524,22 +528,23 @@ class Writer:
         (d, var), (e, at) = one, other
         return var == at or (self.behind(d, var, e, at, bound) and self.behind(e, at, d, var, bound))
 
-    def loads_allowed(self, inst, ranges: frozenset, memo: dict) -> bool:
+    def loads_allowed(self, inst, ranges: frozenset, memo: dict, outside: frozenset | None = None) -> bool:
         """Whether every load `inst` is computed from may stand under `ranges`: under the ranges that may take no trip
-        of one of the places it was read at. A fold's loads stand in the fold's own loops."""
-        key = (inst, ranges)
+        of one of the places it was read at. A fold's loads stand in the fold's own loops, but one that was read ahead of
+        every fold stays `outside` them: it is no part of what a trip of the fold does."""
+        key = (inst, ranges, outside)
         if key not in memo:
             g, func = self.g, self.g.funcs[inst[0]]
             if inst[0] in g.under:
-                mine = any(alt <= ranges for alt in g.under[inst[0]])
+                mine = any(alt <= (ranges if folded or outside is None else outside) for alt, folded in g.under[inst[0]])
             else:
                 mine = True
             if func[0] == "fold":
                 ph = [g.var("B") for _ in range(func[4])]
                 own = frozenset(r for r in self.ranges_of(inst, ph) if g.may_be_empty(r))
-                memo[key] = mine and self.loads_allowed(self.term_of(inst, ph), ranges | own, memo)
+                memo[key] = mine and self.loads_allowed(self.term_of(inst, ph), ranges | own, memo, ranges if outside is None else outside)
             else:
-                memo[key] = mine and all(self.loads_allowed(dep, ranges, memo) for dep in self.operands(inst))
+                memo[key] = mine and all(self.loads_allowed(dep, ranges, memo, outside) for dep in self.operands(inst))
         return memo[key]
 
     def place(self, demands: list[Demand], bound: list[str], avail: dict, depth: int, ranges=frozenset()) -> None:
