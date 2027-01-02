@@ -124,14 +124,47 @@ pub fn folded(selecting: bool, value: DType) -> DType {
 /// value whose operands do not all say their types has none here, but where the others decide it ([`type_under`]): a
 /// load says its buffer's once the loops are joined.
 pub fn value_types(body: &Body) -> HashMap<Name, DType> {
-    types_of(body, None, &mut Returned::new())
+    types_of(body, None, &mut Returned::new(), &mut |_, _, _| ())
+}
+
+/// The names `body` binds more than once, where it does not bind each at one type it can tell: [`value_types`] gives such a
+/// name the type of one of its values. Each with whether two statements say two types of it.
+pub(crate) fn of_several_types(body: &Body) -> HashMap<Name, bool> {
+    let coordinates = body.axis_names().iter().chain(body.free());
+    let mut met: HashMap<Name, (Option<DType>, Option<DType>)> = coordinates
+        .map(|name| (*name, (Some(DType::I32), None)))
+        .collect();
+    let mut several = HashMap::new();
+    types_of(
+        body,
+        None,
+        &mut Returned::new(),
+        &mut |name, dtype, said| {
+            if let Some((before, first)) = met.get(&name).copied() {
+                if dtype.is_none() || before != dtype {
+                    let two = first.is_some() && said.is_some() && first != said;
+                    *several.entry(name).or_default() |= two;
+                }
+                met.insert(name, (dtype.or(before), first.or(said)));
+            } else {
+                met.insert(name, (dtype, said));
+            }
+        },
+    );
+    several
 }
 
 /// The types of what subroutines return, each read once, by its object and the type of the state it reads a step back.
 pub(crate) type Returned = HashMap<(usize, Option<DType>), Option<DType>>;
 
-/// [`value_types`] of a body that reads a recurrence of the type `state` a step back.
-fn types_of(body: &Body, state: Option<DType>, made: &mut Returned) -> HashMap<Name, DType> {
+/// [`value_types`] of a body that reads a recurrence of the type `state` a step back. `told` takes each name where it is
+/// bound, with the type it has there and the one its statement says.
+fn types_of(
+    body: &Body,
+    state: Option<DType>,
+    made: &mut Returned,
+    told: &mut dyn FnMut(Name, Option<DType>, Option<DType>),
+) -> HashMap<Name, DType> {
     let coordinates = body.axis_names().iter().chain(body.free());
     let mut types: HashMap<Name, DType> = coordinates.map(|name| (*name, DType::I32)).collect();
     let mut literals: HashMap<Name, Expression> = HashMap::new();
@@ -177,8 +210,11 @@ fn types_of(body: &Body, state: Option<DType>, made: &mut Returned) -> HashMap<N
             Some(dtype) => Some(*dtype),
             None => given(),
         };
-        if let Some(dtype) = dtype {
-            types.extend(stmt.defines().into_iter().map(|name| (name, dtype)));
+        for name in stmt.defines() {
+            told(name, dtype, stmt.dtype().copied());
+            if let Some(dtype) = dtype {
+                types.insert(name, dtype);
+            }
         }
     });
     types
@@ -238,7 +274,8 @@ fn returns(sub: &Arc<Subroutine>, state: Option<DType>, made: &mut Returned) -> 
     if let Some(found) = made.get(&key) {
         return *found;
     }
-    let dtype = types_of(&sub.body, state, made).get(&sub.result).copied();
+    let types = types_of(&sub.body, state, made, &mut |_, _, _| ());
+    let dtype = types.get(&sub.result).copied();
     made.insert(key, dtype);
     dtype
 }
