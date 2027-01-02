@@ -11,38 +11,35 @@ GPU-free.
 
 What a restamp keeps is decided per row, never guessed: a target stands for the fresh kernel that writes its outputs,
 and is re-keyed to it when that kernel writes more (the layer regrouped: two stored targets the fresh lowering merges
-are one kernel, stored once, with the rows of both); a target whose outputs took another name (the lift names the
-buffer a recurrence is stored in after the recurrence) stands for the fresh kernel of its own identity, and keeps its
-body and its rows; a target no fresh kernel writes all the outputs of, and none is under another name (the layer
-split), is dropped with its decisions and rows, since a row is a schedule of one kernel, and the fresh kernels that
-write its outputs are added with no row; a decision the fresh parent no longer
-takes the same way (another arm, another number of pieces) is dropped with its pieces' rows, unless only its seam
-keys moved and another cut of the fresh parent stores the values its stored pieces store or mints exactly those pieces
-(:func:`_respelled`), or the parent kept its identity and the cut leaves another number of pieces now: then the pieces
-that stand as stored keep their rows, and a new one has none; a row whose kernel kept its
-identity and whose keys name the same sites keeps its measurement, and one whose kernel was re-keyed, or whose
-scoped keys were re-spelled onto the nearest offered sites or dropped, keeps its schedule and loses its microseconds
-— a proposal, no evidence until a record run on the card measures it again. Re-keyed means the stored body and the
-fresh lowering are two kernels: their exact identities, both computed now, differ. A change to how identity is
-computed therefore re-keys nothing. A kernel that kept its identity keeps its stored body where that body is the fresh
-one up to its buffers' names: one identity can be minted by several parents, each spelling the body's buffers its own
-way. An identity is of a body written out, so a stored body can hold the fresh kernel's identity and keep other
-subroutines, or none where the fresh one keeps some; such a kernel takes the fresh body and is reported re-written,
-its rows as they are. When the decisions
-that name one stored
-piece (two programs' kernel sets sharing a kernel, say) now mint different kernels, the decisions that still mint
-the stored kernel keep it and its rows, whatever order the file lists them in, and every other decision is
-re-pointed to the kernel it mints; so a restamp of one program and of the whole file agree on whether that
-program's kernel set is current. A row's whole-target latency names the kernel set it timed, and is cleared exactly
-when one of those kernels is re-keyed or dropped. A row's scoped schedule keys address sites of the kernel's tile (a
-path from the root, by operand position), and move with them: a key the kernel's fresh tile no longer offers is re-spelled to
-the one offered key of its family and kind one segment away (:func:`_respelled_keys`), and a key that rule cannot map
-to exactly one site is dropped from its row and named, never guessed. A position can also name another site than it
-did, which the new tree alone cannot tell: given what each site computed before (``sites``, which a PTX baseline holds),
-a key follows its site (:func:`_followed_sites`). A row's classic schedule is spelled as the offer
-spells the kernel it builds (:meth:`ClassicScheduleCodec.canonical`) and a key no knob declares is dropped, the
-measurement kept; of the rows on one measurement key stands the one a DB import keeps (:func:`_standing`).
-"""
+are one kernel, stored once, with the rows of both); a target whose outputs took another name (the lift names the buffer
+a recurrence is stored in after the recurrence) stands for the fresh kernel of its own identity, and keeps its body and
+its rows; a target no fresh kernel writes all the outputs of, and none is under another name (the layer split), is
+dropped with its decisions and rows, since a row is a schedule of one kernel, and the fresh kernels that write its
+outputs are added with no row; a decision the fresh parent no longer takes the same way (another arm, another number of
+pieces) is dropped with its pieces' rows, unless only its seam keys moved and another cut of the fresh parent stores the
+values its stored pieces store or mints exactly those pieces (:func:`_respelled`), or the parent kept its identity and
+the cut leaves another number of pieces now: then the pieces that stand as stored keep their rows, and a new one has
+none; a row whose kernel kept its identity and whose keys name the same sites keeps its measurement, and one whose
+kernel was re-keyed, or whose scoped keys were re-spelled onto the nearest offered sites or dropped, keeps its schedule
+and loses its microseconds — a proposal, no evidence until a record run on the card measures it again. Re-keyed means
+the stored body and the fresh lowering are two kernels: their exact identities, both computed now, differ. A change to
+how identity is computed therefore re-keys nothing. A kernel that kept its identity keeps its stored body where that
+body is the fresh one up to its buffers' names: one identity can be minted by several parents, each spelling the body's
+buffers its own way. An identity is of a body written out, so a stored body can hold the fresh kernel's identity and
+keep other subroutines, or none where the fresh one keeps some; such a kernel takes the fresh body and is reported
+re-written, its rows as they are. When the decisions that name one stored piece (two programs' kernel sets sharing a
+kernel, say) now mint different kernels, the decisions that still mint the stored kernel keep it and its rows, whatever
+order the file lists them in, and every other decision is re-pointed to the kernel it mints; so a restamp of one program
+and of the whole file agree on whether that program's kernel set is current. A row's whole-target latency names the
+kernel set it timed, and is cleared exactly when one of those kernels is re-keyed or dropped. A row's scoped schedule
+keys address sites of the kernel's tile (a path from the root, by operand position), and move with them: a key the
+kernel's fresh tile no longer offers is re-spelled to the one offered key of its family and kind one segment away
+(:func:`_respelled_keys`), and a key that rule cannot map to exactly one site is dropped from its row and named, never
+guessed. A position can also name another site than it did, which the new tree alone cannot tell: given what each site
+computed before (``sites``, which a PTX baseline holds), a key follows its site (:func:`_followed_sites`). A row's
+classic schedule is spelled as the offer spells the kernel it builds (:meth:`ClassicScheduleCodec.canonical`) and a key
+no knob declares is dropped, the measurement kept; of the rows on one measurement key stands the one a DB import keeps
+(:func:`_standing`)."""
 
 from __future__ import annotations
 
