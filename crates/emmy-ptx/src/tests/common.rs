@@ -44,7 +44,6 @@ pub fn interface(params: Params) -> Interface {
                 page: None,
                 align: BUFFER_ALIGN,
                 shape: Vec::new(),
-                pair_table: false,
             })
             .collect(),
         ..Interface::default()

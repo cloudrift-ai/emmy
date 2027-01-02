@@ -13,7 +13,7 @@ from emmy.compiler.backend.numpy import NumpyBackend
 from emmy.compiler.dtype import DataType
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.tensor.ir import BitcastOp, CastOp, ElementwiseOp
+from emmy.compiler.ir.tensor.ir import BitcastOp, CastOp, ElementwiseOp, RangeOp
 
 
 def test_datatype_resolution_aliases():
@@ -99,10 +99,10 @@ def test_numpy_backend_bf16_numeric_ops_use_bit_carrier():
 
 def test_numpy_backend_bf16_computed_constant_encodes_values():
     from emmy.compiler.loader.binder import evaluate_source_graph
-    from emmy.compiler.loader.quant import _f4_pair_table
 
     graph = Graph()
-    table = _f4_pair_table(graph, name="pairs", out_name="pairs", dtype=dt.BF16)
-    got = evaluate_source_graph(graph.nodes[table].op.source_graph, {})
-    expected = np.stack((np.tile(dt.F4_VALUES, 16), np.repeat(dt.F4_VALUES, 16)), axis=1)
-    np.testing.assert_array_equal(got, dt.encode_bf16(expected))
+    graph.add_node(RangeOp(start=0, stop=32, step=1, dtype="i32"), [], Tensor("codes", (32,), "i32"), node_id="codes")
+    graph.add_node(ElementwiseOp(op="from_f4e2m1"), ["codes"], Tensor("values", (32,), dt.BF16), node_id="values")
+    graph.outputs = ["values"]
+    # The decode reads the low four bits of an integer, whatever stands above them.
+    np.testing.assert_array_equal(evaluate_source_graph(graph, {}), dt.encode_bf16(np.tile(dt.F4_VALUES, 2)))

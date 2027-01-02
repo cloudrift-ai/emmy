@@ -46,7 +46,7 @@ value too: that is how a trace spells a cache's `keys.to(torch.float32)`. Generi
 pre-fusion reference. A source-free `RangeOp` graph defaults to a CPU tensor; otherwise range construction and scalar-only
 `IndexMapOp` broadcasts follow the supplied input tensors' device. `is_runnable(graph)` is `True` only when every compute
 op and every elementwise operation name has a
-mapping. `GatherOp` supports both elementwise selection and table lookup, including the NVFP4 pair table.
+mapping. `GatherOp` supports both elementwise selection and table lookup.
 `ScatterOp` remains unsupported. Packed FP4 uses a uint8 carrier; FP4 encode rounds to nearest even with saturation
 and preserves signed zero, while decode indexes the 16 representable values. This is a decomposed PyTorch reference,
 not a native NVFP4 matmul implementation. `build_callable(graph, input_tensors)` returns a pure `fn(*tensors)` (scalar constants read inline)

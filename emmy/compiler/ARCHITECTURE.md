@@ -218,12 +218,10 @@ both checkpoint config conventions (modelopt, compressed-tensors `nvfp4-pack-qua
 stay excluded) and dequantizes the packed trio `<key>` + `<key>_scale` (e4m3, read as raw bits) + `<key>_scale_2`
 (f32) for the accuracy twin via `dequantize_nvfp4` — `fuse_nvfp4_scales` collapses the two scale levels into one
 f16 tensor, the format's single rounding point. At graph birth, `spell_quantized_constants` rewrites each NVFP4
-weight constant into its decode cone. The packed-bits constant feeds a pair-table gather; the e4m3 block-scale
-constant and the f32 per-tensor scale (`weight_scale_2`) fuse into one f16 scale that multiplies the gathered
-values, one scale per 16 along the last axis. The 256×2 byte-to-value-pair table is a `ConstantOp` whose
-`source_graph` computes it at bind time; `from_f4e2m1` decodes the code halves inside that subgraph. Like every
-other constant it declares its dtype by NAME, which is what lets a spelled graph round-trip through
-`Graph.to_dict()` — the form the serving-twin trace writes and a golden replay reads back.
+weight constant into its decode cone. A byte of the packed-bits constant is shifted right by `4 * (k % 2)` and
+`from_f4e2m1` decodes the low four bits, so the kernel itself says what a code is worth; the e4m3 block-scale
+constant and the f32 per-tensor scale (`weight_scale_2`) fuse into one f16 scale that multiplies the decoded
+values, one scale per 16 along the last axis.
 
 A contraction (the matmul-shaped node) consuming that cone reads two ways, both fork siblings on the tensor-core
 tier. The general one is the computed-B reading every producer cone gets: loop fusion merges the decode into the
@@ -235,20 +233,20 @@ reference is block-guarded), the weight's bits then copy VERBATIM into a byte sl
 its block scales decode once per block into a small companion slab, and one fragment loader reads both — decoding
 each byte's two codes through a constant value table and applying the block's scale. That table exists for f16 and
 bf16 fragments alike — every e2m1 value is exact in both — so a bf16 trace, which is what Qwen models produce,
-takes the same path. The W8A16 mul-hoist (the scale
-multiply moved out of the reduction loop onto the accumulator) still does not apply: an NVFP4 scale varies along the
-contraction axis, so it does not commute out of the fold. The packed stage's scope is the shape its loader is
+takes the same path. The tensor's own scale is no part of the cone: it does not vary along the contraction axis, so the
+lift takes it behind the sum as it takes a W8A16 weight's (`ir/tile/ARCHITECTURE.md`, storage-decode factors), and what
+the sum reads is the code times its block's scale in units of `PACKED_UNIT`, which f16 and bf16 hold exactly. The packed
+stage's scope is the shape its loader is
 written for — either copy transport, an N-major weight of 16-value blocks under a 16-bit atom whose K step is that
 same 16; anything else declines to the general reading, which computes the same values. A TMA box deposits its byte
 slab dense where cp.async pads each row, so the two forms differ in slab size and row stride, not in what they drain.
-Neither this stage nor the native fp4 cell below reads the pair table: they decode the bytes as e2m1. The kernel says
-that a byte indexes a table and not what the table holds, so the schedule is offered on the shape, and the
-materializer refuses it unless the program binds that table to a constant of the format's own values
-(`loader.binder.is_f4_pair_table`). A search then moves on to its next row, and a pinned schedule fails with the reason.
+This stage and the native fp4 cell below take both codes of a byte, low first, so the reading holds the cone to that
+order: the byte of `k / 2`, shifted by `4 * (k % 2)`. A kernel that reads its codes another way keeps the decode it
+writes.
 
 A block-scaled fp8 weight (one f32 scale per 128x128 block) takes the same stage one step further. Its scale varies
 along the contraction axis too, so the mul-hoist declines it, and the same reading recognizes its cone as a single fp8
-byte per element: the stored fp8 load feeds its own decode cast instead of a pair table. Its bytes copy verbatim at a
+byte per element: the stored fp8 load feeds its own decode cast, with no shift. Its bytes copy verbatim at a
 quarter of a 16-bit slab's traffic, its scales fill an f32 slab once per block — a block holds whole 16-wide atom steps,
 so every drain step reads one scale — and the fragment loader converts each byte pair with the hardware cvt, multiplies
 by the f32 scale and rounds once to the fragment dtype. That is the compute fill's own arithmetic, so the staged form is
@@ -264,7 +262,7 @@ round trip in front of each marked linear, in the same
 shared-vocabulary algebra: per 16-element K block, the e4m3 scale round trip (`to_f8e4m3((amax · 1/6) · 1/s2)`),
 the e2m1 encode over the fused f32 scale with round-to-nearest division even under fast math, the f32→f16 rounding
 of the scale during reconstruction (`fuse_nvfp4_scales` parity), the pair
-pack into an `f4e2m1x2` buffer, and the same pair-table-gather decode chain the weight side spells. Both matmul
+pack into an `f4e2m1x2` buffer, and the same decode chain the weight side spells. Both matmul
 operands then read as one decode-chain shape, the graph's own meaning becomes Σ x̂·ŵ for the marked matmuls, and the
 numpy backend stays the parity oracle for every lowering of it. Two halves spell the round trip, and the split
 decides what reaches memory: equal-valued `input_scale` tensors over one activation share the QUANTIZE (a fused
@@ -283,8 +281,9 @@ block's scale in hardware — registered as the `mma_m16n8k64_e2m1_f32` atom, wh
 A marked matmul reaches it when BOTH operands read as packed decode chains: the schedule offers the atom, the stage
 resolves FOUR byte slabs (both operands' codes, both operands' raw e4m3 block scales), and the drain loads two data
 fragments through the same byte gathers the fp8 k32 atoms use plus one scale register per side. The per-tensor scale
-levels ride the epilogue. Both block-scale slabs always COPY — the cell takes the stored e4m3 byte itself, so the fill
-the 16-bit drain needs for its fused scale has nothing left to evaluate. The codes copy too when they are stored, and
+levels stand behind the sum already, and the epilogue of the cell multiplies in the constant the operands are counted
+in. Both block-scale slabs always COPY — the cell takes the stored e4m3 byte itself, so the fill the 16-bit drain needs
+for its decoded scale has nothing left to evaluate. The codes copy too when they are stored, and
 are compute-FILLED when this matmul's own kernel produces them: loop fusion materializes an activation's fan-out
 point, so an activation read by one kernel keeps its quantize inline, and the fill then evaluates that same cone once
 per slab cell instead of once per output element. Filled codes reach the cell but keep 16-bit traffic on that operand,
@@ -296,12 +295,10 @@ row pad, and the drain's byte gathers conflict on shared-memory banks. On an RTX
 by a byte count on its mbarrier, and a slab this kernel computes has no bytes for TMA to move, so the TMA stage needs
 every operand stored.
 
-That last move is why the native lowering carries a bounded gap rather than the exact oracle every other lowering
-answers to. The declared program applies `f16(block_scale x tensor_scale)` per element — the single fused rounding
-above — and the instruction applies the raw block scale itself with the tensor level factored out, so the two are not
-the same expression and no reassociation connects them. The gap is one f16 rounding of a per-block constant per side,
-about 2^-11 relative; the native path is therefore checked to a tolerance, and every other reading keeps the exact
-check. Dropping the fusion would close it and is recorded as a follow-up.
+Every tile of a packed weight is exact for the stored numbers and not for the kernel as written. The declared program
+applies `f16(block_scale x tensor_scale)` per element, the single fused rounding above, and a sum with the tensor's scale
+behind it never forms that product. The difference is one f16 rounding of a per-block constant per side, about 2^-11
+relative, so the checks against the program hold these tiles to a tolerance.
 
 **Mixed-scheme checkpoints.** A checkpoint may quantize different leaves differently, and the two
 recognizers answer independently rather than exclusively: each asks whether ANY declared weight group is

@@ -126,8 +126,8 @@ def test_decode_f4_single_codes():
     codes = np.arange(16, dtype=np.int32)
     packed = (codes[1::2] << 4 | codes[0::2]).astype(np.uint8)
     np.testing.assert_array_equal(decode_f4(codes), decode_f4x2(packed))
-    with pytest.raises(AssertionError):
-        decode_f4(np.array([16], dtype=np.int32))  # upper bits set
+    # A byte shifted down still holds its other code above the four bits that decode.
+    np.testing.assert_array_equal(decode_f4(codes + 0x70), decode_f4(codes))
     with pytest.raises(AssertionError):
         decode_f4(np.array([1.0]))  # non-integer carrier
 

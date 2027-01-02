@@ -381,9 +381,8 @@ was wrong wholesale — which is why the slab is reshaped rather than the descri
 fill's σ binds **every** tiled output axis, not just the operand's own: the tile
 axis at `tile_base + cell` (masked axes clamp in-bounds) and the SIBLING axis at its block base — a slab is
 CTA-shared across the sibling, so a sibling var can only survive as a value-dead occurrence: a flat-index reshape
-residue on a merged / reshaped weight row, or, in a packed weight's block-scale fill, a per-tensor scale a placement
-cut moved into a workspace the consuming kernel indexes by its outer free axes. Left unbound either would emit the
-unsplit axis name the kernel no longer defines. The same binding covers the gmem-direct fragment read of an
+residue on a merged / reshaped weight row. Left unbound it would emit the unsplit axis name the kernel no longer
+defines. The same binding covers the gmem-direct fragment read of an
 **unstaged** operand (`_MmaOps.read_row` / `read_col`), where the invariance is the warp's rather than the CTA's: an A
 fragment serves every cell of its register row, so its address is n-invariant in value, and a split-K partition that
 placed its `ksplit` coordinate on n is the syntactic occurrence that survives. The staging **decision** does not live
