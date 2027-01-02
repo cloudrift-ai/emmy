@@ -15,9 +15,10 @@ use crate::elementwise::Operation;
 use crate::expr::{Digit, Digits, Expr, Expression, QuasiAffine, SimplifyCtx};
 use crate::normalize::blocks::{divisors, ranged};
 use crate::normalize::{reads_a_fold_of, simplify_in};
+use crate::order::topological_sort;
 use crate::solver::digits::cut;
-use crate::statement::{Accum, Assign, Load, Loop, Statement};
-use crate::types::value_types;
+use crate::statement::{AXIS_NAME, Accum, Assign, DEFINING, Load, Loop, Statement};
+use crate::types::{of_several_types, value_types};
 use crate::{Error, Name, Result};
 
 /// The digits each parameter of a subroutine was cut in, by the object the subroutine is.
@@ -538,6 +539,143 @@ pub(super) fn own_names(body: &Body) -> Result<Body> {
     Ok(within(&made, &mut Vec::new(), &mut 0))
 }
 
+/// `body` with a name of its own for each value whose name stands for values of other types too, inside its subroutines too.
+/// A run reads the type of a value by its name, and two loops side by side may bind one name each. A fold is one value
+/// wherever it is updated, and one that says two types is refused. Where no name is so the body is the one given.
+pub(super) fn types_apart(body: &Body) -> Result<Body> {
+    struct Apart<'a> {
+        several: HashSet<Name>,
+        /// The names bound so far, and every name the body holds.
+        met: HashSet<Name>,
+        taken: HashSet<Name>,
+        /// The names no other value has any more.
+        done: &'a mut HashSet<Name>,
+    }
+    impl Apart<'_> {
+        /// The name of a value bound here under `name`, which reads behind it mean from here on.
+        fn bind(&mut self, name: Name, now: &mut HashMap<Name, Name>) {
+            if !self.several.contains(&name) {
+                return;
+            }
+            let mut own = name;
+            if !self.met.insert(name) {
+                let mut count = 0;
+                while !self.taken.insert(own) {
+                    count += 1;
+                    own = Name::new(&format!("{name}__value{count}"));
+                }
+                self.done.insert(own);
+            }
+            now.insert(name, own);
+        }
+
+        /// `body` where its names mean what `now` says, which is left as it stands behind the last statement, and `open`
+        /// holds the folds of the loops around it.
+        fn scope(&mut self, body: &Body, now: &mut HashMap<Name, Name>, open: &[Name]) -> Body {
+            let stmts = body.stmts().iter().map(|stmt| {
+                let reads = now.clone();
+                let mut open = open.to_vec();
+                match &**stmt {
+                    // A fold is bound by the loop that starts it.
+                    Statement::Accum(_) => {}
+                    Statement::Loop(l) if l.seed => {
+                        let mut folds: Vec<Name> = l.body.escaping_states().into_iter().collect();
+                        folds.retain(|name| !open.contains(name));
+                        folds.sort();
+                        folds.iter().for_each(|name| self.bind(*name, now));
+                        open.extend(folds);
+                    }
+                    _ => (stmt.defines().into_iter()).for_each(|name| self.bind(name, now)),
+                }
+                let nested = stmt.nested();
+                let axes = stmt.binds_axes();
+                let bare = Statement::rebuild_bodies(stmt, vec![Body::new(vec![]); nested.len()]);
+                let named = Statement::rename_roles(&bare, &|roles, name| {
+                    let means = match roles {
+                        _ if roles.contains_any(AXIS_NAME) && axes.contains(&name) => return None,
+                        _ if roles.contains_any(DEFINING) => &*now,
+                        _ => &reads,
+                    };
+                    means.get(&name).copied()
+                });
+                // A rename leaves the length of a loop as it is.
+                let named = match &*named {
+                    Statement::Loop(l) if !l.axis.extent.is_static() => {
+                        let length = l.axis.extent.expression.rename_by(&reads);
+                        let extent = Dim::new(length, l.axis.extent.hint);
+                        Arc::new(Statement::Loop(Loop {
+                            axis: Axis::new(&l.axis.name, extent, l.axis.window.clone()),
+                            ..l.clone()
+                        }))
+                    }
+                    _ => named,
+                };
+                let bodies = nested.iter().map(|body| {
+                    let mut within = now.clone();
+                    for axis in &axes {
+                        within.remove(axis);
+                    }
+                    self.scope(body, &mut within, &open)
+                });
+                Statement::rebuild_bodies(&named, bodies.collect())
+            });
+            Body::new(stmts.collect())
+        }
+    }
+    /// The body with its values apart, and the name `result` has there.
+    fn apart(body: &Body, result: Option<Name>) -> Result<(Body, Option<Name>)> {
+        let (mut body, mut result) = (body.clone(), result);
+        let mut done: HashSet<Name> = HashSet::new();
+        // The type of a value follows from what it reads, so a name may turn out to be so once another one is not. What has
+        // a name of its own is one value, whatever types it is updated at.
+        loop {
+            let (mut several, mut updated) = (of_several_types(&body), None);
+            several.retain(|name, two| {
+                let one = done.contains(name);
+                if one && *two {
+                    updated = Some(*name);
+                }
+                !one
+            });
+            if let Some(name) = updated {
+                return Err(Error::NotTold(format!(
+                    "the fingerprint is not told: one value of two types: {name}"
+                )));
+            }
+            if several.is_empty() {
+                return Ok((body, result));
+            }
+            body = topological_sort(&body)?;
+            let around = body.axis_names().iter().chain(body.free());
+            let met: HashSet<Name> = around.copied().collect();
+            let bound = body.defined().iter().chain(body.defined_states());
+            let taken = bound.copied().chain(met.iter().copied()).collect();
+            let several: HashSet<Name> = several.into_keys().collect();
+            done.extend(several.iter().copied());
+            let mut of = Apart {
+                several,
+                met,
+                taken,
+                done: &mut done,
+            };
+            let mut now = HashMap::new();
+            body = of.scope(&body, &mut now, &[]);
+            result = result.map(|name| now.get(&name).copied().unwrap_or(name));
+        }
+    }
+    let made = body.map_reached(&mut |sub: Arc<Subroutine>| {
+        let (body, result) = apart(&sub.body, Some(sub.result))?;
+        match body.ptr_eq(&sub.body) {
+            true => Ok::<_, Error>(sub),
+            false => {
+                let result = result.unwrap_or(sub.result);
+                Subroutine::new(sub.name, sub.axes.clone(), body, result, sub.seed.clone())
+            }
+        }
+    })?;
+    Ok(apart(&made, None)?.0)
+}
+
 /// `body` with its type on each value that says none and is computed from a quotient. A quotient of whole numbers is held
 /// as a float and a floor quotient as a whole number, which a digit in its place does not say.
 fn quotients_typed(body: &Body) -> Body {
@@ -809,8 +947,92 @@ fn nested(body: &Body, ctx: &SimplifyCtx) -> Body {
 
 #[cfg(test)]
 mod tests {
-    use super::one_by_one;
+    use super::{one_by_one, types_apart};
     use crate::text::parse_body;
+    use crate::text::print::body_text;
+
+    /// What [`types_apart`] makes of `text`.
+    fn apart(text: &str) -> String {
+        body_text(&types_apart(&parse_body(text).unwrap()).unwrap()).unwrap()
+    }
+
+    /// A name of one type stays wherever it is bound, and the body is the one given.
+    #[test]
+    fn names_of_one_type_stay() {
+        let text = "for a in 0..4:\n  f32 v = load X[a]\n  O[a] = v\nfor b in 0..4:\n  f32 v = load Y[b]\n  P[b] = v\n";
+        let body = parse_body(text).unwrap();
+        assert!(types_apart(&body).unwrap().ptr_eq(&body));
+    }
+
+    /// What reads a value reads it under its new name: in a test, in the length of a loop, and behind the loop that folds it.
+    /// The same name ahead of it, or of an axis, is another value.
+    #[test]
+    fn a_read_follows_its_value() {
+        let given = "for a in 0..4:
+  f32 v = load X[a]
+  O[a] = v
+for v in 0..4:
+  P[v] = v
+for b in 0..4:
+  i64 v = load Y[b]
+  for k in 0..v:
+    f32 x = load X[k]
+    f32 s <- add(s, x) over k
+  if v < 2:
+    Q[b] = s
+  for j in v..8:
+    Q[j] = s";
+        let (ahead, behind) = given.split_once("for b").unwrap();
+        let behind = (behind.replace("i64 v", "i64 v__value2"))
+            .replace("0..v:", "0..v__value2:")
+            .replace("if v ", "if v__value2 ")
+            .replace("in v..", "in v__value2..");
+        let ahead =
+            (ahead.replace("f32 v", "f32 v__value1")).replace("O[a] = v", "O[a] = v__value1");
+        assert_eq!(apart(given), format!("{ahead}for b{behind}"));
+    }
+
+    /// A fold that a loop around it updates on is one value with it.
+    #[test]
+    fn a_fold_updated_in_two_loops_is_one_value() {
+        let text = |name: &str| {
+            format!(
+                "for a in 0..4:\n  f16 s = load Z[a]\n  W[a] = s\nfor r in 0..4:\n  for k in 0..8:\n    f32 x = load X[r, k]\n    f32 {name} <- add({name}, x) over k\n  f32 {name} <- add({name}, 1.0) over r\nO[0] = {name}"
+            )
+        };
+        assert_eq!(apart(&text("s")), text("s__value1"));
+    }
+
+    /// One value said to have two types has no key.
+    #[test]
+    fn a_fold_of_two_types_is_refused() {
+        let text = "for k in 0..4:\n  f32 x = load X[k]\n  f32 s <- add(s, x) over k\n  f32 y = load Y[k]\n  bf16 s <- add(s, y) over k\nO[0] = s\n";
+        let refused = types_apart(&parse_body(text).unwrap()).unwrap_err();
+        assert!(
+            refused.to_string().contains("one value of two types: s"),
+            "{refused}"
+        );
+    }
+
+    /// The result of a subroutine is the value it was.
+    #[test]
+    fn a_subroutine_returns_the_value_it_returned() {
+        let text = "sub f(p0 in 0..4) -> v:
+  for k in 0..4:
+    f32 v = load X[p0, k]
+    f32 s <- add(s, v) over k
+  bf16 v = exp(s)
+for a in 0..4:
+  w = call f[X](a)
+  O[a] = w
+";
+        let made = apart(text);
+        assert!(
+            made.contains("-> v__value1:") && made.contains("bf16 v__value1 = exp(s)"),
+            "{made}"
+        );
+        assert!(made.contains("f32 v = load X"), "{made}");
+    }
 
     /// `count` sums over one loop, and as many over the loop around it that each read two of those, `deep` loops in each other.
     fn sums(count: usize, deep: usize) -> String {

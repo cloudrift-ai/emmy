@@ -217,3 +217,176 @@ for a0 in 0..2:
     for a2 in 0..4:
       v0 = call walk[k, v](a0, a1, a2)
       out[a0, a1, a2] = v0
+
+# A value's type is its own. Two nests side by side may give two values one name: the kernel is the one with two names, and
+# another one than the kernel whose first value has the type of the second.
+# kernel
+for a in 0..4:
+  f32 x = load X[a]
+  f32 v = exp(x)
+  O[a] = v
+for b in 0..4:
+  f32 w = load Y[b]
+  bf16 v = exp(w)
+  P[b] = v
+# same
+for a in 0..4:
+  f32 x = load X[a]
+  f32 u = exp(x)
+  O[a] = u
+for b in 0..4:
+  f32 w = load Y[b]
+  bf16 v = exp(w)
+  P[b] = v
+# apart
+for a in 0..4:
+  f32 x = load X[a]
+  bf16 u = exp(x)
+  O[a] = u
+for b in 0..4:
+  f32 w = load Y[b]
+  bf16 v = exp(w)
+  P[b] = v
+
+# The same of a value that says no type, which has the one its operands give it.
+# kernel
+for a in 0..4:
+  f32 x = load X[a]
+  v = exp(x)
+  O[a] = v
+for b in 0..4:
+  f32 w = load Y[b]
+  bf16 v = exp(w)
+  P[b] = v
+# same
+for a in 0..4:
+  f32 x = load X[a]
+  u = exp(x)
+  O[a] = u
+for b in 0..4:
+  f32 w = load Y[b]
+  bf16 v = exp(w)
+  P[b] = v
+# apart
+for a in 0..4:
+  f32 x = load X[a]
+  bf16 u = exp(x)
+  O[a] = u
+for b in 0..4:
+  f32 w = load Y[b]
+  bf16 v = exp(w)
+  P[b] = v
+
+# The same of two sums, and of what reads the first.
+# kernel
+for a in 0..4:
+  for k in 0..8:
+    f16 x = load X[a, k]
+    f32 s <- add(s, x) over k
+  r = s * s
+  O[a] = r
+for b in 0..4:
+  for k in 0..8:
+    f16 y = load Y[b, k]
+    f16 s <- add(s, y) over k
+  P[b] = s
+# same
+for a in 0..4:
+  for k in 0..8:
+    f16 x = load X[a, k]
+    f32 t <- add(t, x) over k
+  r = t * t
+  O[a] = r
+for b in 0..4:
+  for k in 0..8:
+    f16 y = load Y[b, k]
+    f16 s <- add(s, y) over k
+  P[b] = s
+# apart
+for a in 0..4:
+  for k in 0..8:
+    f16 x = load X[a, k]
+    f16 t <- add(t, x) over k
+  r = t * t
+  O[a] = r
+for b in 0..4:
+  for k in 0..8:
+    f16 y = load Y[b, k]
+    f16 s <- add(s, y) over k
+  P[b] = s
+
+# The same of a sum and a value.
+# kernel
+for a in 0..4:
+  for k in 0..8:
+    f16 x = load X[a, k]
+    f32 s <- add(s, x) over k
+  O[a] = s
+for b in 0..4:
+  f16 y = load Y[b]
+  f16 s = exp(y)
+  P[b] = s
+# same
+for a in 0..4:
+  for k in 0..8:
+    f16 x = load X[a, k]
+    f32 t <- add(t, x) over k
+  O[a] = t
+for b in 0..4:
+  f16 y = load Y[b]
+  f16 s = exp(y)
+  P[b] = s
+# apart
+for a in 0..4:
+  for k in 0..8:
+    f16 x = load X[a, k]
+    f16 t <- add(t, x) over k
+  O[a] = t
+for b in 0..4:
+  f16 y = load Y[b]
+  f16 s = exp(y)
+  P[b] = s
+
+# The same where a value is computed from the sum, and both names stand for values of two types.
+# kernel
+for a in 0..4:
+  for k in 0..8:
+    f16 x = load X[a, k]
+    f16 t <- add(t, x) over k
+  f32 n = exp(t)
+  O[a] = n
+for b in 0..4:
+  for k in 0..8:
+    f16 y = load Y[b, k]
+    f32 t <- add(t, y) over k
+  f16 n = exp(t)
+  f32 m = n * t
+  P[b] = m
+# same
+for a in 0..4:
+  for k in 0..8:
+    f16 x = load X[a, k]
+    f16 s <- add(s, x) over k
+  f32 u = exp(s)
+  O[a] = u
+for b in 0..4:
+  for k in 0..8:
+    f16 y = load Y[b, k]
+    f32 t <- add(t, y) over k
+  f16 n = exp(t)
+  f32 m = n * t
+  P[b] = m
+# apart
+for a in 0..4:
+  for k in 0..8:
+    f16 x = load X[a, k]
+    f16 s <- add(s, x) over k
+  f32 u = exp(s)
+  O[a] = u
+for b in 0..4:
+  for k in 0..8:
+    f16 y = load Y[b, k]
+    f16 t <- add(t, y) over k
+  f16 n = exp(t)
+  f32 m = n * t
+  P[b] = m
