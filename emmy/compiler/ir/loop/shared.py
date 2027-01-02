@@ -89,10 +89,11 @@ def sides(text: str) -> list[str]:
 
 def stored_by(stored: str, var: str, loaded: str, at: str, least: int) -> bool:
     """Whether a coordinate `stored`, in the loop `var`, is `least` trips or more past the coordinate `loaded` where the
-    loops `var` and `at` are one, whichever side a choice takes. No trip is ahead of nought."""
+    loops `var` and `at` are one, whichever side a choice takes. No trip is ahead of nought, the side of a choice that
+    nothing uses; a loop whose every trip reads the first one is another matter, and would run its trips in order."""
     ahead = past(stored, var)
     behind = [0 if side == "0" else past(side, at) for side in sides(loaded)]
-    return ahead is not None and all(steps is not None and ahead - steps >= least for steps in behind)
+    return ahead is not None and strip(loaded) != "0" and all(steps is not None and ahead - steps >= least for steps in behind)
 
 
 def paren(text: str) -> str:
