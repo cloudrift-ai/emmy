@@ -73,6 +73,8 @@ import NormalForm.Core.Steps
 import NormalForm.Core.StretchesJson
 import NormalForm.Core.StretchesRead
 import NormalForm.Core.TestSets
+import NormalForm.Core.TestedTrips
+import NormalForm.Core.TestedTripsExamples
 import NormalForm.Core.Text
 import NormalForm.Core.Ties
 import NormalForm.Core.Twist

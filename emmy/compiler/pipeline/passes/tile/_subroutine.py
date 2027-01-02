@@ -56,6 +56,7 @@ from emmy.compiler.ir.stmt import (
     dtype_promote,
     expand_calls,
     loops_in_their_digits,
+    parts_of,
     reductions_outlined,
     steps_written_out,
     written_out,
@@ -1009,7 +1010,10 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = (
         body = outlined(tile)
     stored = [seam for seam in seams if seam.target is not None]
     owning = [seam for seam in seams if seam.outputs]
-    workspaces = {seam.target: f"{root.id}__place_{seam_token(tile, seam.spelling)}_0" for seam in stored}
+    # A value that is some of the cells of another one of the decision is read from that one's workspace, and so is one no
+    # seam names: neither is computed again.
+    parts = parts_of(body, [seam.target for seam in stored])
+    workspaces = {seam.target: f"{root.id}__place_{seam_token(tile, seam.spelling)}_0" for seam in stored if seam.target not in parts}
     held = (*tile.place.serial, *tile.place.free)
     units = tuple(sum(other.extent != 1 for other in held[:at]) for at, axis in enumerate(held) if axis.extent == 1)
     known: dict[Subroutine, object] = {}
@@ -1036,7 +1040,7 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = (
     taken = [name for seam in owning for name in seam.outputs]
     regions = (*(seam.outputs for seam in owning), (*(name for name in renamed if name not in taken), *(tensor.name for tensor in kept)))
     joined = [(producer.target, region.outputs[0]) for producer, region in joins]
-    kernels = _kernels_of(body, workspaces, regions, joined, *cut_subroutines(body, workspaces, orders, last=last))
+    kernels = _kernels_of(body, workspaces, regions, joined, *cut_subroutines(body, workspaces, orders, last=last, parts=parts))
 
     # Each kernel is written as one body from the one the cut is of: the outputs it stores and the values it stores,
     # cut at every value another kernel stores. It forms a kernel like any other, which says for itself what stays a
@@ -1051,7 +1055,7 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = (
         values = (storing_value(*each) for each in stored_at)
         whole = Body((*(stmt for value in values for stmt in value), *storing(body, outputs)))
         others = {target: workspace for target, workspace in workspaces.items() if target not in targets}
-        _, piece = cut_subroutines(whole, others, orders, last=last)
+        _, piece = cut_subroutines(whole, others, orders, last=last, parts=parts)
         own = tuple(workspaces[target] for target in targets)
         pending.append((LoopOp(body=typed(clamped(piece, shapes, own), types)), own, outputs))
     fragment = input_fragment(root, tile.inputs.__getitem__)
