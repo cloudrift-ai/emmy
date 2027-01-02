@@ -374,9 +374,11 @@ reader that takes the code of one for the other has to ask that by itself. `Core
 laws.
 
 **What a run remembers and shares.** A value of a step is remembered under the recurrences being run. A loop with the
-name of one around it takes a name of its own first (`nest::own_names`). A name that a trip binds by a value and that
-the loop folds is refused. A fold starts from what its first update says. A loop whose fold is started again or gone on
-with by a loop within is not split in digits, and one whose fold is started again is a state that each trip carries.
+name of one around it takes a name of its own first (`nest::own_names`). So does a value whose name stands for values
+of other types too (`nest::types_apart`): a run reads the type of a value by its name, and two loops side by side may
+bind one name each. One value that says two types is refused. A name that a trip binds by a value and that the loop
+folds is refused. A fold starts from what its first update says. A loop whose fold is started again or gone on with by
+a loop within is not split in digits, and one whose fold is started again is a state that each trip carries.
 
 **A recurrence is told by what holds in the ranges of its places.** The text does not say the ranges: inside them the
 value at a place is the same whatever they are. A read that may lie outside them is refused, since a test in the step is

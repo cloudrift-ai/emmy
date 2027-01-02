@@ -1383,6 +1383,7 @@ def test_embedded_loop_pins_receive_greedy_output_reference(monkeypatch, tmp_pat
     seen.clear()
     assert _exit_code(lambda: run_module._handle_run_ir(args, FakeBackend, _FakeDump, selection)) == 1
     assert seen == {"want_ref": True, "ref": returned["reference"], "strict_reference": "same-input-greedy"}
+    assert "strict: no PyTorch reference: values not checked" in caplog.text
 
     args.strict_correctness = False
     returned["accuracy_error"] = None
