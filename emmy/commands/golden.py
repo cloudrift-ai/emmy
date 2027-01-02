@@ -89,7 +89,8 @@ def baseline_arguments(parser) -> None:
         "--ptx-baseline",
         metavar="DIR",
         help="Decide every time by the code: a row keeps its measurement when its kernel does the work of the PTX "
-        "`realize --ptx DIR` wrote for it, re-keyed or not, and loses it otherwise. Write the baseline with the "
+        "`realize --ptx DIR` wrote for it, re-keyed or not, and loses it otherwise. A schedule key follows the site it named "
+        "there, where this compiler's place of the same name computes something else. Write the baseline with the "
         "compiler the rows were measured under: it holds the kernels that were timed.",
     )
     parser.add_argument(
@@ -113,11 +114,13 @@ def _restamped(path: Path, document, args) -> tuple:
     (``--ptx-baseline``)."""
     from emmy import config  # noqa: PLC0415
     from emmy.compiler.pipeline.search.golden import restamp  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.golden.realize import baseline_sites  # noqa: PLC0415
     from emmy.compiler.pipeline.search.golden.restamp import carried  # noqa: PLC0415
 
     jobs = getattr(args, "jobs", None)
-    fresh, report = restamp(document, jobs=config.workers() if jobs is None else jobs)
     baseline = getattr(args, "ptx_baseline", None)
+    sites = {} if baseline is None else baseline_sites(Path(baseline), path)
+    fresh, report = restamp(document, jobs=config.workers() if jobs is None else jobs, sites=sites)
     if baseline is None:
         return fresh, report, {}
     fresh, lost = carried(path, document, fresh, report, Path(baseline), jobs=jobs)

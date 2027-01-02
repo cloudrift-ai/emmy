@@ -38,7 +38,9 @@ program's kernel set is current. A row's whole-target latency names the kernel s
 when one of those kernels is re-keyed or dropped. A row's scoped schedule keys address sites of the kernel's tile (a
 path from the root, by operand position), and move with them: a key the kernel's fresh tile no longer offers is re-spelled to
 the one offered key of its family and kind one segment away (:func:`_respelled_keys`), and a key that rule cannot map
-to exactly one site is dropped from its row and named, never guessed. A row's classic schedule is spelled as the offer
+to exactly one site is dropped from its row and named, never guessed. A position can also name another site than it
+did, which the new tree alone cannot tell: given what each site computed before (``sites``, which a PTX baseline holds),
+a key follows its site (:func:`_followed_sites`). A row's classic schedule is spelled as the offer
 spells the kernel it builds (:meth:`ClassicScheduleCodec.canonical`) and a key no knob declares is dropped, the
 measurement kept; of the rows on one measurement key stands the one a DB import keeps (:func:`_standing`).
 """
@@ -56,6 +58,7 @@ from itertools import combinations, product
 from math import prod
 from multiprocessing import get_context
 from pathlib import Path
+from types import MappingProxyType
 
 from emmy import config
 from emmy.compiler import pipeline, provenance
@@ -66,9 +69,11 @@ from emmy.compiler.ir.expression import FunctionCallExpression
 from emmy.compiler.ir.loop.assembly import UnfusableStmt
 from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
-from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, unspelled
+from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_node_key, classic_stage_key, unspelled
 from emmy.compiler.ir.stmt import Accum, Assign, Body, written_out
 from emmy.compiler.ir.tile import TileOp
+from emmy.compiler.ir.tile.ops import loaded_buffers
+from emmy.compiler.ir.tile.path import kind as site_kind
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
@@ -426,7 +431,12 @@ def _ahead(document: GoldenFile, jobs: int) -> _Known:
 
 
 def restamp(
-    document: GoldenFile, *, traced: int | None = None, jobs: int | None = None, known: _Known | None = None
+    document: GoldenFile,
+    *,
+    traced: int | None = None,
+    jobs: int | None = None,
+    known: _Known | None = None,
+    sites: Mapping[int, list[dict[str, str]]] = MappingProxyType({}),
 ) -> tuple[GoldenFile, Report]:
     """The golden rewritten onto the fresh lowering of its programs — of traced program ``traced`` alone when
     given — and what that decided. Kernels outside the selected programs carry through unchanged, and so does a
@@ -441,7 +451,10 @@ def restamp(
 
     With ``jobs`` each program is lowered and its decisions taken again in a process of its own, that many side by side,
     and the outcome is the same to the byte on any number (:func:`_ahead`). Without, all of it runs in this process, and
-    the names inside a kernel can follow what the process lowered before."""
+    the names inside a kernel can follow what the process lowered before.
+
+    ``sites`` says what the schedule keys of a row's kernel named in the tree the row was written in (:func:`site_terms`),
+    by the row's position in the file."""
     if known is None:
         known = _Known() if jobs is None or traced is not None else _ahead(document, jobs)
     ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name or None)
@@ -792,7 +805,18 @@ def restamp(
         tile = tile_of(fresh_row.kernel, fresh_row.bindings) if fresh_row.knobs and spelled_here else None
         offered = None if tile is None else offers(tile, fresh_row.bindings)
         changed = False
+
+        def respell(moved: dict[str, str], dropped: list[str], row=row) -> None:
+            nonlocal changed, fresh_row
+            changed |= bool(dropped) or any(old != new for old, new in moved.items())
+            report.respelled_rows.extend(f"{row.name} {old} -> {new}" for old, new in moved.items() if old != new)
+            report.dropped_keys.extend(f"{row.name}: {key} names no site of {_label(document.kernel(row.kernel))}" for key in dropped)
+            fresh_row = replace(fresh_row, knobs={moved[key]: value for key, value in fresh_row.knobs.items() if key not in dropped})
+
         if offered is not None:
+            if before := sites.get(source):
+                asked = "sites", tile.identity_key(with_io=True), tuple(sorted(fresh_row.bindings.items()))
+                respell(*_followed_sites(fresh_row.knobs, before, known.of(asked, lambda tile=tile: site_terms(tile, ctx))))
             # A key whose site offers one value spells nothing: a row that spells that value says it by leaving it out.
             report.respelled_rows.extend(
                 f"{row.name} {key}={value!r}: its site offers this value alone"
@@ -800,11 +824,7 @@ def restamp(
                 if _alone(key, value, offered)
             )
             fresh_row = replace(fresh_row, knobs={key: value for key, value in fresh_row.knobs.items() if not _alone(key, value, offered)})
-            moved, dropped = _respelled_keys(fresh_row.knobs, offered)
-            changed = bool(dropped) or any(old != new for old, new in moved.items())
-            report.respelled_rows.extend(f"{row.name} {old} -> {new}" for old, new in moved.items() if old != new)
-            report.dropped_keys.extend(f"{row.name}: {key} names no site of {_label(document.kernel(row.kernel))}" for key in dropped)
-            fresh_row = replace(fresh_row, knobs={moved[key]: value for key, value in fresh_row.knobs.items() if key not in dropped})
+            respell(*_respelled_keys(fresh_row.knobs, offered))
         if fresh_row.knobs and (row.kernel in scope or traced is None):
             # A value the kernel builder does not read is spelled as the offer spells the kernel it builds, which keeps
             # the measurement: the kernel is the one measured. A whole-file restamp spells the rows of the kernels it
@@ -1224,6 +1244,57 @@ def _alone(key: str, value: object, offered: Mapping[str, tuple[str, ...]]) -> b
 def _offers(tile: TileOp, ctx) -> dict[str, tuple[str, ...]]:
     """What each schedule key of ``tile``'s kernel offers on ``ctx``'s card, over every term it is offered on."""
     return {key: values for _, each in kernel_offers(tile, ctx) for key, values in each.items()}
+
+
+def site_terms(tile: TileOp, ctx: Context) -> list[dict[str, str]]:
+    """What each schedule key of ``tile`` names, for every term the kernel is offered on: the kind of its site, the length
+    of the site's loop and the loads below it, each coordinate by the lengths of the loops in it. It holds no
+    position and no name of a loop or a value, so two trees that build one kernel say the same of a site wherever it stands. The key of a
+    carried state is the state's content already and is left out."""
+    return [_site_term(problem.tile) for problem, _ in kernel_offers(tile, ctx)]
+
+
+def _site_term(tile) -> dict[str, str]:
+    lengths = {axis.name: str(axis.extent) for axis in tile.axes}
+
+    def coordinate(index) -> str:
+        return " ".join(sorted(lengths.get(word, word if word.isdigit() else "_") for word in re.findall(r"\w+", str(index))))
+
+    def computes(node_id: int) -> str:
+        site = tile.sites[node_id]
+        loads = {f"{_CONTENT.sub('', load.input)}[{'; '.join(map(coordinate, load.index))}]" for load in loaded_buffers(site.node)}
+        return f"{site_kind(site.node)} {lengths.get(site.axis, '-')} {' '.join(sorted(loads))}"
+
+    nodes = ((classic_node_key(tile, family, site), site) for family in ("TILE", "REDUCE") for site in tile.family_sites[family])
+    edges = ((classic_stage_key(tile, edge), edge[0]) for edge in tile.stage_edges)
+    return {key: computes(site) for key, site in (*nodes, *edges)}
+
+
+#: What a buffer's name holds of a kernel's content: the name of a subroutine, and the hash of a buffer of the kernel's own.
+_CONTENT = re.compile(r"(?:_[0-9a-f]{10}__)?s_[0-9a-f]{12}|(?<=_)[0-9a-f]{10}(?=__s_|_)")
+
+
+def _followed_sites(
+    knobs: Mapping[str, object], before: list[dict[str, str]], now: list[dict[str, str]]
+) -> tuple[dict[str, str], list[str]]:
+    """Each key of a row by the key its site has now, and the keys whose name went to another site of the row. ``before``
+    and ``now`` are the kernel's :func:`site_terms` in the tree the row was written in and in this one. Sites that compute
+    the same are taken in their order; where there are more or fewer of them now, and where none computes that any more,
+    the key stands for :func:`_respelled_keys` to place."""
+    was = max(before, key=lambda term: sum(key in term for key in knobs))
+
+    def followed(term: dict[str, str]) -> dict[str, str]:
+        moved = {}
+        for key in knobs:
+            if key in was:
+                old, new = ([k for k in each if family_of(k) == family_of(key) and each[k] == was[key]] for each in (was, term))
+                if len(old) == len(new):
+                    moved[key] = new[old.index(key)]
+        return moved
+
+    moved = max(map(followed, now), key=len)
+    taken = set(moved.values())
+    return {key: moved.get(key, key) for key in knobs}, [key for key in knobs if key not in moved and key in taken]
 
 
 def _respelled_keys(knobs: Mapping[str, object], offered: Collection[str]) -> tuple[dict[str, str], list[str]]:

@@ -491,7 +491,7 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   fresh kernel writes is dropped with its rows. A golden the restamp leaves unchanged is current; `emmy golden check`
   and the suite ask exactly that. Given a PTX baseline (`--ptx-baseline`, written by `emmy golden realize --ptx` before
   the change), the restamp decides each time by the code: a row keeps its measurement exactly when its kernel compiles
-  to the same bytes.
+  to the same bytes. Its schedule keys follow the sites they named in the baseline.
 - **Evidence** — A compatible recorded measurement used to select between candidates: a tune database row — a
   `run --bench` writes its rows there, and a golden file's rows are imported there before a compile picks. A row is
   evidence for the kernel whose exact identity it is keyed by, and for the same kernel in another spelling, which its
