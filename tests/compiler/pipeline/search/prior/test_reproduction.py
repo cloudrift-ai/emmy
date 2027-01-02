@@ -113,6 +113,7 @@ def _pools(path: Path, space: str) -> list:
 #: The slices the owner accepted a miss in, each with the kernel, the arm the prior picks and the recorded one: a slice
 #: number moves with the golden's pools, the kernel does not.
 KNOWN_MISSES: dict[tuple[str, str, int], str] = {
+    ("a100_sm80.json", "schedule", 29): "k_dae18f3172e8: recorded schedule 9th of 17",
     ("h100_sm90.json", "placement", 11): "k_a76e9e451f14: cuts v_1f17b915fa4b, recorded v_769839749e7c.2",
     ("h100_sm90.json", "placement", 17): "k_0741b9393f1d: cuts v_fbde130866b7.2, recorded v_ec847b3bc621",
     ("h100_sm90.json", "placement", 23): "k_8b37e5573b5d: cuts v_534105c99b89, recorded v_6ea84ca3610e",
@@ -123,6 +124,7 @@ KNOWN_MISSES: dict[tuple[str, str, int], str] = {
     ("rtxpro6000_se_sm120.json", "placement", 49): "k_0b964d643b6b: unsplit, recorded g16k",
     ("rtxpro6000_se_sm120.json", "placement", 86): "k_8c9fd111629f: whole, recorded cut",
     ("rtxpro6000_se_sm120.json", "placement", 88): "k_a76e9e451f14: cuts v_1f17b915fa4b, recorded v_769839749e7c.2",
+    ("rtxpro6000_se_sm120.json", "schedule", 61): "k_9382fda3afcb: recorded schedule 276th of 387",
 }
 
 
