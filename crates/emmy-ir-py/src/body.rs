@@ -1176,17 +1176,20 @@ fn declared(buffers: &HashMap<String, String>) -> PyResult<emmy_ir::fingerprint:
 /// The fingerprint of a kernel (`emmy_ir::fingerprint`) as 32 hex digits, the hash of what it stores: with `named`, its buffers told by their
 /// names, else its key, which follows no name. With no `cells` it is taken as a key is, with every trip free;
 /// `"every"` asks for the run over every cell. `buffers` maps a buffer to the dtype it is declared at: a cell is loaded at that type and a store rounds to it. A kernel the run does not
-/// cover raises `NotTold`, which names what it met.
+/// cover raises `NotTold`, which names what it met. With `real` the run takes the laws of real numbers too
+/// (`emmy_ir::fingerprint::under_real_laws`): the text is then the same for two kernels that differ in a rounding
+/// alone, and it is no key.
 #[pyfunction]
-#[pyo3(signature = (body, limit, named, cells=None, buffers=HashMap::new()))]
+#[pyo3(signature = (body, limit, named, cells=None, buffers=HashMap::new(), real=false))]
 pub fn fingerprint(
     body: &Bound<'_, PyAny>,
     limit: u64,
     named: bool,
     cells: Option<&str>,
     buffers: HashMap<String, String>,
+    real: bool,
 ) -> PyResult<String> {
-    use emmy_ir::fingerprint::{Cells, Kernel, by_name, fingerprint_of, key_of};
+    use emmy_ir::fingerprint::{Cells, Kernel, by_name, fingerprint_of, key_of, under_real_laws};
     let body = PyBody::from_iterable(body)?;
     let buffers = declared(&buffers)?;
     let told = |kernel: Kernel| match named {
@@ -1202,7 +1205,11 @@ pub fn fingerprint(
             )));
         }
     };
-    let found = told(Kernel::of(&body, &buffers, limit, cells));
+    let kernel = Kernel::of(&body, &buffers, limit, cells);
+    let found = match real {
+        true => under_real_laws(|| told(kernel)),
+        false => told(kernel),
+    };
     Ok(found.py()?.text())
 }
 

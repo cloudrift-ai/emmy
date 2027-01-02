@@ -153,6 +153,8 @@ const TERMS: usize = 1 << 12;
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
+    /// Whether the runs of this thread take the laws of real numbers too.
+    static REAL: Cell<bool> = const { Cell::new(false) };
     /// Set where a value passed one of the limits. The run is refused then, whatever it goes on to.
     static PAST: Cell<bool> = const { Cell::new(false) };
     static TABLE: RefCell<Table> = RefCell::new(Table::default());
@@ -757,12 +759,23 @@ pub(super) fn load(label: u64, place: &[Value]) -> Value {
     table(|t| t.atom(Node::Load(label, place.iter().map(at).collect())))
 }
 
-/// PROTOTYPE: whether the run takes the laws of real numbers too: a product is multiplied out, `exp` of a sum is a
-/// product, a quotient is a product by a reciprocal, and a factor that a loop does not move leaves its sum. Such a
-/// key says that two values are one number where nothing rounds. It is no identity of a kernel.
+/// Whether the run takes the laws of real numbers too ([`super::under_real_laws`]): a product is multiplied out, `exp`
+/// of a sum is a product, a quotient is a product by a reciprocal, a factor that a loop does not move leaves its sum,
+/// a float type rounds nothing, and 8-bit float bits decode to the number a load of them is.
 pub(super) fn real() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("EMMY_EXPERIMENT_REAL_KEY").is_some())
+    REAL.get()
+}
+
+/// `work` with the laws of real numbers on, as they were behind it.
+pub(super) fn with_real_laws<T>(work: impl FnOnce() -> T) -> T {
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            REAL.set(self.0);
+        }
+    }
+    let _back = Back(REAL.replace(true));
+    work()
 }
 
 const EXP: &str = "exp";
@@ -778,7 +791,7 @@ fn power(value: &Value, count: u64) -> Value {
     (1..count).fold(*value, |out, _| times(&out, value))
 }
 
-/// PROTOTYPE: `exp` of a sum as the product of `exp` of each of its terms, a whole multiple of a term as a power.
+/// Under the real laws: `exp` of a sum as the product of `exp` of each of its terms, a whole multiple of a term as a power.
 fn real_exp(of: &Value) -> Value {
     let held = table(|t| t.of(of).clone());
     let mut out = match held.literal.is_zero() {
@@ -803,7 +816,7 @@ fn real_exp(of: &Value) -> Value {
     out
 }
 
-/// PROTOTYPE: one over `value`: of a product, the product of one over each factor, and of `exp` the `exp` of the
+/// Under the real laws: one over `value`: of a product, the product of one over each factor, and of `exp` the `exp` of the
 /// operand turned.
 fn real_reciprocal(value: &Value) -> Value {
     let held = table(|t| t.of(value).clone());
@@ -899,7 +912,7 @@ impl Table {
         self.value(sum)
     }
 
-    /// PROTOTYPE: the product of two values with each term of one times each term of the other, where that is not
+    /// Under the real laws: the product of two values with each term of one times each term of the other, where that is not
     /// long.
     fn multiplied_out(&mut self, one: &Value, two: &Value) -> Value {
         let (a, b) = (self.of(one).clone(), self.of(two).clone());
@@ -913,7 +926,10 @@ impl Table {
                 out.push((*term, by * &b.literal));
             }
             for (other, times) in &b.terms {
-                let factors = joined(&self.term_of(*term).0.clone(), &self.term_of(*other).0.clone());
+                let factors = joined(
+                    &self.term_of(*term).0.clone(),
+                    &self.term_of(*other).0.clone(),
+                );
                 out.push((self.term(factors), by * times));
             }
         }

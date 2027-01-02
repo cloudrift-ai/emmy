@@ -808,7 +808,7 @@ fn summed_from(
     })
 }
 
-/// PROTOTYPE: the sum of a part that the trip moves, with each factor the trip does not move taken out of the sum.
+/// Under the real laws: the sum of a part that the trip moves, with each factor the trip does not move taken out of the sum.
 fn factored(part: &Value, level: u64, first: &Value, count: &Value, sure: bool) -> Value {
     let split = table(|t| {
         let held = t.of(part).clone();

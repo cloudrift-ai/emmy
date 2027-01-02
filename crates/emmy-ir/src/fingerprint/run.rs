@@ -1298,8 +1298,11 @@ impl<'a> Run<'a> {
         if exact.is_literal() || (collected.is_none() && self.is_flag(&exact)) {
             return Typed::of(exact, Ty::Of(dtype));
         }
-        // PROTOTYPE: among real numbers a float type rounds nothing.
-        if symbol::on() && symbol::real() && [DType::F16, DType::BF16, DType::F32, DType::F64].contains(&dtype) {
+        // Among real numbers a float type rounds nothing.
+        if symbol::on()
+            && symbol::real()
+            && [DType::F16, DType::BF16, DType::F32, DType::F64].contains(&dtype)
+        {
             return Typed {
                 value: exact,
                 ty: Ty::Of(dtype),
