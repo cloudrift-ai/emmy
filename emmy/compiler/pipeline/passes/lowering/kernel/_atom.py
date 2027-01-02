@@ -1794,7 +1794,7 @@ def _staged(ops: _AtomOps, cells, offset, mn: tuple[Side, Side]):
                 stage.bk_elems,
                 mn,
                 cta,
-                ops.slab_swizzles(mn, elem.nbytes),
+                ops.slab_swizzles(mn, elem.nbytes, elems=ops.fill_elems()),
                 ops.channels,
                 ops.cone,
                 ops.inputs,
@@ -1803,7 +1803,7 @@ def _staged(ops: _AtomOps, cells, offset, mn: tuple[Side, Side]):
                 axes=ops.axes,
                 b_atoms=ops.b_atoms(mn),
                 pads=ops.slab_pads(),
-                elems=ops.slab_elems(),
+                elems=ops.fill_elems(),
             )
         common = dict(slab_dtype=elem, cta=cta)
         if stage.transport == "smem-tma":
@@ -2137,7 +2137,11 @@ class _AtomOps:
             return _staged(self, cells, offset, mn)
         return _contract_kloop(self.c, cells, **self.gmem_leaves(offset, mn))
 
-    def slab_swizzles(self, mn, elem_bytes: int) -> tuple[str, str]:  # noqa: ARG002
+    def fill_elems(self) -> tuple:
+        """Per-operand slab element dtypes for the compute fill; defaults to :meth:`slab_elems`."""
+        return self.slab_elems()
+
+    def slab_swizzles(self, mn, elem_bytes: int, *, elems: tuple | None = None) -> tuple[str, str]:  # noqa: ARG002
         """The per-operand TMA smem swizzle modes for the ``(A, B)`` slabs — ``NONE`` on this
         base: only a drain that applies the matching address XOR may read a swizzled slab, and
         the scalar tier's plain-``Load`` drain doesn't (:class:`_MmaOps` overrides)."""
@@ -2171,15 +2175,47 @@ class _MmaOps(_AtomOps):
         atoms' byte operands)."""
         return self.tile.atom.operand_dtype("a")
 
-    def slab_elems(self) -> tuple:
-        """Per-operand slab element dtypes (``AtomKind.slab_dtype``): a 1-byte (fp8-stored) operand keeps
-        the STORAGE dtype where the drain converts (W8A16) or repacks (the k32 atoms). Mirrors the resolver's dtype
-        legality (``schedule.staging.resolve_warp_stage``), so a mismatch that staged would already
-        have declined there."""
+    def fill_elems(self) -> tuple:
+        """Per-operand slab element dtypes for the compute fill (``AtomKind.slab_dtype``).
+        Matches ``resolve_fill_stage`` / ``b_slab_dtype`` so a stored-f32 operand keeps its
+        per-cell converting fill with alignment checks on ``d1/smem``."""
         out = []
         for edge, role in ((self.c.operands[0], "a"), (self.c.operands[1], "b")):
             t = self.inputs.get(edge.as_slab().load.input) if self.inputs and edge.as_slab() is not None else None
             out.append(self.tile.atom.slab_dtype(role, None if t is None else t.dtype))
+        return tuple(out)
+
+    def slab_elems(self) -> tuple:
+        """Per-operand slab element dtypes for copied transports: ``AtomKind.slab_dtype`` plus
+        the W32A16 form (an f32 operand under a non-wgmma, non-Volta 16-bit atom stages an f32
+        slab verbatim and converts per element in the cooperative gather drain). Mirrors the
+        resolver's dtype legality (``schedule.staging.resolve_warp_stage``)."""
+        atom = self.tile.atom
+        out = []
+        for edge, role in ((self.c.operands[0], "a"), (self.c.operands[1], "b")):
+            t = self.inputs.get(edge.as_slab().load.input) if self.inputs and edge.as_slab() is not None else None
+            dt = atom.slab_dtype(role, None if t is None else t.dtype)
+            if (
+                t is not None
+                and t.dtype.nbytes == 4
+                and atom.operand_dtype(role).nbytes == 2
+                and not atom.is_wgmma
+                and atom.fragment_layout != "m8n8k4"
+            ):
+                dt = t.dtype
+            out.append(dt)
+        return tuple(out)
+
+    def _gather_slabs(self, operands) -> tuple[bool, ...]:
+        """Per-operand flag for the cooperative gather drain (replacing ``ldmatrix``): any
+        1-byte slab (fp8/nvfp4) or any slab whose element width differs from the atom's operand
+        dtype (W32A16 f32 under a 16-bit atom)."""
+        roles = ("a", *("b",) * (len(operands) - 1))
+        out = []
+        for op, role in zip(operands, roles, strict=True):
+            atom_bytes = self.tile.atom.operand_dtype(role).nbytes
+            elem_bytes = getattr(op, "elem_bytes", None) or atom_bytes
+            out.append(elem_bytes == 1 or elem_bytes != atom_bytes)
         return tuple(out)
 
     def carried_drain(self, operands, mn):
@@ -2199,7 +2235,7 @@ class _MmaOps(_AtomOps):
             ki="_ki",
             swizzles=tuple(getattr(op, "swizzle", "NONE") for op in operands),
             trans=tuple(getattr(op, "trans", False) for op in operands),
-            byte_slabs=tuple((getattr(op, "elem_bytes", None) or self.tile.atom.operand_dtype("a").nbytes) == 1 for op in operands),
+            byte_slabs=self._gather_slabs(operands),
             pads=tuple(getattr(op, "pad_cols", 0) for op in operands),
             frag_ns=self.frag_ns,
             parts=True,
@@ -2248,7 +2284,7 @@ class _MmaOps(_AtomOps):
             reg_depth=self.stage.reg_depth,
             swizzles=tuple(getattr(op, "swizzle", "NONE") for op in operands),
             trans=tuple(getattr(op, "trans", False) for op in operands),
-            byte_slabs=tuple((getattr(op, "elem_bytes", None) or self.tile.atom.operand_dtype("a").nbytes) == 1 for op in operands),
+            byte_slabs=self._gather_slabs(operands),
             pads=tuple(getattr(op, "pad_cols", 0) for op in operands),
             frag_ns=self.frag_ns,
             scales=tuple(self._drain_scale(op) for op in operands),
@@ -2270,7 +2306,7 @@ class _MmaOps(_AtomOps):
             return False
         return mn[0].reg % 2 == 0 and mn[1].reg % 2 == 0
 
-    def slab_swizzles(self, mn, elem_bytes: int) -> tuple[str, ...]:  # noqa: ARG002 — per-operand widths come from slab_elems
+    def slab_swizzles(self, mn, elem_bytes: int, *, elems: tuple | None = None) -> tuple[str, ...]:  # noqa: ARG002
         """The smem swizzle mode per operand slab, from each slab's inner (contiguous) row
         span — A's is ``bk_elems`` (the K chunk), B's ``tile_n``. TMA applies the mode in
         hardware (in-copy); the cp.async transport applies the identical XOR in software on
@@ -2311,7 +2347,8 @@ class _MmaOps(_AtomOps):
                 ),
             )
         b_inner = self.stage.bk_elems if self.c.as_contraction().b_trans else mn[1].tile // self.b_atoms(mn)
-        return tuple(self.slab_swizzle(inner, e.nbytes) for e, inner in zip(self.slab_elems(), (self.stage.bk_elems, b_inner), strict=True))
+        slab_types = self.slab_elems() if elems is None else elems
+        return tuple(self.slab_swizzle(inner, e.nbytes) for e, inner in zip(slab_types, (self.stage.bk_elems, b_inner), strict=True))
 
     def b_atoms(self, mn) -> int:
         """``tile_n / 64`` for an N-contiguous B a ``wgmma`` descriptor reads — the MN-major canonical
