@@ -156,7 +156,9 @@ computed and how long it is kept.
   to the boundary.
 
 The IR `ARCHITECTURE.md` owns the contract and says where the code still breaks it;
-`tests/architecture/test_layering.py` pins the entries and names each such place.
+`tests/architecture/test_layering.py` pins the entries and names each such place, and
+`tests/compiler/passes/test_lift_keeps_the_computation.py` holds every tile the lift forms to the numbers its kernel
+stores.
 
 ## Compiler Invariant: Kernel Facts Are Computed, Never Stored
 

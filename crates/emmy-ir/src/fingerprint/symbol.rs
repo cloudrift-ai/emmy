@@ -153,6 +153,8 @@ const TERMS: usize = 1 << 12;
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
+    /// Whether the runs of this thread take the laws of real numbers too.
+    static REAL: Cell<bool> = const { Cell::new(false) };
     /// Set where a value passed one of the limits. The run is refused then, whatever it goes on to.
     static PAST: Cell<bool> = const { Cell::new(false) };
     static TABLE: RefCell<Table> = RefCell::new(Table::default());
@@ -757,7 +759,100 @@ pub(super) fn load(label: u64, place: &[Value]) -> Value {
     table(|t| t.atom(Node::Load(label, place.iter().map(at).collect())))
 }
 
+/// Whether the run takes the laws of real numbers too ([`super::under_real_laws`]): a product is multiplied out, `exp`
+/// of a sum is a product, a quotient is a product by a reciprocal, a factor that a loop does not move leaves its sum,
+/// a float type rounds nothing, and 8-bit float bits decode to the number a load of them is.
+pub(super) fn real() -> bool {
+    REAL.get()
+}
+
+/// `work` with the laws of real numbers on, as they were behind it.
+pub(super) fn with_real_laws<T>(work: impl FnOnce() -> T) -> T {
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            REAL.set(self.0);
+        }
+    }
+    let _back = Back(REAL.replace(true));
+    work()
+}
+
+const EXP: &str = "exp";
+const QUOTIENT: &str = "quotient";
+const RECIPROCAL: &str = "reciprocal";
+
+fn atom_of(name: &str, operands: &[Value]) -> Value {
+    table(|t| t.atom(Node::Op(Name::new(name), operands.iter().map(at).collect())))
+}
+
+/// `value` taken `times` times as a factor.
+fn power(value: &Value, count: u64) -> Value {
+    (1..count).fold(*value, |out, _| times(&out, value))
+}
+
+/// Under the real laws: `exp` of a sum as the product of `exp` of each of its terms, a whole multiple of a term as a power.
+fn real_exp(of: &Value) -> Value {
+    let held = table(|t| t.of(of).clone());
+    let mut out = match held.literal.is_zero() {
+        true => whole(1),
+        false => atom_of(EXP, &[table(|t| t.literal(held.literal.clone()))]),
+    };
+    for (term, by) in &held.terms {
+        let one = table(|t| t.one_term(*term));
+        let count = by.abs();
+        let factor = match count.is_whole() && count.as_float() <= 8.0 {
+            true => {
+                let one = match by.is_negative() {
+                    true => table(|t| t.by_number(&one, &Q::whole(-1))),
+                    false => one,
+                };
+                power(&atom_of(EXP, &[one]), count.as_float() as u64)
+            }
+            false => atom_of(EXP, &[table(|t| t.by_number(&one, by))]),
+        };
+        out = times(&out, &factor);
+    }
+    out
+}
+
+/// Under the real laws: one over `value`: of a product, the product of one over each factor, and of `exp` the `exp` of the
+/// operand turned.
+fn real_reciprocal(value: &Value) -> Value {
+    let held = table(|t| t.of(value).clone());
+    let ([(term, by)], true) = (&held.terms[..], held.literal.is_zero()) else {
+        return atom_of(RECIPROCAL, &[*value]);
+    };
+    let mut out = table(|t| t.literal(by.over()));
+    for (node, count) in table(|t| t.term_of(*term).0.clone()) {
+        let factor = match table(|t| t.node_of(node).0.clone()) {
+            Node::Op(name, of) if name.as_str() == EXP && of.len() == 1 => {
+                let turned = table(|t| {
+                    let of = t.value(of[0]);
+                    t.by_number(&of, &Q::whole(-1))
+                });
+                real_exp(&turned)
+            }
+            Node::Op(name, of) if name.as_str() == RECIPROCAL && of.len() == 1 => {
+                table(|t| t.value(of[0]))
+            }
+            _ => atom_of(RECIPROCAL, &[table(|t| t.of_atom(node))]),
+        };
+        out = times(&out, &power(&factor, count.min(64)));
+    }
+    out
+}
+
 pub(super) fn applied(name: Name, operands: &[Value]) -> Value {
+    if real() {
+        match (name.as_str(), operands) {
+            (EXP, [of]) if !is_literal(of) => return real_exp(of),
+            (QUOTIENT, [x, y]) => return times(x, &real_reciprocal(y)),
+            // The number that 8-bit float bits hold is the number a load of them at that type is.
+            ("from_f8e4m3" | "from_f8e5m2", [bits]) => return *bits,
+            _ => {}
+        }
+    }
     let mut operands = operands.to_vec();
     if name.as_str() == EQUAL {
         operands.sort_by_key(|operand| operand.word);
@@ -798,6 +893,7 @@ pub(super) fn times(one: &Value, two: &Value) -> Value {
         true => multiplied(by, of),
         false => table(|t| match t.by_answers(one, two) {
             Some(product) => product,
+            None if real() => t.multiplied_out(one, two),
             None => t.plain_times(one, two),
         }),
     }
@@ -814,6 +910,33 @@ impl Table {
         let term = self.term(joined(&one, &two));
         let sum = self.sum(Q::ZERO, vec![(term, &a * &b)]);
         self.value(sum)
+    }
+
+    /// Under the real laws: the product of two values with each term of one times each term of the other, where that is not
+    /// long.
+    fn multiplied_out(&mut self, one: &Value, two: &Value) -> Value {
+        let (a, b) = (self.of(one).clone(), self.of(two).clone());
+        let parts = |sum: &Sum| sum.terms.len() + usize::from(!sum.literal.is_zero());
+        if parts(&a) * parts(&b) > SPREAD || parts(&a) * parts(&b) == 1 {
+            return self.plain_times(one, two);
+        }
+        let mut out: Vec<(u32, Q)> = Vec::new();
+        for (term, by) in &a.terms {
+            if !b.literal.is_zero() {
+                out.push((*term, by * &b.literal));
+            }
+            for (other, times) in &b.terms {
+                let factors = joined(
+                    &self.term_of(*term).0.clone(),
+                    &self.term_of(*other).0.clone(),
+                );
+                out.push((self.term(factors), by * times));
+            }
+        }
+        if !a.literal.is_zero() {
+            out.extend(b.terms.iter().map(|(term, by)| (*term, by * &a.literal)));
+        }
+        self.collected(&a.literal * &b.literal, out)
     }
 
     /// The product of two values that multiply tests. A test is one or nought, so the product is the one that each answer

@@ -751,3 +751,19 @@ def test_distribution_is_stated_once_in_the_table_of_operations() -> None:
     readings = (_REPO_ROOT / "crates" / "emmy-pure" / "src" / "readings.rs").read_text()
     assert "op.distributes_over(plus)" in readings and "fn distributes_over" not in readings
     assert '"multiply"' not in (_REPO_ROOT / "emmy" / "compiler" / "ir" / "elementwise.py").read_text().split("_SEMIRING")[1].split("\n")[0]
+
+
+def test_the_key_under_the_laws_of_real_numbers_joins_no_evidence() -> None:
+    """A run of the key under the laws of real numbers says that two kernels differ in a rounding alone. It is no
+    identity: a measured row of one is no evidence for the other. So no code of the compiler asks for it, only a test
+    that holds a rewriting to its kernel, and the crate gives it through one entry."""
+    asked = [
+        str(py.relative_to(_REPO_ROOT))
+        for py in sorted((_REPO_ROOT / "emmy").rglob("*.py"))
+        if re.search(r"\breal\s*=\s*True\b", py.read_text())
+    ]
+    assert asked == [], "the compiler joins kernels by the key alone"
+    callers = [
+        str(rs.relative_to(_REPO_ROOT)) for rs in sorted((_REPO_ROOT / "crates").rglob("*.rs")) if "under_real_laws(" in rs.read_text()
+    ]
+    assert sorted(callers) == ["crates/emmy-ir-py/src/body.rs", "crates/emmy-ir/src/fingerprint/mod.rs"]

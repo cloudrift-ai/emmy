@@ -15,6 +15,13 @@
 //! loop is taken, on numbers in place of symbols ([`every`], [`model`]). It shares the reading of the statements with the
 //! key and none of its values, and it is what the key is held to.
 //!
+//! A run may take the laws of real numbers too ([`under_real_laws`]). What it gives then is no key: it says that two
+//! kernels store the same numbers where nothing rounds, which is what a rewriting that changes a rounding keeps, and
+//! it joins no evidence. A product is multiplied out, `exp` of a sum is a product, a quotient is a product by a
+//! reciprocal, a factor that a loop does not move leaves its sum, a float type rounds nothing, and 8-bit float bits
+//! decode to the number a load of them is. Where a product would be long it is left as it is, so a match may be
+//! lost and none is made.
+//!
 //! A key decides whether two kernels are one, and says which buffer and which size of one is which of the other
 //! ([`labelled`]). What the run does not cover it refuses by name, as [`Error::NotTold`]. With its trips
 //! free that is a load of a buffer the kernel stores, two stores that may meet in one cell, an infinity that may give
@@ -381,6 +388,12 @@ fn under_labels(kernel: Kernel, seed: &dyn Fn(Name) -> u64) -> Result<Fingerprin
     Ok(found.expect("what was read"))
 }
 
+/// `work` with every run of a key in it under the laws of real numbers too (the module's doc). What such a run gives
+/// is the same for two kernels that differ in a rounding alone. It is no identity of a kernel.
+pub fn under_real_laws<T>(work: impl FnOnce() -> T) -> T {
+    symbol::with_real_laws(work)
+}
+
 /// The fingerprint of `body`, its trips free and its buffers told by the labels of `seed`.
 pub fn fingerprint(body: &Body, seed: &dyn Fn(Name) -> u64, limit: u64) -> Result<Fingerprint> {
     fingerprint_of(Kernel::of(body, &Buffers::new(), limit, Cells::Free), seed)
@@ -533,6 +546,87 @@ mod tests {
         let body = parse_body(text).unwrap();
         let found = fingerprint_of(asked(&body, 1_000_000, Cells::Every), &by_name);
         found.unwrap().text()
+    }
+
+    /// Whether the kernels `one` and `other` store the same by the key's own laws, and by those of real numbers too.
+    fn one_kernel(one: &str, other: &str) -> (bool, bool) {
+        let told = |text: &str| {
+            fingerprint(&parse_body(text).unwrap(), &by_name, 1_000_000)
+                .unwrap()
+                .text()
+        };
+        let real = |text: &str| under_real_laws(|| told(text));
+        (told(one) == told(other), real(one) == real(other))
+    }
+
+    /// Under the laws of real numbers two kernels that differ in a rounding alone store the same: a product of sums
+    /// multiplied out, `exp` of a sum as a product, a factor that a loop does not move behind its sum, and so two
+    /// loops where the second reads the result of the first as plain sums in one loop. The key's own laws keep each
+    /// pair apart, and the real ones keep apart what is another number.
+    #[test]
+    fn the_laws_of_real_numbers_join_what_differs_in_a_rounding_alone() {
+        let rows = "for i in 0..8:\n";
+        let softmax = format!(
+            "{rows}  for k in 0..64:\n    f32 s = load x[i, k]\n    m <- maximum(m, s) over k\n  for j in 0..64:\n    f32 t = load x[i, j]\n    u = t - m\n    e = exp(u)\n    d <- add(d, e) over j\n  out[i] = d"
+        );
+        let plain_sum = format!(
+            "{rows}  for k in 0..64:\n    f32 s = load x[i, k]\n    m <- maximum(m, s) over k\n    e = exp(s)\n    D <- add(D, e) over k\n  f = exp(m)\n  d = D / f\n  out[i] = d"
+        );
+        let variance = format!(
+            "{rows}  for k in 0..64:\n    f32 a = load x[i, k]\n    s <- add(s, a) over k\n  mean = s * 0.015625\n  for j in 0..64:\n    f32 b = load x[i, j]\n    c = b - mean\n    q = c * c\n    v <- add(v, q) over j\n  out[i] = v"
+        );
+        let plain_sums = format!(
+            "{rows}  for k in 0..64:\n    f32 a = load x[i, k]\n    s <- add(s, a) over k\n    q = a * a\n    t <- add(t, q) over k\n  mean = s * 0.015625\n  mm = mean * mean\n  v = t - 64 * mm\n  out[i] = v"
+        );
+        let inside = format!(
+            "{rows}  f32 c = load w[i]\n  for k in 0..64:\n    f32 a = load x[i, k]\n    p = c * a\n    s <- add(s, p) over k\n  out[i] = s"
+        );
+        let behind = format!(
+            "{rows}  f32 c = load w[i]\n  for k in 0..64:\n    f32 a = load x[i, k]\n    s <- add(s, a) over k\n  p = c * s\n  out[i] = p"
+        );
+        let each = format!(
+            "{rows}  f32 c = load w[i]\n  f32 a = load x[i]\n  f32 b = load y[i]\n  p = c * a\n  q = c * b\n  r = p + q\n  out[i] = r"
+        );
+        let once = format!(
+            "{rows}  f32 c = load w[i]\n  f32 a = load x[i]\n  f32 b = load y[i]\n  t = a + b\n  r = c * t\n  out[i] = r"
+        );
+        let narrow = format!(
+            "{rows}  f32 a = load x[i]\n  f32 b = load y[i]\n  f16 p = a * b\n  f32 r = p + a\n  out[i] = r"
+        );
+        let wide = format!(
+            "{rows}  f32 a = load x[i]\n  f32 b = load y[i]\n  f32 p = a * b\n  f32 r = p + a\n  out[i] = r"
+        );
+        for (one, other) in [
+            (&softmax, &plain_sum),
+            (&variance, &plain_sums),
+            (&inside, &behind),
+            (&each, &once),
+            (&narrow, &wide),
+        ] {
+            assert_eq!(one_kernel(one, other), (false, true), "{one}\n{other}");
+        }
+        // Other numbers stay two: a quotient turned over, `exp` of a product, and a sum of distances from a mean.
+        let over =
+            format!("{rows}  f32 a = load x[i]\n  f32 b = load y[i]\n  r = a / b\n  out[i] = r");
+        let under =
+            format!("{rows}  f32 a = load x[i]\n  f32 b = load y[i]\n  r = b / a\n  out[i] = r");
+        let of_product = format!(
+            "{rows}  f32 a = load x[i]\n  f32 b = load y[i]\n  t = a * b\n  r = exp(t)\n  out[i] = r"
+        );
+        let product_of = format!(
+            "{rows}  f32 a = load x[i]\n  f32 b = load y[i]\n  p = exp(a)\n  q = exp(b)\n  r = p * q\n  out[i] = r"
+        );
+        let distances = variance.replace("q = c * c", "q = abs(c)");
+        let no_split = plain_sums
+            .replace("q = a * a", "q = abs(a)")
+            .replace("mm = mean * mean", "mm = abs(mean)");
+        for (one, other) in [
+            (&over, &under),
+            (&of_product, &product_of),
+            (&distances, &no_split),
+        ] {
+            assert_eq!(one_kernel(one, other), (false, false), "{one}\n{other}");
+        }
     }
 
     fn of(text: &str) -> Result<String> {

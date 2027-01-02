@@ -996,6 +996,14 @@ card and the evidence.
 - **Meaning from order.** The order of the statements and of the loops it is handed is not information: two spellings
   of one kernel lift to one tile.
 
+**A rewriting that changes a rounding keeps the numbers.** Tile IR may compute a value in another order or at
+another type where a decision allows it, and the tile then has another key than its kernel. What it may never do is
+store other numbers. A run of the key under the laws of real numbers says which it is (`fingerprint(..., real=True)`:
+a product multiplied out, `exp` of a sum as a product, a factor a loop does not move behind its sum, no rounding at a
+float type): two bodies that differ in a rounding alone store the same there. It is no key and joins no evidence.
+`tests/compiler/passes/test_lift_keeps_the_computation.py` holds every tile the lift forms to its kernel by it, and
+to the key itself but for the one reassociation the lift takes, the factors of a storage decode applied behind a sum.
+
 **Loop IR may not state a decision:** no order of loops but the one the computation fixes (the steps of a recurrence,
 the prefixes of a scan), no subroutine made for cost, and no form picked for speed. That is the rule that
 normalization carries no knob, seen from the other side.

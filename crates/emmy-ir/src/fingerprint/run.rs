@@ -1298,6 +1298,21 @@ impl<'a> Run<'a> {
         if exact.is_literal() || (collected.is_none() && self.is_flag(&exact)) {
             return Typed::of(exact, Ty::Of(dtype));
         }
+        // Among real numbers a float type rounds nothing.
+        if symbol::on()
+            && symbol::real()
+            && [DType::F16, DType::BF16, DType::F32, DType::F64].contains(&dtype)
+        {
+            return Typed {
+                value: exact,
+                ty: Ty::Of(dtype),
+                held: Some(dtype),
+                collected,
+                drawn: false,
+                reads: 0,
+                trip: 0,
+            };
+        }
         // A narrow whole type wraps, and a wrap at each step is the wrap of the whole.
         let code = match rounding {
             Rounding::Operation(_) if !dtype.is_whole() => format!("computed at {dtype}"),

@@ -426,6 +426,15 @@ quotient, a maximum, a minimum, an absolute value, the three operations on whole
 choice. Every other one is a symbol of its operands. A value of Loop IR holds no second name and no composite, so the
 key has no reading of one.
 
+**A run may take the laws of real numbers too, and is then no key** (`fingerprint::under_real_laws`). A product of
+sums is multiplied out, `exp` of a sum is the product of `exp` of its terms, a quotient is a product by a reciprocal,
+a factor that a loop does not move leaves its sum, a float type rounds nothing, and 8-bit float bits decode to the
+number a load of them is. Two kernels that differ in a rounding alone then store the same text: two loops where the
+second reads the result of the first, and the plain sums of one loop with a step behind it. Where a product would be
+long it stays as it was, so a match may be lost and none is made. The numbers have no order, so a law that needs a
+sign, a positive factor through a maximum, is not there. Nothing joins kernels or evidence by it: it says of a
+rewriting that it kept the numbers, and a test holds the lift to that.
+
 **A key decides whether two kernels are one, and gives the matching** (`fingerprint::labelled`, `fingerprint/order.rs`).
 Two kernels with one text are one kernel with its buffers and named sizes renamed. A hash of 128 bits of the text finds
 a kernel in a store, and the texts decide. A buffer stands in the text under its number in an order that follows no
