@@ -333,6 +333,13 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
     return (*_value_seams(tile), *region_seams(tile))
 
 
+def _stores_its_own(tile: TileOp) -> bool:
+    """Whether ``tile``'s Loop body stores a buffer of the kernel's own, as one that spells its states
+    as buffers does. Such a kernel has no seam, a value or an output region: what it stores for itself it loads again, and
+    a piece of it would load a buffer that another piece stores and no other kernel reads."""
+    return any(write.output in tile.own_buffers for write in tile.loop.body.iter_of_type(Write))
+
+
 def _value_seams(tile: TileOp) -> list[Seam]:
     """Each value of ``tile``'s kernel that is a seam: one a piece can compute ahead of its readers.
 
@@ -347,7 +354,9 @@ def _value_seams(tile: TileOp) -> list[Seam]:
 
     A value that calls a recurrence is a seam like any other: its piece is a launch of its own that runs what it
     reads, the recurrence included. No piece computes ahead a value of a step, which reads its recurrence a step
-    back."""
+    back. A kernel that stores its own buffers in its body has none (:func:`_stores_its_own`)."""
+    if _stores_its_own(tile):
+        return []
     body = outlined(tile)
     carried = recurrences(body)
     stored = _stored_whole(body)
@@ -442,7 +451,10 @@ def region_seams(tile: TileOp, cut: tuple = ()) -> tuple[Seam, ...]:
     outputs whose stores compute nothing in common with the other stores, each group a seam, named by
     :func:`region_name`. In a kernel with no key ``store.<n>`` is the region of its ``n``-th output by role
     (:func:`_roles`), a name no kernel with a key offers. A value two stores call keeps them in one region until a cut of the same
-    decision stores it; then each reads the workspace and they part."""
+    decision stores it; then each reads the workspace and they part. None where the kernel stores its own buffers in its
+    body (:func:`_stores_its_own`)."""
+    if _stores_its_own(tile):
+        return ()
     body = outlined(tile)
     if cut:
         _, body = cut_subroutines(body, {target: f"_{at}" for at, target in enumerate(cut)})

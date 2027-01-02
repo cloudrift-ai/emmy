@@ -326,6 +326,8 @@ workspaces are then spliced into one kernel by the ordinary fusion splicer. The 
 preserving the selected workspace edge. The fused producer re-enters the cut pass, where an output region can separate
 it again. Input argument order and prior cross-CTA split receipts survive. Packed storage retains its required
 boundary.
+A kernel that stores a buffer of its own in its body, as one read from a file may, loads again what it stores: no cut of
+it is offered (`_stores_its_own`).
 Every cut piece, split partial and finalize is a kernel of its own name, `k_` and the first 12 hex digits
 of its exact identity (`pipeline/ARCHITECTURE.md`), and a KERNEL pin `FAMILY@k_<hash>` names every kernel of that
 name, matched by equality (`knob.kernel_pin`, `knob.pinned_kernel`). A `PLACE` kernel pin may name a seam of that

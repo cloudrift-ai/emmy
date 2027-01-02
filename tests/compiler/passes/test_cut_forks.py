@@ -32,6 +32,7 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     cuttable_seams,
     join_pairs,
     joined_spelling,
+    kernel_seams,
     realize,
     reduction,
     region_seams,
@@ -559,6 +560,33 @@ for n in 0..3:
 def _loaded(target) -> set[str]:
     """The buffers the body of the subroutine ``target`` loads itself."""
     return {stmt.input for stmt in target.body.iter() if isinstance(stmt, Load)}
+
+
+#: A recurrence of three steps whose states are a buffer the body stores and loads, and a value over its last state.
+_STORED_STATES = """\
+for a in 0..4:
+  i = load x[a]
+  states[0, a] = i
+for t in 0..3:
+  for a in 0..4:
+    v = load states[t, a]
+    w = load y[t, a]
+    u = v + w
+    states[t + 1, a] = u
+for a in 0..4:
+  r = load states[3, a]
+  q = load z[a]
+  p = r * q
+  out[a] = p
+"""
+
+
+def test_a_kernel_that_stores_its_states_in_its_body_offers_no_cut() -> None:
+    """A stored kernel can spell its states as a buffer it stores and loads. That buffer is no output of the program, so
+    no piece can store it for another: the kernel has no output region beside its output's, and no seam at all."""
+    _, root = _lifted(_hand_written(_STORED_STATES, {"x": (4,), "y": (3, 4), "z": (4,)}, {"out": (4,)}))
+    assert root.op.own_buffers == ("states",)
+    assert kernel_seams(root.op) == region_seams(root.op) == ()
 
 
 #: A projection of 32 rows whose weight has a scale for every four rows, stored whole, beside eight rows of it from row
