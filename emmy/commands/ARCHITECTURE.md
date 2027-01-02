@@ -174,10 +174,11 @@ from eager's. The second part follows the output: a fixed 0.001 passed errors of
 around 0.01. The proof's `atol` names what each output was held to.
 Eager still rounds every intermediate to FP16, so a different summation order can land one element an FP16 step away
 from it, past the elementwise rule once a later residual add cancels most of the value. When that rule fails and the
-frontend graph can run, the proof evaluates the same graph in FP64 on the same inputs. An output then passes if its
-mean error against FP64 is at most 1% above eager's and either its largest error is at most eager's plus one rounding
-step of the output's format at the candidate's worst element, or, for a quantized output, every value is eager's code
-or one beside it and the candidate misses the FP64 code on no more elements than eager. The step absorbs the two
+frontend graph can run, the proof evaluates the same graph in FP64 on the same inputs. An output that failed the rule
+then passes if its mean error against FP64 is at most 5% above eager's (on a small output the inputs alone move it by
+4%) and either its largest error is at most eager's plus one rounding step of the output's format at the candidate's
+worst element, or, for a quantized output, every value is eager's code or one beside it and the candidate misses the
+FP64 code on no more elements than eager. The step absorbs the two
 sides' worst elements sitting at different magnitudes; a value near the midpoint between two codes rounds either way.
 A float output's format is the coarsest float format an op of its producing chain rounds into, so an f32 copy of
 bf16 math gets a bf16 step. A layout op or a cast only moves values and rounds them only when it narrows them, so f32
