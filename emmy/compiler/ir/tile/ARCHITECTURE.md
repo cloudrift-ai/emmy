@@ -44,7 +44,7 @@ register partials, transposed bands, cross-CTA splits and a contraction's tile r
 
 A recurrence's steps are a loop of the kernel that holds it. The loop runs in order, because the kernel loads there what
 it stored at the round before (`Loop.reads_back`), and the state is one of the kernel's **own buffers**
-(`TileOp.own_buffers`: the buffers it stores and loads again, a value it keeps among them), whose first slot holds the
+(`TileOp.own_buffers`: the buffers it stores and loads again), whose first slot holds the
 seed. Nothing in the term says "state": a store and a load of the buffer, a slot apart, do. The nests the kernel holds
 side by side, each recurrence's beside the ones that read it, are one loop over a batch they share where there is one,
 and that batch is a grid axis (`loops_shared`, over the nests of the storing kernel).
