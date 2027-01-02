@@ -112,11 +112,10 @@ def test_fp8_b_slot_bytes_include_the_row_pad():
 
 
 def test_byte_staging_declines_what_it_cannot_fill():
-    """The stated refusals: a non-f8 dtype mismatch, an fp8 A under a 16-bit atom, a canonical
-    byte-B whose tile_n or N is not 16-divisible (the 16 B chunk / row-pad rule)."""
-    # f32-stored B under a 16-bit atom: not a byte slab, not the atom dtype — decline
-    node, inputs, mn, ka = _node(b_dtype=F32)
-    assert resolve_warp_stage(node, _tile(K16, "f4x1/k4", "w1x8", mn), Stage.parse("d2/smem-async"), 100 * 1024, inputs, k_axis=ka) is None
+    """The stated refusals: an fp8 A under a 16-bit atom, a canonical
+    byte-B whose tile_n or N is not 16-divisible (the 16 B chunk / row-pad rule). The f32-stored
+    operand under a 16-bit atom stages since the W32A16 form (see
+    ``test_f32_operand_under_16bit_atom_stages_converting_slab``)."""
     # fp8-stored A under a 16-bit atom: only B has the convert drain — decline
     node, inputs, mn, ka = _node(a_dtype=F8E4M3, b_dtype=F16)
     assert resolve_warp_stage(node, _tile(K16, "f4x1/k4", "w1x8", mn), Stage.parse("d2/smem-async"), 100 * 1024, inputs, k_axis=ka) is None
@@ -126,6 +125,25 @@ def test_byte_staging_declines_what_it_cannot_fill():
     # canonical byte-B whose gmem row stride N is 16-indivisible — decline
     node, inputs, mn, ka = _node(n=4104)
     assert resolve_warp_stage(node, _tile(K16, "f4x1/k4", "w1x8", mn), Stage.parse("d2/smem-async"), 100 * 1024, inputs, k_axis=ka) is None
+
+
+def test_f32_operand_under_16bit_atom_stages_converting_slab():
+    """The W32A16 staged form: an f32 operand under a non-wgmma 16-bit atom stages an f32 slab —
+    every staged transport resolves (mixed and both-f32 shapes), the slot sizes at the 4-byte
+    element, and the gather drain converts per element (``ldmatrix`` has no f32 form).
+    ``wgmma`` and Volta ``m8n8k4`` remain declined."""
+    for a_dtype, b_dtype in ((F32, F16), (F16, F32), (F32, F32)):
+        node, inputs, mn, ka = _node(a_dtype=a_dtype, b_dtype=b_dtype)
+        tile = _tile(K16, "f4x1/k4", "w1x8", mn)
+        for spec in ("d2/smem-async", "d2/smem-tma", "d2/smem-async/p2"):
+            st = resolve_warp_stage(node, tile, Stage.parse(spec), 600 * 1024, inputs, k_axis=ka)
+            assert st is not None, (a_dtype, b_dtype, spec)
+            assert st.bk_elems == tile.bk * 16
+
+    # wgmma descriptors feed 16-bit geometry without a converting fragment load — decline
+    node, inputs, mn, ka = _node(a_dtype=F16, b_dtype=F32)
+    wgmma_tile = _tile("wgmma_m64n64k16_f16_f32", "f1x1/k2", "w4x1", mn)
+    assert resolve_warp_stage(node, wgmma_tile, Stage.parse("d2/smem-tma"), 600 * 1024, inputs, k_axis=ka) is None
 
 
 def test_k32_atoms_resolve_staged_byte_slabs():
@@ -431,3 +449,42 @@ def test_k32_staged_bit_identical_to_gmem_direct_cuda():
         drains = _byte_drains(kernel, "a")
         assert drains and all(load.dtype == F8E4M3 for load in drains), pin
         assert np.array_equal(y.view(np.uint32), base.view(np.uint32)), pin
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_w32a16_staged_bit_identical_to_gmem_direct_cuda():
+    """The W32A16 staged slab (`f16` A × `f32` B under a 16-bit atom) compiles, stages both
+    slabs in shared memory (ldmatrix for f16 A, cooperative converting gather for f32 B),
+    and produces bit-identical output to gmem-direct across cp.async and `/p2`."""
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+
+    m, n, k = 64, 128, 128
+    g = Graph()
+    g.add_node(op=InputOp(), inputs=[], output=Tensor("x", (m, k), "f16"), node_id="x")
+    g.add_node(op=InputOp(), inputs=[], output=Tensor("w", (n, k), "f32"), node_id="w")
+    g.add_node(op=LinearOp(), inputs=["x", "w"], output=Tensor("y", (m, n), "f32"), node_id="y")
+    g.inputs, g.outputs = ["x", "w"], ["y"]
+
+    rng = np.random.default_rng(13)
+    a_np = rng.standard_normal((m, k)).astype(np.float16)
+    b_np = rng.standard_normal((n, k)).astype(np.float32)
+    backend = CudaBackend()
+
+    def run(stage_pin):
+        pins = {"TILE": f"{K16}/f4x1/k4", "WORK": "w1x8", "REDUCE": "", "STAGE": stage_pin}
+        with pinned_knobs(pins):
+            compiled, kernels = compile_with_kernels(g)
+        mma_k = _mma_kernel(kernels)
+        assert mma_k is not None
+        result, _ = backend.run(compiled, input_data={"x": a_np, "w": b_np})
+        return np.asarray(result.outputs["y"]).reshape(m, n), mma_k
+
+    base, base_k = run("")
+    assert not statements(base_k, Smem)
+    for spec in ("d2/smem-async", "d2/smem-async/p2"):
+        got, staged_k = run(spec)
+        assert len(statements(staged_k, Smem)) == 2
+        assert statements(staged_k, LdmatrixLoad)
+        assert statements(staged_k, FragmentLoad)
+        assert np.array_equal(got, base), f"W32A16 staged {spec} diverged from gmem-direct"
