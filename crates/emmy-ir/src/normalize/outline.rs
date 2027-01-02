@@ -7,7 +7,8 @@
 //!
 //! A value is made a subroutine with everything it is computed from, the values it reads first, so a subroutine calls
 //! the ones its value reads. Its parameters are what its body reads of the loops around it, as it reads them: a
-//! column read at `2 * a + b` is a value over the columns, and a key head read at `h / 2` a value over the key heads
+//! column read at `2 * a + b` is a value over the columns, and a key head read at `h / 2` a value over the key heads. Of
+//! two such boxes the value is over the one of fewer cells, so head and column in one loop or in two are one value
 //! ([`over_what_it_reads`]). Two values whose bodies are one text over their parameters are calls of one
 //! subroutine, over the box of what the calls read between them ([`Outline::boxed`]), and so are two that are one value over
 //! the same cells however each is spelled ([`super::one_value`]).
