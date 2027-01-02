@@ -529,6 +529,23 @@ mod tests {
         fingerprint(&parse_body(text)?, &by_name, 1_000_000).map(|found| found.text())
     }
 
+    /// A literal at a narrow float type is read where the type holds it as it is, at its smallest exponents too: what
+    /// `1e-6` is at `f16` is 17 of that type's smallest steps. A literal the type would round is refused still.
+    #[test]
+    fn a_literal_a_narrow_float_holds_below_its_least_exponent_is_read() {
+        let kernel = |literal: &str| {
+            format!(
+                "let f16 e = {literal}\nfor i in 0..8:\n  f16 a = load x[i]\n  f16 b = a + e\n  out[i] = b"
+            )
+        };
+        assert!(of(&kernel("1.0132789611816406e-06")).is_ok());
+        assert_ne!(
+            of(&kernel("1.0132789611816406e-06")).unwrap(),
+            of(&kernel("9.5367431640625e-07")).unwrap()
+        );
+        assert!(refused(&kernel("1e-06")).contains("a number that f16 does not hold"));
+    }
+
     fn refused(text: &str) -> String {
         match of(text) {
             Err(Error::NotTold(why)) => why,
