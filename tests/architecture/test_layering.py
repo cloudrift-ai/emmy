@@ -226,9 +226,10 @@ def test_the_statement_module_exports_a_pinned_list() -> None:
     assembly = ["Call", "Subroutine"]
     # The names of a statement type's fields, for the one pass that generalizes whole statements.
     declaring = ["fields_of"]
-    # What a step does with the state it carries, and where a masked value is read, which a pass asks for instead of
-    # matching the step's statements, and the refusal of a question a kernel does not answer.
-    asked = ["state_step", "read_where_used", "NotTold"]
+    # What a step does with the state it carries, where a masked value is read, and which values are some of the cells of
+    # others, which a pass asks for instead of matching the statements, and the refusal of a question a kernel does not
+    # answer.
+    asked = ["state_step", "read_where_used", "parts_of", "NotTold"]
     assert sorted(stmt.__all__) == sorted(statement_types + containers + functions + steps + assembly + declaring + asked)
 
 

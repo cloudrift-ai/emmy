@@ -199,8 +199,8 @@ which distributes that sweep across its `WORK` threads through the same `_lane_c
 its projection: each lane owns a strided slice and writes its own cells, so there is no combine and no store guard.
 Whatever tier shares a kernel's statements out over the threads of a block, a statement that reads a buffer of the
 kernel's own in global memory that an earlier one wrote reads cells other threads wrote, so materialize puts a
-`Sync` ahead of it (`with_barriers`, the rule the one-cell spread uses): a kernel that keeps a value stores its
-buffer in one sweep and loads it in the next. Which buffers those are is one count over the Kernel IR
+`Sync` ahead of it (`with_barriers`, the rule the one-cell spread uses): a kernel that runs a recurrence may store
+its state in one sweep and load it in the next. Which buffers those are is one count over the Kernel IR
 (`_siblings.own_buffers`), which the Sync cleanup, the shared-memory storage and the launch's live ranges read too.
 The rule fences the statements at the top of the tile, and inside a loop whose rounds run in order (`in_order`). Every
 thread runs every round of such a loop, the loops inside it are shared out, and a barrier ends each round. Two loops
@@ -1024,7 +1024,7 @@ ordinary stores;
 cooperative / shared-row templates emit (body-level only — a slab `Smem` decl flags `smem_seen`, so a load-bearing
 prologue `Sync` is correctly retained; `with_bodies` preserves the cooperative tile's `block_threads`). A `Sync`
 that stands after a store of one of the kernel's own buffers in global memory and ahead of a load of it is kept
-too: it fences a value the kernel keeps, which no shared-memory statement announces.
+too: it fences a cell another thread stored, which no shared-memory statement announces.
 `112_fence_wgmma_slabs` puts a `ProxyFence` ahead of every barrier that publishes a slab a `wgmma` reads and the block's
 threads filled, by a store or by `cp.async`: `wgmma` reads through the asynchronous proxy, and a CTA barrier orders
 accesses of one proxy alone. The fence stands past the wait for the copies, one a round for all slabs filled in it. A

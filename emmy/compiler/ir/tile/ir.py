@@ -512,8 +512,8 @@ class TileOp(Op):
     def own_buffers(self) -> tuple[str, ...]:
         """The buffers this kernel stores and loads again, in the order it first stores them: each a buffer of its
         own, which no other kernel reads. A state it carries from launch to launch (:attr:`states`) is one. So is a
-        value it keeps for its later statements, and a state whose steps it runs itself, each a loop of its term
-        (``_fromloop.peeled_steps``): the store of one of those and its loads stand in one launch."""
+        state whose steps it runs itself, a loop of its term (``_fromloop.peeled_steps``): its store and its loads stand
+        in one launch."""
         loaded = {load.input for load in loaded_buffers(self.op)} if self.op is not None else set()
         return tuple(dict.fromkeys(spec.write.output for spec in self.output_specs if spec.write.output in loaded))
 
@@ -536,7 +536,7 @@ class TileOp(Op):
         whatever port a later form of the kernel keeps it in. A carried state (:attr:`states`) is one, its own or, for
         its serial form (:attr:`Placement.serial`), the carrying kernel's; so is a buffer of the kernel's own
         (:attr:`own_buffers`) where it runs its states itself. A state is named by the recurrence it stores
-        (``storing_nests``), a value the kernel keeps by the nest that stores it. Each is a ``STAGE`` site, one key per
+        (``storing_nests``), any other buffer by the nest that stores it. Each is a ``STAGE`` site, one key per
         buffer: no node of the term is the state, so the address is the content's, never a position or a buffer
         name."""
         carrying = self._carrying
@@ -552,7 +552,7 @@ class TileOp(Op):
         stored = {write.output for write in body.iter_of_type(Write)}
         routes: list[str] = []
         for name in self.own_buffers:
-            if name in stored:  # a value the kernel keeps: the lift names the states alone
+            if name in stored:  # no state: the lift names the states alone
                 name = f"s_{written_out(storing(body, (name,))).identity().key[:12]}"
             alike = sum(route.split("_")[1] == name.split("_")[1] for route in routes) if name.startswith("s_") else 0
             routes.append(f"{name}_{alike + 1}" if alike else name)
@@ -576,7 +576,10 @@ class TileOp(Op):
         if len(cells) < 2 or any(axis.extent.as_static() != 1 for axis in carrying.place.free if axis.name not in cells):
             return None
         roles = carrying.state_roles
-        if len(cells) != len(carry.index) - 1 or len(roles.mixed) != 1 or len(roles.rows) != 1:
+        # A dimension of size one is stored at zero and is no cell.
+        if any(not isinstance(cell, Var) and cell != Literal(0, "int") for cell in carry.index[1:]):
+            return None
+        if len(roles.mixed) != 1 or len(roles.rows) != 1:
             return None
         (col,), (row,), batch = roles.mixed, roles.rows, roles.batch
         extent = {axis.name: axis.extent.as_static() for axis in (*carrying.axes, *carrying.place.free)}

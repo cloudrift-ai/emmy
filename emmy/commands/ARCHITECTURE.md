@@ -302,9 +302,11 @@ deletes a file: one no row survives in is left alone and reported. `restamp --pt
 every time by the code in place of the identity: each row of the restamped file is compiled under its own schedule
 and compared with the PTX `golden realize --ptx DIR` wrote for it before the change. Equal bytes keep the
 measurement, whether or not the kernel was re-keyed; changed bytes, or a row that no longer realizes, lose it, and
-the command names each such row. A row the baseline holds no PTX for stays as the plain restamp left it. A
-whole-target timing is kept when every kernel it timed still stands and every measured row of those kernels kept its
-code; a kernel of it with no measured row has to be as it was stored, unless a decision cuts it, so that it never runs.
+the command names each such row. A schedule key follows the site it named in the baseline: a site's name is its
+position, so two sums written in the other order swap their names. A row the baseline holds no PTX for stays as the
+plain restamp left it. A whole-target timing is kept when every kernel it timed still stands and every measured row of
+those kernels kept its code; a kernel of it with no measured row has to be as it was stored, unless a decision cuts it,
+so that it never runs.
 Every command that reads a golden by path loads it
 through `GoldenFile.load`, which validates a repository golden strictly and anything else as a working file.
 
@@ -330,8 +332,9 @@ kernels and decisions stay (`search/golden/realize.py`). A directory argument is
 `--jobs` at a time (`EMMY_WORKERS` by default), and the exit status is non-zero when a row does not realize and was not
 dropped. `--ptx DIR` also writes the code of every row that realizes, a folder per file (named by its path under the
 working directory) and a file per row (named by the row's position), the kernel named alike in every file so that a
-kernel whose identity moved and whose code did not compares equal. Taken before a change to normalization or the
-lowering, it is the baseline `golden restamp --ptx-baseline` reads.
+kernel whose identity moved and whose code did not compares equal. Under the code stands what each schedule key of the
+kernel names: the kind of the site, the length of its loop and the loads below it. Taken before a change to
+normalization or the lowering, it is the baseline `golden restamp --ptx-baseline` reads.
 
 **One golden flag pair on every command.** `--golden PATH` names a golden file (working or canonical) on `run`,
 `compile`, `serve`, `generate` and `eval golden`: its MEASURED rows are the golden evidence that command deploys from,
@@ -846,8 +849,10 @@ resolves that commit (see `serving/ARCHITECTURE.md`); without it a repo publishi
 takes its default. `MODEL` itself also accepts the `<repo>@<revision>` spelling `emmy pull` / `compile` / `run` use:
 the handler splits it into the bare id plus `--revision` before building either command, because vLLM takes the two
 apart and, left joined, the id resolves nowhere — every local config probe then returns `None` and the checkpoint
-special cases those feed (the coded-checkpoint unquantized override, the MoE capture-size cap) silently no-op. An
-explicit `--revision` wins. So a served rung can be reproduced off the CLI. Generative serving
+special cases those feed (the coded-checkpoint unquantized override, the MoE capture-size cap) no-op. An
+explicit `--revision` wins. So a served rung can be reproduced off the CLI. A probe also returns `None` for a config
+it cannot read, a family Transformers does not know among them: `serve` then warns once, with the model and the error,
+and goes on. Only a config that is not in the local cache, or a hub out of reach, stays quiet. Generative serving
 defaults to **whole-step CUDA graphs for decode AND chunk/mixed steps** (a `--compilation-config` with
 `cudagraph_mode: FULL` + capture sizes laddered up to `--max-num-seqs` plus the chunk rungs, and
 `--attention-backend TRITON_ATTN` — mixed-batch full capture needs a backend declaring always-supported capture;
@@ -1112,7 +1117,7 @@ and any written one can be pointed at with `EMMY_OFFLINE_FILE` and A/B'd against
 
 The fit is a `QuerySoftMax` CatBoost ranker, one group per candidate pool with every golden matched into that pool as
 a positive: `--iterations N` (trees; 400 by default, 3000 for the placement space — `fit/catboost.PLACEMENT_ITERATIONS`
-records the cross-validation behind it, and the placement model is the average of `PLACEMENT_FITS` such fits, seeded from `--seed` up), `--depth D`, `--learning-rate η`, `--negatives K` (sampled negatives per pool per
+records the cross-validation behind it; the model is the average of `fit/catboost.FITS` such fits, seeded from `--seed` up), `--depth D`, `--learning-rate η`, `--negatives K` (sampled negatives per pool per
 round, drawn from the rows with no measurement, beside every labeled negative the pool holds — the full corpus is ~38 M rows, so training samples while the rank metric still
 covers whole pools) and `--rounds R` (the first draws negatives uniformly, each further one mines hard negatives from
 what the current model ranks near the golden — **default 1, so mining is off**: held out over the 2098-group dataset with the labeled negatives it moved top-1

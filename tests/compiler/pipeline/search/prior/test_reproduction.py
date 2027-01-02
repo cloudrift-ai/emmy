@@ -114,9 +114,7 @@ def _pools(path: Path, space: str) -> list:
 #: number moves with the golden's pools, the kernel does not. The fork of ``k_33a2f01f92b0`` has the features of another
 #: fork whose recorded arm is another one, so no fit on these features reproduces both.
 KNOWN_MISSES: dict[tuple[str, str, int], str] = {
-    ("rtxpro6000_se_sm120.json", "placement", 16): "k_33a2f01f92b0: splits g4k, recorded unsplit",
-    ("rtxpro6000_se_sm120.json", "placement", 51): "k_8c9fd111629f: whole, recorded cut",
-    ("rtxpro6000_se_sm120.json", "placement", 56): "k_b5b0741a4b2b: splits g8k, recorded unsplit",
+    ("rtxpro6000_se_sm120.json", "placement", 86): "k_8c9fd111629f: whole, recorded cut",
 }
 
 

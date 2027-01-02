@@ -231,6 +231,7 @@ def test_a_row_keeps_its_time_exactly_when_its_kernel_does_the_baselines_work(go
     row whose kernel does more, whether or not the restamp demoted it, and of one the baseline has no code for. The
     check says the same and writes nothing."""
     import emmy.compiler.pipeline.search.golden as package
+    from emmy.compiler.pipeline.search.golden.realize import baseline_sites
     from emmy.compiler.pipeline.search.golden.restamp import Report
 
     baseline, again = tmp_path / "ptx", tmp_path / "again"
@@ -244,6 +245,9 @@ def test_a_row_keeps_its_time_exactly_when_its_kernel_does_the_baselines_work(go
     assert re.fullmatch(r"// launch blocks \d+x\d+x\d+ threads \d+x\d+x\d+ shared \d+ runs 1", first.splitlines()[0])
 
     document = GoldenFile.load(golden)
+    sites = baseline_sites(baseline, golden)
+    assert sorted(sites) == list(range(9)), "the code of each row stands beside what its keys name"
+    assert all({key for key in document.rows[index].knobs if "@" in key} <= set().union(*terms) for index, terms in sites.items())
     # Row 4's kernel kept its identity; the others were re-keyed.
     demoted = replace(document, rows=[row if index == 4 else replace(row, measurements=None) for index, row in enumerate(document.rows)])
     report = Report(

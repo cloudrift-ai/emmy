@@ -1304,6 +1304,28 @@ pub fn reductions_outlined<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py,
     PyBody::wrap(body.py(), &outlined)
 }
 
+/// Each value `body` reaches that is some of the cells of one of `stored`, with that one and the cell of it each cell of
+/// the value is, over the value's own parameters (`emmy_ir::normalize::parts_of`).
+#[pyfunction]
+pub fn parts_of<'py>(
+    body: &Bound<'py, PyAny>,
+    stored: Vec<PyRef<'py, PySubroutine>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let py = body.py();
+    let wholes: Vec<_> = stored.iter().map(|sub| sub.sub.clone()).collect();
+    let out = PyDict::new(py);
+    for (part, whole, cell) in
+        emmy_ir::normalize::parts_of(&PyBody::from_iterable(body)?, &wholes).py()?
+    {
+        let of = (
+            PySubroutine::wrap(py, &wholes[whole])?,
+            emmy_ir::field::Exprs::from(cell).to_py(py)?,
+        );
+        out.set_item(PySubroutine::wrap(py, &part)?, of)?;
+    }
+    Ok(out)
+}
+
 /// The value a body stores to `output` as a subroutine over the cells it is stored at, and those cells
 /// (`emmy_ir::normalize::stored_subroutine`): what fusion joins a loop of a region as. `None` where the value is no
 /// subroutine.
@@ -1445,6 +1467,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_input, m)?)?;
     m.add_function(wrap_pyfunction!(expand_calls, m)?)?;
     m.add_function(wrap_pyfunction!(reductions_outlined, m)?)?;
+    m.add_function(wrap_pyfunction!(parts_of, m)?)?;
     m.add_function(wrap_pyfunction!(stored_subroutine, m)?)?;
     m.add_function(wrap_pyfunction!(written_out, m)?)?;
     m.add_function(wrap_pyfunction!(steps_written_out, m)?)?;

@@ -343,12 +343,12 @@ def _elsewhere(piece: TileOp, at: int) -> TileOp:
 
 
 def test_a_decision_whose_pieces_say_nothing_is_refused_with_the_reason() -> None:
-    """Pieces of another kernel store no value of this one, and a kept value is stored by no piece for another."""
+    """Pieces of another kernel store no value of this one, and a decision that is no cut leaves none."""
     tile = _tile(_KERNEL)
     [first, *_] = [seam.spelling for seam in cuttable_seams(tile)]
     pieces = _cut(tile, first)
-    with pytest.raises(Unnamed, match="keeps"):
-        arm_of_pieces(tile, {"PLACE@s_000000000000": "keep"}, pieces)
+    with pytest.raises(Unnamed, match="no cut"):
+        arm_of_pieces(tile, {"PLACE@s_000000000000": "fuse"}, pieces)
     with pytest.raises(Unnamed):
         arm_of_pieces(tile, {"PLACE@s_000000000000": "cut"}, [_elsewhere(piece, at) for at, piece in enumerate(_cut(tile, first))][1:])
 

@@ -127,6 +127,44 @@ def test_restamp_respells_a_rows_site_keys() -> None:
     assert not restamp(document)[1].changed
 
 
+def test_a_key_follows_its_site_where_another_took_its_name() -> None:
+    """A site's name is its position, so two sums written in the other order swap their names, and a row read by name
+    would schedule the other sum. Told what each site computed before, a key goes where that stands now. One whose name
+    went to another site of the row, and whose own site is gone, names none."""
+    followed = import_module("emmy.compiler.pipeline.search.golden.restamp")._followed_sites
+    first, second = "REDUCE@map.1/reduce", "REDUCE@map.2/reduce"
+    before, row = [{first: "reduce 8 x[8]", second: "reduce 64 y[64]"}], {first: "r4", second: "coop", "WORK": "t64"}
+    now = [{first: "reduce 64 y[64]", second: "reduce 8 x[8]"}]
+    assert followed(row, before, now) == ({first: second, second: first, "WORK": "WORK"}, [])
+    assert followed(row, before, before) == ({key: key for key in row}, [])
+    assert followed(row, before, [{first: "reduce 64 y[64]"}]) == ({first: first, second: first, "WORK": "WORK"}, [first])
+    # Two sites of one description are taken in their order, and stand where there is one fewer.
+    twins = [{first: "reduce 8 x[8]", second: "reduce 8 x[8]"}]
+    assert followed(row, twins, twins) == followed(row, twins, [{first: "reduce 8 x[8]"}]) == ({key: key for key in row}, [])
+
+
+def test_restamp_follows_what_a_key_named_in_the_tree_it_was_written_in() -> None:
+    """The same of a stored row: its kernel's two folds stood in the other order when it was written. By name alone the
+    restamp keeps both keys on the wrong folds and the time beside them."""
+    from emmy.compiler.pipeline.search.golden.format import Measurements
+    from emmy.compiler.pipeline.search.golden.restamp import Context, site_terms
+
+    document = GoldenFile.load(Path(__file__).resolve().parents[2] / "realization/cases/fused/head-major-views-coop-reader.json")
+    row = document.rows[-1]
+    (now,) = site_terms(document.kernel(row.kernel).op(row.bindings), Context.from_target(tuple(document.compute_cap)))
+    one, other = (key for key in now if key.startswith("REDUCE@"))
+    swap = {one: other, other: one}
+    was = {swap.get(key, key): computes for key, computes in now.items()}
+    assert was != now and {one, other} & set(row.knobs) == {one}, "two folds of their own, and the row schedules the first"
+    written = replace(row, knobs={swap.get(key, key): value for key, value in row.knobs.items()}, measurements=Measurements(emmy_us=12.5))
+    stale = replace(document, rows=[written])
+    fresh, report = restamp(stale, sites={0: [was]})
+    assert fresh.rows[0].knobs == row.knobs and report.respelled_rows == [f"{row.name} {other} -> {one}"]
+    assert report.demoted == [row.name], "its time is the code's to give back (``carried``)"
+    fresh, report = restamp(stale)
+    assert fresh.rows[0].knobs == written.knobs and not report.demoted
+
+
 def test_restamp_follows_a_key_whose_subroutine_was_renamed() -> None:
     """A key scoped by a subroutine names it by its content, so a change to how the value is written renames the site:
     the key moves to the one offered site that names a subroutine and is not the row's already, and the row loses its
