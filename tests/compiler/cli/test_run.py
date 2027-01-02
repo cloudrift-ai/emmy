@@ -1099,6 +1099,21 @@ def test_the_strict_limit_follows_the_size_of_a_small_output(size):
     assert strict_correctness_proof(exact, {"o": exact["o"] + off}, exact_out=exact)["status"] == "pass"
 
 
+def test_an_output_inside_its_limit_is_not_weighed_against_the_exact_values():
+    """One output leaves its limit and is as near to the exact values as eager. Another stays inside its own, so that its
+    mean error is twice eager's fails nothing. Over the limit, a mean error a twentieth above eager's is no loss, which
+    is what one set of random inputs moves it by on a small output; a tenth is."""
+    from emmy.compiler.backend.correctness import strict_correctness_proof
+
+    exact = {"o": np.zeros(4), "p": np.arange(1.0, 5.0)}
+    eager = {"o": np.array([0.02, 0.02, 0.02, 0.03]), "p": exact["p"] + 1e-6}
+    near = {"o": -eager["o"], "p": exact["p"] + 2e-6}
+    assert strict_correctness_proof(near, eager, exact_out=exact)["status"] == "pass"
+    for grown, status in ((1.04, "pass"), (1.1, "fail")):
+        worse = np.array([-0.02, -0.02, -0.02, -0.03]) - np.array([(grown - 1) * 0.09, 0.0, 0.0, 0.0])
+        assert strict_correctness_proof({**near, "o": worse}, eager, exact_out=exact)["status"] == status
+
+
 def test_the_strict_limit_stays_where_nothing_weighs_a_failure():
     """With no exact values a good kernel over a smaller limit has no second rule to pass by, so the limit is the fixed
     one: where the caller has none, and where their evaluation turns out unavailable. An output of zeros leaves no room."""
