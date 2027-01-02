@@ -1105,7 +1105,7 @@ def test_an_output_inside_its_limit_is_not_weighed_against_the_exact_values():
     is what one set of random inputs moves it by on a small output; a tenth is."""
     from emmy.compiler.backend.correctness import strict_correctness_proof
 
-    exact = {"o": np.zeros(4), "p": np.ones(4)}
+    exact = {"o": np.zeros(4), "p": np.arange(1.0, 5.0)}
     eager = {"o": np.array([0.02, 0.02, 0.02, 0.03]), "p": exact["p"] + 1e-6}
     near = {"o": -eager["o"], "p": exact["p"] + 2e-6}
     assert strict_correctness_proof(near, eager, exact_out=exact)["status"] == "pass"
