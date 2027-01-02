@@ -1681,10 +1681,11 @@ def test_a_block_owns_the_cells_its_coordinates_spell_as_digits() -> None:
 
 def test_a_state_kept_in_global_memory_is_a_buffer_the_launch_owns() -> None:
     """Compiled for the card, which needs no card: a state the kernel keeps in global memory is one of the node's
-    buffers the launch stores and loads again, so its CUDA op and the slab planner both name it."""
+    buffers the launch stores and loads again, so its CUDA op and the slab planner both name it. The schedule is pinned:
+    with threads named the state may live in shared memory."""
     from emmy.compiler.backend.plan import plan_from_graph  # noqa: PLC0415
 
-    compiled, node_id, _ = _steps(_INVERSE.format(n=8), {}, Context.from_target((12, 0)))
+    compiled, node_id, _ = _steps(_INVERSE.format(n=8), {"WORK": ""}, Context.from_target((12, 0)))
     node = compiled.nodes[node_id]
     assert node.op.own_buffers and set(node.op.own_buffers) < set(node.buffer_names())
     (launch,) = (launch for launch in plan_from_graph(compiled).launches if launch.node_id == node_id)
