@@ -116,8 +116,7 @@ def _loading_once(body: Body) -> Body:
     """``body``, the statements of a cell one thread computes, with the loops that walk one range joined where that
     saves a load. The lift stands a store of a fold's round in a loop beside the fold, so that both spellings are
     offered one schedule; a schedule that shares neither loop out leaves both to the thread, which would load the row
-    twice. Each value is computed once first: the copies a tile makes of a loop walk one range only when its end, loaded
-    by each copy, is one value. A loop the schedule does share out steps, and that body stays as the schedule wrote it."""
+    twice. A loop the schedule does share out steps, and that body stays as the schedule wrote it."""
     if any(isinstance(stmt, Loop) and stmt.step is not None for stmt in body.iter()):
         return body
 

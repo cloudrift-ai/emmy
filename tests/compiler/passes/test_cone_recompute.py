@@ -15,8 +15,6 @@ No GPU."""
 
 from __future__ import annotations
 
-import pytest
-
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph, Tensor
@@ -215,27 +213,74 @@ for i in 0..8:
 """
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="known gap: the writer of a kernel's loops (ir/loop/shared.py) reads no fold that a trip uses ahead of its "
-    "update, as the lowered softmax does, so the two copies of its masked pass stay two loops and each loads the keys",
-)
-def test_the_rows_of_a_tile_sum_a_masked_row_in_one_pass() -> None:
-    """Two rows in one tile each take the softmax of a row of scores up to a loaded position. Each copy loads the
-    position and ends its loop there. It is one value, so the two walk one range: the keys are loaded in one loop for
-    both softmaxes and in one for the product."""
+def _materialized(text: str, shapes: dict[str, tuple]) -> Body:
+    """The kernel the softmax ``text`` over buffers of ``shapes`` and a position is, two rows a tile."""
     graph = Graph()
-    shapes = {"Q": (8, 256), "X": (512, 256), "V": (512, 64)}
     for name, shape in shapes.items():
         graph.add_node(InputOp(), inputs=[], output=Tensor(name, shape, "f32"), node_id=name)
     graph.add_node(InputOp(), inputs=[], output=Tensor("position", (1,), "i64"), node_id="position")
-    op = LoopOp(body=parse_body(_MASKED_SOFTMAX))
+    op = LoopOp(body=parse_body(text))
     graph.add_node(op, inputs=[*op.inputs], output=Tensor("O", (8, 64), "f32"), node_id="O")
     graph.inputs, graph.outputs = [*shapes, "position"], ["O"]
     with pinned_knobs({"PLACE": "fuse", "WORK": "", "TILE": "f1x2", "STAGE": "", "REDUCE": "", "RASTER": ""}):
         built = Pipeline.build([*TILE_LOWERING, "lowering/materialize"]).run(graph, ctx=Context.from_target((7, 0)))
     (kernel,) = (node.op for node in built.nodes.values() if isinstance(node.op, KernelOp))
-    assert sum(isinstance(stmt, Load) and stmt.input == "X" for stmt in optimize_body(kernel.body).iter()) == 2, kernel.body
+    return kernel.body
+
+
+def test_the_rows_of_a_tile_sum_a_masked_row_in_one_pass() -> None:
+    """Two rows in one tile each take the softmax of a row of scores up to a loaded position. Each copy loads the
+    position and ends its loop there. It is one value, so the two walk one range: the keys are loaded in one loop for
+    both softmaxes and in one for the product."""
+    body = optimize_body(_materialized(_MASKED_SOFTMAX, {"Q": (8, 256), "X": (512, 256), "V": (512, 64)}))
+    assert sum(isinstance(stmt, Load) and stmt.input == "X" for stmt in body.iter()) == 2, body
+
+
+def test_a_masks_bound_is_read_where_it_is_computed_beside_the_mask() -> None:
+    """A cache may hold no key, so the position stays loaded inside the loop over the keys, and what is computed from it
+    (``here + 0``) stands beside the mask. The mask states a range all the same: each loop over the keys that folds the
+    softmax ends at the position, and the row does not read the keys behind it."""
+    score = """
+      for d{i} in 0..256:
+        f32 q{i} = load Q[i, d{i}]
+        f32 x{i} = load X[k{i}, d{i}]
+        p{i} = q{i} * x{i}
+        s{i} <- add(s{i}, p{i}) over d{i}
+      let i64 at{i} = k{i}
+      i64 here{i} = load position[0]
+      let i64 offset{i} = 0
+      last{i} = here{i} + offset{i}
+      bool seen{i} = at{i} <= last{i}
+      let f32 none{i} = 0.0
+      let f32 hidden{i} = -1000000000.0
+      mask{i} = where(seen{i}, none{i}, hidden{i})
+      score{i} = s{i} + mask{i}"""
+    text = f"""
+for i in 0..8:
+  for j in 0..64:
+    for k0 in 0..n:{score.format(i=0)}
+      top <- maximum(top, score0) over k0
+    for k1 in 0..n:{score.format(i=1)}
+      low1 = score1 - top
+      e1 = exp(low1)
+      total <- add(total, e1) over k1
+    for k2 in 0..n:{score.format(i=2)}
+      low2 = score2 - top
+      e2 = exp(low2)
+      weight = e2 / total
+      f32 v = load V[k2, j]
+      wv = weight * v
+      out <- add(out, wv) over k2
+    O[i, j] = out
+"""
+    shapes = {"Q": (8, 256), "X": (Dim("n"), 256), "V": (Dim("n"), 64)}
+    body = _materialized(text, shapes)
+    ends = [
+        stmt.walk()[1]
+        for stmt in body.iter()
+        if isinstance(stmt, Loop) and any(isinstance(s, Accum) and s.op.name == "maximum" for s in stmt.body)
+    ]
+    assert ends and all("minimum" in str(end) for end in ends), body
 
 
 def test_a_read_of_a_loop_bound_accumulator_stays_with_its_loop() -> None:
