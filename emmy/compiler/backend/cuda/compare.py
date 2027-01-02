@@ -808,7 +808,11 @@ def _capture_torch_fn(fn, batch_size=1):
     What is dead is collected before the capture begins. Inductor's autotune leaves the kernels it dropped in dead
     reference cycles, and a kernel's finalizer unloads its CUDA module, which CUDA refuses while a stream captures:
     a collection that started inside the capture, of any backend's closure, invalidated it. PyTorch's own collection
-    ahead of a capture is off by default (``torch.compiler.config.force_cudagraph_gc``)."""
+    ahead of a capture is off by default (``torch.compiler.config.force_cudagraph_gc``).
+
+    Whatever the capture does, the current stream is the same after it. ``torch.cuda.graph`` leaves its capture stream
+    current where it cannot end the capture, and that one does not wait for the stream the program launches on: every
+    later window of another backend then held the program's work too."""
     import torch
 
     side = torch.cuda.Stream()
@@ -819,7 +823,7 @@ def _capture_torch_fn(fn, batch_size=1):
     torch.cuda.current_stream().wait_stream(side)
     gc.collect()
     g = torch.cuda.CUDAGraph()
-    with torch.no_grad(), torch.cuda.graph(g):
+    with torch.cuda.stream(torch.cuda.current_stream()), torch.no_grad(), torch.cuda.graph(g):
         for _ in range(batch_size):
             fn()
     return g.replay
