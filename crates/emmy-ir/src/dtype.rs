@@ -54,8 +54,9 @@ impl DType {
     }
 
     /// Whether a value of this type is known to hold `value` as it is, unrounded: a float narrower than `f32` may not,
-    /// and a number only its least or its greatest exponent reaches is taken for one it rounds. An integer holds the
-    /// whole numbers of its range.
+    /// and a number only its greatest exponent reaches is taken for one it rounds. Below its least exponent it holds
+    /// the multiples of its smallest step, as every such type does: `f16` holds `17 * 2^-24`, which is what `1e-6`
+    /// is at that type. An integer holds the whole numbers of its range.
     pub fn holds(self, value: f64) -> bool {
         if self.is_whole() {
             let bits = self.width().max(1) - i32::from(self.signed());
@@ -73,9 +74,12 @@ impl DType {
         let bits = value.to_bits();
         let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023;
         let used = 53 - ((bits & ((1 << 52) - 1)) | (1 << 52)).trailing_zeros() as i32;
+        // The exponent of the last digit `value` uses: below the least exponent the step stays that of the least.
+        let last = exponent - (used - 1);
         value == 0.0
             || (value.is_infinite() && self != DType::F8E4M3)
             || (used <= digits && (least..=-least).contains(&exponent))
+            || (value.is_finite() && exponent < least && last >= least - (digits - 1))
     }
 
     /// The value a whole number has at this type: its low bits, and for a truth value whether it is any but zero.
@@ -186,6 +190,32 @@ mod tests {
         assert_eq!(DType::F16.nearest(2049), Some(2048));
         assert_eq!(DType::F16.nearest(1 << 20), None);
         assert_eq!(DType::I32.nearest(3), None);
+    }
+
+    /// Below its least exponent a narrow float holds the multiples of its smallest step and no other number.
+    #[test]
+    fn a_narrow_float_holds_the_multiples_of_its_smallest_step() {
+        let step = |exponent: i32| 2f64.powi(exponent);
+        // f16: the least exponent is -14 and the smallest step 2^-24. What 1e-6 is at f16 is 17 steps.
+        assert!(DType::F16.holds(17.0 * step(-24)) && DType::F16.holds(1.0132789611816406e-06));
+        assert!(DType::F16.holds(step(-24)) && DType::F16.holds(1023.0 * step(-24)));
+        assert!(
+            !DType::F16.holds(1e-6)
+                && !DType::F16.holds(step(-25))
+                && !DType::F16.holds(1.5 * step(-24))
+        );
+        assert!(DType::BF16.holds(step(-133)) && !DType::BF16.holds(step(-134)));
+        assert!(
+            DType::F8E4M3.holds(step(-9))
+                && DType::F8E4M3.holds(7.0 * step(-9))
+                && !DType::F8E4M3.holds(step(-10))
+        );
+        assert!(DType::F8E5M2.holds(3.0 * step(-16)) && !DType::F8E5M2.holds(step(-17)));
+        // At and above the least exponent nothing changed: the digits decide, and the greatest exponent is left out.
+        assert!(DType::F16.holds(step(-14)) && !DType::F16.holds(step(-14) * (1.0 + step(-11))));
+        assert!(
+            DType::F16.holds(2047.0) && !DType::F16.holds(4097.0) && !DType::F16.holds(step(15))
+        );
     }
 
     /// A dtype's text is identity material and a stored body's spelling: this list is what both were written with.
