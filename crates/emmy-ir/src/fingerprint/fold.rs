@@ -799,12 +799,34 @@ fn summed_from(
         for (by, part) in parts {
             let part = match moves(&part, level) {
                 false => still(&part, count, sure),
+                true if symbol::real() => factored(&part, level, first, count, sure),
                 true => moved(&part, level, first, count, sure),
             };
             out.take(&part, &by);
         }
         out.whole()
     })
+}
+
+/// PROTOTYPE: the sum of a part that the trip moves, with each factor the trip does not move taken out of the sum.
+fn factored(part: &Value, level: u64, first: &Value, count: &Value, sure: bool) -> Value {
+    let split = table(|t| {
+        let held = t.of(part).clone();
+        let [(term, _)] = held.terms[..] else {
+            return None;
+        };
+        let (still, moving): (Vec<_>, Vec<_>) = (t.term_of(term).0.clone().into_iter())
+            .partition(|(node, _)| t.node_of(*node).1.reads & bit(level) == 0);
+        if still.is_empty() || moving.is_empty() {
+            return None;
+        }
+        let (still, moving) = (t.term(still), t.term(moving));
+        Some((t.one_term(still), t.one_term(moving)))
+    });
+    match split {
+        Some((still, moving)) => symbol::times(&still, &moved(&moving, level, first, count, sure)),
+        None => moved(part, level, first, count, sure),
+    }
 }
 
 /// The most tests of its own trip that a loop is cut at.
