@@ -2744,6 +2744,31 @@ def test_the_bench_record_always_says_whether_the_emmy_row_was_checked(tmp_path)
     assert record(tc, "torch.compile", tc_checked=False) == {"status": "unchecked", "fullgraph": True}
 
 
+def test_a_strict_run_with_no_torch_twin_says_its_values_are_not_checked(tmp_path):
+    """The pick of a target PyTorch has no form of was held to its own output, which cannot fail, and the record said the
+    strict check passed. It says that nothing checked the values, and for a target the pick cuts how to compare two forms."""
+    import json
+    from types import SimpleNamespace
+
+    from emmy.commands.run import _unchecked, _write_ab_json
+    from emmy.compiler.graph import Graph, Tensor
+    from emmy.compiler.ir.cuda.ir import CudaOp
+
+    graph = Graph()
+    graph.add_node(op=CudaOp(kernel_name="k", knobs=_classic_row()), inputs=[], output=Tensor("o", (4,)), node_id="n0")
+    alone = _unchecked(graph)
+    assert alone == "no PyTorch reference: values not checked"
+
+    args = SimpleNamespace(json=str(tmp_path / "ab.json"), code=None, input=None, ir=None, golden=None, dynamic=None, warmup=1, iters=1)
+    _write_ab_json(args, {"Emmy": 10.0}, graph, None, [], correctness={"status": "unchecked", "reason": alone}, strict_errors=[])
+    written = json.loads((tmp_path / "ab.json").read_text())
+    assert written["strict"] == {"status": "unchecked", "errors": []}
+    assert written["backends"]["Emmy"]["correctness"] == {"status": "unchecked", "reason": alone}
+
+    graph.add_node(op=CudaOp(kernel_name="l", knobs=_classic_row()), inputs=["n0"], output=Tensor("p", (4,)), node_id="n1")
+    assert _unchecked(graph).startswith(alone) and '--ab "PLACE=fuse"' in _unchecked(graph)
+
+
 def test_build_torch_fns_times_an_unchecked_twin_without_holding_it_to_eager(monkeypatch):
     """On a quantized twin Inductor's reordering legitimately lands codes apart from eager, so the column is
     timed unchecked, as Emmy's row is, instead of lost to the verdict."""

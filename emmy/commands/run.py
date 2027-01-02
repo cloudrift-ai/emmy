@@ -733,7 +733,8 @@ async def _bench_session(
     refused where the greedy outputs were the only reference (:func:`pinned_reference_refusal`). A failed greedy is
     not benched again, and a golden row with no knobs, which would compile to the same pick, is skipped. A wrong
     answer stops the pinned rows where it is fatal (``accuracy_fatal``: a traced module on its own inputs) or strict.
-    ``same_input_greedy`` makes the greedy outputs the strict reference of a target with no Torch twin, and
+    ``same_input_greedy`` makes the greedy outputs the strict reference of the pinned rows of a target with no Torch
+    twin, whose own values nothing checks (:func:`_unchecked`), and
     ``measure_greedy`` benches the isolated row with no pinned row to compare, for a record. ``ahead`` are the programs
     that compute what ``graph`` reads, where it is one kernel of a program: every row of the session runs on their
     outputs, and none runs where one of them does not compile, fails or hangs. ``keep_worker`` leaves the
@@ -773,7 +774,10 @@ async def _bench_session(
             reference_us, correctness, sym_env = resp.get("reference_run_us"), resp.get("correctness"), resp.get("sym_env")
             same_input_reference = same_input_greedy and ab_ref is not None
             if same_input_reference:
+                # The pick beside itself: that says whether its output can be compared at all, and nothing of its values.
                 correctness = strict_correctness_proof(ab_ref[1], ab_ref[1], reference="same-input-greedy")
+                if correctness["status"] == "pass":
+                    correctness = {"status": "unchecked", "reason": _unchecked(graph)}
             if resp.get("greedy_error"):
                 greedy_fail = f"greedy timing failed after reference execution: {resp['greedy_error']}"
                 _record_greedy_failure(args, backend, graph, resp["greedy_error"])
@@ -972,6 +976,8 @@ def _report(
         _record_greedy_pick(args, graph, bench, isolated, decisions, results or {}, session.beyond_strict)
     for error in strict_errors or []:
         logger.error("strict: %s", error)
+    if strict and (session.correctness or {}).get("status") == "unchecked":
+        logger.warning("strict: %s", session.correctness["reason"])
     if decisions is not None:
         _record_bench_evidence(args, rows, isolated, decisions=decisions)
     if args.profile and session.greedy_fail is None:
@@ -2181,6 +2187,13 @@ def _print_kernel_stats(graph, bench, golden_benches=None, greedy_fail=None, gre
             print(f"! {gb.sample.name}: {flag}")
 
 
+def _unchecked(graph) -> str:
+    """What a strict run says of a target with no Torch twin. Where the pick cuts the target, the uncut form is another
+    compile of the same values to hold it to."""
+    cut = len(list(_launch_order_cuda_nodes(graph))) > 1
+    return "no PyTorch reference: values not checked" + ('; --ab "PLACE=fuse" compares the uncut form with this pick' if cut else "")
+
+
 def _emmy_correctness(correctness: dict | None, accuracy_error: str | None, *, reference: bool) -> dict:
     """The Emmy row's correctness verdict — a proof, a failure, a loose pass, or nobody checked.
 
@@ -2385,8 +2398,8 @@ def _write_ab_json(
         "pinned": pinned,
     }
     if strict_errors is not None:
-        marked = correctness is not None and correctness["status"] != "pass"
-        payload["strict"] = {"status": "fail" if strict_errors else "marked" if marked else "pass", "errors": list(strict_errors)}
+        status = "pass" if correctness is None else {"pass": "pass", "unchecked": "unchecked"}.get(correctness["status"], "marked")
+        payload["strict"] = {"status": "fail" if strict_errors else status, "errors": list(strict_errors)}
     out = Path(args.json)
     out.write_text(_json.dumps(payload, indent=2, default=str))
     print(f"A/B record → {out}")
@@ -2596,7 +2609,8 @@ def _strict_benchmark_errors(
         errors.append("deployed Emmy timing was not captured")
     if not frontend_runnable and not same_input_reference:
         errors.append("same-input greedy reference is unavailable")
-    if not valid_proof(correctness):
+    unchecked = reference != "eager" and (correctness or {}).get("status") == "unchecked"  # said, and no failure
+    if not unchecked and not valid_proof(correctness):
         errors.append(f"deployed Emmy row lacks strict {reference} correctness")
 
     pinned_rows = list(pinned_rows or [])

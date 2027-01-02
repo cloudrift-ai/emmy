@@ -407,7 +407,9 @@ no realized graph reports the precision lane requested by those parsed input pin
 overrides, rather than defaulting every failure to the standard lane. `run --golden PATH` replays it through the
 full compiler pipeline. Its greedy execution returns same-input outputs when checking pinned rows, recording a pick,
 or strictly verifying an embedded Loop target, including a file walk whose measured rows name only cut pieces.
-Strict JSON labels the reference `same-input-greedy` when no Torch twin exists. That reference is accepted only
+Where no Torch twin exists, strict JSON labels the reference of each pinned row `same-input-greedy`, and the pick itself,
+which has nothing but its own output beside it, `unchecked`: "no PyTorch reference: values not checked". Its time is
+recorded as any other. That reference is accepted only
 for an embedded Loop target whose worker returned the exact same inputs and outputs; runnable frontend targets still
 require direct eager correctness. A Torch reference exception returns through `accuracy_error`, so the parent logs
 its type and message and preserves it in JSON even in a non-strict run. A completed reference survives a later greedy
